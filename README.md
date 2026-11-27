@@ -1,5 +1,9 @@
 # Arch Workbench · 研构 (v0.7.0)
 
+[![CI](https://github.com/clover-us/arch-workbench/actions/workflows/ci.yml/badge.svg)](https://github.com/clover-us/arch-workbench/actions/workflows/ci.yml)
+[![Release](https://github.com/clover-us/arch-workbench/actions/workflows/release.yml/badge.svg)](https://github.com/clover-us/arch-workbench/actions/workflows/release.yml)
+[![GitHub Release](https://img.shields.io/github/v/release/clover-us/arch-workbench)](https://github.com/clover-us/arch-workbench/releases)
+
 > *Structure first, clarity follows.*  
 > 研思成构，让复杂系统清晰可见。
 
