@@ -1,0 +1,104 @@
+schemaVersion: "0.2"
+relations:
+  rel_fk_items_orders:
+    kind: foreign_key
+    source: { entityId: tbl_order_items, memberId: col_item_order_id }
+    target: { entityId: tbl_orders, memberId: col_ord_id }
+    cardinality: N:1
+
+  rel_gw_create_order:
+    kind: sync
+    source: { entityId: gw_api, memberId: ep_gw_create_order }
+    target: { entityId: svc_order, memberId: ep_create_order }
+    protocol: HTTP/2
+    label: 创建订单
+    timeoutMs: 1500
+    retryable: true
+
+  rel_gw_query_order:
+    kind: sync
+    source: { entityId: gw_api, memberId: ep_gw_query_order }
+    target: { entityId: svc_order, memberId: ep_get_order }
+    protocol: HTTP/2
+    label: 查询订单
+    timeoutMs: 500
+    retryable: true
+
+  rel_gw_refund_order:
+    kind: sync
+    source: { entityId: gw_api, memberId: ep_gw_refund_order }
+    target: { entityId: svc_order, memberId: ep_refund_order }
+    protocol: HTTP/2
+    label: 申请退款
+    timeoutMs: 2000
+    retryable: true
+
+  rel_inv_lock:
+    kind: sync
+    source: { entityId: svc_order }
+    target: { entityId: svc_inventory, memberId: ep_inv_lock }
+    protocol: gRPC
+    label: 预占库存
+    timeoutMs: 300
+    retryable: true
+
+  rel_inv_release:
+    kind: sync
+    source: { entityId: svc_order }
+    target: { entityId: svc_inventory, memberId: ep_inv_release }
+    protocol: gRPC
+    label: 释放库存
+    timeoutMs: 300
+    retryable: true
+
+  rel_mq_inv_confirm:
+    kind: async
+    source: { entityId: mq_events, memberId: top_order_created }
+    target: { entityId: svc_inventory }
+    protocol: Kafka
+    label: 扣减确认
+
+  rel_order_pub_created:
+    kind: async
+    source: { entityId: svc_order }
+    target: { entityId: mq_events, memberId: top_order_created }
+    protocol: Kafka
+    label: 发布下单事件
+
+  rel_order_write_items:
+    kind: data_rw
+    source: { entityId: svc_order }
+    target: { entityId: tbl_order_items }
+    protocol: SQL
+    label: 写入明细
+
+  rel_order_write_orders:
+    kind: data_rw
+    source: { entityId: svc_order }
+    target: { entityId: tbl_orders }
+    protocol: SQL
+    label: 写入主表
+
+  rel_pay_charge:
+    kind: sync
+    source: { entityId: svc_order }
+    target: { entityId: svc_payment, memberId: ep_pay_charge }
+    protocol: gRPC
+    label: 发起扣款
+    timeoutMs: 1200
+
+  rel_pay_pub_settled:
+    kind: async
+    source: { entityId: svc_payment }
+    target: { entityId: mq_events, memberId: top_payment_settled }
+    protocol: Kafka
+    label: 清算回执
+
+  rel_pay_refund:
+    kind: sync
+    source: { entityId: svc_order }
+    target: { entityId: svc_payment, memberId: ep_pay_refund }
+    protocol: gRPC
+    label: 发起原路退款
+    timeoutMs: 1500
+    retryable: true

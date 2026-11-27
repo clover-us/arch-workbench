@@ -1,0 +1,454 @@
+import React from 'react';
+import type {
+  CrossingStyle,
+  LodLevel,
+  Point,
+  RelationKind,
+  RenderedEdge,
+  RoutingResult,
+  SegmentCrossing,
+  SemanticModel,
+} from '../../core/schema/types';
+import type { ThemeMode } from '../../store/useWorkspaceStore';
+
+export interface EdgeDragPreview {
+  edgeId: string;
+  points: Point[];
+}
+
+interface EdgeLayerProps {
+  model: SemanticModel;
+  edges: RenderedEdge[];
+  routing: RoutingResult;
+  lod: LodLevel;
+  theme: ThemeMode;
+  crossingStyle: CrossingStyle;
+  selectedEdgeId: string | null;
+  flowLensActive: boolean;
+  edgeDragPreview: EdgeDragPreview | null;
+  manualWaypointEdgeIds: ReadonlySet<string>;
+  onSelectEdge: (edgeId: string) => void;
+  onSegmentPointerDown: (
+    e: React.PointerEvent<SVGLineElement>,
+    edgeId: string,
+    segIndex: number,
+    points: Point[],
+  ) => void;
+  onEdgeContextMenu: (e: React.MouseEvent<SVGGElement>, edgeId: string) => void;
+}
+
+const EPS = 0.05;
+const CORNER_RADIUS = 6;
+const BRIDGE_RADIUS = 5;
+const GAP_HALF = 5;
+
+function getEdgeStrokeColor(kind: RelationKind, theme: ThemeMode, highlighted: boolean, selected: boolean): string {
+  const isDark = theme === 'dark';
+  if (selected) return isDark ? '#38BDF8' : '#0284C7';
+  if (highlighted) {
+    if (kind === 'async') return '#10B981';
+    if (kind === 'data_rw' || kind === 'foreign_key') return '#F59E0B';
+    return isDark ? '#38BDF8' : '#0284C7';
+  }
+  switch (kind) {
+    case 'sync':
+      return isDark ? '#64748B' : '#475569';
+    case 'async':
+      return isDark ? '#059669' : '#047857';
+    case 'data_rw':
+      return isDark ? '#D97706' : '#B45309';
+    case 'foreign_key':
+      return isDark ? '#F59E0B' : '#D97706';
+    case 'depends':
+      return isDark ? '#475569' : '#64748B';
+  }
+}
+
+function getEdgeDashArray(kind: RelationKind): string | undefined {
+  switch (kind) {
+    case 'async':
+      return '6 4';
+    case 'data_rw':
+      return '3 3';
+    case 'depends':
+      return '4 4';
+    default:
+      return undefined;
+  }
+}
+
+function buildOrthogonalSvgPath(
+  points: Point[],
+  edgeCrossings: SegmentCrossing[],
+  crossingStyle: CrossingStyle,
+): string {
+  if (points.length < 2) return '';
+
+  const p0 = points[0];
+  if (p0 === undefined) return '';
+
+  const cmds: string[] = [`M ${p0.x} ${p0.y}`];
+
+  for (let i = 0; i < points.length - 1; i += 1) {
+    const start = points[i];
+    const end = points[i + 1];
+    if (start === undefined || end === undefined) continue;
+
+    const prev = i > 0 ? points[i - 1] : undefined;
+    const next = i + 2 < points.length ? points[i + 2] : undefined;
+
+    const dx = end.x - start.x;
+    const dy = end.y - start.y;
+    const segLen = Math.hypot(dx, dy);
+    if (segLen < EPS) continue;
+
+    const ux = dx / segLen;
+    const uy = dy / segLen;
+
+    const trimStart = prev !== undefined ? Math.min(CORNER_RADIUS, segLen / 2) : 0;
+    const trimEnd = next !== undefined ? Math.min(CORNER_RADIUS, segLen / 2) : 0;
+
+    const segStartX = start.x + ux * trimStart;
+    const segEndX = end.x - ux * trimEnd;
+    const segEndY = end.y - uy * trimEnd;
+
+    const isHorizontal = Math.abs(dy) < EPS && Math.abs(dx) > EPS;
+    if (isHorizontal && edgeCrossings.length > 0) {
+      const minX = Math.min(segStartX, segEndX);
+      const maxX = Math.max(segStartX, segEndX);
+      const pad = crossingStyle === 'arc' ? BRIDGE_RADIUS + 1 : GAP_HALF + 1;
+
+      const hits = edgeCrossings
+        .filter(
+          (c) =>
+            Math.abs(c.y - start.y) < 0.8 &&
+            c.x > minX + pad &&
+            c.x < maxX - pad,
+        )
+        .sort((a, b) => (dx > 0 ? a.x - b.x : b.x - a.x));
+
+      if (hits.length > 0) {
+        const dir = dx > 0 ? 1 : -1;
+        const radius = crossingStyle === 'arc' ? BRIDGE_RADIUS : GAP_HALF;
+        for (const hit of hits) {
+          const preX = hit.x - dir * radius;
+          const postX = hit.x + dir * radius;
+          cmds.push(`L ${preX} ${start.y}`);
+          if (crossingStyle === 'arc') {
+            const sweep = dir > 0 ? 1 : 0;
+            cmds.push(`A ${BRIDGE_RADIUS} ${BRIDGE_RADIUS} 0 0 ${sweep} ${postX} ${start.y}`);
+          } else {
+            cmds.push(`M ${postX} ${start.y}`);
+          }
+        }
+      }
+    }
+
+    cmds.push(`L ${segEndX} ${segEndY}`);
+
+    if (next !== undefined) {
+      const ndx = next.x - end.x;
+      const ndy = next.y - end.y;
+      const nLen = Math.hypot(ndx, ndy);
+      if (nLen > EPS) {
+        const nTrim = Math.min(CORNER_RADIUS, nLen / 2);
+        const cornerEndX = end.x + (ndx / nLen) * nTrim;
+        const cornerEndY = end.y + (ndy / nLen) * nTrim;
+        cmds.push(`Q ${end.x} ${end.y} ${cornerEndX} ${cornerEndY}`);
+      }
+    }
+  }
+
+  return cmds.join(' ');
+}
+
+function buildArrowHeadPath(points: Point[]): string {
+  if (points.length < 2) return '';
+  const end = points[points.length - 1];
+  const prev = points[points.length - 2];
+  if (end === undefined || prev === undefined) return '';
+
+  const dx = end.x - prev.x;
+  const dy = end.y - prev.y;
+  const len = Math.hypot(dx, dy);
+  if (len < EPS) return '';
+
+  const ux = dx / len;
+  const uy = dy / len;
+  const arrowLen = 8;
+  const arrowHalfW = 4;
+
+  const baseX = end.x - ux * arrowLen;
+  const baseY = end.y - uy * arrowLen;
+  const perpX = -uy * arrowHalfW;
+  const perpY = ux * arrowHalfW;
+
+  return `M ${end.x} ${end.y} L ${baseX + perpX} ${baseY + perpY} L ${baseX - perpX} ${baseY - perpY} Z`;
+}
+
+function computePreviewLabelPoint(points: Point[]): Point {
+  if (points.length < 2) return points[0] ?? { x: 0, y: 0 };
+  let total = 0;
+  for (let i = 0; i < points.length - 1; i += 1) {
+    const a = points[i];
+    const b = points[i + 1];
+    if (a && b) total += Math.abs(b.x - a.x) + Math.abs(b.y - a.y);
+  }
+  const target = total * 0.5;
+  let acc = 0;
+  for (let i = 0; i < points.length - 1; i += 1) {
+    const a = points[i];
+    const b = points[i + 1];
+    if (!a || !b) continue;
+    const len = Math.abs(b.x - a.x) + Math.abs(b.y - a.y);
+    if (acc + len >= target && len > EPS) {
+      const t = (target - acc) / len;
+      return { x: a.x + (b.x - a.x) * t, y: a.y + (b.y - a.y) * t };
+    }
+    acc += len;
+  }
+  return points[0] ?? { x: 0, y: 0 };
+}
+
+function buildDetailLabel(edge: RenderedEdge, model: SemanticModel): string {
+  if (edge.underlyingRelationIds.length !== 1) {
+    return edge.badgeText;
+  }
+  const relId = edge.underlyingRelationIds[0];
+  const rel = relId !== undefined ? model.relations[relId] : undefined;
+  if (rel === undefined) return edge.badgeText;
+
+  const parts: string[] = [];
+  if (rel.protocol !== undefined) parts.push(rel.protocol);
+  if (rel.label !== undefined) parts.push(rel.label);
+  if (rel.timeoutMs !== undefined) parts.push(`${rel.timeoutMs}ms`);
+  if (rel.cardinality !== undefined) parts.push(rel.cardinality);
+  return parts.length > 0 ? parts.join(' · ') : edge.badgeText;
+}
+
+export const EdgeLayer = React.memo(function EdgeLayer({
+  model,
+  edges,
+  routing,
+  lod,
+  theme,
+  crossingStyle,
+  selectedEdgeId,
+  flowLensActive,
+  edgeDragPreview,
+  manualWaypointEdgeIds,
+  onSelectEdge,
+  onSegmentPointerDown,
+  onEdgeContextMenu,
+}: EdgeLayerProps) {
+  const isDark = theme === 'dark';
+  const haloBg = isDark ? '#0B0F17' : '#F8FAFC';
+  const haloBorder = isDark ? '#1E293B' : '#CBD5E1';
+  const badgeTextColor = isDark ? '#CBD5E1' : '#334155';
+  const highlightAccent = isDark ? '#38BDF8' : '#0284C7';
+
+  const crossingsByEdge = new Map<string, SegmentCrossing[]>();
+  for (const c of routing.crossings) {
+    const list = crossingsByEdge.get(c.horizontalEdgeId);
+    if (list === undefined) {
+      crossingsByEdge.set(c.horizontalEdgeId, [c]);
+    } else {
+      list.push(c);
+    }
+  }
+
+  const orderedEdges = [...edges]
+    .filter((e) => !e.hidden)
+    .sort((a, b) => {
+      const aRank =
+        (a.id === selectedEdgeId || edgeDragPreview?.edgeId === a.id ? 2 : 0) +
+        (a.highlighted ? 1 : 0);
+      const bRank =
+        (b.id === selectedEdgeId || edgeDragPreview?.edgeId === b.id ? 2 : 0) +
+        (b.highlighted ? 1 : 0);
+      return aRank - bRank;
+    });
+
+  return (
+    <g data-layer="edges">
+      {orderedEdges.map((edge) => {
+        const routed = routing.paths[edge.id];
+        if (routed === undefined || routed.points.length < 2) return null;
+
+        const isDraggingThis = edgeDragPreview?.edgeId === edge.id;
+        const activePoints = isDraggingThis ? edgeDragPreview.points : routed.points;
+        const labelPoint = isDraggingThis
+          ? computePreviewLabelPoint(activePoints)
+          : routed.labelPoint;
+
+        const isSelected = edge.id === selectedEdgeId || isDraggingThis;
+        const isHighlighted = edge.highlighted;
+        const hasManualWaypoints = manualWaypointEdgeIds.has(edge.id);
+        const strokeColor = getEdgeStrokeColor(edge.kind, theme, isHighlighted, isSelected);
+        const dashArray = getEdgeDashArray(edge.kind);
+        const edgeCrossings = isDraggingThis ? [] : (crossingsByEdge.get(edge.id) ?? []);
+        const d = buildOrthogonalSvgPath(activePoints, edgeCrossings, crossingStyle);
+        const arrowD = buildArrowHeadPath(activePoints);
+
+        const labelText = lod === 'detail' ? buildDetailLabel(edge, model) : edge.badgeText;
+        const showLabel = lod !== 'macro' && labelText.trim() !== '';
+        const stepBadgeText =
+          edge.flowStepOrders.length > 0
+            ? `#${edge.flowStepOrders.join(',')}`
+            : null;
+        const pillWidth = Math.max(40, labelText.length * 6.5 + 16);
+
+        return (
+          <g
+            key={edge.id}
+            data-edge-id={edge.id}
+            opacity={edge.dimmed ? 0.15 : 1}
+            style={{ transition: isDraggingThis ? undefined : 'opacity 140ms ease' }}
+            onContextMenu={(e) => onEdgeContextMenu(e, edge.id)}
+          >
+            {/* 分段热区：支持点击选中 + 直接拖拽水平/垂直边段（Segment Dragging） */}
+            {activePoints.slice(0, -1).map((ptA, segIdx) => {
+              const ptB = activePoints[segIdx + 1];
+              if (ptB === undefined) return null;
+              const isHoriz = Math.abs(ptA.y - ptB.y) < EPS;
+              const isVert = Math.abs(ptA.x - ptB.x) < EPS;
+              const segCursor = isHoriz ? 'ns-resize' : isVert ? 'ew-resize' : 'pointer';
+
+              return (
+                <line
+                  key={`seg-${segIdx}`}
+                  x1={ptA.x}
+                  y1={ptA.y}
+                  x2={ptB.x}
+                  y2={ptB.y}
+                  stroke="transparent"
+                  strokeWidth={14}
+                  style={{ cursor: segCursor }}
+                  onPointerDown={(e) => onSegmentPointerDown(e, edge.id, segIdx, activePoints)}
+                  onClick={(e) => {
+                    e.stopPropagation();
+                    onSelectEdge(edge.id);
+                  }}
+                />
+              );
+            })}
+
+            {/* 主干正交线 */}
+            <path
+              d={d}
+              fill="none"
+              stroke={strokeColor}
+              strokeWidth={isSelected ? 2.4 : isHighlighted ? 2.1 : 1.5}
+              strokeDasharray={dashArray}
+              strokeLinecap="round"
+              strokeLinejoin="round"
+              pointerEvents="none"
+            />
+
+            {/* 手动拐点微圆点标记（仅选中或拖拽时显示，保持纯净画布克制感） */}
+            {isSelected &&
+              hasManualWaypoints &&
+              activePoints.slice(1, -1).map((wp, idx) => (
+                <circle
+                  key={`wp-${idx}`}
+                  cx={wp.x}
+                  cy={wp.y}
+                  r={3.2}
+                  fill={haloBg}
+                  stroke={highlightAccent}
+                  strokeWidth={1.5}
+                  pointerEvents="none"
+                />
+              ))}
+
+            {/* Flow Lens 单向脉冲流向动画 */}
+            {flowLensActive && isHighlighted && (
+              <path
+                d={d}
+                fill="none"
+                stroke={isDark ? '#E0F2FE' : '#0369A1'}
+                strokeWidth={2.2}
+                strokeLinecap="round"
+                className="flow-pulse-edge"
+                pointerEvents="none"
+              />
+            )}
+
+            {/* 终点箭头 */}
+            {arrowD !== '' && (
+              <path d={arrowD} fill={strokeColor} pointerEvents="none" />
+            )}
+
+            {/* 带画布同色 Halo 底衬的协议与计数徽章 */}
+            {showLabel && (
+              <g
+                transform={`translate(${labelPoint.x}, ${labelPoint.y})`}
+                style={{ cursor: 'pointer' }}
+                onClick={(e) => {
+                  e.stopPropagation();
+                  onSelectEdge(edge.id);
+                }}
+              >
+                <rect
+                  x={-pillWidth / 2}
+                  y={-10}
+                  width={pillWidth}
+                  height={20}
+                  rx={5}
+                  fill={haloBg}
+                  stroke={isSelected || isHighlighted ? highlightAccent : haloBorder}
+                  strokeWidth={isSelected || isHighlighted ? 1.2 : 0.9}
+                />
+                <text
+                  x={0}
+                  y={3.5}
+                  textAnchor="middle"
+                  fill={isSelected || isHighlighted ? highlightAccent : badgeTextColor}
+                  fontSize={9.5}
+                  fontWeight={edge.isConsolidated || edge.isRolledUp ? 600 : 500}
+                  className="font-mono"
+                >
+                  {labelText}
+                </text>
+
+                {/* 手动路由状态微指示点 */}
+                {hasManualWaypoints && (
+                  <circle
+                    cx={-pillWidth / 2 + 5}
+                    cy={-5}
+                    r={2}
+                    fill="#F59E0B"
+                  />
+                )}
+
+                {stepBadgeText !== null && (
+                  <g transform={`translate(${pillWidth / 2 + 12}, 0)`}>
+                    <rect
+                      x={-13}
+                      y={-9.5}
+                      width={26}
+                      height={19}
+                      rx={9.5}
+                      fill={highlightAccent}
+                    />
+                    <text
+                      x={0}
+                      y={3.5}
+                      textAnchor="middle"
+                      fill={isDark ? '#0B0F17' : '#FFFFFF'}
+                      fontSize={9.5}
+                      fontWeight={700}
+                      className="font-mono"
+                    >
+                      {stepBadgeText}
+                    </text>
+                  </g>
+                )}
+              </g>
+            )}
+          </g>
+        );
+      })}
+    </g>
+  );
+});

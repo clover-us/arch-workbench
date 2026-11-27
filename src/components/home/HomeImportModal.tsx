@@ -1,0 +1,590 @@
+import { useEffect, useMemo, useRef, useState } from 'react';
+import {
+  AlertCircle,
+  Boxes,
+  CheckCircle2,
+  Container,
+  Database,
+  FileCode2,
+  HardDrive,
+  Sparkles,
+  Upload,
+  X,
+} from 'lucide-react';
+import {
+  detectApiContractFormat,
+  importApiContractToEntity,
+  importDockerComposeToWorkspace,
+  parseDockerComposeServices,
+  parseOpenApiEndpoints,
+  parseProtobufEndpoints,
+} from '../../core/engine/assetImport';
+import {
+  SAMPLE_DOCKER_COMPOSE,
+  SAMPLE_OPENAPI_CONTRACT,
+  SAMPLE_PROTOBUF_CONTRACT,
+} from '../../core/engine/assetSamples';
+import { syncSqlDdlToWorkspace } from '../../core/engine/ddlSync';
+import { ID_PATTERN } from '../../core/schema/constants';
+import type { WorkspaceState } from '../../core/schema/types';
+import { useWorkspaceStore } from '../../store/useWorkspaceStore';
+import { isTauriDesktopRuntime } from '../../utils/tauriBridge';
+
+type ImportSourceKind = 'compose' | 'sql' | 'api';
+
+const SAMPLE_STANDALONE_DDL = `-- 电商订单与物流 PostgreSQL Schema 示例
+CREATE TABLE users (
+  id uuid PRIMARY KEY,
+  email varchar(120) UNIQUE NOT NULL,
+  tier varchar(24) NOT NULL DEFAULT 'FREE',
+  created_at timestamptz NOT NULL DEFAULT now()
+);
+
+CREATE TABLE orders (
+  id uuid PRIMARY KEY,
+  user_id uuid NOT NULL REFERENCES users(id),
+  status varchar(24) NOT NULL DEFAULT 'PENDING',
+  total_cents bigint NOT NULL,
+  created_at timestamptz NOT NULL DEFAULT now()
+);
+
+CREATE INDEX idx_orders_user_id ON orders (user_id);
+
+CREATE TABLE shipments (
+  id uuid PRIMARY KEY,
+  order_id uuid NOT NULL REFERENCES orders(id),
+  carrier varchar(32) NOT NULL,
+  tracking_no varchar(64) UNIQUE NOT NULL,
+  shipped_at timestamptz
+);
+`;
+
+function toValidWorkspaceId(name: string): string {
+  const slug = name
+    .toLowerCase()
+    .replace(/[^a-z0-9_]+/g, '_')
+    .replace(/^_+|_+$/g, '')
+    .slice(0, 48);
+  const candidate = slug !== '' ? `ws_${slug}` : 'ws_imported';
+  return ID_PATTERN.test(candidate) ? candidate : 'ws_imported';
+}
+
+function buildImportedWorkspace(
+  kind: ImportSourceKind,
+  projectName: string,
+  rawContent: string,
+): WorkspaceState {
+  const wsId = toValidWorkspaceId(projectName);
+
+  if (kind === 'compose') {
+    const base: WorkspaceState = {
+      config: {
+        schemaVersion: '0.2',
+        id: wsId,
+        name: projectName,
+        defaultViewId: 'view_l1_system',
+        preferences: { theme: 'dark', styleMode: 'engineering', gridSize: 20 },
+      },
+      model: {
+        schemaVersion: '0.2',
+        entities: {},
+        relations: {},
+        flows: {},
+      },
+      views: {
+        view_l1_system: {
+          schemaVersion: '0.2',
+          id: 'view_l1_system',
+          name: 'L1 系统拓扑',
+          kind: 'architecture',
+          consolidateEdges: true,
+          nodes: {},
+        },
+      },
+    };
+    const imported = importDockerComposeToWorkspace(base, 'view_l1_system', rawContent);
+    if (imported.parsedServices.length === 0) {
+      throw new Error('未解析到任何 Docker Compose 服务，请检查 services: 字段');
+    }
+    return imported.workspace;
+  }
+
+  if (kind === 'sql') {
+    const base: WorkspaceState = {
+      config: {
+        schemaVersion: '0.2',
+        id: wsId,
+        name: projectName,
+        defaultViewId: 'view_l3_er',
+        preferences: { theme: 'dark', styleMode: 'engineering', gridSize: 20 },
+      },
+      model: {
+        schemaVersion: '0.2',
+        entities: {
+          db_primary: {
+            id: 'db_primary',
+            kind: 'database',
+            name: 'Primary Database',
+            summary: '从 PostgreSQL DDL 导入的关系型数据库',
+            tech: ['PostgreSQL'],
+            spec: { engine: 'PostgreSQL', topology: 'Primary-Replica' },
+          },
+        },
+        relations: {},
+        flows: {},
+      },
+      views: {
+        view_l1_system: {
+          schemaVersion: '0.2',
+          id: 'view_l1_system',
+          name: 'L1 系统上下文',
+          kind: 'architecture',
+          consolidateEdges: true,
+          nodes: {
+            db_primary: { x: 420, y: 240 },
+          },
+        },
+        view_l3_er: {
+          schemaVersion: '0.2',
+          id: 'view_l3_er',
+          name: 'Primary Database · ER 模型',
+          kind: 'er',
+          rootEntityId: 'db_primary',
+          consolidateEdges: false,
+          nodes: {},
+        },
+      },
+    };
+    const synced = syncSqlDdlToWorkspace(base, 'db_primary', 'view_l3_er', rawContent);
+    if (synced.addedTables.length === 0 && synced.updatedTables.length === 0) {
+      throw new Error('未解析到任何 CREATE TABLE 语句，请检查 SQL 内容');
+    }
+    return synced.workspace;
+  }
+
+  // OpenAPI / Protobuf
+  const format = detectApiContractFormat(rawContent);
+  const base: WorkspaceState = {
+    config: {
+      schemaVersion: '0.2',
+      id: wsId,
+      name: projectName,
+      defaultViewId: 'view_l1_system',
+      preferences: { theme: 'dark', styleMode: 'engineering', gridSize: 20 },
+    },
+    model: {
+      schemaVersion: '0.2',
+      entities: {
+        svc_api: {
+          id: 'svc_api',
+          kind: 'service',
+          name: projectName,
+          summary: `从 ${format.toUpperCase()} 契约导入的服务接口清单`,
+          tech: [format === 'protobuf' ? 'gRPC / Protobuf' : 'OpenAPI 3.x'],
+          spec: { deployKind: 'Stateless', tier: 'P1' },
+          members: [],
+        },
+      },
+      relations: {},
+      flows: {},
+    },
+    views: {
+      view_l1_system: {
+        schemaVersion: '0.2',
+        id: 'view_l1_system',
+        name: 'L1 服务契约视图',
+        kind: 'architecture',
+        consolidateEdges: true,
+        nodes: {
+          svc_api: { x: 420, y: 220 },
+        },
+      },
+    },
+  };
+  const imported = importApiContractToEntity(base, 'svc_api', rawContent);
+  if (imported.addedMembers.length === 0 && imported.updatedMembers.length === 0) {
+    throw new Error('未在契约中解析到任何 API / RPC 接口定义');
+  }
+  return imported.workspace;
+}
+
+interface HomeImportModalProps {
+  open: boolean;
+  onClose: () => void;
+}
+
+export function HomeImportModal({ open, onClose }: HomeImportModalProps) {
+  const theme = useWorkspaceStore((s) => s.theme);
+  const createProjectFromImportedWorkspace = useWorkspaceStore(
+    (s) => s.createProjectFromImportedWorkspace,
+  );
+  const isDesktop = isTauriDesktopRuntime();
+
+  const [sourceKind, setSourceKind] = useState<ImportSourceKind>('compose');
+  const [projectName, setProjectName] = useState('Compose Architecture');
+  const [content, setContent] = useState(SAMPLE_DOCKER_COMPOSE);
+  const [storageMode, setStorageMode] = useState<'local' | 'sandbox'>(
+    isDesktop ? 'local' : 'sandbox',
+  );
+  const [submitting, setSubmitting] = useState(false);
+  const [submitError, setSubmitError] = useState<string | null>(null);
+  const fileInputRef = useRef<HTMLInputElement | null>(null);
+
+  useEffect(() => {
+    if (!open) return;
+    const onKeyDown = (e: KeyboardEvent): void => {
+      if (e.key === 'Escape') {
+        e.preventDefault();
+        onClose();
+      }
+    };
+    window.addEventListener('keydown', onKeyDown);
+    return () => window.removeEventListener('keydown', onKeyDown);
+  }, [onClose, open]);
+
+  const preview = useMemo<{ ok: boolean; summary: string }>(() => {
+    if (content.trim() === '') {
+      return { ok: false, summary: '请粘贴或选择工程文件' };
+    }
+    try {
+      if (sourceKind === 'compose') {
+        const services = parseDockerComposeServices(content);
+        const deps = services.reduce((acc, s) => acc + s.dependencies.length, 0);
+        if (services.length === 0) {
+          return { ok: false, summary: '未识别到 services 定义' };
+        }
+        return {
+          ok: true,
+          summary: `实时解析：识别 ${services.length} 个服务/中间件 · ${deps} 条依赖关系`,
+        };
+      }
+      if (sourceKind === 'sql') {
+        const ws = buildImportedWorkspace('sql', 'Preview', content);
+        const tableCount = Object.values(ws.model.entities).filter((e) => e.kind === 'table').length;
+        const fkCount = Object.values(ws.model.relations).filter((r) => r.kind === 'foreign_key').length;
+        return {
+          ok: true,
+          summary: `实时解析：识别 ${tableCount} 张数据表 · ${fkCount} 条外键关联`,
+        };
+      }
+      const fmt = detectApiContractFormat(content);
+      const eps = fmt === 'protobuf' ? parseProtobufEndpoints(content) : parseOpenApiEndpoints(content);
+      if (eps.length === 0) {
+        return { ok: false, summary: '未识别到有效接口定义' };
+      }
+      return {
+        ok: true,
+        summary: `实时解析 (${fmt.toUpperCase()})：识别 ${eps.length} 个接口端点`,
+      };
+    } catch (err) {
+      return {
+        ok: false,
+        summary: err instanceof Error ? err.message : String(err),
+      };
+    }
+  }, [content, sourceKind]);
+
+  if (!open) return null;
+
+  const isDark = theme === 'dark';
+  const borderSubtle = isDark ? 'border-white/[0.08]' : 'border-slate-200';
+  const mutedText = isDark ? 'text-slate-400' : 'text-slate-500';
+  const inputSurface = isDark
+    ? 'bg-white/[0.03] border-white/[0.09] text-slate-100 placeholder:text-slate-500 focus:border-violet-400/55'
+    : 'bg-slate-50 border-slate-200 text-slate-900 placeholder:text-slate-400 focus:border-indigo-500';
+
+  const switchSourceKind = (nextKind: ImportSourceKind): void => {
+    setSourceKind(nextKind);
+    setSubmitError(null);
+    if (nextKind === 'compose') {
+      setProjectName('Compose Architecture');
+      setContent(SAMPLE_DOCKER_COMPOSE);
+    } else if (nextKind === 'sql') {
+      setProjectName('PostgreSQL ER Schema');
+      setContent(SAMPLE_STANDALONE_DDL);
+    } else {
+      setProjectName('Service API Contract');
+      setContent(SAMPLE_PROTOBUF_CONTRACT);
+    }
+  };
+
+  const handleFileChange = (e: React.ChangeEvent<HTMLInputElement>): void => {
+    const file = e.target.files?.[0];
+    if (file === undefined) return;
+    const reader = new FileReader();
+    reader.onload = () => {
+      const text = typeof reader.result === 'string' ? reader.result : '';
+      setContent(text);
+      setSubmitError(null);
+      const lower = file.name.toLowerCase();
+      if (lower.endsWith('.sql')) {
+        setSourceKind('sql');
+      } else if (lower.endsWith('.proto') || lower.endsWith('.json')) {
+        setSourceKind('api');
+      } else if (lower.includes('compose')) {
+        setSourceKind('compose');
+      }
+      const stem = file.name.replace(/\.[^.]+$/, '');
+      if (stem.trim() !== '') {
+        setProjectName(stem);
+      }
+    };
+    reader.readAsText(file, 'utf-8');
+    e.target.value = '';
+  };
+
+  const handleImportSubmit = async (): Promise<void> => {
+    setSubmitError(null);
+    setSubmitting(true);
+    try {
+      const name = projectName.trim() || 'Imported Architecture';
+      const ws = buildImportedWorkspace(sourceKind, name, content);
+      const res = await createProjectFromImportedWorkspace({
+        name,
+        description: preview.ok ? preview.summary.replace(/^实时解析[^：]*：/, '') : '导入生成的架构项目',
+        workspace: ws,
+        storageMode,
+        tags: ['imported', sourceKind],
+      });
+      if (!res.ok) {
+        if (res.message !== '已取消选择目录') {
+          setSubmitError(res.message);
+        }
+        return;
+      }
+      onClose();
+    } catch (err) {
+      setSubmitError(err instanceof Error ? err.message : String(err));
+    } finally {
+      setSubmitting(false);
+    }
+  };
+
+  return (
+    <div
+      data-testid="home-import-modal"
+      className="fixed inset-0 z-50 flex items-center justify-center bg-black/65 px-4 backdrop-blur-sm"
+      onPointerDown={(e) => {
+        if (e.target === e.currentTarget) {
+          onClose();
+        }
+      }}
+    >
+      <div
+        className={`flex max-h-[86vh] w-full max-w-2xl flex-col overflow-hidden rounded-2xl border shadow-2xl ${
+          isDark
+            ? 'border-white/[0.1] bg-[#13131F] text-slate-100'
+            : 'border-slate-200 bg-white text-slate-900'
+        }`}
+      >
+        {/* 顶栏 */}
+        <div className={`flex items-center justify-between border-b px-5 py-3.5 ${borderSubtle}`}>
+          <div className="flex items-center gap-2">
+            <Upload className="h-4 w-4 text-sky-400" />
+            <span className="text-sm font-semibold">导入工程资产并创建项目</span>
+          </div>
+          <button
+            type="button"
+            onClick={onClose}
+            className="rounded p-1 opacity-60 hover:bg-white/[0.08] hover:opacity-100"
+            title="关闭 (Esc)"
+          >
+            <X className="h-4 w-4" />
+          </button>
+        </div>
+
+        {/* 主内容 */}
+        <div className="flex-1 space-y-4 overflow-y-auto p-5 text-xs">
+          {/* 资产类型切换 + 选择本地文件 */}
+          <div className="flex flex-wrap items-center justify-between gap-2">
+            <div className={`inline-flex items-center gap-1 rounded-xl border p-1 ${borderSubtle}`}>
+              <button
+                type="button"
+                onClick={() => switchSourceKind('compose')}
+                className={`inline-flex items-center gap-1.5 rounded-lg px-2.5 py-1 text-[11px] font-medium leading-none transition ${
+                  sourceKind === 'compose'
+                    ? 'bg-gradient-to-r from-violet-600 to-indigo-500 text-white'
+                    : `${mutedText} hover:text-slate-200`
+                }`}
+              >
+                <Container className="h-3.5 w-3.5" />
+                <span>Docker Compose</span>
+              </button>
+              <button
+                type="button"
+                onClick={() => switchSourceKind('sql')}
+                className={`inline-flex items-center gap-1.5 rounded-lg px-2.5 py-1 text-[11px] font-medium leading-none transition ${
+                  sourceKind === 'sql'
+                    ? 'bg-gradient-to-r from-violet-600 to-indigo-500 text-white'
+                    : `${mutedText} hover:text-slate-200`
+                }`}
+              >
+                <Database className="h-3.5 w-3.5" />
+                <span>PostgreSQL SQL</span>
+              </button>
+              <button
+                type="button"
+                onClick={() => switchSourceKind('api')}
+                className={`inline-flex items-center gap-1.5 rounded-lg px-2.5 py-1 text-[11px] font-medium leading-none transition ${
+                  sourceKind === 'api'
+                    ? 'bg-gradient-to-r from-violet-600 to-indigo-500 text-white'
+                    : `${mutedText} hover:text-slate-200`
+                }`}
+              >
+                <FileCode2 className="h-3.5 w-3.5" />
+                <span>OpenAPI / Protobuf</span>
+              </button>
+            </div>
+
+            <div className="flex items-center gap-1.5">
+              <input
+                ref={fileInputRef}
+                type="file"
+                accept=".yml,.yaml,.sql,.proto,.json,.txt"
+                onChange={handleFileChange}
+                className="hidden"
+              />
+              <button
+                type="button"
+                onClick={() => fileInputRef.current?.click()}
+                className={`inline-flex items-center gap-1.5 rounded-lg border px-2.5 py-1 text-[11px] leading-none transition ${borderSubtle} hover:bg-white/[0.06]`}
+              >
+                <Upload className="h-3 w-3 text-sky-400" />
+                <span>选择文件</span>
+              </button>
+              {sourceKind === 'api' && (
+                <button
+                  type="button"
+                  onClick={() => setContent(SAMPLE_OPENAPI_CONTRACT)}
+                  className={`inline-flex items-center gap-1 rounded-lg border px-2 py-1 text-[11px] leading-none transition ${borderSubtle} hover:bg-white/[0.06]`}
+                >
+                  <Sparkles className="h-3 w-3 text-amber-400" />
+                  <span>OpenAPI 示例</span>
+                </button>
+              )}
+            </div>
+          </div>
+
+          {/* 项目名称 */}
+          <div>
+            <label className={`mb-1 block text-[11px] font-medium ${mutedText}`}>
+              生成项目名称
+            </label>
+            <input
+              type="text"
+              value={projectName}
+              onChange={(e) => setProjectName(e.target.value)}
+              placeholder="例如：Order System Architecture"
+              className={`h-9 w-full rounded-xl border px-3 text-xs outline-none ${inputSurface}`}
+            />
+          </div>
+
+          {/* 代码粘贴区 */}
+          <div>
+            <div className="mb-1 flex items-center justify-between">
+              <label className={`text-[11px] font-medium ${mutedText}`}>
+                {sourceKind === 'compose'
+                  ? 'docker-compose.yml 内容'
+                  : sourceKind === 'sql'
+                    ? 'PostgreSQL DDL (CREATE TABLE / CREATE INDEX)'
+                    : 'OpenAPI 3.x (YAML/JSON) 或 Protobuf (.proto)'}
+              </label>
+              <span
+                className={`inline-flex items-center gap-1 font-mono text-[10.5px] ${
+                  preview.ok ? 'text-emerald-400' : 'text-amber-400'
+                }`}
+              >
+                {preview.ok ? (
+                  <CheckCircle2 className="h-3 w-3 shrink-0" />
+                ) : (
+                  <AlertCircle className="h-3 w-3 shrink-0" />
+                )}
+                <span>{preview.summary}</span>
+              </span>
+            </div>
+            <textarea
+              value={content}
+              onChange={(e) => setContent(e.target.value)}
+              spellCheck={false}
+              rows={10}
+              className={`w-full resize-none rounded-xl border p-3 font-mono text-[11.5px] leading-relaxed outline-none ${inputSurface}`}
+            />
+          </div>
+
+          {/* 存储方式 */}
+          <div className="grid grid-cols-2 gap-2">
+            <button
+              type="button"
+              disabled={!isDesktop}
+              onClick={() => setStorageMode('local')}
+              className={`flex flex-col items-start rounded-xl border p-3 text-left transition disabled:cursor-not-allowed disabled:opacity-40 ${
+                storageMode === 'local'
+                  ? 'border-emerald-500/60 bg-emerald-500/15'
+                  : `${borderSubtle} hover:bg-white/[0.04]`
+              }`}
+            >
+              <div className="flex items-center gap-1.5 font-semibold text-emerald-400">
+                <HardDrive className="h-3.5 w-3.5" />
+                <span>落盘到本地目录 (.arch/)</span>
+              </div>
+              <span className={`mt-1 text-[10.5px] ${mutedText}`}>
+                {isDesktop
+                  ? '选择空白目录自动生成 .arch/ YAML 文件'
+                  : '仅桌面端可用（当前为浏览器模式）'}
+              </span>
+            </button>
+
+            <button
+              type="button"
+              onClick={() => setStorageMode('sandbox')}
+              className={`flex flex-col items-start rounded-xl border p-3 text-left transition ${
+                storageMode === 'sandbox'
+                  ? 'border-sky-500/60 bg-sky-500/15'
+                  : `${borderSubtle} hover:bg-white/[0.04]`
+              }`}
+            >
+              <div className="flex items-center gap-1.5 font-semibold text-sky-400">
+                <Boxes className="h-3.5 w-3.5" />
+                <span>保存为工作台沙盒项目</span>
+              </div>
+              <span className={`mt-1 text-[10.5px] ${mutedText}`}>
+                立即渲染架构图 / ER 图并自动本地持久化
+              </span>
+            </button>
+          </div>
+
+          {submitError !== null && (
+            <div className="rounded-xl border border-rose-500/40 bg-rose-500/10 px-3 py-2 text-xs text-rose-400">
+              {submitError}
+            </div>
+          )}
+        </div>
+
+        {/* 底栏 */}
+        <div className={`flex items-center justify-end gap-2 border-t px-5 py-3 ${borderSubtle}`}>
+          <button
+            type="button"
+            onClick={onClose}
+            className={`rounded-xl px-3.5 py-1.5 text-xs ${mutedText} hover:bg-white/[0.06]`}
+          >
+            取消
+          </button>
+          <button
+            type="button"
+            disabled={submitting || !preview.ok || projectName.trim() === ''}
+            onClick={() => void handleImportSubmit()}
+            className="inline-flex items-center gap-1.5 rounded-xl bg-gradient-to-r from-violet-600 to-indigo-500 px-4 py-1.5 text-xs font-semibold text-white shadow-sm transition hover:brightness-110 disabled:opacity-45"
+          >
+            <span>
+              {submitting
+                ? '导入中…'
+                : storageMode === 'local'
+                  ? '选择目录并导入'
+                  : '导入并进入画布'}
+            </span>
+          </button>
+        </div>
+      </div>
+    </div>
+  );
+}

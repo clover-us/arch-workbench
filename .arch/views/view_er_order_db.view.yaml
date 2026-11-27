@@ -1,0 +1,10 @@
+schemaVersion: "0.2"
+id: view_er_order_db
+name: Order DB · ER 模型
+kind: er
+rootEntityId: db_order
+autoRollupEdges: false
+consolidateEdges: false
+nodes:
+  tbl_order_items: { x: 520, y: 140, pinned: true }
+  tbl_orders: { x: 120, y: 140, pinned: true }

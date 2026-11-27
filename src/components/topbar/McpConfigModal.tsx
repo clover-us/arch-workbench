@@ -1,0 +1,234 @@
+import { useEffect, useMemo, useState } from 'react';
+import { Check, Copy, Cpu, Shield, Terminal, X } from 'lucide-react';
+import { useWorkspaceStore } from '../../store/useWorkspaceStore';
+
+const MCP_TOOLS_SUMMARY: Array<{ name: string; mode: 'read' | 'write'; desc: string }> = [
+  { name: 'arch_get_summary', mode: 'read', desc: '读取拓扑总览、视图/链路清单与 Lint 健康状态' },
+  { name: 'arch_query_entities', mode: 'read', desc: '按类型、父域、关键词检索服务/数据库/表与成员' },
+  { name: 'arch_get_entity_context', mode: 'read', desc: '读取单实体 1 跳上下文（上下游依赖、祖先域、参与链路）' },
+  { name: 'arch_get_er_schema', mode: 'read', desc: '读取数据库表结构、列约束（PK/FK/UQ）与外键关系' },
+  { name: 'arch_get_flow_trace', mode: 'read', desc: '读取端到端业务链路调用步骤与协议说明' },
+  { name: 'arch_validate_and_drift', mode: 'read', desc: '执行契约 Lint 与 Compose/OpenAPI/Protobuf 漂移检测' },
+  { name: 'arch_upsert_entity', mode: 'write', desc: '受控创建/更新语义实体（仅写 model/，Hard Error 硬阻断）' },
+  { name: 'arch_upsert_relation', mode: 'write', desc: '受控创建/更新语义关系（阻断悬空引用，支持 dryRun）' },
+  { name: 'arch_import_docker_compose', mode: 'write', desc: '无损增量导入 docker-compose.yml（复用旧 Entity.id）' },
+  { name: 'arch_sync_sql_ddl', mode: 'write', desc: '无损同步 PostgreSQL DDL 到 schemas.yaml / relations.yaml' },
+];
+
+export function McpConfigModal() {
+  const open = useWorkspaceStore((s) => s.mcpConfigOpen);
+  const closeMcpConfig = useWorkspaceStore((s) => s.closeMcpConfig);
+  const nativeRootDir = useWorkspaceStore((s) => s.nativeRootDir);
+  const theme = useWorkspaceStore((s) => s.theme);
+
+  const [readOnly, setReadOnly] = useState(false);
+  const [clientTab, setClientTab] = useState<'json' | 'cli'>('json');
+  const [copied, setCopied] = useState(false);
+
+  useEffect(() => {
+    if (!open) return;
+    const onKeyDown = (e: KeyboardEvent): void => {
+      if (e.key === 'Escape') {
+        e.preventDefault();
+        closeMcpConfig();
+      }
+    };
+    window.addEventListener('keydown', onKeyDown);
+    return () => window.removeEventListener('keydown', onKeyDown);
+  }, [open, closeMcpConfig]);
+
+  const workspacePath = useMemo(() => {
+    if (nativeRootDir !== null && nativeRootDir.trim() !== '') {
+      return nativeRootDir.replace(/\\/g, '/');
+    }
+    return '<path-to-your-repo>';
+  }, [nativeRootDir]);
+
+  const serverScriptPath = '<path-to-arch-workbench>/dist-mcp/arch-mcp-server.mjs';
+
+  const configSnippet = useMemo(() => {
+    const args = [serverScriptPath, '--workspace', workspacePath];
+    if (readOnly) args.push('--readonly');
+
+    if (clientTab === 'cli') {
+      const flagStr = readOnly ? ' --readonly' : '';
+      return `claude mcp add arch-workbench -- node "${serverScriptPath}" --workspace "${workspacePath}"${flagStr}`;
+    }
+
+    return JSON.stringify(
+      {
+        mcpServers: {
+          'arch-workbench': {
+            command: 'node',
+            args,
+          },
+        },
+      },
+      null,
+      2,
+    );
+  }, [clientTab, readOnly, serverScriptPath, workspacePath]);
+
+  if (!open) return null;
+
+  const isDark = theme === 'dark';
+  const modalClass = isDark
+    ? 'bg-[#111827]/95 border-[#1F2937] text-slate-100 shadow-2xl shadow-black/70'
+    : 'bg-white/95 border-slate-200 text-slate-900 shadow-2xl shadow-slate-900/15';
+  const borderClass = isDark ? 'border-slate-800' : 'border-slate-200';
+  const mutedText = isDark ? 'text-slate-400' : 'text-slate-500';
+  const codeBg = isDark ? 'bg-[#0B0F17] text-sky-300' : 'bg-slate-50 text-slate-800';
+
+  const handleCopy = async (): Promise<void> => {
+    try {
+      await navigator.clipboard.writeText(configSnippet);
+      setCopied(true);
+      window.setTimeout(() => setCopied(false), 1800);
+    } catch {
+      setCopied(false);
+    }
+  };
+
+  return (
+    <div
+      data-testid="mcp-config-modal"
+      className="fixed inset-0 z-50 flex items-center justify-center bg-black/55 px-4 backdrop-blur-sm"
+      onPointerDown={(e) => {
+        if (e.target === e.currentTarget) {
+          closeMcpConfig();
+        }
+      }}
+    >
+      <div
+        className={`flex max-h-[84vh] w-full max-w-2xl flex-col overflow-hidden rounded-2xl border backdrop-blur-xl ${modalClass}`}
+      >
+        {/* 顶栏 */}
+        <div className={`flex items-center justify-between border-b px-4 py-3 ${borderClass}`}>
+          <div className="flex items-center gap-2">
+            <Cpu className="h-4 w-4 text-sky-400" />
+            <span className="text-sm font-semibold">本地 MCP Server 接入配置（v0.7）</span>
+            <span className="rounded bg-sky-500/15 px-1.5 py-0.5 font-mono text-[10px] text-sky-400">
+              stdio · JSON-RPC 2.0
+            </span>
+          </div>
+          <button
+            type="button"
+            onClick={closeMcpConfig}
+            className="rounded p-1 opacity-60 hover:bg-slate-500/20 hover:opacity-100"
+            title="关闭 (Esc)"
+          >
+            <X className="h-4 w-4" />
+          </button>
+        </div>
+
+        {/* 内容区 */}
+        <div className="flex-1 space-y-3 overflow-y-auto p-4 text-xs">
+          <p className={`leading-relaxed ${mutedText}`}>
+            将当前代码仓库的 <code className="font-mono text-sky-400">.arch/</code> 语义模型暴露给{' '}
+            <strong className="font-medium text-slate-200">Claude Code / Cursor / Antigravity</strong>。
+            AI 写回 <code className="font-mono">model/*.yaml</code> 时自动经过 Hard Error 硬阻断与原子落盘，
+            打开桌面端时画布会通过 Rust 文件监听即时热重载。
+          </p>
+
+          {/* 切换项 */}
+          <div className="flex flex-wrap items-center justify-between gap-2">
+            <div className="flex items-center gap-1.5">
+              <button
+                type="button"
+                onClick={() => setClientTab('json')}
+                className={`rounded-lg px-2.5 py-1 text-[11px] font-medium transition ${
+                  clientTab === 'json'
+                    ? 'bg-sky-500/20 text-sky-400'
+                    : `${mutedText} hover:bg-slate-500/15`
+                }`}
+              >
+                Antigravity / Cursor / Claude Desktop (JSON)
+              </button>
+              <button
+                type="button"
+                onClick={() => setClientTab('cli')}
+                className={`inline-flex items-center gap-1 rounded-lg px-2.5 py-1 text-[11px] font-medium transition ${
+                  clientTab === 'cli'
+                    ? 'bg-sky-500/20 text-sky-400'
+                    : `${mutedText} hover:bg-slate-500/15`
+                }`}
+              >
+                <Terminal className="h-3 w-3" />
+                <span>Claude Code CLI</span>
+              </button>
+            </div>
+
+            <label className="inline-flex cursor-pointer items-center gap-1.5 text-[11px]">
+              <input
+                type="checkbox"
+                checked={readOnly}
+                onChange={(e) => setReadOnly(e.target.checked)}
+                className="accent-sky-500"
+              />
+              <Shield className="h-3.5 w-3.5 text-emerald-400" />
+              <span>严格只读模式 (--readonly)</span>
+            </label>
+          </div>
+
+          {/* 配置代码框 */}
+          <div className={`relative rounded-xl border ${borderClass} ${codeBg}`}>
+            <button
+              type="button"
+              onClick={() => {
+                void handleCopy();
+              }}
+              className="absolute right-2.5 top-2.5 inline-flex items-center gap-1 rounded-lg border border-sky-500/40 bg-sky-500/15 px-2.5 py-1 text-[11px] font-medium text-sky-400 transition hover:bg-sky-500/25"
+            >
+              {copied ? <Check className="h-3.5 w-3.5 text-emerald-400" /> : <Copy className="h-3.5 w-3.5" />}
+              <span>{copied ? '已复制' : '复制配置'}</span>
+            </button>
+            <pre className="overflow-x-auto p-3.5 pr-28 font-mono text-[11px] leading-relaxed">
+              {configSnippet}
+            </pre>
+          </div>
+
+          <div className={`rounded-lg border px-3 py-2 font-mono text-[10.5px] ${borderClass} ${mutedText}`}>
+            首次使用请先在仓库根目录执行 <span className="text-sky-400">npm run build:mcp</span> 生成单文件服务端{' '}
+            <span className="text-sky-400">dist-mcp/arch-mcp-server.mjs</span>（零额外依赖）。
+          </div>
+
+          {/* 工具清单 */}
+          <div>
+            <div className="mb-1.5 flex items-center justify-between text-[11px] font-semibold">
+              <span>暴露的 MCP 工具清单（{readOnly ? '6 只读' : '6 只读 + 4 受控写入'}）</span>
+              <span className={`font-mono text-[10px] font-normal ${mutedText}`}>
+                + 5 个 arch:// 资源 URI
+              </span>
+            </div>
+            <div className={`grid grid-cols-1 gap-1.5 sm:grid-cols-2`}>
+              {MCP_TOOLS_SUMMARY.filter((t) => !readOnly || t.mode === 'read').map((tool) => (
+                <div
+                  key={tool.name}
+                  className={`rounded-lg border px-2.5 py-1.5 ${borderClass}`}
+                >
+                  <div className="flex items-center justify-between gap-2">
+                    <span className="truncate font-mono text-[11px] font-medium text-sky-400">
+                      {tool.name}
+                    </span>
+                    <span
+                      className={`shrink-0 rounded px-1 py-0.5 font-mono text-[9px] uppercase ${
+                        tool.mode === 'read'
+                          ? 'bg-emerald-500/15 text-emerald-400'
+                          : 'bg-amber-500/15 text-amber-400'
+                      }`}
+                    >
+                      {tool.mode}
+                    </span>
+                  </div>
+                  <div className={`mt-0.5 text-[10.5px] leading-snug ${mutedText}`}>
+                    {tool.desc}
+                  </div>
+                </div>
+              ))}
+            </div>
+          </div>
+        </div>
+      </div>
+    </div>
+  );
+}

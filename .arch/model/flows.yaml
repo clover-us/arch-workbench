@@ -1,0 +1,74 @@
+schemaVersion: "0.2"
+flows:
+  flow_place_order:
+    name: 用户下单主链路
+    category: 核心交易
+    criticality: P0
+    trigger: 用户点击提交订单
+    steps:
+      - order: 1
+        relationId: rel_gw_create_order
+        branch: main
+        note: 网关 JWT 鉴权后路由至订单服务
+      - order: 2
+        relationId: rel_inv_lock
+        branch: main
+        note: 同步预占 SKU 可售库存
+      - order: 2
+        relationId: rel_order_write_orders
+        branch: main
+        note: 本地事务写入订单主表
+      - order: 2
+        relationId: rel_order_write_items
+        branch: main
+        note: 同事务写入订单明细表
+      - order: 3
+        relationId: rel_pay_charge
+        branch: main
+        note: 调用支付服务发起同步扣款
+      - order: 4
+        relationId: rel_order_pub_created
+        branch: async
+        note: 事务提交后投递 trade.order.created 领域事件
+
+  flow_reconcile:
+    name: 异步对账与库存确认
+    category: 异步对账
+    criticality: P1
+    trigger: 领域事件投递触发
+    steps:
+      - order: 1
+        relationId: rel_order_pub_created
+        branch: async
+        note: 订单服务发布创建事件至 Kafka
+      - order: 2
+        relationId: rel_mq_inv_confirm
+        branch: async
+        note: 库存服务消费事件完成最终实扣确认
+      - order: 2
+        relationId: rel_pay_pub_settled
+        branch: async
+        note: 支付服务投递渠道清算回执至总线
+
+  flow_refund:
+    name: 退款逆向链路
+    category: 逆向退款
+    criticality: P0
+    trigger: 用户或客服发起退款申请
+    steps:
+      - order: 1
+        relationId: rel_gw_refund_order
+        branch: main
+        note: 网关校验幂等键后转发退款请求
+      - order: 2
+        relationId: rel_pay_refund
+        branch: main
+        note: 优先执行支付渠道原路退款
+      - order: 3
+        relationId: rel_inv_release
+        branch: fallback
+        note: 退款成功后回补释放锁定库存
+      - order: 3
+        relationId: rel_order_write_orders
+        branch: main
+        note: 更新订单状态为 REFUNDED

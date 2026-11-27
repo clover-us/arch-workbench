@@ -1,0 +1,389 @@
+import {
+  computeLineDiff,
+  deserializeWorkspaceWithDiagnostics,
+  serializeWorkspace,
+  type SerializedWorkspaceFiles,
+} from '../engine/serializer';
+import { validateWorkspace, type ValidateOptions } from '../engine/validator';
+import { WORKSPACE_FILE_PATHS } from '../schema/constants';
+import type { ValidationReport, WorkspaceState } from '../schema/types';
+import type { FileSnapshot, FileStatus, WorkspaceStorageAdapter } from './adapter';
+import {
+  HardValidationError,
+  sha256Hex,
+  type WorkspaceWriteResult,
+} from './virtualFs';
+
+export type GitFileChangeKind = 'modified' | 'added' | 'deleted' | 'untracked';
+
+export interface GitStatusInfo {
+  isGitRepo: boolean;
+  branch: string | null;
+  dirtyFiles: Record<string, GitFileChangeKind>;
+}
+
+export interface ExternalFileChangeEvent {
+  /** 相对于 .arch/ 的正斜杠路径，如 model/entities.yaml */
+  path: string;
+  content: string;
+  sha256?: string;
+}
+
+/**
+ * 底层传输契约（供 Tauri 2.0 + Go fsnotify 侧车桥接或本地集成测试实现）：
+ * 保持 src/core/storage/nativeFs.ts 100% 纯 TypeScript，零 DOM/Window/框架依赖。
+ */
+export interface NativeFsTransport {
+  openWorkspace(rootDir: string): Promise<{
+    rootDir: string;
+    files: Record<string, string>;
+  }>;
+  listFiles(): Promise<string[]>;
+  readFile(relativePath: string): Promise<string | null>;
+  /** 原子写盘协议：tmp -> fsync -> rename，返回写入内容的 SHA-256 十六进制摘要 */
+  writeFileAtomic(relativePath: string, content: string): Promise<{ sha256: string }>;
+  deleteFile(relativePath: string): Promise<void>;
+  getGitStatus(): Promise<GitStatusInfo>;
+  getGitBaseline(relativePath: string): Promise<string | null>;
+  subscribeExternalChange(
+    handler: (event: ExternalFileChangeEvent) => void,
+  ): () => void;
+}
+
+function compareAscii(a: string, b: string): number {
+  if (a < b) return -1;
+  if (a > b) return 1;
+  return 0;
+}
+
+/**
+ * 规范化并校验 .arch/ 相对路径，严格阻断目录穿越（.. / 绝对路径 / 盘符）
+ */
+export function normalizeArchRelativePath(rawPath: string): string {
+  const normalized = rawPath.replace(/\\/g, '/').trim();
+  if (
+    normalized === '' ||
+    normalized.startsWith('/') ||
+    /^[a-zA-Z]:/.test(normalized)
+  ) {
+    throw new Error(`非法工作区路径（禁止绝对路径或盘符）：${rawPath}`);
+  }
+  const segments = normalized.split('/');
+  for (const seg of segments) {
+    if (seg === '' || seg === '.' || seg === '..') {
+      throw new Error(`非法工作区路径（禁止目录穿越）：${rawPath}`);
+    }
+  }
+  return segments.join('/');
+}
+
+/**
+ * v0.5 本地文件系统适配器（NativeFsAdapter）：
+ * - 统一实现 WorkspaceStorageAdapter，与 v0.3 VirtualFsAdapter 无缝替换
+ * - 严格遵守 SHA-256 双向防回声协议（落盘前预登记 lastWrittenHash，命中则丢弃自身回声）
+ * - 严格执行 Hard Error 写盘硬阻断（校验通过前绝不触发磁盘原子写）
+ * - 优先使用真实 Git HEAD 基线计算行级 Diff，非 Git 仓库自动降级为会话基线
+ */
+export class NativeFsAdapter implements WorkspaceStorageAdapter {
+  private readonly transport: NativeFsTransport;
+  private rootDir: string | null = null;
+  private baselineFiles = new Map<string, string>();
+  private currentFiles = new Map<string, string>();
+  /** 记录各文件最近一次已知状态的确定性序列化快照，确保未改动文件绝不因手工排版差异被误重写 */
+  private canonicalFiles = new Map<string, string>();
+  private readonly lastWrittenHash = new Map<string, string>();
+  private readonly externalHandlers = new Set<(changedPath: string, content: string) => void>();
+  private unsubscribeTransport: (() => void) | null = null;
+  private cachedGitStatus: GitStatusInfo = {
+    isGitRepo: false,
+    branch: null,
+    dirtyFiles: {},
+  };
+
+  constructor(transport: NativeFsTransport) {
+    this.transport = transport;
+  }
+
+  public getRootDir(): string | null {
+    return this.rootDir;
+  }
+
+  public getCachedGitStatus(): GitStatusInfo {
+    return this.cachedGitStatus;
+  }
+
+  /**
+   * 挂载本地代码仓库下的 `.arch/` 工作区目录并启动 fsnotify 外部变更订阅
+   */
+  public async openWorkspace(rootDir: string): Promise<{
+    workspace: WorkspaceState;
+    rawEntityFileSource: Record<string, 'entities.yaml' | 'schemas.yaml'>;
+    report: ValidationReport;
+    gitStatus: GitStatusInfo;
+  }> {
+    this.dispose();
+
+    const opened = await this.transport.openWorkspace(rootDir);
+    this.rootDir = opened.rootDir;
+    this.baselineFiles = new Map();
+    this.currentFiles = new Map();
+    this.lastWrittenHash.clear();
+
+    const normalizedFiles: SerializedWorkspaceFiles = {};
+    for (const rawPath of Object.keys(opened.files).sort(compareAscii)) {
+      const content = opened.files[rawPath];
+      if (content === undefined) continue;
+      const normPath = normalizeArchRelativePath(rawPath);
+      normalizedFiles[normPath] = content;
+      this.currentFiles.set(normPath, content);
+      this.baselineFiles.set(normPath, content);
+    }
+
+    this.cachedGitStatus = await this.transport.getGitStatus();
+
+    // 订阅 Go fsnotify 外部变更事件并执行 SHA-256 防回声过滤
+    this.unsubscribeTransport = this.transport.subscribeExternalChange((event) => {
+      this.handleTransportExternalChange(event);
+    });
+
+    const { workspace, rawEntityFileSource, diagnostics } =
+      deserializeWorkspaceWithDiagnostics(normalizedFiles);
+    const report = validateWorkspace(workspace, {
+      rawEntityFileSource,
+      extraDiagnostics: diagnostics,
+    });
+
+    this.canonicalFiles = new Map(Object.entries(serializeWorkspace(workspace)));
+
+    return {
+      workspace,
+      rawEntityFileSource,
+      report,
+      gitStatus: this.cachedGitStatus,
+    };
+  }
+
+  private handleTransportExternalChange(event: ExternalFileChangeEvent): void {
+    let normPath: string;
+    try {
+      normPath = normalizeArchRelativePath(event.path);
+    } catch {
+      return;
+    }
+
+    const incomingHash = event.sha256 ?? sha256Hex(event.content);
+    const expectedSelfHash = this.lastWrittenHash.get(normPath);
+
+    // SHA-256 防回声协议：若命中自身刚刚写入的哈希，则判定为自身回声直接丢弃
+    if (expectedSelfHash !== undefined && expectedSelfHash === incomingHash) {
+      return;
+    }
+
+    this.currentFiles.set(normPath, event.content);
+    // 同步刷新规范化基线，避免下一次保存其他文件时误写此外部文件
+    const currentSnapshot: SerializedWorkspaceFiles = {};
+    for (const [p, c] of this.currentFiles.entries()) {
+      currentSnapshot[p] = c;
+    }
+    const reparsed = deserializeWorkspaceWithDiagnostics(currentSnapshot);
+    const nextCanonical = serializeWorkspace(reparsed.workspace);
+    const canonicalForPath = nextCanonical[normPath];
+    if (canonicalForPath !== undefined) {
+      this.canonicalFiles.set(normPath, canonicalForPath);
+    }
+
+    for (const handler of this.externalHandlers) {
+      handler(normPath, event.content);
+    }
+  }
+
+  public async listFiles(): Promise<string[]> {
+    const rawPaths = await this.transport.listFiles();
+    return rawPaths.map(normalizeArchRelativePath).sort(compareAscii);
+  }
+
+  public async readFile(path: string): Promise<string | null> {
+    const normPath = normalizeArchRelativePath(path);
+    const content = await this.transport.readFile(normPath);
+    if (content !== null) {
+      this.currentFiles.set(normPath, content);
+    }
+    return content;
+  }
+
+  /**
+   * 仅写入真正变更的脏文件，严格执行 Hard Error 写盘硬阻断 + SHA-256 防回声预登记 + 原子写盘
+   */
+  public async writeFiles(files: Record<string, string>): Promise<void> {
+    const changedEntries: Array<[string, string]> = [];
+    for (const rawPath of Object.keys(files).sort(compareAscii)) {
+      const nextContent = files[rawPath];
+      if (nextContent === undefined) continue;
+      const normPath = normalizeArchRelativePath(rawPath);
+      if (this.currentFiles.get(normPath) !== nextContent) {
+        changedEntries.push([normPath, nextContent]);
+      }
+    }
+    if (changedEntries.length === 0) return;
+
+    // 合并候选文件树并校验 Hard Error（存在任何 Hard Error 则硬阻断）
+    const candidateFiles: SerializedWorkspaceFiles = {};
+    for (const [p, c] of this.currentFiles.entries()) {
+      candidateFiles[p] = c;
+    }
+    for (const [p, c] of changedEntries) {
+      candidateFiles[p] = c;
+    }
+
+    if (candidateFiles[WORKSPACE_FILE_PATHS.WORKSPACE] !== undefined) {
+      const { workspace, rawEntityFileSource, diagnostics } =
+        deserializeWorkspaceWithDiagnostics(candidateFiles);
+      const report = validateWorkspace(workspace, {
+        rawEntityFileSource,
+        extraDiagnostics: diagnostics,
+      });
+      if (report.hasHardErrors) {
+        throw new HardValidationError(report);
+      }
+    }
+
+    // 原子落盘：先登记 SHA-256 防回声表，再调用原子写盘
+    for (const [normPath, content] of changedEntries) {
+      const hash = sha256Hex(content);
+      this.lastWrittenHash.set(normPath, hash);
+      try {
+        const res = await this.transport.writeFileAtomic(normPath, content);
+        this.lastWrittenHash.set(normPath, res.sha256 || hash);
+        this.currentFiles.set(normPath, content);
+      } catch (err) {
+        this.lastWrittenHash.delete(normPath);
+        throw err;
+      }
+    }
+  }
+
+  /**
+   * 校验并原子落盘整个 WorkspaceState（只写入变更脏文件，清理已删除的视图文件）
+   */
+  public async writeWorkspace(
+    workspace: WorkspaceState,
+    options?: ValidateOptions,
+  ): Promise<WorkspaceWriteResult> {
+    const report = validateWorkspace(workspace, options);
+    if (report.hasHardErrors) {
+      throw new HardValidationError(report);
+    }
+
+    const serialized = serializeWorkspace(workspace);
+    const writtenPaths: string[] = [];
+    const deletedPaths: string[] = [];
+
+    for (const rawPath of Object.keys(serialized).sort(compareAscii)) {
+      const nextContent = serialized[rawPath];
+      if (nextContent === undefined) continue;
+      const normPath = normalizeArchRelativePath(rawPath);
+      const prevCanonical = this.canonicalFiles.get(normPath);
+      const hasSemanticOrLayoutChange =
+        prevCanonical !== undefined
+          ? prevCanonical !== nextContent
+          : this.currentFiles.get(normPath) !== nextContent;
+
+      if (hasSemanticOrLayoutChange) {
+        const hash = sha256Hex(nextContent);
+        this.lastWrittenHash.set(normPath, hash);
+        try {
+          const res = await this.transport.writeFileAtomic(normPath, nextContent);
+          this.lastWrittenHash.set(normPath, res.sha256 || hash);
+          this.currentFiles.set(normPath, nextContent);
+          this.canonicalFiles.set(normPath, nextContent);
+          writtenPaths.push(normPath);
+        } catch (err) {
+          this.lastWrittenHash.delete(normPath);
+          throw err;
+        }
+      }
+    }
+
+    for (const existingPath of Array.from(this.currentFiles.keys()).sort(compareAscii)) {
+      if (serialized[existingPath] === undefined) {
+        await this.transport.deleteFile(existingPath);
+        this.currentFiles.delete(existingPath);
+        this.canonicalFiles.delete(existingPath);
+        this.lastWrittenHash.delete(existingPath);
+        deletedPaths.push(existingPath);
+      }
+    }
+
+    return { writtenPaths, deletedPaths, report };
+  }
+
+  public async getFileStatuses(): Promise<FileStatus[]> {
+    this.cachedGitStatus = await this.transport.getGitStatus();
+
+    const allPaths = new Set<string>([
+      ...this.baselineFiles.keys(),
+      ...this.currentFiles.keys(),
+      ...Object.keys(this.cachedGitStatus.dirtyFiles),
+    ]);
+    const sorted = Array.from(allPaths).sort(compareAscii);
+
+    const statuses: FileStatus[] = [];
+    for (const path of sorted) {
+      const currentContent = this.currentFiles.get(path) ?? '';
+      let baselineContent = this.baselineFiles.get(path) ?? '';
+
+      if (this.cachedGitStatus.isGitRepo) {
+        const gitHeadContent = await this.transport.getGitBaseline(path);
+        if (gitHeadContent !== null) {
+          baselineContent = gitHeadContent;
+        } else if (this.cachedGitStatus.dirtyFiles[path] === 'untracked') {
+          baselineContent = '';
+        }
+      }
+
+      const dirty = baselineContent !== currentContent;
+      statuses.push({
+        path,
+        dirty,
+        baselineContent,
+        currentContent,
+        diff: dirty ? computeLineDiff(baselineContent, currentContent) : [],
+      });
+    }
+
+    return statuses;
+  }
+
+  public async resetBaseline(): Promise<void> {
+    this.baselineFiles = new Map(this.currentFiles);
+  }
+
+  public getSnapshots(): FileSnapshot[] {
+    return Array.from(this.currentFiles.keys())
+      .sort(compareAscii)
+      .map((path) => {
+        const content = this.currentFiles.get(path) ?? '';
+        return {
+          path,
+          content,
+          sha256: sha256Hex(content),
+        };
+      });
+  }
+
+  public onExternalChange(
+    handler: (changedPath: string, content: string) => void,
+  ): () => void {
+    this.externalHandlers.add(handler);
+    return () => {
+      this.externalHandlers.delete(handler);
+    };
+  }
+
+  public dispose(): void {
+    if (this.unsubscribeTransport !== null) {
+      this.unsubscribeTransport();
+      this.unsubscribeTransport = null;
+    }
+  }
+}

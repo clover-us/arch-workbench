@@ -1,0 +1,2779 @@
+import { create } from 'zustand';
+import {
+  DEFAULT_ROUTER_OPTIONS,
+  LOD_THRESHOLDS,
+} from '../core/schema/constants';
+import {
+  createWorkspaceFromTemplate,
+  sortProjectSummaries,
+  type ProjectTemplateId,
+} from '../core/schema/projectTemplates';
+import { createSeedWorkspace } from '../core/schema/seedWorkspace';
+import { serializeWorkspace } from '../core/engine/serializer';
+import {
+  DEFAULT_APP_PREFERENCES,
+  loadAppPreferences,
+  resolveEffectiveTheme,
+  saveAppPreferences,
+  type AppPreferences,
+  type ThemePreference,
+} from '../utils/appPreferences';
+import {
+  createDefaultDemoProjectEntry,
+  deleteSandboxWorkspaceFiles,
+  extractWorkspaceMetrics,
+  loadProjectRegistry,
+  loadSandboxWorkspaceFiles,
+  normalizeDirKey,
+  saveProjectRegistry,
+  saveSandboxWorkspaceFiles,
+  type ProjectEntry,
+} from '../utils/projectRegistry';
+import type {
+  BaseEntity,
+  EdgeProjection,
+  Entity,
+  EntityKind,
+  Flow,
+  FlowStep,
+  LodLevel,
+  Point,
+  Relation,
+  RelationKind,
+  RouterOptions,
+  ValidationReport,
+  ViewDocument,
+  ViewKind,
+  ViewportState,
+  VisualGroup,
+  WorkspaceState,
+} from '../core/schema/types';
+import { SUPPORTED_SCHEMA_VERSION } from '../core/schema/constants';
+import {
+  isTauriDesktopRuntime,
+  TauriNativeFsTransport,
+} from '../utils/tauriBridge';
+import { measureCardBounds } from '../core/engine/router';
+import {
+  detectArchitectureDrift,
+  importApiContractToEntity,
+  importDockerComposeToWorkspace,
+  type ApiContractImportResult,
+  type ArchitectureDriftReport,
+  type ComposeImportResult,
+  type DriftCheckInput,
+} from '../core/engine/assetImport';
+import {
+  syncSqlDdlToWorkspace,
+  type DdlSyncResult,
+} from '../core/engine/ddlSync';
+import {
+  healWorkspace,
+  validateWorkspace,
+  type HealResult,
+  type ValidateOptions,
+} from '../core/engine/validator';
+import type { FileStatus } from '../core/storage/adapter';
+import {
+  NativeFsAdapter,
+  type NativeFsTransport,
+} from '../core/storage/nativeFs';
+import { HardValidationError, VirtualFsAdapter } from '../core/storage/virtualFs';
+import { deserializeWorkspaceWithDiagnostics } from '../core/engine/serializer';
+import {
+  CommandDispatcher,
+  createEntityMutationCommand,
+  createViewMutationCommand,
+  nextCommandId,
+  type CommandEnvelope,
+  type CommandHistorySnapshot,
+  type PatchOp,
+} from './commandBus';
+
+export type ThemeMode = 'dark' | 'light';
+export type StyleMode = 'engineering' | 'sketch';
+export type DrawerTab = 'yaml' | 'sql' | 'assets' | 'lint';
+export type AppRoute = 'home' | 'workspace';
+
+export interface DragTransientState {
+  entityId: string;
+  dx: number;
+  dy: number;
+}
+
+export function resolveLodFromZoom(zoom: number): LodLevel {
+  if (zoom < LOD_THRESHOLDS.MACRO_MAX) return 'macro';
+  if (zoom > LOD_THRESHOLDS.DETAIL_MIN) return 'detail';
+  return 'standard';
+}
+
+const ALL_CHANNELS: RelationKind[] = ['sync', 'async', 'data_rw', 'depends', 'foreign_key'];
+
+const initialWorkspace = createSeedWorkspace();
+const initialVfs = new VirtualFsAdapter(initialWorkspace);
+const dispatcher = new CommandDispatcher();
+
+function loadInitialProjects(): ProjectEntry[] {
+  const saved = loadProjectRegistry();
+  if (saved.length > 0) return saved;
+  const demo = createDefaultDemoProjectEntry(initialWorkspace);
+  saveProjectRegistry([demo]);
+  return [demo];
+}
+
+const initialProjects = loadInitialProjects();
+const initialAppPrefs = loadAppPreferences();
+
+let persistTimer: ReturnType<typeof setTimeout> | null = null;
+
+export interface WorkspaceStoreState {
+  // 导航与多项目管理（Projects Hub）
+  appRoute: AppRoute;
+  projects: ProjectEntry[];
+  activeProjectId: string | null;
+
+  // 核心状态
+  workspace: WorkspaceState;
+  activeViewId: string;
+  storageMode: 'virtual' | 'native';
+  nativeRootDir: string | null;
+  vfs: VirtualFsAdapter;
+  nativeFs: NativeFsAdapter | null;
+  gitBranch: string | null;
+  fileStatuses: FileStatus[];
+  validationReport: ValidationReport;
+  driftReport: ArchitectureDriftReport | null;
+  rawEntityFileSource: Record<string, 'entities.yaml' | 'schemas.yaml'> | undefined;
+  lastPersistError: string | null;
+  history: CommandHistorySnapshot;
+
+  // 瞬态视口（绝对不写入 views/*.view.yaml）
+  viewports: Record<string, ViewportState>;
+  dragTransient: DragTransientState | null;
+  lockedEntityIds: string[];
+
+  // 选中态（绝不触发路由重算）
+  selectedEntityId: string | null;
+  selectedEntityIds: string[];
+  selectedEdgeId: string | null;
+
+  // 降维控制
+  enabledChannels: RelationKind[];
+  consolidateEdgesOverride: boolean | null;
+  activeFlowId: string | null;
+  activeFlowStepOrder: number | null;
+  egoFocus: { entityId: string; hops: 1 | 2 } | null;
+
+  // 底部“源码与同步”抽屉（默认收起，收起态仅 28px）
+  drawerOpen: boolean;
+  drawerTab: DrawerTab;
+  drawerHeight: number;
+
+  // 视觉外观与模式
+  theme: ThemeMode;
+  styleMode: StyleMode;
+  zenMode: boolean;
+  routerOptions: RouterOptions;
+  appPreferences: AppPreferences;
+  commandPaletteOpen: boolean;
+  mcpConfigOpen: boolean;
+  settingsOpen: boolean;
+  routingXRayEnabled: boolean;
+
+  // Actions
+  setActiveView: (viewId: string) => void;
+  drillDownEntity: (entityId: string) => boolean;
+  focusEntityInWorkspace: (entityId: string, zoomToDetail?: boolean) => boolean;
+  setViewport: (viewId: string, viewport: ViewportState) => void;
+  setDragTransient: (drag: DragTransientState | null) => void;
+  commitNodeMove: (entityId: string, nextX: number, nextY: number) => void;
+  toggleNodeLock: (entityId: string) => void;
+  toggleNodeCollapsed: (entityId: string) => void;
+  removeEntityFromActiveView: (entityId: string) => void;
+  deleteEntityFromModel: (entityId: string) => void;
+  createRelationBetween: (sourceEntityId: string, targetEntityId: string) => string | null;
+  updateRelation: (
+    relationId: string,
+    updater: (prev: Relation) => Relation,
+    label?: string,
+  ) => void;
+  reverseRelationDirection: (relationId: string) => void;
+  deleteRelationsFromModel: (relationIds: string[]) => void;
+  createFlow: (input: {
+    name: string;
+    category?: string;
+    criticality?: 'P0' | 'P1' | 'P2';
+    trigger?: string;
+  }) => string;
+  deleteFlow: (flowId: string) => void;
+  addStepToFlow: (flowId: string, step: FlowStep) => void;
+  removeStepFromFlow: (flowId: string, relationId: string, order?: number) => void;
+  createView: (input: {
+    name: string;
+    kind: ViewKind;
+    rootEntityId?: string;
+  }) => string;
+  deleteView: (viewId: string) => boolean;
+  toggleEdgeHidden: (edgeKey: string) => void;
+  setEdgeWaypoints: (edgeId: string, waypoints: Point[]) => void;
+  resetEdgeToAutoRoute: (edgeId: string) => void;
+  resetAllManualRoutes: () => void;
+  createEntityAtPosition: (kind: EntityKind, worldX: number, worldY: number) => string | null;
+  spawnDownstreamEntity: (sourceEntityId: string) => string | null;
+  groupSelectedEntities: (mode: 'visual_group' | 'domain') => boolean;
+  dispatchCommand: (envelope: CommandEnvelope) => void;
+  updateEntity: (entityId: string, updater: (prev: Entity) => Entity, label?: string) => void;
+  updateActiveView: (updater: (prev: ViewDocument) => ViewDocument, label: string) => void;
+  undo: () => void;
+  redo: () => void;
+
+  // Selection
+  selectEntity: (entityId: string | null) => void;
+  toggleEntitySelection: (entityId: string) => void;
+  setSelectedEntityIds: (entityIds: string[]) => void;
+  selectEdge: (edgeId: string | null) => void;
+  clearSelection: () => void;
+
+  // Filtering & Flow Lens
+  toggleChannel: (channel: RelationKind) => void;
+  toggleConsolidateEdges: () => void;
+  setActiveFlow: (flowId: string | null) => void;
+  setActiveFlowStepOrder: (order: number | null) => void;
+  stepActiveFlow: (direction: 1 | -1) => void;
+  setEgoFocus: (focus: { entityId: string; hops: 1 | 2 } | null) => void;
+
+  // Drawer controls
+  toggleDrawerTab: (tab: DrawerTab) => void;
+  openDrawer: (tab?: DrawerTab) => void;
+  closeDrawer: () => void;
+  setDrawerHeight: (height: number) => void;
+
+  // DDL Sync, Asset Import & Drift / Self-Heal
+  applySqlDdlSync: (
+    databaseEntityId: string,
+    erViewId: string,
+    sql: string,
+  ) => Promise<DdlSyncResult>;
+  applyComposeImport: (
+    targetViewId: string,
+    composeYaml: string,
+  ) => Promise<ComposeImportResult>;
+  applyApiContractImport: (
+    targetEntityId: string,
+    rawContent: string,
+  ) => Promise<ApiContractImportResult>;
+  runArchitectureDriftCheck: (input: DriftCheckInput) => ArchitectureDriftReport;
+  runHealWorkspace: () => Promise<HealResult>;
+  injectSoftWarningTest: () => Promise<void>;
+  injectCycleHardErrorTest: () => Promise<void>;
+  recoverCycleHardErrorTest: () => Promise<void>;
+  runDeterministicSanitizeTest: () => Promise<void>;
+
+  // Appearance & Phase 5 Overlay
+  toggleTheme: () => void;
+  setThemePreference: (pref: ThemePreference) => void;
+  syncSystemTheme: () => void;
+  toggleStyleMode: () => void;
+  toggleZenMode: () => void;
+  setGridSize: (size: number) => void;
+  updateAppPreferences: (patch: Partial<AppPreferences>) => void;
+  resetAppPreferences: () => void;
+  clearSandboxProjects: () => void;
+  openMcpConfig: () => void;
+  closeMcpConfig: () => void;
+  openSettings: () => void;
+  closeSettings: () => void;
+  setZenMode: (value: boolean) => void;
+  setRouterOptions: (patch: Partial<RouterOptions>) => void;
+  resetRouterOptions: () => void;
+  openCommandPalette: () => void;
+  closeCommandPalette: () => void;
+  toggleCommandPalette: () => void;
+  toggleRoutingXRay: () => void;
+  setRoutingXRay: (value: boolean) => void;
+
+  // Persistence & Projects Hub helpers
+  flushPersistNow: () => Promise<void>;
+  resetVfsBaseline: () => Promise<void>;
+  mountNativeWorkspace: (rootDir: string, transport: NativeFsTransport) => Promise<void>;
+  pickAndOpenLocalWorkspace: () => Promise<{ ok: boolean; message: string }>;
+  goHome: () => void;
+  enterActiveWorkspace: () => void;
+  enterWorkspaceWithDrawer: (tab: DrawerTab) => void;
+  openProject: (projectId: string) => Promise<{ ok: boolean; message: string }>;
+  createSandboxProject: (input: {
+    name: string;
+    description?: string;
+    templateId: ProjectTemplateId;
+    tags?: string[];
+  }) => Promise<ProjectEntry>;
+  createLocalProjectFromTemplate: (input: {
+    name: string;
+    description?: string;
+    templateId: ProjectTemplateId;
+    tags?: string[];
+  }) => Promise<{ ok: boolean; message: string }>;
+  createProjectFromImportedWorkspace: (input: {
+    name: string;
+    description?: string;
+    workspace: WorkspaceState;
+    storageMode: 'local' | 'sandbox';
+    tags?: string[];
+  }) => Promise<{ ok: boolean; message: string }>;
+  toggleProjectPinned: (projectId: string) => void;
+  toggleProjectArchived: (projectId: string) => void;
+  renameProject: (projectId: string, name: string, description?: string) => void;
+  removeProjectFromList: (projectId: string) => void;
+  discoverDefaultLocalProject: () => Promise<void>;
+}
+
+function getDefaultViewport(viewId: string): ViewportState {
+  if (viewId === 'view_er_order_db') {
+    return { x: 140, y: 120, zoom: 1 };
+  }
+  return { x: 80, y: 70, zoom: 1 };
+}
+
+function syncDocumentTheme(theme: ThemeMode): void {
+  if (typeof document !== 'undefined') {
+    document.documentElement.classList.toggle('dark', theme === 'dark');
+    const favicon = document.querySelector<HTMLLinkElement>('link[rel="icon"]');
+    if (favicon !== null) {
+      favicon.href = theme === 'dark' ? '/icon.png' : '/icon-light.png';
+    }
+  }
+}
+
+function buildValidateOptions(
+  rawSource: Record<string, 'entities.yaml' | 'schemas.yaml'> | undefined,
+): ValidateOptions | undefined {
+  return rawSource !== undefined ? { rawEntityFileSource: rawSource } : undefined;
+}
+
+export const useWorkspaceStore = create<WorkspaceStoreState>((set, get) => {
+  const schedulePersist = (): void => {
+    if (persistTimer !== null) {
+      clearTimeout(persistTimer);
+    }
+    const delay = get().appPreferences.persistDebounceMs;
+    persistTimer = setTimeout(() => {
+      persistTimer = null;
+      void get().flushPersistNow();
+    }, delay);
+  };
+
+  const initialEffectiveTheme = resolveEffectiveTheme(initialAppPrefs.themePreference);
+  syncDocumentTheme(initialEffectiveTheme);
+  void initialVfs.getFileStatuses().then((statuses) => {
+    useWorkspaceStore.setState({ fileStatuses: statuses });
+  });
+
+  return {
+    appRoute: 'home',
+    projects: initialProjects,
+    activeProjectId: initialProjects[0]?.id ?? null,
+
+    workspace: initialWorkspace,
+    activeViewId: initialWorkspace.config.defaultViewId,
+    storageMode: 'virtual',
+    nativeRootDir: null,
+    vfs: initialVfs,
+    nativeFs: null,
+    gitBranch: null,
+    fileStatuses: [],
+    validationReport: validateWorkspace(initialWorkspace),
+    driftReport: null,
+    rawEntityFileSource: undefined,
+    lastPersistError: null,
+    history: dispatcher.getSnapshot(initialWorkspace.config.defaultViewId),
+
+    viewports: {
+      view_l1_system: { x: 110, y: 85, zoom: 1 },
+      view_er_order_db: { x: 180, y: 120, zoom: 1 },
+    },
+    dragTransient: null,
+    lockedEntityIds: [],
+
+    selectedEntityId: null,
+    selectedEntityIds: [],
+    selectedEdgeId: null,
+
+    enabledChannels: [...ALL_CHANNELS],
+    consolidateEdgesOverride: null,
+    activeFlowId: null,
+    activeFlowStepOrder: null,
+    egoFocus: null,
+
+    drawerOpen: false,
+    drawerTab: 'yaml',
+    drawerHeight: 280,
+
+    theme: initialEffectiveTheme,
+    styleMode: initialAppPrefs.styleMode,
+    zenMode: false,
+    routerOptions: {
+      ...DEFAULT_ROUTER_OPTIONS,
+      crossingStyle: initialAppPrefs.crossingStyle,
+    },
+    appPreferences: initialAppPrefs,
+    commandPaletteOpen: false,
+    mcpConfigOpen: false,
+    settingsOpen: false,
+    routingXRayEnabled: false,
+
+    setActiveView: (viewId) => {
+      const state = get();
+      if (state.workspace.views[viewId] === undefined) return;
+      const existingVp = state.viewports[viewId];
+      set({
+        activeViewId: viewId,
+        selectedEntityId: null,
+        selectedEntityIds: [],
+        selectedEdgeId: null,
+        dragTransient: null,
+        egoFocus: null,
+        consolidateEdgesOverride: null,
+        history: dispatcher.getSnapshot(viewId),
+        viewports:
+          existingVp !== undefined
+            ? state.viewports
+            : { ...state.viewports, [viewId]: getDefaultViewport(viewId) },
+      });
+    },
+
+    drillDownEntity: (entityId) => {
+      const { workspace, setActiveView } = get();
+      const targetView = Object.values(workspace.views).find(
+        (v) => v.rootEntityId === entityId,
+      );
+      if (targetView === undefined) {
+        return false;
+      }
+      setActiveView(targetView.id);
+      return true;
+    },
+
+    focusEntityInWorkspace: (entityId, zoomToDetail = false) => {
+      const state = get();
+      const currentView = state.workspace.views[state.activeViewId];
+      let targetView =
+        currentView?.nodes[entityId] !== undefined ? currentView : undefined;
+
+      if (targetView === undefined) {
+        targetView = Object.values(state.workspace.views).find(
+          (v) => v.nodes[entityId] !== undefined,
+        );
+      }
+      if (targetView === undefined) {
+        // 若实体本身不可见，尝试查找以其为 rootEntityId 的子视图
+        const rootMatch = Object.values(state.workspace.views).find(
+          (v) => v.rootEntityId === entityId,
+        );
+        if (rootMatch !== undefined) {
+          state.setActiveView(rootMatch.id);
+          return true;
+        }
+        return false;
+      }
+
+      const node = targetView.nodes[entityId];
+      if (node === undefined) return false;
+
+      if (targetView.id !== state.activeViewId) {
+        state.setActiveView(targetView.id);
+      }
+
+      const vw = typeof window !== 'undefined' ? window.innerWidth : 1280;
+      const vh = typeof window !== 'undefined' ? window.innerHeight : 800;
+      const nextZoom = zoomToDetail ? 1.35 : 1.05;
+      const centerX = node.x + (node.width ?? 230) / 2;
+      const centerY = node.y + (node.height ?? 100) / 2;
+
+      // 仅更新瞬态 viewport，绝不写盘
+      get().setViewport(targetView.id, {
+        x: Math.round(vw / 2 - centerX * nextZoom),
+        y: Math.round(vh / 2 - centerY * nextZoom),
+        zoom: nextZoom,
+      });
+      get().selectEntity(entityId);
+      return true;
+    },
+
+    setViewport: (viewId, viewport) => {
+      // 严禁触发任何写盘或 WorkspaceState 变更
+      set((state) => ({
+        viewports: {
+          ...state.viewports,
+          [viewId]: viewport,
+        },
+      }));
+    },
+
+    setDragTransient: (drag) => {
+      set({ dragTransient: drag });
+    },
+
+    commitNodeMove: (entityId, nextX, nextY) => {
+      const state = get();
+      const view = state.workspace.views[state.activeViewId];
+      if (view === undefined) {
+        set({ dragTransient: null });
+        return;
+      }
+      const prevNode = view.nodes[entityId];
+      if (prevNode === undefined) {
+        set({ dragTransient: null });
+        return;
+      }
+
+      const roundedX = Math.round(nextX);
+      const roundedY = Math.round(nextY);
+      if (roundedX === Math.round(prevNode.x) && roundedY === Math.round(prevNode.y)) {
+        set({ dragTransient: null });
+        return;
+      }
+
+      const nextView: ViewDocument = {
+        ...view,
+        nodes: {
+          ...view.nodes,
+          [entityId]: {
+            ...prevNode,
+            x: roundedX,
+            y: roundedY,
+          },
+        },
+      };
+
+      const entityName = state.workspace.model.entities[entityId]?.name ?? entityId;
+      const envelope = createViewMutationCommand(
+        view.id,
+        `移动节点 ${entityName}`,
+        view,
+        nextView,
+      );
+
+      set({ dragTransient: null });
+      get().dispatchCommand(envelope);
+    },
+
+    toggleNodeLock: (entityId) => {
+      const state = get();
+      const isLocked = state.lockedEntityIds.includes(entityId);
+      const nextLocked = isLocked
+        ? state.lockedEntityIds.filter((id) => id !== entityId)
+        : [...state.lockedEntityIds, entityId];
+      set({ lockedEntityIds: nextLocked });
+
+      const view = state.workspace.views[state.activeViewId];
+      const node = view?.nodes[entityId];
+      if (view !== undefined && node !== undefined) {
+        const nextView = structuredClone(view);
+        const nextNode = nextView.nodes[entityId];
+        if (nextNode !== undefined) {
+          if (!isLocked) {
+            nextNode.pinned = true;
+          } else {
+            delete nextNode.pinned;
+          }
+        }
+        const entityName = state.workspace.model.entities[entityId]?.name ?? entityId;
+        get().dispatchCommand(
+          createViewMutationCommand(
+            view.id,
+            !isLocked ? `锁定位置 ${entityName}` : `解锁位置 ${entityName}`,
+            view,
+            nextView,
+          ),
+        );
+      }
+    },
+
+    toggleNodeCollapsed: (entityId) => {
+      const state = get();
+      const view = state.workspace.views[state.activeViewId];
+      const node = view?.nodes[entityId];
+      if (view === undefined || node === undefined) return;
+
+      const nextView = structuredClone(view);
+      const nextNode = nextView.nodes[entityId];
+      if (nextNode === undefined) return;
+      const nextCollapsed = nextNode.collapsed !== true;
+      if (nextCollapsed) {
+        nextNode.collapsed = true;
+      } else {
+        delete nextNode.collapsed;
+      }
+      const entityName = state.workspace.model.entities[entityId]?.name ?? entityId;
+      get().dispatchCommand(
+        createViewMutationCommand(
+          view.id,
+          nextCollapsed ? `折叠卡片 ${entityName}` : `展开卡片 ${entityName}`,
+          view,
+          nextView,
+        ),
+      );
+    },
+
+    removeEntityFromActiveView: (entityId) => {
+      const state = get();
+      const view = state.workspace.views[state.activeViewId];
+      if (view === undefined || view.nodes[entityId] === undefined) return;
+
+      const nextView = structuredClone(view);
+      delete nextView.nodes[entityId];
+      const entityName = state.workspace.model.entities[entityId]?.name ?? entityId;
+      get().dispatchCommand(
+        createViewMutationCommand(
+          view.id,
+          `从视图移除 ${entityName}`,
+          view,
+          nextView,
+        ),
+      );
+      if (state.selectedEntityId === entityId) {
+        get().clearSelection();
+      }
+    },
+
+    deleteEntityFromModel: (entityId) => {
+      const state = get();
+      const prevEntity = state.workspace.model.entities[entityId];
+      if (prevEntity === undefined) return;
+
+      const doOps: PatchOp[] = [{ target: 'entity', action: 'delete', id: entityId }];
+      const undoOps: PatchOp[] = [
+        { target: 'entity', action: 'upsert', id: entityId, value: structuredClone(prevEntity) },
+      ];
+
+      // 清理以该实体为 parentId 的子实体
+      for (const ent of Object.values(state.workspace.model.entities)) {
+        if (ent.id !== entityId && ent.parentId === entityId) {
+          const nextChild = structuredClone(ent);
+          delete nextChild.parentId;
+          doOps.push({ target: 'entity', action: 'upsert', id: ent.id, value: nextChild });
+          undoOps.push({ target: 'entity', action: 'upsert', id: ent.id, value: structuredClone(ent) });
+        }
+      }
+
+      // 清理所有引用该实体的关系
+      const deletedRelIds = new Set<string>();
+      for (const rel of Object.values(state.workspace.model.relations)) {
+        if (rel.source.entityId === entityId || rel.target.entityId === entityId) {
+          deletedRelIds.add(rel.id);
+          doOps.push({ target: 'relation', action: 'delete', id: rel.id });
+          undoOps.push({ target: 'relation', action: 'upsert', id: rel.id, value: structuredClone(rel) });
+        }
+      }
+
+      // 清理链路中引用到被删关系的步骤
+      if (deletedRelIds.size > 0) {
+        for (const flow of Object.values(state.workspace.model.flows)) {
+          const filtered = flow.steps.filter((s) => !deletedRelIds.has(s.relationId));
+          if (filtered.length !== flow.steps.length) {
+            const nextFlow = structuredClone(flow);
+            nextFlow.steps = filtered;
+            doOps.push({ target: 'flow', action: 'upsert', id: flow.id, value: nextFlow });
+            undoOps.push({ target: 'flow', action: 'upsert', id: flow.id, value: structuredClone(flow) });
+          }
+        }
+      }
+
+      // 清理全部视图中的该节点与对应边投影
+      for (const view of Object.values(state.workspace.views)) {
+        let changed = false;
+        const nextView = structuredClone(view);
+        if (nextView.nodes[entityId] !== undefined) {
+          delete nextView.nodes[entityId];
+          changed = true;
+        }
+        if (nextView.rootEntityId === entityId) {
+          delete nextView.rootEntityId;
+          changed = true;
+        }
+        if (nextView.edges !== undefined) {
+          for (const key of Object.keys(nextView.edges)) {
+            if (deletedRelIds.has(key) || key.includes(entityId)) {
+              delete nextView.edges[key];
+              changed = true;
+            }
+          }
+          if (Object.keys(nextView.edges).length === 0) {
+            delete nextView.edges;
+          }
+        }
+        if (changed) {
+          doOps.push({ target: 'view', action: 'upsert', id: view.id, value: nextView });
+          undoOps.push({ target: 'view', action: 'upsert', id: view.id, value: structuredClone(view) });
+        }
+      }
+
+      get().dispatchCommand({
+        commandId: nextCommandId('model'),
+        timestamp: Date.now(),
+        track: 'model',
+        viewId: state.activeViewId,
+        label: `永久删除实体 ${prevEntity.name}`,
+        doOps,
+        undoOps,
+      });
+
+      get().clearSelection();
+    },
+
+    createRelationBetween: (sourceEntityId, targetEntityId) => {
+      if (sourceEntityId === targetEntityId) return null;
+      const state = get();
+      const src = state.workspace.model.entities[sourceEntityId];
+      const tgt = state.workspace.model.entities[targetEntityId];
+      if (src === undefined || tgt === undefined) return null;
+
+      const usedIds = new Set<string>([
+        state.workspace.config.id,
+        ...Object.keys(state.workspace.model.entities),
+        ...Object.keys(state.workspace.model.relations),
+        ...Object.keys(state.workspace.model.flows),
+        ...Object.keys(state.workspace.views),
+      ]);
+
+      const isFk = src.kind === 'table' && tgt.kind === 'table';
+      const isDataRw = !isFk && (tgt.kind === 'database' || tgt.kind === 'table' || tgt.kind === 'cache');
+      const isAsync = !isFk && !isDataRw && (src.kind === 'queue' || tgt.kind === 'queue');
+      const relKind: RelationKind = isFk ? 'foreign_key' : isDataRw ? 'data_rw' : isAsync ? 'async' : 'sync';
+
+      let seq = 1;
+      let newRelId = `rel_link_${seq}`;
+      while (usedIds.has(newRelId)) {
+        seq += 1;
+        newRelId = `rel_link_${seq}`;
+      }
+
+      const newRelation: Relation = isFk
+        ? {
+            id: newRelId,
+            kind: 'foreign_key',
+            source: {
+              entityId: sourceEntityId,
+              ...(src.members?.[0] !== undefined ? { memberId: src.members[0].id } : {}),
+            },
+            target: {
+              entityId: targetEntityId,
+              ...(tgt.members?.[0] !== undefined ? { memberId: tgt.members[0].id } : {}),
+            },
+            cardinality: 'N:1',
+          }
+        : {
+            id: newRelId,
+            kind: relKind,
+            source: { entityId: sourceEntityId },
+            target: { entityId: targetEntityId },
+            protocol: isDataRw ? 'SQL' : isAsync ? 'Kafka' : 'gRPC',
+            label: isDataRw ? '读写数据' : isAsync ? '异步事件' : '调用',
+          };
+
+      get().dispatchCommand({
+        commandId: nextCommandId('model'),
+        timestamp: Date.now(),
+        track: 'model',
+        label: `建立连线 ${src.name} -> ${tgt.name}`,
+        doOps: [{ target: 'relation', action: 'upsert', id: newRelId, value: structuredClone(newRelation) }],
+        undoOps: [{ target: 'relation', action: 'delete', id: newRelId }],
+      });
+      return newRelId;
+    },
+
+    updateRelation: (relationId, updater, label) => {
+      const state = get();
+      const prev = state.workspace.model.relations[relationId];
+      if (prev === undefined) return;
+      const next = updater(structuredClone(prev));
+      get().dispatchCommand({
+        commandId: nextCommandId('model'),
+        timestamp: Date.now(),
+        track: 'model',
+        label: label ?? `更新关系 ${relationId}`,
+        doOps: [{ target: 'relation', action: 'upsert', id: relationId, value: next }],
+        undoOps: [{ target: 'relation', action: 'upsert', id: relationId, value: structuredClone(prev) }],
+      });
+    },
+
+    createFlow: (input) => {
+      const state = get();
+      const usedIds = new Set<string>([
+        state.workspace.config.id,
+        ...Object.keys(state.workspace.model.entities),
+        ...Object.keys(state.workspace.model.relations),
+        ...Object.keys(state.workspace.model.flows),
+        ...Object.keys(state.workspace.views),
+      ]);
+      let seq = 1;
+      let flowId = `flow_custom_${seq}`;
+      while (usedIds.has(flowId)) {
+        seq += 1;
+        flowId = `flow_custom_${seq}`;
+      }
+      const newFlow: Flow = {
+        id: flowId,
+        name: input.name.trim() || `业务链路 ${seq}`,
+        steps: [],
+      };
+      if (input.category !== undefined && input.category.trim() !== '') {
+        newFlow.category = input.category.trim();
+      }
+      if (input.criticality !== undefined) {
+        newFlow.criticality = input.criticality;
+      }
+      if (input.trigger !== undefined && input.trigger.trim() !== '') {
+        newFlow.trigger = input.trigger.trim();
+      }
+
+      get().dispatchCommand({
+        commandId: nextCommandId('model'),
+        timestamp: Date.now(),
+        track: 'model',
+        label: `新建业务链路 ${newFlow.name}`,
+        doOps: [{ target: 'flow', action: 'upsert', id: flowId, value: structuredClone(newFlow) }],
+        undoOps: [{ target: 'flow', action: 'delete', id: flowId }],
+      });
+      set({ activeFlowId: flowId, activeFlowStepOrder: null });
+      return flowId;
+    },
+
+    deleteFlow: (flowId) => {
+      const state = get();
+      const prev = state.workspace.model.flows[flowId];
+      if (prev === undefined) return;
+      get().dispatchCommand({
+        commandId: nextCommandId('model'),
+        timestamp: Date.now(),
+        track: 'model',
+        label: `删除业务链路 ${prev.name}`,
+        doOps: [{ target: 'flow', action: 'delete', id: flowId }],
+        undoOps: [{ target: 'flow', action: 'upsert', id: flowId, value: structuredClone(prev) }],
+      });
+      if (state.activeFlowId === flowId) {
+        set({ activeFlowId: null, activeFlowStepOrder: null });
+      }
+    },
+
+    addStepToFlow: (flowId, step) => {
+      const state = get();
+      const prev = state.workspace.model.flows[flowId];
+      if (prev === undefined) return;
+      const next = structuredClone(prev);
+      next.steps = [...next.steps, structuredClone(step)].sort((a, b) => a.order - b.order);
+      get().dispatchCommand({
+        commandId: nextCommandId('model'),
+        timestamp: Date.now(),
+        track: 'model',
+        label: `追加链路步骤 ${prev.name}`,
+        doOps: [{ target: 'flow', action: 'upsert', id: flowId, value: next }],
+        undoOps: [{ target: 'flow', action: 'upsert', id: flowId, value: structuredClone(prev) }],
+      });
+    },
+
+    removeStepFromFlow: (flowId, relationId, order) => {
+      const state = get();
+      const prev = state.workspace.model.flows[flowId];
+      if (prev === undefined) return;
+      const next = structuredClone(prev);
+      let removed = false;
+      next.steps = next.steps.filter((s) => {
+        if (!removed && s.relationId === relationId && (order === undefined || s.order === order)) {
+          removed = true;
+          return false;
+        }
+        return true;
+      });
+      if (!removed) return;
+      get().dispatchCommand({
+        commandId: nextCommandId('model'),
+        timestamp: Date.now(),
+        track: 'model',
+        label: `移除链路步骤 ${prev.name}`,
+        doOps: [{ target: 'flow', action: 'upsert', id: flowId, value: next }],
+        undoOps: [{ target: 'flow', action: 'upsert', id: flowId, value: structuredClone(prev) }],
+      });
+    },
+
+    createView: (input) => {
+      const state = get();
+      const usedIds = new Set<string>([
+        state.workspace.config.id,
+        ...Object.keys(state.workspace.model.entities),
+        ...Object.keys(state.workspace.model.relations),
+        ...Object.keys(state.workspace.model.flows),
+        ...Object.keys(state.workspace.views),
+      ]);
+      const prefix = input.kind === 'er' ? 'view_er_' : 'view_l2_';
+      let seq = 1;
+      let viewId = `${prefix}custom_${seq}`;
+      while (usedIds.has(viewId)) {
+        seq += 1;
+        viewId = `${prefix}custom_${seq}`;
+      }
+
+      // 若指定 rootEntityId，则自动将模型中 parentId === rootEntityId 的子实体排布进新视图
+      const nodes: ViewDocument['nodes'] = {};
+      if (input.rootEntityId !== undefined) {
+        const children = Object.values(state.workspace.model.entities).filter(
+          (e) => e.parentId === input.rootEntityId,
+        );
+        children.forEach((child, idx) => {
+          const col = idx % 3;
+          const row = Math.floor(idx / 3);
+          nodes[child.id] = {
+            x: 120 + col * 340,
+            y: 140 + row * 220,
+            pinned: true,
+          };
+        });
+      }
+
+      const newView: ViewDocument = {
+        schemaVersion: SUPPORTED_SCHEMA_VERSION,
+        id: viewId,
+        name: input.name.trim() || `新视图 ${seq}`,
+        kind: input.kind,
+        autoRollupEdges: input.kind !== 'er',
+        consolidateEdges: input.kind !== 'er',
+        nodes,
+      };
+      if (input.rootEntityId !== undefined) {
+        newView.rootEntityId = input.rootEntityId;
+      }
+
+      get().dispatchCommand({
+        commandId: nextCommandId('view'),
+        timestamp: Date.now(),
+        track: 'view',
+        viewId,
+        label: `新建视图 ${newView.name}`,
+        doOps: [{ target: 'view', action: 'upsert', id: viewId, value: structuredClone(newView) }],
+        undoOps: [{ target: 'view', action: 'delete', id: viewId }],
+      });
+      get().setActiveView(viewId);
+      return viewId;
+    },
+
+    deleteView: (viewId) => {
+      const state = get();
+      const viewKeys = Object.keys(state.workspace.views);
+      if (viewKeys.length <= 1) return false;
+      const prev = state.workspace.views[viewId];
+      if (prev === undefined) return false;
+
+      const fallbackId = viewKeys.find((id) => id !== viewId) ?? state.activeViewId;
+      get().dispatchCommand({
+        commandId: nextCommandId('view'),
+        timestamp: Date.now(),
+        track: 'view',
+        viewId: fallbackId,
+        label: `删除视图 ${prev.name}`,
+        doOps: [{ target: 'view', action: 'delete', id: viewId }],
+        undoOps: [{ target: 'view', action: 'upsert', id: viewId, value: structuredClone(prev) }],
+      });
+      if (state.activeViewId === viewId) {
+        get().setActiveView(fallbackId);
+      }
+      return true;
+    },
+
+    reverseRelationDirection: (relationId) => {
+      const state = get();
+      const prevRel = state.workspace.model.relations[relationId];
+      if (prevRel === undefined) return;
+      const nextRel: Relation = {
+        ...structuredClone(prevRel),
+        source: structuredClone(prevRel.target),
+        target: structuredClone(prevRel.source),
+      };
+      get().dispatchCommand({
+        commandId: nextCommandId('model'),
+        timestamp: Date.now(),
+        track: 'model',
+        label: `反转连线方向 ${relationId}`,
+        doOps: [{ target: 'relation', action: 'upsert', id: relationId, value: nextRel }],
+        undoOps: [{ target: 'relation', action: 'upsert', id: relationId, value: structuredClone(prevRel) }],
+      });
+    },
+
+    deleteRelationsFromModel: (relationIds) => {
+      if (relationIds.length === 0) return;
+      const state = get();
+      const targetSet = new Set(relationIds);
+      const doOps: PatchOp[] = [];
+      const undoOps: PatchOp[] = [];
+
+      for (const relId of targetSet) {
+        const prevRel = state.workspace.model.relations[relId];
+        if (prevRel === undefined) continue;
+        doOps.push({ target: 'relation', action: 'delete', id: relId });
+        undoOps.push({ target: 'relation', action: 'upsert', id: relId, value: structuredClone(prevRel) });
+      }
+      if (doOps.length === 0) return;
+
+      for (const flow of Object.values(state.workspace.model.flows)) {
+        const filtered = flow.steps.filter((s) => !targetSet.has(s.relationId));
+        if (filtered.length !== flow.steps.length) {
+          const nextFlow = structuredClone(flow);
+          nextFlow.steps = filtered;
+          doOps.push({ target: 'flow', action: 'upsert', id: flow.id, value: nextFlow });
+          undoOps.push({ target: 'flow', action: 'upsert', id: flow.id, value: structuredClone(flow) });
+        }
+      }
+
+      for (const view of Object.values(state.workspace.views)) {
+        if (view.edges === undefined) continue;
+        const nextView = structuredClone(view);
+        let changed = false;
+        if (nextView.edges !== undefined) {
+          for (const relId of targetSet) {
+            if (nextView.edges[relId] !== undefined) {
+              delete nextView.edges[relId];
+              changed = true;
+            }
+          }
+          if (Object.keys(nextView.edges).length === 0) {
+            delete nextView.edges;
+          }
+        }
+        if (changed) {
+          doOps.push({ target: 'view', action: 'upsert', id: view.id, value: nextView });
+          undoOps.push({ target: 'view', action: 'upsert', id: view.id, value: structuredClone(view) });
+        }
+      }
+
+      get().dispatchCommand({
+        commandId: nextCommandId('model'),
+        timestamp: Date.now(),
+        track: 'model',
+        label: `删除 ${targetSet.size} 条关系连线`,
+        doOps,
+        undoOps,
+      });
+      get().clearSelection();
+    },
+
+    toggleEdgeHidden: (edgeKey) => {
+      const state = get();
+      const view = state.workspace.views[state.activeViewId];
+      if (view === undefined) return;
+      const nextView = structuredClone(view);
+      const nextEdges: Record<string, EdgeProjection> = nextView.edges
+        ? { ...nextView.edges }
+        : {};
+      const currentProj = nextEdges[edgeKey];
+      const currentlyHidden = currentProj?.hidden === true;
+
+      if (currentlyHidden) {
+        if (currentProj !== undefined) {
+          const updated: EdgeProjection = { ...currentProj };
+          delete updated.hidden;
+          if (Object.keys(updated).length === 0) {
+            delete nextEdges[edgeKey];
+          } else {
+            nextEdges[edgeKey] = updated;
+          }
+        }
+      } else {
+        nextEdges[edgeKey] = { ...(currentProj ?? {}), hidden: true };
+      }
+
+      if (Object.keys(nextEdges).length === 0) {
+        delete nextView.edges;
+      } else {
+        nextView.edges = nextEdges;
+      }
+
+      get().dispatchCommand(
+        createViewMutationCommand(
+          view.id,
+          currentlyHidden ? `恢复边 ${edgeKey}` : `隐藏边 ${edgeKey}`,
+          view,
+          nextView,
+        ),
+      );
+    },
+
+    setEdgeWaypoints: (edgeId, waypoints) => {
+      const state = get();
+      const view = state.workspace.views[state.activeViewId];
+      if (view === undefined) return;
+      const nextView = structuredClone(view);
+      const nextEdges: Record<string, EdgeProjection> = nextView.edges
+        ? { ...nextView.edges }
+        : {};
+      const cleanedPoints = waypoints.map((pt) => ({
+        x: Math.round(pt.x),
+        y: Math.round(pt.y),
+      }));
+      nextEdges[edgeId] = {
+        ...(nextEdges[edgeId] ?? {}),
+        waypoints: cleanedPoints,
+      };
+      nextView.edges = nextEdges;
+
+      // 严格 ViewCommand 轨道，绝不脏标 model/*.yaml
+      get().dispatchCommand(
+        createViewMutationCommand(
+          view.id,
+          `手动调整边拐点 ${edgeId}`,
+          view,
+          nextView,
+        ),
+      );
+    },
+
+    resetEdgeToAutoRoute: (edgeId) => {
+      const state = get();
+      const view = state.workspace.views[state.activeViewId];
+      if (view === undefined || view.edges?.[edgeId]?.waypoints === undefined) return;
+      const nextView = structuredClone(view);
+      if (nextView.edges !== undefined && nextView.edges[edgeId] !== undefined) {
+        const updated: EdgeProjection = { ...nextView.edges[edgeId] };
+        delete updated.waypoints;
+        if (Object.keys(updated).length === 0) {
+          delete nextView.edges[edgeId];
+        } else {
+          nextView.edges[edgeId] = updated;
+        }
+        if (Object.keys(nextView.edges).length === 0) {
+          delete nextView.edges;
+        }
+      }
+      get().dispatchCommand(
+        createViewMutationCommand(
+          view.id,
+          `重置自动路由 ${edgeId}`,
+          view,
+          nextView,
+        ),
+      );
+    },
+
+    resetAllManualRoutes: () => {
+      const state = get();
+      const view = state.workspace.views[state.activeViewId];
+      if (view === undefined || view.edges === undefined) return;
+      const nextView = structuredClone(view);
+      if (nextView.edges === undefined) return;
+      let changed = false;
+      for (const [edgeKey, edgeProj] of Object.entries(nextView.edges)) {
+        if (edgeProj.waypoints !== undefined) {
+          changed = true;
+          const updated: EdgeProjection = { ...edgeProj };
+          delete updated.waypoints;
+          if (Object.keys(updated).length === 0) {
+            delete nextView.edges[edgeKey];
+          } else {
+            nextView.edges[edgeKey] = updated;
+          }
+        }
+      }
+      if (!changed) return;
+      if (Object.keys(nextView.edges).length === 0) {
+        delete nextView.edges;
+      }
+      get().dispatchCommand(
+        createViewMutationCommand(
+          view.id,
+          '重置视图全部手动拐点',
+          view,
+          nextView,
+        ),
+      );
+    },
+
+    createEntityAtPosition: (kind, worldX, worldY) => {
+      const state = get();
+      const view = state.workspace.views[state.activeViewId];
+      if (view === undefined) return null;
+
+      const usedIds = new Set<string>([
+        state.workspace.config.id,
+        ...Object.keys(state.workspace.model.entities),
+        ...Object.keys(state.workspace.model.relations),
+        ...Object.keys(state.workspace.model.flows),
+        ...Object.keys(state.workspace.views),
+      ]);
+
+      const prefixMap: Record<EntityKind, { prefix: string; label: string }> = {
+        domain: { prefix: 'dom_', label: 'Domain' },
+        gateway: { prefix: 'gw_', label: 'API Gateway' },
+        service: { prefix: 'svc_', label: 'Service' },
+        component: { prefix: 'cmp_', label: 'Component' },
+        database: { prefix: 'db_', label: 'Database' },
+        cache: { prefix: 'cache_', label: 'Redis Cache' },
+        queue: { prefix: 'mq_', label: 'Message Queue' },
+        table: { prefix: 'tbl_', label: 'table' },
+        external: { prefix: 'ext_', label: 'External API' },
+      };
+
+      const { prefix, label } = prefixMap[kind];
+      let seq = 1;
+      let newId = `${prefix}new_${seq}`;
+      while (usedIds.has(newId)) {
+        seq += 1;
+        newId = `${prefix}new_${seq}`;
+      }
+
+      let newEntity: Entity;
+      switch (kind) {
+        case 'table':
+          newEntity = {
+            id: newId,
+            kind: 'table',
+            name: `new_table_${seq}`,
+            ...(view.rootEntityId !== undefined ? { parentId: view.rootEntityId } : {}),
+            spec: { schemaName: 'public', tableKind: 'entity' },
+            members: [
+              { id: `col_n${seq}_id`, name: 'id', kind: 'column', dataType: 'uuid', constraints: ['PK'] },
+              { id: `col_n${seq}_created_at`, name: 'created_at', kind: 'column', dataType: 'timestamptz', constraints: ['NN'], defaultValue: 'now()' },
+            ],
+          } satisfies BaseEntity<'table'>;
+          break;
+        case 'database':
+          newEntity = {
+            id: newId,
+            kind: 'database',
+            name: `${label} ${seq}`,
+            tech: ['PostgreSQL 16'],
+            spec: { engine: 'PostgreSQL 16', topology: 'Multi-AZ' },
+          } satisfies BaseEntity<'database'>;
+          break;
+        case 'cache':
+          newEntity = {
+            id: newId,
+            kind: 'cache',
+            name: `${label} ${seq}`,
+            tech: ['Redis 7.2'],
+            spec: { engine: 'Redis 7.2', topology: 'Cluster', evictionPolicy: 'allkeys-lru' },
+          } satisfies BaseEntity<'cache'>;
+          break;
+        case 'queue':
+          newEntity = {
+            id: newId,
+            kind: 'queue',
+            name: `${label} ${seq}`,
+            tech: ['Kafka 3.7'],
+            spec: { engine: 'Kafka 3.7', deliverySemantics: 'At-least-once', retention: '7d' },
+          } satisfies BaseEntity<'queue'>;
+          break;
+        case 'gateway':
+          newEntity = {
+            id: newId,
+            kind: 'gateway',
+            name: `${label} ${seq}`,
+            tech: ['Envoy 1.31', 'HTTP/2'],
+            spec: { runtime: 'Envoy 1.31', authMode: 'JWT' },
+          } satisfies BaseEntity<'gateway'>;
+          break;
+        case 'external':
+          newEntity = {
+            id: newId,
+            kind: 'external',
+            name: `${label} ${seq}`,
+            spec: { vendor: 'Third-Party', degradable: true },
+          } satisfies BaseEntity<'external'>;
+          break;
+        case 'component':
+          newEntity = {
+            id: newId,
+            kind: 'component',
+            name: `${label} ${seq}`,
+            spec: { responsibility: 'Core Module' },
+          } satisfies BaseEntity<'component'>;
+          break;
+        case 'domain':
+          newEntity = {
+            id: newId,
+            kind: 'domain',
+            name: `${label} ${seq}`,
+            spec: { boundaryType: 'business_domain', securityZone: 'internal' },
+          } satisfies BaseEntity<'domain'>;
+          break;
+        case 'service':
+        default:
+          newEntity = {
+            id: newId,
+            kind: 'service',
+            name: `${label} ${seq}`,
+            tech: ['Go 1.23', 'gRPC'],
+            spec: { runtime: 'Go 1.23', deployKind: 'Stateless', tier: 'P1' },
+          } satisfies BaseEntity<'service'>;
+          break;
+      }
+
+      const grid = state.workspace.config.preferences.gridSize || 20;
+      const snappedX = Math.round(worldX / grid) * grid;
+      const snappedY = Math.round(worldY / grid) * grid;
+
+      const nextView = structuredClone(view);
+      nextView.nodes[newId] = { x: snappedX, y: snappedY, pinned: true };
+
+      get().dispatchCommand({
+        commandId: nextCommandId('model'),
+        timestamp: Date.now(),
+        track: 'model',
+        viewId: view.id,
+        label: `新建 ${newEntity.name}`,
+        doOps: [
+          { target: 'entity', action: 'upsert', id: newId, value: structuredClone(newEntity) },
+          { target: 'view', action: 'upsert', id: view.id, value: structuredClone(nextView) },
+        ],
+        undoOps: [
+          { target: 'view', action: 'upsert', id: view.id, value: structuredClone(view) },
+          { target: 'entity', action: 'delete', id: newId },
+        ],
+      });
+
+      set({
+        selectedEntityId: newId,
+        selectedEntityIds: [newId],
+        selectedEdgeId: null,
+      });
+      return newId;
+    },
+
+    spawnDownstreamEntity: (sourceEntityId) => {
+      const state = get();
+      const view = state.workspace.views[state.activeViewId];
+      const sourceEntity = state.workspace.model.entities[sourceEntityId];
+      const sourceNode = view?.nodes[sourceEntityId];
+      if (view === undefined || sourceEntity === undefined || sourceNode === undefined) {
+        return null;
+      }
+
+      const usedIds = new Set<string>([
+        state.workspace.config.id,
+        ...Object.keys(state.workspace.model.entities),
+        ...Object.keys(state.workspace.model.relations),
+        ...Object.keys(state.workspace.model.flows),
+        ...Object.keys(state.workspace.views),
+      ]);
+
+      const isEr = view.kind === 'er' || sourceEntity.kind === 'table';
+      const prefix = isEr ? 'tbl_draft_' : 'svc_draft_';
+      let seq = 1;
+      let newEntityId = `${prefix}${seq}`;
+      while (usedIds.has(newEntityId)) {
+        seq += 1;
+        newEntityId = `${prefix}${seq}`;
+      }
+      usedIds.add(newEntityId);
+
+      let relSeq = seq;
+      let newRelId = isEr ? `rel_fk_draft_${relSeq}` : `rel_draft_${relSeq}`;
+      while (usedIds.has(newRelId)) {
+        relSeq += 1;
+        newRelId = isEr ? `rel_fk_draft_${relSeq}` : `rel_draft_${relSeq}`;
+      }
+
+      const sourceBounds = measureCardBounds(sourceEntity, sourceNode.x, sourceNode.y, 'standard');
+      const targetX = Math.round(sourceNode.x + (sourceNode.width ?? sourceBounds.width) + 140);
+      let targetY = Math.round(sourceNode.y);
+      // 避让已有同列重叠节点
+      for (let tries = 0; tries < 20; tries += 1) {
+        const collides = Object.values(view.nodes).some(
+          (n) => Math.abs(n.x - targetX) < 160 && Math.abs(n.y - targetY) < 96,
+        );
+        if (!collides) break;
+        targetY += 120;
+      }
+
+      const newEntity: Entity = isEr
+        ? ({
+            id: newEntityId,
+            kind: 'table',
+            name: `draft_table_${seq}`,
+            ...(sourceEntity.parentId !== undefined ? { parentId: sourceEntity.parentId } : {}),
+            spec: { schemaName: 'public', tableKind: 'entity' },
+            members: [
+              { id: `col_d${seq}_id`, name: 'id', kind: 'column', dataType: 'uuid', constraints: ['PK'] },
+              {
+                id: `col_d${seq}_ref_id`,
+                name: `${sourceEntity.name}_id`,
+                kind: 'column',
+                dataType: 'uuid',
+                constraints: ['FK', 'NN'],
+              },
+            ],
+          } satisfies BaseEntity<'table'>)
+        : ({
+            id: newEntityId,
+            kind: 'service',
+            name: `Draft Service ${seq}`,
+            ...(sourceEntity.parentId !== undefined ? { parentId: sourceEntity.parentId } : {}),
+            summary: `由 ${sourceEntity.name} 通过 Tab 快速派生的下游服务`,
+            tech: ['Go 1.23', 'gRPC'],
+            spec: { runtime: 'Go 1.23', deployKind: 'Stateless', tier: 'P1' },
+          } satisfies BaseEntity<'service'>);
+
+      const newRelation: Relation = isEr
+        ? {
+            id: newRelId,
+            kind: 'foreign_key',
+            source: { entityId: newEntityId, memberId: `col_d${seq}_ref_id` },
+            target: {
+              entityId: sourceEntityId,
+              ...(sourceEntity.members?.[0] !== undefined
+                ? { memberId: sourceEntity.members[0].id }
+                : {}),
+            },
+            cardinality: 'N:1',
+          }
+        : {
+            id: newRelId,
+            kind: 'sync',
+            source: { entityId: sourceEntityId },
+            target: { entityId: newEntityId },
+            protocol: 'gRPC',
+            label: '调用下游',
+          };
+
+      const nextView = structuredClone(view);
+      nextView.nodes[newEntityId] = { x: targetX, y: targetY, pinned: true };
+
+      const envelope: CommandEnvelope = {
+        commandId: nextCommandId('model'),
+        timestamp: Date.now(),
+        track: 'model',
+        viewId: view.id,
+        label: `Tab 派生下游 ${newEntity.name}`,
+        doOps: [
+          { target: 'entity', action: 'upsert', id: newEntityId, value: structuredClone(newEntity) },
+          { target: 'relation', action: 'upsert', id: newRelId, value: structuredClone(newRelation) },
+          { target: 'view', action: 'upsert', id: view.id, value: structuredClone(nextView) },
+        ],
+        undoOps: [
+          { target: 'view', action: 'upsert', id: view.id, value: structuredClone(view) },
+          { target: 'relation', action: 'delete', id: newRelId },
+          { target: 'entity', action: 'delete', id: newEntityId },
+        ],
+      };
+
+      get().dispatchCommand(envelope);
+      set({
+        selectedEntityId: newEntityId,
+        selectedEntityIds: [newEntityId],
+        selectedEdgeId: null,
+      });
+      return newEntityId;
+    },
+
+    groupSelectedEntities: (mode) => {
+      const state = get();
+      const view = state.workspace.views[state.activeViewId];
+      if (view === undefined) return false;
+      const ids = state.selectedEntityIds.filter(
+        (id) => view.nodes[id] !== undefined && state.workspace.model.entities[id] !== undefined,
+      );
+      if (ids.length < 2) return false;
+
+      let minX = Number.POSITIVE_INFINITY;
+      let minY = Number.POSITIVE_INFINITY;
+      let maxX = Number.NEGATIVE_INFINITY;
+      let maxY = Number.NEGATIVE_INFINITY;
+
+      for (const id of ids) {
+        const node = view.nodes[id];
+        const ent = state.workspace.model.entities[id];
+        if (node === undefined || ent === undefined) continue;
+        const b = measureCardBounds(ent, node.x, node.y, 'standard', node.collapsed === true);
+        const w = node.width ?? b.width;
+        const h = node.height ?? b.height;
+        if (node.x < minX) minX = node.x;
+        if (node.y < minY) minY = node.y;
+        if (node.x + w > maxX) maxX = node.x + w;
+        if (node.y + h > maxY) maxY = node.y + h;
+      }
+
+      if (!Number.isFinite(minX)) return false;
+
+      const pad = 32;
+      const existingGroupIds = new Set((view.visualGroups ?? []).map((g) => g.id));
+      let gSeq = 1;
+      let groupId = `vg_group_${gSeq}`;
+      while (existingGroupIds.has(groupId)) {
+        gSeq += 1;
+        groupId = `vg_group_${gSeq}`;
+      }
+
+      const newGroup: VisualGroup = {
+        id: groupId,
+        title: mode === 'domain' ? `Domain ${gSeq}` : `Group ${gSeq}`,
+        x: Math.round(minX - pad),
+        y: Math.round(minY - pad),
+        width: Math.round(maxX - minX + pad * 2),
+        height: Math.round(maxY - minY + pad * 2),
+        tone: mode === 'domain' ? 'violet' : 'emerald',
+      };
+
+      const nextView = structuredClone(view);
+      nextView.visualGroups = [...(nextView.visualGroups ?? []), newGroup];
+
+      if (mode === 'visual_group') {
+        get().dispatchCommand(
+          createViewMutationCommand(
+            view.id,
+            `框选生成视觉分组 ${newGroup.title}`,
+            view,
+            nextView,
+          ),
+        );
+        return true;
+      }
+
+      // 语义 Domain 模式：同时创建 domain 实体并设置选中实体的 parentId
+      const usedIds = new Set<string>([
+        state.workspace.config.id,
+        ...Object.keys(state.workspace.model.entities),
+        ...Object.keys(state.workspace.model.relations),
+        ...Object.keys(state.workspace.model.flows),
+        ...Object.keys(state.workspace.views),
+      ]);
+      let dSeq = 1;
+      let domainId = `dom_group_${dSeq}`;
+      while (usedIds.has(domainId)) {
+        dSeq += 1;
+        domainId = `dom_group_${dSeq}`;
+      }
+
+      const newDomain: BaseEntity<'domain'> = {
+        id: domainId,
+        kind: 'domain',
+        name: `Domain ${dSeq}`,
+        summary: `由 ${ids.length} 个选中实体聚合创建的业务域`,
+        spec: { boundaryType: 'business_domain', securityZone: 'internal' },
+      };
+
+      const doOps: PatchOp[] = [
+        { target: 'entity', action: 'upsert', id: domainId, value: structuredClone(newDomain) },
+      ];
+      const undoOps: PatchOp[] = [];
+
+      for (const id of ids) {
+        const prevEnt = state.workspace.model.entities[id];
+        if (prevEnt === undefined) continue;
+        const nextEnt = structuredClone(prevEnt);
+        nextEnt.parentId = domainId;
+        doOps.push({ target: 'entity', action: 'upsert', id, value: nextEnt });
+        undoOps.push({ target: 'entity', action: 'upsert', id, value: structuredClone(prevEnt) });
+      }
+      doOps.push({ target: 'view', action: 'upsert', id: view.id, value: nextView });
+      undoOps.push({ target: 'view', action: 'upsert', id: view.id, value: structuredClone(view) });
+      undoOps.push({ target: 'entity', action: 'delete', id: domainId });
+
+      get().dispatchCommand({
+        commandId: nextCommandId('model'),
+        timestamp: Date.now(),
+        track: 'model',
+        viewId: view.id,
+        label: `创建语义 Domain ${newDomain.name}`,
+        doOps,
+        undoOps,
+      });
+      return true;
+    },
+
+    dispatchCommand: (envelope) => {
+      const state = get();
+      const nextWorkspace = dispatcher.dispatch(state.workspace, envelope);
+      const report = validateWorkspace(
+        nextWorkspace,
+        buildValidateOptions(state.rawEntityFileSource),
+      );
+      set({
+        workspace: nextWorkspace,
+        validationReport: report,
+        history: dispatcher.getSnapshot(state.activeViewId),
+      });
+      schedulePersist();
+    },
+
+    updateEntity: (entityId, updater, label) => {
+      const state = get();
+      const prev = state.workspace.model.entities[entityId];
+      if (prev === undefined) return;
+      const next = updater(structuredClone(prev));
+      const envelope = createEntityMutationCommand(
+        entityId,
+        label ?? `更新实体 ${prev.name}`,
+        prev,
+        next,
+      );
+      get().dispatchCommand(envelope);
+    },
+
+    updateActiveView: (updater, label) => {
+      const state = get();
+      const prev = state.workspace.views[state.activeViewId];
+      if (prev === undefined) return;
+      const next = updater(structuredClone(prev));
+      const envelope = createViewMutationCommand(prev.id, label, prev, next);
+      get().dispatchCommand(envelope);
+    },
+
+    undo: () => {
+      const state = get();
+      const { workspace: nextWorkspace, undone } = dispatcher.undo(
+        state.workspace,
+        state.activeViewId,
+      );
+      if (undone === null) return;
+      set({
+        workspace: nextWorkspace,
+        validationReport: validateWorkspace(
+          nextWorkspace,
+          buildValidateOptions(state.rawEntityFileSource),
+        ),
+        history: dispatcher.getSnapshot(state.activeViewId),
+      });
+      schedulePersist();
+    },
+
+    redo: () => {
+      const state = get();
+      const { workspace: nextWorkspace, redone } = dispatcher.redo(
+        state.workspace,
+        state.activeViewId,
+      );
+      if (redone === null) return;
+      set({
+        workspace: nextWorkspace,
+        validationReport: validateWorkspace(
+          nextWorkspace,
+          buildValidateOptions(state.rawEntityFileSource),
+        ),
+        history: dispatcher.getSnapshot(state.activeViewId),
+      });
+      schedulePersist();
+    },
+
+    selectEntity: (entityId) => {
+      set({
+        selectedEntityId: entityId,
+        selectedEntityIds: entityId !== null ? [entityId] : [],
+        selectedEdgeId: null,
+      });
+    },
+
+    toggleEntitySelection: (entityId) => {
+      set((state) => {
+        const exists = state.selectedEntityIds.includes(entityId);
+        const next = exists
+          ? state.selectedEntityIds.filter((id) => id !== entityId)
+          : [...state.selectedEntityIds, entityId];
+        return {
+          selectedEntityIds: next,
+          selectedEntityId: next.length === 1 ? (next[0] ?? null) : null,
+          selectedEdgeId: null,
+        };
+      });
+    },
+
+    setSelectedEntityIds: (entityIds) => {
+      set({
+        selectedEntityIds: entityIds,
+        selectedEntityId: entityIds.length === 1 ? (entityIds[0] ?? null) : null,
+        selectedEdgeId: null,
+      });
+    },
+
+    selectEdge: (edgeId) => {
+      set({
+        selectedEdgeId: edgeId,
+        selectedEntityId: null,
+        selectedEntityIds: [],
+      });
+    },
+
+    clearSelection: () => {
+      set({
+        selectedEntityId: null,
+        selectedEntityIds: [],
+        selectedEdgeId: null,
+      });
+    },
+
+    toggleChannel: (channel) => {
+      set((state) => {
+        const exists = state.enabledChannels.includes(channel);
+        const next = exists
+          ? state.enabledChannels.filter((c) => c !== channel)
+          : [...state.enabledChannels, channel];
+        return { enabledChannels: next };
+      });
+    },
+
+    toggleConsolidateEdges: () => {
+      set((state) => {
+        const activeView = state.workspace.views[state.activeViewId];
+        const currentEffective =
+          state.consolidateEdgesOverride ?? (activeView?.consolidateEdges !== false);
+        return { consolidateEdgesOverride: !currentEffective };
+      });
+    },
+
+    setActiveFlow: (flowId) => {
+      set({
+        activeFlowId: flowId,
+        activeFlowStepOrder: null,
+        egoFocus: flowId !== null ? null : get().egoFocus,
+      });
+    },
+
+    setActiveFlowStepOrder: (order) => {
+      set({ activeFlowStepOrder: order });
+    },
+
+    stepActiveFlow: (direction) => {
+      const state = get();
+      if (state.activeFlowId === null) return;
+      const flow = state.workspace.model.flows[state.activeFlowId];
+      if (flow === undefined || flow.steps.length === 0) return;
+
+      const uniqueOrders = Array.from(new Set(flow.steps.map((s) => s.order))).sort(
+        (a, b) => a - b,
+      );
+      if (uniqueOrders.length === 0) return;
+
+      const current = state.activeFlowStepOrder;
+      if (current === null) {
+        set({
+          activeFlowStepOrder:
+            direction === 1
+              ? (uniqueOrders[0] ?? null)
+              : (uniqueOrders[uniqueOrders.length - 1] ?? null),
+        });
+        return;
+      }
+
+      const idx = uniqueOrders.indexOf(current);
+      if (idx < 0) {
+        set({ activeFlowStepOrder: uniqueOrders[0] ?? null });
+        return;
+      }
+
+      const nextIdx = idx + direction;
+      if (nextIdx < 0 || nextIdx >= uniqueOrders.length) {
+        set({ activeFlowStepOrder: null });
+        return;
+      }
+      set({ activeFlowStepOrder: uniqueOrders[nextIdx] ?? null });
+    },
+
+    setEgoFocus: (focus) => {
+      set({
+        egoFocus: focus,
+        activeFlowId: focus !== null ? null : get().activeFlowId,
+        activeFlowStepOrder: focus !== null ? null : get().activeFlowStepOrder,
+      });
+    },
+
+    toggleDrawerTab: (tab) => {
+      set((state) => {
+        if (state.drawerOpen && state.drawerTab === tab) {
+          return { drawerOpen: false };
+        }
+        return { drawerOpen: true, drawerTab: tab };
+      });
+    },
+
+    openDrawer: (tab) => {
+      set((state) => ({
+        drawerOpen: true,
+        drawerTab: tab ?? state.drawerTab,
+      }));
+    },
+
+    closeDrawer: () => {
+      set({ drawerOpen: false });
+    },
+
+    setDrawerHeight: (height) => {
+      const clamped = Math.max(180, Math.min(520, Math.round(height)));
+      set({ drawerHeight: clamped });
+    },
+
+    applySqlDdlSync: async (databaseEntityId, erViewId, sql) => {
+      const state = get();
+      const result = syncSqlDdlToWorkspace(
+        state.workspace,
+        databaseEntityId,
+        erViewId,
+        sql,
+      );
+      const report = validateWorkspace(
+        result.workspace,
+        buildValidateOptions(state.rawEntityFileSource),
+      );
+      set({
+        workspace: result.workspace,
+        validationReport: report,
+      });
+      await get().flushPersistNow();
+      return result;
+    },
+
+    applyComposeImport: async (targetViewId, composeYaml) => {
+      const state = get();
+      const result = importDockerComposeToWorkspace(
+        state.workspace,
+        targetViewId,
+        composeYaml,
+      );
+      const report = validateWorkspace(
+        result.workspace,
+        buildValidateOptions(state.rawEntityFileSource),
+      );
+      set({
+        workspace: result.workspace,
+        validationReport: report,
+      });
+      await get().flushPersistNow();
+      return result;
+    },
+
+    applyApiContractImport: async (targetEntityId, rawContent) => {
+      const state = get();
+      const result = importApiContractToEntity(
+        state.workspace,
+        targetEntityId,
+        rawContent,
+      );
+      const report = validateWorkspace(
+        result.workspace,
+        buildValidateOptions(state.rawEntityFileSource),
+      );
+      set({
+        workspace: result.workspace,
+        validationReport: report,
+      });
+      await get().flushPersistNow();
+      return result;
+    },
+
+    runArchitectureDriftCheck: (input) => {
+      const report = detectArchitectureDrift(get().workspace, input);
+      set({ driftReport: report });
+      return report;
+    },
+
+    runHealWorkspace: async () => {
+      const state = get();
+      const healed = healWorkspace(
+        state.workspace,
+        buildValidateOptions(state.rawEntityFileSource),
+      );
+      const report = validateWorkspace(healed.workspace);
+      set({
+        workspace: healed.workspace,
+        rawEntityFileSource: undefined,
+        validationReport: report,
+      });
+      await get().flushPersistNow();
+      return healed;
+    },
+
+    injectSoftWarningTest: async () => {
+      const state = get();
+      const next = structuredClone(state.workspace);
+      const l1 = next.views['view_l1_system'];
+      if (l1 !== undefined) {
+        l1.nodes['svc_ghost_deleted'] = { x: 100, y: 100 };
+      }
+      const nextRawSource: Record<string, 'entities.yaml' | 'schemas.yaml'> = {
+        tbl_orders: 'entities.yaml',
+      };
+      const report = validateWorkspace(next, { rawEntityFileSource: nextRawSource });
+      set({
+        workspace: next,
+        rawEntityFileSource: nextRawSource,
+        validationReport: report,
+      });
+      await get().flushPersistNow();
+    },
+
+    injectCycleHardErrorTest: async () => {
+      const state = get();
+      const next = structuredClone(state.workspace);
+      const domTrade = next.model.entities['dom_trade'];
+      if (domTrade !== undefined) {
+        domTrade.parentId = 'svc_order';
+      }
+      const report = validateWorkspace(
+        next,
+        buildValidateOptions(state.rawEntityFileSource),
+      );
+      set({
+        workspace: next,
+        validationReport: report,
+      });
+      // 触发一次落盘以验证 VirtualFsAdapter 的 Hard Error 硬阻断
+      await get().flushPersistNow();
+    },
+
+    recoverCycleHardErrorTest: async () => {
+      const state = get();
+      const next = structuredClone(state.workspace);
+      const domTrade = next.model.entities['dom_trade'];
+      if (domTrade !== undefined && domTrade.parentId === 'svc_order') {
+        delete domTrade.parentId;
+      }
+      const report = validateWorkspace(
+        next,
+        buildValidateOptions(state.rawEntityFileSource),
+      );
+      set({
+        workspace: next,
+        validationReport: report,
+        lastPersistError: null,
+      });
+      await get().flushPersistNow();
+    },
+
+    runDeterministicSanitizeTest: async () => {
+      const state = get();
+      const next = structuredClone(state.workspace);
+      const l1 = next.views['view_l1_system'];
+      if (l1?.nodes['svc_order'] !== undefined) {
+        l1.nodes['svc_order'] = {
+          x: 380.49,
+          y: 199.8,
+          pinned: false,
+          collapsed: false,
+          lodOverride: 'auto',
+        };
+      }
+      set({
+        workspace: next,
+        validationReport: validateWorkspace(
+          next,
+          buildValidateOptions(state.rawEntityFileSource),
+        ),
+      });
+      await get().flushPersistNow();
+    },
+
+    toggleTheme: () => {
+      const next: ThemeMode = get().theme === 'dark' ? 'light' : 'dark';
+      syncDocumentTheme(next);
+      const nextPrefs: AppPreferences = {
+        ...get().appPreferences,
+        themePreference: next,
+      };
+      saveAppPreferences(nextPrefs);
+      set({ theme: next, appPreferences: nextPrefs });
+    },
+
+    setThemePreference: (pref) => {
+      const effective = resolveEffectiveTheme(pref);
+      syncDocumentTheme(effective);
+      const nextPrefs: AppPreferences = {
+        ...get().appPreferences,
+        themePreference: pref,
+      };
+      saveAppPreferences(nextPrefs);
+      set({ theme: effective, appPreferences: nextPrefs });
+    },
+
+    syncSystemTheme: () => {
+      const pref = get().appPreferences.themePreference;
+      if (pref !== 'system') return;
+      const effective = resolveEffectiveTheme('system');
+      if (effective !== get().theme) {
+        syncDocumentTheme(effective);
+        set({ theme: effective });
+      }
+    },
+
+    toggleStyleMode: () => {
+      const next: StyleMode =
+        get().styleMode === 'engineering' ? 'sketch' : 'engineering';
+      const nextPrefs: AppPreferences = { ...get().appPreferences, styleMode: next };
+      saveAppPreferences(nextPrefs);
+      set({ styleMode: next, appPreferences: nextPrefs });
+    },
+
+    toggleZenMode: () => {
+      set((state) => ({ zenMode: !state.zenMode }));
+    },
+
+    setGridSize: (size) => {
+      const clamped = Math.max(8, Math.min(80, Math.round(size)));
+      const nextWs = structuredClone(get().workspace);
+      nextWs.config.preferences.gridSize = clamped;
+      set({ workspace: nextWs });
+      schedulePersist();
+    },
+
+    updateAppPreferences: (patch) => {
+      const nextPrefs: AppPreferences = { ...get().appPreferences, ...patch };
+      saveAppPreferences(nextPrefs);
+      set({ appPreferences: nextPrefs });
+    },
+
+    resetAppPreferences: () => {
+      const defaults: AppPreferences = { ...DEFAULT_APP_PREFERENCES };
+      const effective = resolveEffectiveTheme(defaults.themePreference);
+      syncDocumentTheme(effective);
+      saveAppPreferences(defaults);
+      const nextWs = structuredClone(get().workspace);
+      nextWs.config.preferences.gridSize = 20;
+      set({
+        theme: effective,
+        styleMode: defaults.styleMode,
+        routerOptions: {
+          ...DEFAULT_ROUTER_OPTIONS,
+          crossingStyle: defaults.crossingStyle,
+        },
+        appPreferences: defaults,
+        workspace: nextWs,
+      });
+      schedulePersist();
+    },
+
+    clearSandboxProjects: () => {
+      const state = get();
+      for (const proj of state.projects) {
+        if (proj.kind === 'sandbox') {
+          deleteSandboxWorkspaceFiles(proj.id);
+        }
+      }
+      const remaining = state.projects.filter((p) => p.kind !== 'sandbox');
+      saveProjectRegistry(remaining);
+      const activeStillExists = remaining.some((p) => p.id === state.activeProjectId);
+      set({
+        projects: remaining,
+        activeProjectId: activeStillExists ? state.activeProjectId : (remaining[0]?.id ?? null),
+      });
+    },
+
+    setZenMode: (value) => {
+      set({ zenMode: value });
+    },
+
+    setRouterOptions: (patch) => {
+      set((state) => ({
+        routerOptions: {
+          ...state.routerOptions,
+          ...patch,
+        },
+      }));
+    },
+
+    resetRouterOptions: () => {
+      set({ routerOptions: { ...DEFAULT_ROUTER_OPTIONS } });
+    },
+
+    openCommandPalette: () => {
+      set({ commandPaletteOpen: true });
+    },
+
+    closeCommandPalette: () => {
+      set({ commandPaletteOpen: false });
+    },
+
+    openMcpConfig: () => {
+      set({ mcpConfigOpen: true });
+    },
+
+    closeMcpConfig: () => {
+      set({ mcpConfigOpen: false });
+    },
+
+    openSettings: () => {
+      set({ settingsOpen: true });
+    },
+
+    closeSettings: () => {
+      set({ settingsOpen: false });
+    },
+
+    toggleCommandPalette: () => {
+      set((state) => ({ commandPaletteOpen: !state.commandPaletteOpen }));
+    },
+
+    toggleRoutingXRay: () => {
+      set((state) => ({ routingXRayEnabled: !state.routingXRayEnabled }));
+    },
+
+    setRoutingXRay: (value) => {
+      set({ routingXRayEnabled: value });
+    },
+
+    flushPersistNow: async () => {
+      const state = get();
+      const adapter = state.storageMode === 'native' && state.nativeFs !== null
+        ? state.nativeFs
+        : state.vfs;
+      try {
+        const result = await adapter.writeWorkspace(
+          state.workspace,
+          buildValidateOptions(state.rawEntityFileSource),
+        );
+        const statuses = await adapter.getFileStatuses();
+        const gitBranch =
+          state.storageMode === 'native' && state.nativeFs !== null
+            ? state.nativeFs.getCachedGitStatus().branch
+            : null;
+        if (state.storageMode === 'virtual' && state.activeProjectId !== null) {
+          saveSandboxWorkspaceFiles(
+            state.activeProjectId,
+            serializeWorkspace(state.workspace),
+          );
+        }
+        const metrics = extractWorkspaceMetrics(state.workspace);
+        const updatedProjects =
+          state.activeProjectId !== null
+            ? sortProjectSummaries(
+                state.projects.map((p) =>
+                  p.id === state.activeProjectId
+                    ? {
+                        ...p,
+                        ...metrics,
+                        gitBranch,
+                        lastOpenedAt: Date.now(),
+                      }
+                    : p,
+                ),
+              )
+            : state.projects;
+        if (state.activeProjectId !== null) {
+          saveProjectRegistry(updatedProjects);
+        }
+        set({
+          fileStatuses: statuses,
+          validationReport: result.report,
+          gitBranch,
+          projects: updatedProjects,
+          lastPersistError: null,
+        });
+      } catch (err) {
+        if (err instanceof HardValidationError) {
+          set({
+            validationReport: err.report,
+            lastPersistError: err.message,
+          });
+        } else {
+          set({
+            lastPersistError: err instanceof Error ? err.message : String(err),
+          });
+        }
+      }
+    },
+
+    resetVfsBaseline: async () => {
+      const state = get();
+      const adapter = state.storageMode === 'native' && state.nativeFs !== null
+        ? state.nativeFs
+        : state.vfs;
+      await adapter.resetBaseline();
+      const statuses = await adapter.getFileStatuses();
+      set({ fileStatuses: statuses });
+    },
+
+    mountNativeWorkspace: async (rootDir, transport) => {
+      const prevNative = get().nativeFs;
+      prevNative?.dispose();
+
+      const adapter = new NativeFsAdapter(transport);
+      const opened = await adapter.openWorkspace(rootDir);
+      const statuses = await adapter.getFileStatuses();
+
+      // 监听外部磁盘热重载（经 SHA-256 防回声后仅真正外部变更才触发）
+      adapter.onExternalChange(() => {
+        void (async () => {
+          const paths = await adapter.listFiles();
+          const files: Record<string, string> = {};
+          for (const p of paths) {
+            const content = await adapter.readFile(p);
+            if (content !== null) {
+              files[p] = content;
+            }
+          }
+          const parsed = deserializeWorkspaceWithDiagnostics(files);
+          const report = validateWorkspace(parsed.workspace, {
+            rawEntityFileSource: parsed.rawEntityFileSource,
+            extraDiagnostics: parsed.diagnostics,
+          });
+          const nextStatuses = await adapter.getFileStatuses();
+          set({
+            workspace: parsed.workspace,
+            rawEntityFileSource: parsed.rawEntityFileSource,
+            validationReport: report,
+            fileStatuses: nextStatuses,
+            gitBranch: adapter.getCachedGitStatus().branch,
+          });
+        })();
+      });
+
+      const defaultViewId =
+        opened.workspace.views[opened.workspace.config.defaultViewId] !== undefined
+          ? opened.workspace.config.defaultViewId
+          : (Object.keys(opened.workspace.views)[0] ?? get().activeViewId);
+
+      const resolvedDir = adapter.getRootDir() ?? rootDir;
+      const dirKey = normalizeDirKey(resolvedDir);
+      const metrics = extractWorkspaceMetrics(opened.workspace);
+      const now = Date.now();
+      const prevProjects = get().projects;
+      const existing = prevProjects.find(
+        (p) => p.kind === 'local' && p.rootDir !== undefined && normalizeDirKey(p.rootDir) === dirKey,
+      );
+      const projectId =
+        existing?.id ?? `proj_local_${now.toString(36)}_${Math.random().toString(36).slice(2, 6)}`;
+      const entry: ProjectEntry = existing !== undefined
+        ? {
+            ...existing,
+            name: opened.workspace.config.name || existing.name,
+            rootDir: resolvedDir,
+            ...metrics,
+            gitBranch: opened.gitStatus.branch,
+            lastOpenedAt: now,
+          }
+        : {
+            id: projectId,
+            name: opened.workspace.config.name || resolvedDir.split(/[\\/]/).pop() || 'Local Workspace',
+            kind: 'local',
+            rootDir: resolvedDir,
+            pinned: false,
+            archived: false,
+            tags: ['local'],
+            ...metrics,
+            gitBranch: opened.gitStatus.branch,
+            lastOpenedAt: now,
+            createdAt: now,
+          };
+      if (opened.workspace.config.description !== undefined && existing?.description === undefined) {
+        entry.description = opened.workspace.config.description;
+      }
+
+      const nextProjects = sortProjectSummaries([
+        entry,
+        ...prevProjects.filter((p) => p.id !== projectId),
+      ]);
+      saveProjectRegistry(nextProjects);
+
+      dispatcher.clear();
+      set({
+        storageMode: 'native',
+        nativeRootDir: resolvedDir,
+        nativeFs: adapter,
+        workspace: opened.workspace,
+        activeViewId: defaultViewId,
+        rawEntityFileSource: opened.rawEntityFileSource,
+        validationReport: opened.report,
+        fileStatuses: statuses,
+        gitBranch: opened.gitStatus.branch,
+        history: dispatcher.getSnapshot(defaultViewId),
+        projects: nextProjects,
+        activeProjectId: projectId,
+        selectedEntityId: null,
+        selectedEntityIds: [],
+        selectedEdgeId: null,
+        activeFlowId: null,
+        activeFlowStepOrder: null,
+        egoFocus: null,
+        driftReport: null,
+        lastPersistError: null,
+      });
+    },
+
+    pickAndOpenLocalWorkspace: async () => {
+      if (!isTauriDesktopRuntime()) {
+        return {
+          ok: false,
+          message: '当前为浏览器虚拟工作区模式；请使用桌面端打开本地 .arch/ 仓库目录。',
+        };
+      }
+      const transport = new TauriNativeFsTransport();
+      const pickedDir = await transport.pickDirectory();
+      if (pickedDir === null) {
+        return { ok: false, message: '已取消选择目录' };
+      }
+
+      try {
+        await get().mountNativeWorkspace(pickedDir, transport);
+      } catch {
+        // 若所选目录尚无 .arch/，自动一键初始化标准 v0.2 工作区骨架后再挂载
+        await transport.initWorkspace(pickedDir);
+        await get().mountNativeWorkspace(pickedDir, transport);
+      }
+
+      try {
+        localStorage.setItem('arch_workbench_last_dir', pickedDir);
+      } catch {
+        // ignore storage quota errors
+      }
+      set({ appRoute: 'workspace' });
+      return { ok: true, message: `已挂载本地工作区：${pickedDir}` };
+    },
+
+    goHome: () => {
+      const state = get();
+      if (state.storageMode === 'virtual' && state.activeProjectId !== null) {
+        saveSandboxWorkspaceFiles(
+          state.activeProjectId,
+          serializeWorkspace(state.workspace),
+        );
+      }
+      const metrics = extractWorkspaceMetrics(state.workspace);
+      const nextProjects =
+        state.activeProjectId !== null
+          ? sortProjectSummaries(
+              state.projects.map((p) =>
+                p.id === state.activeProjectId
+                  ? { ...p, ...metrics, gitBranch: state.gitBranch }
+                  : p,
+              ),
+            )
+          : state.projects;
+      if (state.activeProjectId !== null) {
+        saveProjectRegistry(nextProjects);
+      }
+      set({
+        appRoute: 'home',
+        projects: nextProjects,
+        commandPaletteOpen: false,
+      });
+    },
+
+    enterActiveWorkspace: () => {
+      set({ appRoute: 'workspace' });
+    },
+
+    enterWorkspaceWithDrawer: (tab) => {
+      set({
+        appRoute: 'workspace',
+        drawerOpen: true,
+        drawerTab: tab,
+      });
+    },
+
+    openProject: async (projectId) => {
+      const state = get();
+      const target = state.projects.find((p) => p.id === projectId);
+      if (target === undefined) {
+        return { ok: false, message: '未找到对应项目记录' };
+      }
+
+      if (target.kind === 'local') {
+        if (target.rootDir === undefined) {
+          return { ok: false, message: '该项目缺少本地目录路径' };
+        }
+        if (!isTauriDesktopRuntime()) {
+          return {
+            ok: false,
+            message: '浏览器模式无法直接访问本地磁盘路径，请在桌面端打开本地仓库项目。',
+          };
+        }
+        try {
+          const transport = new TauriNativeFsTransport();
+          await get().mountNativeWorkspace(target.rootDir, transport);
+          try {
+            localStorage.setItem('arch_workbench_last_dir', target.rootDir);
+          } catch {
+            // ignore
+          }
+          set({ appRoute: 'workspace' });
+          return { ok: true, message: `已打开本地项目：${target.name}` };
+        } catch (err) {
+          return {
+            ok: false,
+            message: `打开本地目录失败（目录可能已移动或删除）：${err instanceof Error ? err.message : String(err)}`,
+          };
+        }
+      }
+
+      // 沙盒项目：从 localStorage 恢复 .arch/ 快照，若无则按模板生成
+      state.nativeFs?.dispose();
+      const savedFiles = loadSandboxWorkspaceFiles(target.id);
+      let ws: WorkspaceState;
+      let rawSource: Record<string, 'entities.yaml' | 'schemas.yaml'> | undefined;
+      if (savedFiles !== null) {
+        const parsed = deserializeWorkspaceWithDiagnostics(savedFiles);
+        ws = parsed.workspace;
+        rawSource = parsed.rawEntityFileSource;
+      } else {
+        ws = createWorkspaceFromTemplate(
+          target.templateId ?? 'commerce_microservices',
+          target.name,
+          target.description,
+        );
+        saveSandboxWorkspaceFiles(target.id, serializeWorkspace(ws));
+      }
+
+      const nextVfs = new VirtualFsAdapter(ws);
+      const statuses = await nextVfs.getFileStatuses();
+      const report = validateWorkspace(ws, buildValidateOptions(rawSource));
+      const defaultViewId =
+        ws.views[ws.config.defaultViewId] !== undefined
+          ? ws.config.defaultViewId
+          : (Object.keys(ws.views)[0] ?? 'view_l1_system');
+
+      const now = Date.now();
+      const metrics = extractWorkspaceMetrics(ws);
+      const nextProjects = sortProjectSummaries(
+        state.projects.map((p) =>
+          p.id === target.id
+            ? { ...p, ...metrics, lastOpenedAt: now }
+            : p,
+        ),
+      );
+      saveProjectRegistry(nextProjects);
+      dispatcher.clear();
+
+      set({
+        appRoute: 'workspace',
+        storageMode: 'virtual',
+        nativeRootDir: null,
+        nativeFs: null,
+        vfs: nextVfs,
+        workspace: ws,
+        activeViewId: defaultViewId,
+        rawEntityFileSource: rawSource,
+        validationReport: report,
+        fileStatuses: statuses,
+        gitBranch: null,
+        history: dispatcher.getSnapshot(defaultViewId),
+        projects: nextProjects,
+        activeProjectId: target.id,
+        selectedEntityId: null,
+        selectedEntityIds: [],
+        selectedEdgeId: null,
+        activeFlowId: null,
+        activeFlowStepOrder: null,
+        egoFocus: null,
+        driftReport: null,
+        lastPersistError: null,
+        viewports: {
+          [defaultViewId]: getDefaultViewport(defaultViewId),
+        },
+      });
+      return { ok: true, message: `已打开沙盒项目：${target.name}` };
+    },
+
+    createSandboxProject: async (input) => {
+      const name = input.name.trim() || 'Untitled Architecture';
+      const ws = createWorkspaceFromTemplate(
+        input.templateId,
+        name,
+        input.description,
+      );
+      const now = Date.now();
+      const projectId = `proj_sb_${now.toString(36)}_${Math.random().toString(36).slice(2, 6)}`;
+      const metrics = extractWorkspaceMetrics(ws);
+
+      const entry: ProjectEntry = {
+        id: projectId,
+        name,
+        kind: 'sandbox',
+        templateId: input.templateId,
+        pinned: false,
+        archived: false,
+        tags: input.tags !== undefined && input.tags.length > 0 ? input.tags : [input.templateId],
+        ...metrics,
+        lastOpenedAt: now,
+        createdAt: now,
+      };
+      if (input.description !== undefined && input.description.trim() !== '') {
+        entry.description = input.description.trim();
+      }
+
+      saveSandboxWorkspaceFiles(projectId, serializeWorkspace(ws));
+      const nextProjects = sortProjectSummaries([entry, ...get().projects]);
+      saveProjectRegistry(nextProjects);
+      set({ projects: nextProjects });
+
+      await get().openProject(projectId);
+      return entry;
+    },
+
+    createLocalProjectFromTemplate: async (input) => {
+      if (!isTauriDesktopRuntime()) {
+        return {
+          ok: false,
+          message: '当前为浏览器模式，无法直接在本地磁盘创建目录项目；请改选「沙盒项目」或在桌面端操作。',
+        };
+      }
+      const transport = new TauriNativeFsTransport();
+      const pickedDir = await transport.pickDirectory();
+      if (pickedDir === null) {
+        return { ok: false, message: '已取消选择目录' };
+      }
+
+      // 若目录已有 .arch/，直接无损挂载绝不覆盖既有文件
+      let alreadyHasArch = false;
+      try {
+        await transport.openWorkspace(pickedDir);
+        alreadyHasArch = true;
+      } catch {
+        alreadyHasArch = false;
+      }
+
+      if (!alreadyHasArch) {
+        const name = input.name.trim() || 'New Architecture Project';
+        const ws = createWorkspaceFromTemplate(
+          input.templateId,
+          name,
+          input.description,
+        );
+        const initRes = await transport.initWorkspace(pickedDir, name);
+        const templateFiles = serializeWorkspace(ws);
+
+        // 清理 initWorkspace 默认生成的但模板不使用的视图文件
+        for (const existingRel of Object.keys(initRes.files)) {
+          if (existingRel.startsWith('views/') && templateFiles[existingRel] === undefined) {
+            await transport.deleteFile(existingRel);
+          }
+        }
+        for (const [relPath, content] of Object.entries(templateFiles)) {
+          await transport.writeFileAtomic(relPath, content);
+        }
+      }
+
+      await get().mountNativeWorkspace(pickedDir, transport);
+      try {
+        localStorage.setItem('arch_workbench_last_dir', pickedDir);
+      } catch {
+        // ignore
+      }
+      set({ appRoute: 'workspace' });
+      return {
+        ok: true,
+        message: alreadyHasArch
+          ? `检测到目录已存在 .arch/，已直接无损挂载：${pickedDir}`
+          : `已在本地目录初始化项目：${pickedDir}`,
+      };
+    },
+
+    createProjectFromImportedWorkspace: async (input) => {
+      const name = input.name.trim() || 'Imported Architecture';
+      const nextWs = structuredClone(input.workspace);
+      nextWs.config.name = name;
+      if (input.description !== undefined && input.description.trim() !== '') {
+        nextWs.config.description = input.description.trim();
+      }
+
+      if (input.storageMode === 'local') {
+        if (!isTauriDesktopRuntime()) {
+          return {
+            ok: false,
+            message: '当前为浏览器模式，无法直接写入本地目录；请改选「工作台沙盒项目」。',
+          };
+        }
+        const transport = new TauriNativeFsTransport();
+        const pickedDir = await transport.pickDirectory();
+        if (pickedDir === null) {
+          return { ok: false, message: '已取消选择目录' };
+        }
+
+        let alreadyHasArch = false;
+        try {
+          await transport.openWorkspace(pickedDir);
+          alreadyHasArch = true;
+        } catch {
+          alreadyHasArch = false;
+        }
+        if (alreadyHasArch) {
+          return {
+            ok: false,
+            message: `目录 "${pickedDir}" 已存在 .arch/ 工作区；为避免覆盖既有架构，请选择空白目录或先打开该项目后再增量导入。`,
+          };
+        }
+
+        const initRes = await transport.initWorkspace(pickedDir, name);
+        const importedFiles = serializeWorkspace(nextWs);
+        for (const existingRel of Object.keys(initRes.files)) {
+          if (existingRel.startsWith('views/') && importedFiles[existingRel] === undefined) {
+            await transport.deleteFile(existingRel);
+          }
+        }
+        for (const [relPath, content] of Object.entries(importedFiles)) {
+          await transport.writeFileAtomic(relPath, content);
+        }
+
+        await get().mountNativeWorkspace(pickedDir, transport);
+        try {
+          localStorage.setItem('arch_workbench_last_dir', pickedDir);
+        } catch {
+          // ignore
+        }
+        set({ appRoute: 'workspace' });
+        return { ok: true, message: `已导入并落盘到本地目录：${pickedDir}` };
+      }
+
+      const now = Date.now();
+      const projectId = `proj_imp_${now.toString(36)}_${Math.random().toString(36).slice(2, 6)}`;
+      const metrics = extractWorkspaceMetrics(nextWs);
+      const entry: ProjectEntry = {
+        id: projectId,
+        name,
+        kind: 'sandbox',
+        pinned: false,
+        archived: false,
+        tags: input.tags !== undefined && input.tags.length > 0 ? input.tags : ['imported'],
+        ...metrics,
+        lastOpenedAt: now,
+        createdAt: now,
+      };
+      if (input.description !== undefined && input.description.trim() !== '') {
+        entry.description = input.description.trim();
+      }
+
+      saveSandboxWorkspaceFiles(projectId, serializeWorkspace(nextWs));
+      const nextProjects = sortProjectSummaries([entry, ...get().projects]);
+      saveProjectRegistry(nextProjects);
+      set({ projects: nextProjects });
+
+      await get().openProject(projectId);
+      return { ok: true, message: `已成功导入项目：${name}` };
+    },
+
+    toggleProjectPinned: (projectId) => {
+      const next = sortProjectSummaries(
+        get().projects.map((p) =>
+          p.id === projectId ? { ...p, pinned: !p.pinned } : p,
+        ),
+      );
+      saveProjectRegistry(next);
+      set({ projects: next });
+    },
+
+    toggleProjectArchived: (projectId) => {
+      const next = sortProjectSummaries(
+        get().projects.map((p) =>
+          p.id === projectId
+            ? { ...p, archived: !p.archived, pinned: !p.archived ? false : p.pinned }
+            : p,
+        ),
+      );
+      saveProjectRegistry(next);
+      set({ projects: next });
+    },
+
+    renameProject: (projectId, name, description) => {
+      const trimmed = name.trim();
+      if (trimmed === '') return;
+      const state = get();
+      const next = sortProjectSummaries(
+        state.projects.map((p) => {
+          if (p.id !== projectId) return p;
+          const updated: ProjectEntry = { ...p, name: trimmed };
+          if (description !== undefined) {
+            if (description.trim() === '') {
+              delete updated.description;
+            } else {
+              updated.description = description.trim();
+            }
+          }
+          return updated;
+        }),
+      );
+      saveProjectRegistry(next);
+
+      if (state.activeProjectId === projectId) {
+        const nextWs = structuredClone(state.workspace);
+        nextWs.config.name = trimmed;
+        if (description !== undefined) {
+          if (description.trim() === '') {
+            delete nextWs.config.description;
+          } else {
+            nextWs.config.description = description.trim();
+          }
+        }
+        set({ projects: next, workspace: nextWs });
+        schedulePersist();
+      } else {
+        set({ projects: next });
+      }
+    },
+
+    removeProjectFromList: (projectId) => {
+      const state = get();
+      const target = state.projects.find((p) => p.id === projectId);
+      if (target === undefined) return;
+      // 本地仓库项目仅移除主页列表记录，绝不删除磁盘文件；沙盒项目同步释放浏览器快照
+      if (target.kind === 'sandbox') {
+        deleteSandboxWorkspaceFiles(projectId);
+      }
+      const next = state.projects.filter((p) => p.id !== projectId);
+      saveProjectRegistry(next);
+      set({
+        projects: next,
+        activeProjectId: state.activeProjectId === projectId ? null : state.activeProjectId,
+      });
+    },
+
+    discoverDefaultLocalProject: async () => {
+      if (!isTauriDesktopRuntime()) return;
+      const transport = new TauriNativeFsTransport();
+      const candidates: string[] = [];
+      try {
+        const lastDir = localStorage.getItem('arch_workbench_last_dir');
+        if (lastDir !== null && lastDir.trim() !== '') {
+          candidates.push(lastDir.trim());
+        }
+      } catch {
+        // ignore
+      }
+      try {
+        const defDir = await transport.getDefaultWorkspaceDir();
+        if (defDir !== null && defDir.trim() !== '') {
+          candidates.push(defDir.trim());
+        }
+      } catch {
+        // ignore
+      }
+
+      let projects = get().projects;
+      let changed = false;
+
+      for (const dir of candidates) {
+        const key = normalizeDirKey(dir);
+        if (
+          projects.some(
+            (p) => p.kind === 'local' && p.rootDir !== undefined && normalizeDirKey(p.rootDir) === key,
+          )
+        ) {
+          continue;
+        }
+        try {
+          const opened = await transport.openWorkspace(dir);
+          const parsed = deserializeWorkspaceWithDiagnostics(opened.files);
+          const git = await transport.getGitStatus();
+          const metrics = extractWorkspaceMetrics(parsed.workspace);
+          const now = Date.now();
+          const entry: ProjectEntry = {
+            id: `proj_local_${now.toString(36)}_${Math.random().toString(36).slice(2, 6)}`,
+            name: parsed.workspace.config.name || dir.split(/[\\/]/).pop() || 'Local Workspace',
+            kind: 'local',
+            rootDir: opened.rootDir,
+            pinned: true,
+            archived: false,
+            tags: ['local'],
+            ...metrics,
+            gitBranch: git.branch,
+            lastOpenedAt: now,
+            createdAt: now,
+          };
+          if (parsed.workspace.config.description !== undefined) {
+            entry.description = parsed.workspace.config.description;
+          }
+          projects = sortProjectSummaries([entry, ...projects]);
+          changed = true;
+        } catch {
+          // 跳过不可访问的候选目录
+        }
+      }
+
+      if (changed) {
+        saveProjectRegistry(projects);
+        set({ projects });
+      }
+    },
+  };
+});

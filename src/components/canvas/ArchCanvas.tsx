@@ -1,0 +1,1666 @@
+import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react';
+import {
+  ArrowDownRight,
+  ArrowLeftRight,
+  Boxes,
+  Command,
+  Crosshair,
+  Database,
+  Download,
+  EyeOff,
+  FoldVertical,
+  FolderPlus,
+  GitBranchPlus,
+  Globe,
+  HardDrive,
+  Link2,
+  Lock,
+  Maximize2,
+  Plus,
+  Radio,
+  Redo2,
+  RotateCcw,
+  Scan,
+  Server,
+  Shield,
+  Sliders,
+  Table2,
+  Trash2,
+  Undo2,
+  UnfoldVertical,
+  Unlock,
+  X,
+} from 'lucide-react';
+import {
+  applyAxisGridLock,
+  computeDraggedSegmentWaypoints,
+  computeSnapGuides,
+  type SnapGuideLine,
+} from '../../core/engine/hybridRouting';
+import { projectView } from '../../core/engine/projection';
+import { measureCardBounds, routeViewEdges } from '../../core/engine/router';
+import type { EntityKind, Point, ProjectionFilterOptions, Rect, ViewportState } from '../../core/schema/types';
+import { shouldSilenceGlobalShortcut } from '../../store/commandSearch';
+import { resolveLodFromZoom, useWorkspaceStore } from '../../store/useWorkspaceStore';
+import { getZoomFactorForSensitivity } from '../../utils/appPreferences';
+import { downloadDualThemeSvg } from '../../utils/exportDownload';
+import { EdgeLayer, type EdgeDragPreview } from './EdgeLayer';
+import { EntityCard } from './EntityCard';
+import { RoutingXRayLayer, RoutingXRayTunerCard } from './RoutingXRayLayer';
+import { VisualGroupLayer } from './VisualGroupLayer';
+
+const MIN_ZOOM = 0.25;
+const MAX_ZOOM = 2.5;
+
+function isEditableEventTarget(target: EventTarget | null): boolean {
+  if (!(target instanceof HTMLElement)) return false;
+  return shouldSilenceGlobalShortcut({
+    tagName: target.tagName,
+    isContentEditable: target.isContentEditable,
+    insideContentEditable: target.closest('[contenteditable="true"]') !== null,
+  });
+}
+
+interface PanSession {
+  pointerId: number;
+  startClientX: number;
+  startClientY: number;
+  originX: number;
+  originY: number;
+  moved: boolean;
+}
+
+interface MarqueeSession {
+  pointerId: number;
+  startWorldX: number;
+  startWorldY: number;
+  currentWorldX: number;
+  currentWorldY: number;
+}
+
+interface DragSession {
+  pointerId: number;
+  entityId: string;
+  startClientX: number;
+  startClientY: number;
+  originNodeX: number;
+  originNodeY: number;
+  dragWidth: number;
+  dragHeight: number;
+  otherRects: Rect[];
+  zoomAtStart: number;
+  lastDx: number;
+  lastDy: number;
+}
+
+interface EdgeSegmentDragSession {
+  pointerId: number;
+  edgeId: string;
+  segIndex: number;
+  originalPoints: Point[];
+  startClientX: number;
+  startClientY: number;
+  zoomAtStart: number;
+  latestWaypoints: Point[];
+  moved: boolean;
+}
+
+interface EdgeContextMenuState {
+  edgeId: string;
+  clientX: number;
+  clientY: number;
+}
+
+interface EntityContextMenuState {
+  entityId: string;
+  clientX: number;
+  clientY: number;
+}
+
+interface CanvasContextMenuState {
+  clientX: number;
+  clientY: number;
+  worldX: number;
+  worldY: number;
+}
+
+export interface ArchCanvasStats {
+  entityCount: number;
+  visibleEdgeCount: number;
+  rawEdgeCount: number;
+}
+
+interface ArchCanvasProps {
+  onFitViewRef?: React.MutableRefObject<(() => void) | null>;
+  onStatsChange?: (stats: ArchCanvasStats) => void;
+}
+
+export function ArchCanvas({ onFitViewRef, onStatsChange }: ArchCanvasProps) {
+  const workspace = useWorkspaceStore((s) => s.workspace);
+  const activeViewId = useWorkspaceStore((s) => s.activeViewId);
+  const viewports = useWorkspaceStore((s) => s.viewports);
+  const dragTransient = useWorkspaceStore((s) => s.dragTransient);
+  const lockedEntityIds = useWorkspaceStore((s) => s.lockedEntityIds);
+  const selectedEntityId = useWorkspaceStore((s) => s.selectedEntityId);
+  const selectedEntityIds = useWorkspaceStore((s) => s.selectedEntityIds);
+  const selectedEdgeId = useWorkspaceStore((s) => s.selectedEdgeId);
+
+  const enabledChannels = useWorkspaceStore((s) => s.enabledChannels);
+  const consolidateEdgesOverride = useWorkspaceStore((s) => s.consolidateEdgesOverride);
+  const activeFlowId = useWorkspaceStore((s) => s.activeFlowId);
+  const activeFlowStepOrder = useWorkspaceStore((s) => s.activeFlowStepOrder);
+  const egoFocus = useWorkspaceStore((s) => s.egoFocus);
+
+  const theme = useWorkspaceStore((s) => s.theme);
+  const styleMode = useWorkspaceStore((s) => s.styleMode);
+  const routerOptions = useWorkspaceStore((s) => s.routerOptions);
+  const appPreferences = useWorkspaceStore((s) => s.appPreferences);
+  const routingXRayEnabled = useWorkspaceStore((s) => s.routingXRayEnabled);
+
+  const setViewport = useWorkspaceStore((s) => s.setViewport);
+  const setDragTransient = useWorkspaceStore((s) => s.setDragTransient);
+  const commitNodeMove = useWorkspaceStore((s) => s.commitNodeMove);
+  const selectEntity = useWorkspaceStore((s) => s.selectEntity);
+  const toggleEntitySelection = useWorkspaceStore((s) => s.toggleEntitySelection);
+  const setSelectedEntityIds = useWorkspaceStore((s) => s.setSelectedEntityIds);
+  const selectEdge = useWorkspaceStore((s) => s.selectEdge);
+  const clearSelection = useWorkspaceStore((s) => s.clearSelection);
+  const drillDownEntity = useWorkspaceStore((s) => s.drillDownEntity);
+  const toggleZenMode = useWorkspaceStore((s) => s.toggleZenMode);
+  const setZenMode = useWorkspaceStore((s) => s.setZenMode);
+  const toggleRoutingXRay = useWorkspaceStore((s) => s.toggleRoutingXRay);
+  const stepActiveFlow = useWorkspaceStore((s) => s.stepActiveFlow);
+  const setEdgeWaypoints = useWorkspaceStore((s) => s.setEdgeWaypoints);
+  const resetEdgeToAutoRoute = useWorkspaceStore((s) => s.resetEdgeToAutoRoute);
+  const resetAllManualRoutes = useWorkspaceStore((s) => s.resetAllManualRoutes);
+  const toggleEdgeHidden = useWorkspaceStore((s) => s.toggleEdgeHidden);
+  const toggleNodeLock = useWorkspaceStore((s) => s.toggleNodeLock);
+  const toggleNodeCollapsed = useWorkspaceStore((s) => s.toggleNodeCollapsed);
+  const removeEntityFromActiveView = useWorkspaceStore((s) => s.removeEntityFromActiveView);
+  const deleteEntityFromModel = useWorkspaceStore((s) => s.deleteEntityFromModel);
+  const createRelationBetween = useWorkspaceStore((s) => s.createRelationBetween);
+  const reverseRelationDirection = useWorkspaceStore((s) => s.reverseRelationDirection);
+  const deleteRelationsFromModel = useWorkspaceStore((s) => s.deleteRelationsFromModel);
+  const setEgoFocus = useWorkspaceStore((s) => s.setEgoFocus);
+  const createEntityAtPosition = useWorkspaceStore((s) => s.createEntityAtPosition);
+  const spawnDownstreamEntity = useWorkspaceStore((s) => s.spawnDownstreamEntity);
+  const groupSelectedEntities = useWorkspaceStore((s) => s.groupSelectedEntities);
+  const openCommandPalette = useWorkspaceStore((s) => s.openCommandPalette);
+  const history = useWorkspaceStore((s) => s.history);
+  const undo = useWorkspaceStore((s) => s.undo);
+  const redo = useWorkspaceStore((s) => s.redo);
+
+  const activeView = workspace.views[activeViewId];
+  const viewport: ViewportState = viewports[activeViewId] ?? { x: 100, y: 80, zoom: 1 };
+  const lod = resolveLodFromZoom(viewport.zoom);
+  const gridSize = workspace.config.preferences.gridSize || 20;
+
+  const panSessionRef = useRef<PanSession | null>(null);
+  const marqueeSessionRef = useRef<MarqueeSession | null>(null);
+  const dragSessionRef = useRef<DragSession | null>(null);
+  const edgeDragRef = useRef<EdgeSegmentDragSession | null>(null);
+  const svgRef = useRef<SVGSVGElement | null>(null);
+
+  const [snapGuides, setSnapGuides] = useState<SnapGuideLine[]>([]);
+  const [marqueeBox, setMarqueeBox] = useState<Rect | null>(null);
+  const [edgeDragPreview, setEdgeDragPreview] = useState<EdgeDragPreview | null>(null);
+  const [edgeContextMenu, setEdgeContextMenu] = useState<EdgeContextMenuState | null>(null);
+  const [entityContextMenu, setEntityContextMenu] = useState<EntityContextMenuState | null>(null);
+  const [canvasContextMenu, setCanvasContextMenu] = useState<CanvasContextMenuState | null>(null);
+  const [connectSourceId, setConnectSourceId] = useState<string | null>(null);
+
+  // 构建下钻目标索引（rootEntityId -> viewId）
+  const drillableEntityIds = useMemo(() => {
+    const set = new Set<string>();
+    for (const view of Object.values(workspace.views)) {
+      if (view.rootEntityId !== undefined) {
+        set.add(view.rootEntityId);
+      }
+    }
+    return set;
+  }, [workspace.views]);
+
+  const manualWaypointEdgeIds = useMemo(() => {
+    const set = new Set<string>();
+    if (activeView?.edges !== undefined) {
+      for (const [edgeId, proj] of Object.entries(activeView.edges)) {
+        if (proj.waypoints !== undefined && proj.waypoints.length > 0) {
+          set.add(edgeId);
+        }
+      }
+    }
+    return set;
+  }, [activeView]);
+
+  const selectedEntitySet = useMemo(
+    () => new Set<string>(selectedEntityIds),
+    [selectedEntityIds],
+  );
+
+  // 构造投影过滤选项（严禁包含选中态）
+  const filterOptions = useMemo<ProjectionFilterOptions>(() => {
+    const opts: ProjectionFilterOptions = {
+      enabledChannels,
+    };
+    if (consolidateEdgesOverride !== null) {
+      opts.consolidateEdgesOverride = consolidateEdgesOverride;
+    }
+    if (activeFlowId !== null) {
+      opts.activeFlowId = activeFlowId;
+      if (activeFlowStepOrder !== null) {
+        opts.activeFlowStepOrder = activeFlowStepOrder;
+      }
+    }
+    if (egoFocus !== null) {
+      opts.egoFocus = egoFocus;
+    }
+    return opts;
+  }, [enabledChannels, consolidateEdgesOverride, activeFlowId, activeFlowStepOrder, egoFocus]);
+
+  const projection = useMemo(() => {
+    if (activeView === undefined) {
+      return {
+        visibleNodeIds: [],
+        rawVisibleRelationCount: 0,
+        edges: [],
+        dimmedNodeIds: new Set<string>(),
+        highlightedNodeIds: new Set<string>(),
+      };
+    }
+    return projectView(workspace.model, activeView, filterOptions);
+  }, [workspace.model, activeView, filterOptions]);
+
+  // 稀疏可见性网格 A* 路由（选中绝不重跑）
+  const baseRouting = useMemo(() => {
+    if (activeView === undefined) {
+      return {
+        paths: {},
+        crossings: [],
+        debug: { inflatedObstacles: [], gridX: [], gridY: [] },
+      };
+    }
+    return routeViewEdges(
+      workspace.model,
+      activeView,
+      projection.edges,
+      lod,
+      routerOptions,
+    );
+  }, [workspace.model, activeView, projection.edges, lod, routerOptions]);
+
+  // 拖拽实体期间：仅针对与该实体相连的边做轻量瞬态动态路由（不入栈 ViewCommand、不序列化、不写盘）
+  const routing = useMemo(() => {
+    if (
+      activeView === undefined ||
+      dragTransient === null ||
+      (dragTransient.dx === 0 && dragTransient.dy === 0)
+    ) {
+      return baseRouting;
+    }
+
+    const draggedNode = activeView.nodes[dragTransient.entityId];
+    if (draggedNode === undefined) {
+      return baseRouting;
+    }
+
+    const incidentEdges = projection.edges.filter(
+      (e) =>
+        !e.hidden &&
+        (e.sourceEntityId === dragTransient.entityId ||
+          e.targetEntityId === dragTransient.entityId),
+    );
+    if (incidentEdges.length === 0) {
+      return baseRouting;
+    }
+
+    const transientView = {
+      ...activeView,
+      nodes: {
+        ...activeView.nodes,
+        [dragTransient.entityId]: {
+          ...draggedNode,
+          x: draggedNode.x + dragTransient.dx,
+          y: draggedNode.y + dragTransient.dy,
+        },
+      },
+    };
+
+    const incidentRouting = routeViewEdges(
+      workspace.model,
+      transientView,
+      incidentEdges,
+      lod,
+      routerOptions,
+    );
+
+    return {
+      paths: {
+        ...baseRouting.paths,
+        ...incidentRouting.paths,
+      },
+      crossings: incidentRouting.crossings,
+      debug: incidentRouting.debug,
+    };
+  }, [activeView, baseRouting, dragTransient, lod, projection.edges, routerOptions, workspace.model]);
+
+  useEffect(() => {
+    if (onStatsChange !== undefined) {
+      onStatsChange({
+        entityCount: projection.visibleNodeIds.length,
+        visibleEdgeCount: projection.edges.filter((e) => !e.hidden).length,
+        rawEdgeCount: projection.rawVisibleRelationCount,
+      });
+    }
+  }, [
+    onStatsChange,
+    projection.visibleNodeIds.length,
+    projection.edges,
+    projection.rawVisibleRelationCount,
+  ]);
+
+  const fitToView = useCallback(() => {
+    if (activeView === undefined) return;
+    let minX = Number.POSITIVE_INFINITY;
+    let minY = Number.POSITIVE_INFINITY;
+    let maxX = Number.NEGATIVE_INFINITY;
+    let maxY = Number.NEGATIVE_INFINITY;
+
+    for (const entityId of projection.visibleNodeIds) {
+      const entity = workspace.model.entities[entityId];
+      const node = activeView.nodes[entityId];
+      if (entity === undefined || node === undefined) continue;
+      const bounds = measureCardBounds(entity, node.x, node.y, 'standard', node.collapsed);
+      const w = node.width ?? bounds.width;
+      const h = node.height ?? bounds.height;
+      if (node.x < minX) minX = node.x;
+      if (node.y < minY) minY = node.y;
+      if (node.x + w > maxX) maxX = node.x + w;
+      if (node.y + h > maxY) maxY = node.y + h;
+    }
+
+    if (activeView.visualGroups !== undefined) {
+      for (const g of activeView.visualGroups) {
+        if (g.x < minX) minX = g.x;
+        if (g.y < minY) minY = g.y;
+        if (g.x + g.width > maxX) maxX = g.x + g.width;
+        if (g.y + g.height > maxY) maxY = g.y + g.height;
+      }
+    }
+
+    if (!Number.isFinite(minX) || !Number.isFinite(maxX)) return;
+
+    const vw = typeof window !== 'undefined' ? window.innerWidth : 1280;
+    const vh = typeof window !== 'undefined' ? window.innerHeight : 800;
+    const contentW = Math.max(200, maxX - minX);
+    const contentH = Math.max(160, maxY - minY);
+    const padX = 96;
+    const padTop = 96;
+    const padBottom = 80;
+
+    const scaleX = (vw - padX * 2) / contentW;
+    const scaleY = (vh - padTop - padBottom) / contentH;
+    const nextZoom = Math.max(0.4, Math.min(1.15, Math.min(scaleX, scaleY)));
+
+    const centerX = (minX + maxX) / 2;
+    const centerY = (minY + maxY) / 2;
+    const nextX = Math.round(vw / 2 - centerX * nextZoom);
+    const nextY = Math.round((vh + padTop - padBottom) / 2 - centerY * nextZoom);
+
+    setViewport(activeView.id, {
+      x: nextX,
+      y: nextY,
+      zoom: Math.round(nextZoom * 100) / 100,
+    });
+  }, [activeView, projection.visibleNodeIds, workspace.model.entities, setViewport]);
+
+  useEffect(() => {
+    if (onFitViewRef !== undefined) {
+      onFitViewRef.current = fitToView;
+    }
+  }, [onFitViewRef, fitToView]);
+
+  // 全局快捷键（含 v0.4 Tab 派生下游节点 & Cmd/Ctrl+G 框选分组，严格遵守输入框焦点静音）
+  useEffect(() => {
+    const handleKeyDown = (e: KeyboardEvent): void => {
+      if (isEditableEventTarget(e.target)) return;
+      if (useWorkspaceStore.getState().commandPaletteOpen) return;
+
+      const isMod = e.metaKey || e.ctrlKey;
+      if (isMod && e.key.toLowerCase() === 'z') {
+        e.preventDefault();
+        if (e.shiftKey) {
+          redo();
+        } else {
+          undo();
+        }
+        return;
+      }
+      if (isMod && e.key.toLowerCase() === 'y') {
+        e.preventDefault();
+        redo();
+        return;
+      }
+
+      // Cmd/Ctrl + G：将多选节点一键生成 VisualGroup
+      if (isMod && e.key.toLowerCase() === 'g') {
+        const count = useWorkspaceStore.getState().selectedEntityIds.length;
+        if (count >= 2) {
+          e.preventDefault();
+          groupSelectedEntities('visual_group');
+        }
+        return;
+      }
+
+      // Tab：选中单节点时极速派生下游节点并自动连线
+      if (e.key === 'Tab' && !isMod && !e.altKey) {
+        const selId = useWorkspaceStore.getState().selectedEntityId;
+        if (selId !== null) {
+          e.preventDefault();
+          spawnDownstreamEntity(selId);
+        }
+        return;
+      }
+
+      // Shift + X：显隐隐藏路由透视层（Routing X-Ray）
+      if (e.shiftKey && !isMod && !e.altKey && e.key.toLowerCase() === 'x') {
+        e.preventDefault();
+        toggleRoutingXRay();
+        return;
+      }
+
+      if (e.key === 'z' || e.key === 'Z') {
+        if (!isMod && !e.altKey && !e.shiftKey) {
+          e.preventDefault();
+          toggleZenMode();
+        }
+        return;
+      }
+
+      if (e.key === 'Escape') {
+        setEdgeContextMenu(null);
+        setEntityContextMenu(null);
+        setCanvasContextMenu(null);
+        setConnectSourceId(null);
+        clearSelection();
+        setZenMode(false);
+        return;
+      }
+
+      if (e.key === 'ArrowRight') {
+        if (useWorkspaceStore.getState().activeFlowId !== null) {
+          e.preventDefault();
+          stepActiveFlow(1);
+        }
+        return;
+      }
+
+      if (e.key === 'ArrowLeft') {
+        if (useWorkspaceStore.getState().activeFlowId !== null) {
+          e.preventDefault();
+          stepActiveFlow(-1);
+        }
+        return;
+      }
+
+      if (e.key === '0' && !isMod) {
+        e.preventDefault();
+        fitToView();
+      }
+    };
+
+    window.addEventListener('keydown', handleKeyDown);
+    return () => window.removeEventListener('keydown', handleKeyDown);
+  }, [
+    undo,
+    redo,
+    groupSelectedEntities,
+    spawnDownstreamEntity,
+    toggleRoutingXRay,
+    toggleZenMode,
+    clearSelection,
+    setZenMode,
+    stepActiveFlow,
+    fitToView,
+  ]);
+
+  // 空白画布交互：默认平移；按住 Shift 拖拽启动框选（Marquee）
+  const handleCanvasPointerDown = useCallback(
+    (e: React.PointerEvent<SVGSVGElement>) => {
+      setEdgeContextMenu(null);
+      setEntityContextMenu(null);
+      setCanvasContextMenu(null);
+      if (connectSourceId !== null) {
+        setConnectSourceId(null);
+      }
+      if (e.button !== 0 && e.button !== 1) return;
+      if (dragSessionRef.current !== null || edgeDragRef.current !== null) return;
+
+      e.currentTarget.setPointerCapture(e.pointerId);
+
+      if (e.shiftKey && e.button === 0) {
+        const worldX = (e.clientX - viewport.x) / viewport.zoom;
+        const worldY = (e.clientY - viewport.y) / viewport.zoom;
+        marqueeSessionRef.current = {
+          pointerId: e.pointerId,
+          startWorldX: worldX,
+          startWorldY: worldY,
+          currentWorldX: worldX,
+          currentWorldY: worldY,
+        };
+        setMarqueeBox({ x: worldX, y: worldY, width: 0, height: 0 });
+        return;
+      }
+
+      panSessionRef.current = {
+        pointerId: e.pointerId,
+        startClientX: e.clientX,
+        startClientY: e.clientY,
+        originX: viewport.x,
+        originY: viewport.y,
+        moved: false,
+      };
+    },
+    [viewport.x, viewport.y, viewport.zoom],
+  );
+
+  // 实体卡片拖拽（支持 Shift+Click 多选、Shift+Drag 轴向网格锁、智能磁吸对齐）
+  const handleEntityPointerDown = useCallback(
+    (e: React.PointerEvent<SVGGElement>, entityId: string) => {
+      setEdgeContextMenu(null);
+      setEntityContextMenu(null);
+      setCanvasContextMenu(null);
+      if (e.button !== 0) return;
+      e.stopPropagation();
+
+      if (connectSourceId !== null) {
+        if (connectSourceId !== entityId) {
+          createRelationBetween(connectSourceId, entityId);
+        }
+        setConnectSourceId(null);
+        selectEntity(entityId);
+        return;
+      }
+
+      if (e.shiftKey) {
+        toggleEntitySelection(entityId);
+        return;
+      }
+
+      selectEntity(entityId);
+      if (lockedEntityIds.includes(entityId)) return;
+
+      const node = activeView?.nodes[entityId];
+      const entity = workspace.model.entities[entityId];
+      if (node === undefined || entity === undefined || activeView === undefined) return;
+
+      const dragBounds = measureCardBounds(entity, node.x, node.y, lod, node.collapsed === true);
+      const dragWidth = node.width ?? dragBounds.width;
+      const dragHeight = node.height ?? dragBounds.height;
+
+      // 预计算其他可见节点的包围盒供磁吸对齐使用（pointermove 零重算）
+      const otherRects: Rect[] = [];
+      for (const otherId of projection.visibleNodeIds) {
+        if (otherId === entityId) continue;
+        const otherEnt = workspace.model.entities[otherId];
+        const otherNode = activeView.nodes[otherId];
+        if (otherEnt === undefined || otherNode === undefined) continue;
+        const ob = measureCardBounds(
+          otherEnt,
+          otherNode.x,
+          otherNode.y,
+          lod,
+          otherNode.collapsed === true,
+        );
+        otherRects.push({
+          x: otherNode.x,
+          y: otherNode.y,
+          width: otherNode.width ?? ob.width,
+          height: otherNode.height ?? ob.height,
+        });
+      }
+
+      svgRef.current?.setPointerCapture(e.pointerId);
+      dragSessionRef.current = {
+        pointerId: e.pointerId,
+        entityId,
+        startClientX: e.clientX,
+        startClientY: e.clientY,
+        originNodeX: node.x,
+        originNodeY: node.y,
+        dragWidth,
+        dragHeight,
+        otherRects,
+        zoomAtStart: viewport.zoom,
+        lastDx: 0,
+        lastDy: 0,
+      };
+      setDragTransient({ entityId, dx: 0, dy: 0 });
+    },
+    [
+      activeView,
+      connectSourceId,
+      createRelationBetween,
+      lod,
+      lockedEntityIds,
+      projection.visibleNodeIds,
+      selectEntity,
+      setDragTransient,
+      toggleEntitySelection,
+      viewport.zoom,
+      workspace.model.entities,
+    ],
+  );
+
+  // 边折线段拖拽启动（Segment Dragging）
+  const handleSegmentPointerDown = useCallback(
+    (
+      e: React.PointerEvent<SVGLineElement>,
+      edgeId: string,
+      segIndex: number,
+      points: Point[],
+    ) => {
+      setEdgeContextMenu(null);
+      if (e.button !== 0) return;
+      e.stopPropagation();
+      selectEdge(edgeId);
+
+      svgRef.current?.setPointerCapture(e.pointerId);
+      edgeDragRef.current = {
+        pointerId: e.pointerId,
+        edgeId,
+        segIndex,
+        originalPoints: points.map((p) => ({ x: p.x, y: p.y })),
+        startClientX: e.clientX,
+        startClientY: e.clientY,
+        zoomAtStart: viewport.zoom,
+        latestWaypoints: points.length > 2 ? points.slice(1, -1) : [],
+        moved: false,
+      };
+    },
+    [selectEdge, viewport.zoom],
+  );
+
+  const handleEdgeContextMenu = useCallback(
+    (e: React.MouseEvent<SVGGElement>, edgeId: string) => {
+      e.preventDefault();
+      e.stopPropagation();
+      setEntityContextMenu(null);
+      setCanvasContextMenu(null);
+      selectEdge(edgeId);
+      setEdgeContextMenu({
+        edgeId,
+        clientX: e.clientX,
+        clientY: e.clientY,
+      });
+    },
+    [selectEdge],
+  );
+
+  // 实体卡片右键上下文菜单
+  const handleEntityContextMenu = useCallback(
+    (e: React.MouseEvent<SVGGElement>, entityId: string) => {
+      e.preventDefault();
+      e.stopPropagation();
+      setEdgeContextMenu(null);
+      setCanvasContextMenu(null);
+      selectEntity(entityId);
+      setEntityContextMenu({
+        entityId,
+        clientX: e.clientX,
+        clientY: e.clientY,
+      });
+    },
+    [selectEntity],
+  );
+
+  // 画布空白处右键上下文菜单
+  const handleCanvasContextMenu = useCallback(
+    (e: React.MouseEvent<SVGSVGElement>) => {
+      e.preventDefault();
+      setEdgeContextMenu(null);
+      setEntityContextMenu(null);
+      // 仅在点击空白背景时弹出（避免覆盖实体或边菜单）
+      const targetEl = e.target instanceof Element ? e.target : null;
+      if (targetEl?.closest('[data-entity-id], [data-edge-id]') !== null) {
+        return;
+      }
+      const worldX = (e.clientX - viewport.x) / viewport.zoom;
+      const worldY = (e.clientY - viewport.y) / viewport.zoom;
+      setCanvasContextMenu({
+        clientX: e.clientX,
+        clientY: e.clientY,
+        worldX,
+        worldY,
+      });
+    },
+    [viewport.x, viewport.y, viewport.zoom],
+  );
+
+  const handleCanvasPointerMove = useCallback(
+    (e: React.PointerEvent<SVGSVGElement>) => {
+      // 1. 折线段拖拽瞬态更新（60fps，零写盘零入栈）
+      const edgeDrag = edgeDragRef.current;
+      if (edgeDrag !== null && edgeDrag.pointerId === e.pointerId) {
+        const dx = (e.clientX - edgeDrag.startClientX) / edgeDrag.zoomAtStart;
+        const dy = (e.clientY - edgeDrag.startClientY) / edgeDrag.zoomAtStart;
+        if (Math.abs(dx) > 2 || Math.abs(dy) > 2) {
+          edgeDrag.moved = true;
+        }
+        const snapStep = e.shiftKey ? gridSize : 1;
+        const computed = computeDraggedSegmentWaypoints(
+          edgeDrag.originalPoints,
+          edgeDrag.segIndex,
+          dx,
+          dy,
+          snapStep,
+        );
+        edgeDrag.latestWaypoints = computed.waypoints;
+        setEdgeDragPreview({
+          edgeId: edgeDrag.edgeId,
+          points: computed.previewPoints,
+        });
+        return;
+      }
+
+      // 2. 实体节点拖拽（Shift 轴向网格锁 + 智能磁吸对齐辅助线）
+      const drag = dragSessionRef.current;
+      if (drag !== null && drag.pointerId === e.pointerId) {
+        const rawDx = (e.clientX - drag.startClientX) / drag.zoomAtStart;
+        const rawDy = (e.clientY - drag.startClientY) / drag.zoomAtStart;
+
+        let nextX: number;
+        let nextY: number;
+        let guides: SnapGuideLine[] = [];
+
+        if (e.shiftKey) {
+          const locked = applyAxisGridLock(
+            drag.originNodeX,
+            drag.originNodeY,
+            rawDx,
+            rawDy,
+            gridSize,
+          );
+          nextX = locked.x;
+          nextY = locked.y;
+        } else {
+          const snapped = computeSnapGuides(
+            drag.originNodeX + rawDx,
+            drag.originNodeY + rawDy,
+            drag.dragWidth,
+            drag.dragHeight,
+            drag.otherRects,
+            6,
+          );
+          nextX = snapped.x;
+          nextY = snapped.y;
+          guides = snapped.guides;
+        }
+
+        const dx = nextX - drag.originNodeX;
+        const dy = nextY - drag.originNodeY;
+        drag.lastDx = dx;
+        drag.lastDy = dy;
+        setSnapGuides(guides);
+        setDragTransient({ entityId: drag.entityId, dx, dy });
+        return;
+      }
+
+      // 3. Shift+Drag 框选区域更新
+      const marquee = marqueeSessionRef.current;
+      if (marquee !== null && marquee.pointerId === e.pointerId) {
+        const wx = (e.clientX - viewport.x) / viewport.zoom;
+        const wy = (e.clientY - viewport.y) / viewport.zoom;
+        marquee.currentWorldX = wx;
+        marquee.currentWorldY = wy;
+        setMarqueeBox({
+          x: Math.min(marquee.startWorldX, wx),
+          y: Math.min(marquee.startWorldY, wy),
+          width: Math.abs(wx - marquee.startWorldX),
+          height: Math.abs(wy - marquee.startWorldY),
+        });
+        return;
+      }
+
+      // 4. 画布平移
+      const pan = panSessionRef.current;
+      if (pan !== null && pan.pointerId === e.pointerId) {
+        const dx = e.clientX - pan.startClientX;
+        const dy = e.clientY - pan.startClientY;
+        if (Math.abs(dx) > 3 || Math.abs(dy) > 3) {
+          pan.moved = true;
+        }
+        setViewport(activeViewId, {
+          x: pan.originX + dx,
+          y: pan.originY + dy,
+          zoom: viewport.zoom,
+        });
+      }
+    },
+    [activeViewId, gridSize, setDragTransient, setViewport, viewport.x, viewport.y, viewport.zoom],
+  );
+
+  const handleCanvasPointerUp = useCallback(
+    (e: React.PointerEvent<SVGSVGElement>) => {
+      // 1. 提交折线段拖拽（仅 pointerup 派发单条 ViewCommand）
+      const edgeDrag = edgeDragRef.current;
+      if (edgeDrag !== null && edgeDrag.pointerId === e.pointerId) {
+        edgeDragRef.current = null;
+        setEdgeDragPreview(null);
+        if (e.currentTarget.hasPointerCapture(e.pointerId)) {
+          e.currentTarget.releasePointerCapture(e.pointerId);
+        }
+        if (edgeDrag.moved && edgeDrag.latestWaypoints.length > 0) {
+          setEdgeWaypoints(edgeDrag.edgeId, edgeDrag.latestWaypoints);
+        }
+        return;
+      }
+
+      // 2. 提交节点拖拽（仅 pointerup 派发单条 ViewCommand）
+      const drag = dragSessionRef.current;
+      if (drag !== null && drag.pointerId === e.pointerId) {
+        dragSessionRef.current = null;
+        setSnapGuides([]);
+        if (e.currentTarget.hasPointerCapture(e.pointerId)) {
+          e.currentTarget.releasePointerCapture(e.pointerId);
+        }
+        commitNodeMove(
+          drag.entityId,
+          drag.originNodeX + drag.lastDx,
+          drag.originNodeY + drag.lastDy,
+        );
+        return;
+      }
+
+      // 3. 完成框选
+      const marquee = marqueeSessionRef.current;
+      if (marquee !== null && marquee.pointerId === e.pointerId) {
+        marqueeSessionRef.current = null;
+        if (e.currentTarget.hasPointerCapture(e.pointerId)) {
+          e.currentTarget.releasePointerCapture(e.pointerId);
+        }
+        const rect: Rect = {
+          x: Math.min(marquee.startWorldX, marquee.currentWorldX),
+          y: Math.min(marquee.startWorldY, marquee.currentWorldY),
+          width: Math.abs(marquee.currentWorldX - marquee.startWorldX),
+          height: Math.abs(marquee.currentWorldY - marquee.startWorldY),
+        };
+        setMarqueeBox(null);
+
+        if (activeView !== undefined && rect.width > 6 && rect.height > 6) {
+          const hits: string[] = [];
+          for (const entityId of projection.visibleNodeIds) {
+            const ent = workspace.model.entities[entityId];
+            const node = activeView.nodes[entityId];
+            if (ent === undefined || node === undefined) continue;
+            const b = measureCardBounds(ent, node.x, node.y, lod, node.collapsed === true);
+            const w = node.width ?? b.width;
+            const h = node.height ?? b.height;
+            const intersects =
+              node.x < rect.x + rect.width &&
+              node.x + w > rect.x &&
+              node.y < rect.y + rect.height &&
+              node.y + h > rect.y;
+            if (intersects) hits.push(entityId);
+          }
+          setSelectedEntityIds(hits);
+        }
+        return;
+      }
+
+      // 4. 结束画布平移
+      const pan = panSessionRef.current;
+      if (pan !== null && pan.pointerId === e.pointerId) {
+        panSessionRef.current = null;
+        if (e.currentTarget.hasPointerCapture(e.pointerId)) {
+          e.currentTarget.releasePointerCapture(e.pointerId);
+        }
+        if (!pan.moved) {
+          clearSelection();
+        }
+      }
+    },
+    [
+      activeView,
+      clearSelection,
+      commitNodeMove,
+      lod,
+      projection.visibleNodeIds,
+      setEdgeWaypoints,
+      setSelectedEntityIds,
+      workspace.model.entities,
+    ],
+  );
+
+  const handleWheel = useCallback(
+    (e: React.WheelEvent<SVGSVGElement>) => {
+      e.preventDefault();
+      const stepFactor = getZoomFactorForSensitivity(appPreferences.zoomSensitivity);
+      const factor = e.deltaY < 0 ? stepFactor : 1 / stepFactor;
+      const nextZoom = Math.max(
+        MIN_ZOOM,
+        Math.min(MAX_ZOOM, Math.round(viewport.zoom * factor * 100) / 100),
+      );
+      if (nextZoom === viewport.zoom) return;
+
+      const cursorX = e.clientX;
+      const cursorY = e.clientY;
+      const worldX = (cursorX - viewport.x) / viewport.zoom;
+      const worldY = (cursorY - viewport.y) / viewport.zoom;
+      const nextX = cursorX - worldX * nextZoom;
+      const nextY = cursorY - worldY * nextZoom;
+
+      setViewport(activeViewId, {
+        x: nextX,
+        y: nextY,
+        zoom: nextZoom,
+      });
+    },
+    [activeViewId, appPreferences.zoomSensitivity, setViewport, viewport],
+  );
+
+  const handleEntityDoubleClick = useCallback(
+    (e: React.MouseEvent<SVGGElement>, entityId: string) => {
+      e.stopPropagation();
+      drillDownEntity(entityId);
+    },
+    [drillDownEntity],
+  );
+
+  const canvasBg = theme === 'dark' ? '#0B0F17' : '#F8FAFC';
+  const dotColor = theme === 'dark' ? '#1E293B' : '#CBD5E1';
+  const scaledGrid = gridSize * viewport.zoom;
+  const patternOffsetX = ((viewport.x % scaledGrid) + scaledGrid) % scaledGrid;
+  const patternOffsetY = ((viewport.y % scaledGrid) + scaledGrid) % scaledGrid;
+  const isDark = theme === 'dark';
+
+  if (activeView === undefined) {
+    return (
+      <div className="flex h-full w-full items-center justify-center bg-[#0B0F17] text-slate-400">
+        未找到当前视图：{activeViewId}
+      </div>
+    );
+  }
+
+  return (
+    <>
+      <svg
+        ref={svgRef}
+        data-testid="arch-canvas"
+        className="h-full w-full select-none touch-none"
+        style={{
+          backgroundColor: canvasBg,
+          cursor: dragTransient !== null ? 'grabbing' : 'default',
+        }}
+        onPointerDown={handleCanvasPointerDown}
+        onPointerMove={handleCanvasPointerMove}
+        onPointerUp={handleCanvasPointerUp}
+        onPointerCancel={handleCanvasPointerUp}
+        onContextMenu={handleCanvasContextMenu}
+        onWheel={handleWheel}
+      >
+        <defs>
+          <pattern
+            id="arch-dot-grid"
+            width={scaledGrid}
+            height={scaledGrid}
+            x={patternOffsetX}
+            y={patternOffsetY}
+            patternUnits="userSpaceOnUse"
+          >
+            <circle
+              cx={1}
+              cy={1}
+              r={Math.max(0.8, Math.min(1.5, viewport.zoom * 1.1))}
+              fill={dotColor}
+            />
+          </pattern>
+
+          <filter id="arch-sketch-filter" x="-5%" y="-5%" width="110%" height="110%">
+            <feTurbulence
+              type="fractalNoise"
+              baseFrequency="0.025"
+              numOctaves="2"
+              seed="3"
+              result="noise"
+            />
+            <feDisplacementMap
+              in="SourceGraphic"
+              in2="noise"
+              scale="1.6"
+              xChannelSelector="R"
+              yChannelSelector="G"
+            />
+          </filter>
+        </defs>
+
+        {appPreferences.showGrid && (
+          <rect x={0} y={0} width="100%" height="100%" fill="url(#arch-dot-grid)" />
+        )}
+
+        <g
+          data-layer="viewport-root"
+          transform={`translate(${viewport.x}, ${viewport.y}) scale(${viewport.zoom})`}
+          filter={styleMode === 'sketch' ? 'url(#arch-sketch-filter)' : undefined}
+        >
+          <VisualGroupLayer
+            groups={activeView.visualGroups ?? []}
+            theme={theme}
+          />
+
+          {routingXRayEnabled && <RoutingXRayLayer routing={routing} />}
+
+          <EdgeLayer
+            model={workspace.model}
+            edges={projection.edges}
+            routing={routing}
+            lod={lod}
+            theme={theme}
+            crossingStyle={routerOptions.crossingStyle}
+            selectedEdgeId={selectedEdgeId}
+            flowLensActive={activeFlowId !== null}
+            edgeDragPreview={edgeDragPreview}
+            manualWaypointEdgeIds={manualWaypointEdgeIds}
+            onSelectEdge={selectEdge}
+            onSegmentPointerDown={handleSegmentPointerDown}
+            onEdgeContextMenu={handleEdgeContextMenu}
+          />
+
+          <g data-layer="entities">
+            {projection.visibleNodeIds.map((entityId) => {
+              const entity = workspace.model.entities[entityId];
+              const node = activeView.nodes[entityId];
+              if (entity === undefined || node === undefined) return null;
+
+              const isDraggingThis = dragTransient?.entityId === entityId;
+
+              return (
+                <EntityCard
+                  key={entityId}
+                  entity={entity}
+                  node={node}
+                  lod={lod}
+                  theme={theme}
+                  selected={selectedEntityId === entityId || selectedEntitySet.has(entityId)}
+                  highlighted={projection.highlightedNodeIds.has(entityId)}
+                  dimmed={projection.dimmedNodeIds.has(entityId)}
+                  hasDrillDown={drillableEntityIds.has(entityId)}
+                  dragDx={isDraggingThis ? dragTransient.dx : 0}
+                  dragDy={isDraggingThis ? dragTransient.dy : 0}
+                  onPointerDown={handleEntityPointerDown}
+                  onDoubleClick={handleEntityDoubleClick}
+                  onContextMenu={handleEntityContextMenu}
+                />
+              );
+            })}
+          </g>
+
+          {/* 智能磁吸对齐辅助线（Snap Guides） */}
+          {snapGuides.length > 0 && (
+            <g data-layer="snap-guides" pointerEvents="none">
+              {snapGuides.map((g, idx) =>
+                g.axis === 'x' ? (
+                  <line
+                    key={`snap-x-${idx}`}
+                    x1={g.coord}
+                    y1={g.start}
+                    x2={g.coord}
+                    y2={g.end}
+                    stroke="#38BDF8"
+                    strokeWidth={1.1}
+                    strokeDasharray="4 3"
+                  />
+                ) : (
+                  <line
+                    key={`snap-y-${idx}`}
+                    x1={g.start}
+                    y1={g.coord}
+                    x2={g.end}
+                    y2={g.coord}
+                    stroke="#38BDF8"
+                    strokeWidth={1.1}
+                    strokeDasharray="4 3"
+                  />
+                ),
+              )}
+            </g>
+          )}
+
+          {/* Shift+Drag 框选虚线框 */}
+          {marqueeBox !== null && marqueeBox.width > 2 && marqueeBox.height > 2 && (
+            <rect
+              x={marqueeBox.x}
+              y={marqueeBox.y}
+              width={marqueeBox.width}
+              height={marqueeBox.height}
+              rx={4}
+              fill="rgba(56, 189, 248, 0.1)"
+              stroke="#38BDF8"
+              strokeWidth={1.2}
+              strokeDasharray="5 3"
+              pointerEvents="none"
+            />
+          )}
+        </g>
+      </svg>
+
+      {/* 多选悬浮微条（Shift+Click 或 Shift+Drag 框选 ≥2 节点时浮现） */}
+      {selectedEntityIds.length >= 2 && (
+        <div
+          className={`fixed left-1/2 top-16 z-30 flex -translate-x-1/2 items-center gap-1.5 rounded-full border px-3 py-1.5 font-mono text-[11px] backdrop-blur-xl shadow-xl ${
+            isDark
+              ? 'border-sky-500/40 bg-[#111827]/95 text-slate-100'
+              : 'border-sky-500/40 bg-white/95 text-slate-900'
+          }`}
+        >
+          <span className="text-sky-400 font-semibold">
+            已选中 {selectedEntityIds.length} 个节点
+          </span>
+          <button
+            type="button"
+            onClick={() => groupSelectedEntities('visual_group')}
+            className="flex items-center gap-1 rounded-full bg-sky-500/20 px-2.5 py-0.5 text-sky-400 hover:bg-sky-500/30"
+          >
+            <Boxes className="h-3 w-3" />
+            <span>视觉分组 (⌘G)</span>
+          </button>
+          <button
+            type="button"
+            onClick={() => groupSelectedEntities('domain')}
+            className="flex items-center gap-1 rounded-full bg-violet-500/20 px-2.5 py-0.5 text-violet-400 hover:bg-violet-500/30"
+          >
+            <FolderPlus className="h-3 w-3" />
+            <span>创建 Domain</span>
+          </button>
+          <button
+            type="button"
+            onClick={clearSelection}
+            className="rounded-full p-0.5 opacity-60 hover:bg-slate-500/20 hover:opacity-100"
+            title="清除多选"
+          >
+            <X className="h-3 w-3" />
+          </button>
+        </div>
+      )}
+
+      {/* 画布空白处右键上下文菜单（支持在光标位置快速新建实体、视图与快捷操作） */}
+      {canvasContextMenu !== null && (() => {
+        const vw = typeof window !== 'undefined' ? window.innerWidth : 1280;
+        const vh = typeof window !== 'undefined' ? window.innerHeight : 800;
+        const menuW = 224;
+        const menuH = activeView.kind === 'er' ? 260 : 370;
+        const left = Math.max(8, Math.min(canvasContextMenu.clientX, vw - menuW - 8));
+        const top = Math.max(8, Math.min(canvasContextMenu.clientY, vh - menuH - 8));
+
+        const createOptions: Array<{ kind: EntityKind; label: string; icon: React.ReactNode }> =
+          activeView.kind === 'er'
+            ? [{ kind: 'table', label: '新建数据表 (Table)', icon: <Table2 className="h-3.5 w-3.5 text-amber-400" /> }]
+            : [
+                { kind: 'service', label: '新建服务 (Service)', icon: <Server className="h-3.5 w-3.5 text-indigo-400" /> },
+                { kind: 'database', label: '新建数据库 (Database)', icon: <Database className="h-3.5 w-3.5 text-amber-400" /> },
+                { kind: 'queue', label: '新建消息队列 (Queue)', icon: <Radio className="h-3.5 w-3.5 text-emerald-400" /> },
+                { kind: 'cache', label: '新建缓存 (Cache)', icon: <HardDrive className="h-3.5 w-3.5 text-rose-400" /> },
+                { kind: 'gateway', label: '新建网关 (Gateway)', icon: <Shield className="h-3.5 w-3.5 text-cyan-400" /> },
+                { kind: 'external', label: '新建外部依赖 (External)', icon: <Globe className="h-3.5 w-3.5 text-slate-400" /> },
+              ];
+
+        const divider = isDark ? 'border-slate-800' : 'border-slate-200';
+        const itemClass = isDark
+          ? 'hover:bg-slate-800/90 text-slate-200'
+          : 'hover:bg-slate-100 text-slate-800';
+
+        return (
+          <div
+            data-testid="canvas-context-menu"
+            style={{ left: `${left}px`, top: `${top}px`, width: `${menuW}px` }}
+            className={`fixed z-50 rounded-xl border p-1.5 font-mono text-[11px] backdrop-blur-xl shadow-2xl ${
+              isDark
+                ? 'border-[#1F2937] bg-[#111827]/95 text-slate-200'
+                : 'border-slate-200 bg-white/95 text-slate-800'
+            }`}
+          >
+            <div className="flex items-center gap-1 px-2 py-1 text-[10px] uppercase tracking-wider opacity-50">
+              <Plus className="h-3 w-3" />
+              <span>在此处新建</span>
+            </div>
+            {createOptions.map((opt) => (
+              <button
+                key={opt.kind}
+                type="button"
+                onClick={() => {
+                  createEntityAtPosition(
+                    opt.kind,
+                    canvasContextMenu.worldX,
+                    canvasContextMenu.worldY,
+                  );
+                  setCanvasContextMenu(null);
+                }}
+                className={`flex w-full items-center gap-2 rounded-lg px-2.5 py-1.5 text-left transition ${itemClass}`}
+              >
+                {opt.icon}
+                <span>{opt.label}</span>
+              </button>
+            ))}
+
+            <div className={`my-1.5 border-t ${divider}`} />
+
+            <button
+              type="button"
+              onClick={() => {
+                fitToView();
+                setCanvasContextMenu(null);
+              }}
+              className={`flex w-full items-center justify-between rounded-lg px-2.5 py-1.5 text-left transition ${itemClass}`}
+            >
+              <span className="flex items-center gap-2">
+                <Scan className="h-3.5 w-3.5 opacity-75" />
+                <span>自适应画布</span>
+              </span>
+              <span className="text-[10px] opacity-45">0</span>
+            </button>
+
+            <button
+              type="button"
+              disabled={manualWaypointEdgeIds.size === 0}
+              onClick={() => {
+                resetAllManualRoutes();
+                setCanvasContextMenu(null);
+              }}
+              className={`flex w-full items-center gap-2 rounded-lg px-2.5 py-1.5 text-left transition disabled:opacity-35 ${itemClass}`}
+            >
+              <RotateCcw className="h-3.5 w-3.5 opacity-75" />
+              <span>重置全部手动拐点</span>
+            </button>
+
+            <div className="grid grid-cols-2 gap-1 pt-0.5">
+              <button
+                type="button"
+                disabled={!history.canUndo}
+                onClick={() => {
+                  undo();
+                  setCanvasContextMenu(null);
+                }}
+                className={`flex items-center justify-center gap-1 rounded-lg px-2 py-1.5 transition disabled:opacity-35 ${itemClass}`}
+              >
+                <Undo2 className="h-3 w-3" />
+                <span>撤销</span>
+              </button>
+              <button
+                type="button"
+                disabled={!history.canRedo}
+                onClick={() => {
+                  redo();
+                  setCanvasContextMenu(null);
+                }}
+                className={`flex items-center justify-center gap-1 rounded-lg px-2 py-1.5 transition disabled:opacity-35 ${itemClass}`}
+              >
+                <Redo2 className="h-3 w-3" />
+                <span>重做</span>
+              </button>
+            </div>
+
+            <div className={`my-1.5 border-t ${divider}`} />
+
+            <button
+              type="button"
+              onClick={() => {
+                setCanvasContextMenu(null);
+                openCommandPalette();
+              }}
+              className={`flex w-full items-center justify-between rounded-lg px-2.5 py-1.5 text-left transition ${itemClass}`}
+            >
+              <span className="flex items-center gap-2">
+                <Command className="h-3.5 w-3.5 text-sky-400" />
+                <span>打开命令面板</span>
+              </span>
+              <span className="text-[10px] opacity-45">⌘K</span>
+            </button>
+
+            <button
+              type="button"
+              onClick={() => {
+                downloadDualThemeSvg(workspace, activeViewId, { routerOptions });
+                setCanvasContextMenu(null);
+              }}
+              className={`flex w-full items-center gap-2 rounded-lg px-2.5 py-1.5 text-left transition ${itemClass}`}
+            >
+              <Download className="h-3.5 w-3.5 opacity-75" />
+              <span>导出双主题 SVG</span>
+            </button>
+
+            <button
+              type="button"
+              onClick={() => {
+                toggleZenMode();
+                setCanvasContextMenu(null);
+              }}
+              className={`flex w-full items-center justify-between rounded-lg px-2.5 py-1.5 text-left transition ${itemClass}`}
+            >
+              <span className="flex items-center gap-2">
+                <Maximize2 className="h-3.5 w-3.5 opacity-75" />
+                <span>切换 Zen 模式</span>
+              </span>
+              <span className="text-[10px] opacity-45">Z</span>
+            </button>
+          </div>
+        );
+      })()}
+
+      {/* 点击连线引导横幅（从实体右键菜单点击「连线至其他节点」时出现） */}
+      {connectSourceId !== null && (
+        <div
+          className={`fixed left-1/2 top-16 z-40 flex -translate-x-1/2 items-center gap-2 rounded-full border px-3.5 py-1.5 font-mono text-[11px] backdrop-blur-xl shadow-xl ${
+            isDark
+              ? 'border-sky-500/60 bg-[#111827]/95 text-sky-300'
+              : 'border-sky-600/60 bg-white/95 text-sky-700'
+          }`}
+        >
+          <Link2 className="h-3.5 w-3.5" />
+          <span>
+            正在从 <strong>{workspace.model.entities[connectSourceId]?.name ?? connectSourceId}</strong> 建立连线 — 点击目标卡片完成连接
+          </span>
+          <button
+            type="button"
+            onClick={() => setConnectSourceId(null)}
+            className="rounded-full px-1.5 py-0.5 text-[10px] hover:bg-slate-500/20"
+          >
+            取消 (Esc)
+          </button>
+        </div>
+      )}
+
+      {/* 实体右键上下文菜单 */}
+      {entityContextMenu !== null && (() => {
+        const entity = workspace.model.entities[entityContextMenu.entityId];
+        const node = activeView.nodes[entityContextMenu.entityId];
+        if (entity === undefined || node === undefined) return null;
+
+        const vw = typeof window !== 'undefined' ? window.innerWidth : 1280;
+        const vh = typeof window !== 'undefined' ? window.innerHeight : 800;
+        const menuW = 232;
+        const menuH = 340;
+        const left = Math.max(8, Math.min(entityContextMenu.clientX, vw - menuW - 8));
+        const top = Math.max(8, Math.min(entityContextMenu.clientY, vh - menuH - 8));
+
+        const isLocked = lockedEntityIds.includes(entity.id);
+        const isCollapsed = node.collapsed === true;
+        const isEgo = egoFocus?.entityId === entity.id;
+        const canDrill = drillableEntityIds.has(entity.id);
+        const divider = isDark ? 'border-slate-800' : 'border-slate-200';
+        const itemClass = isDark
+          ? 'hover:bg-slate-800/90 text-slate-200'
+          : 'hover:bg-slate-100 text-slate-800';
+
+        return (
+          <div
+            data-testid="entity-context-menu"
+            style={{ left: `${left}px`, top: `${top}px`, width: `${menuW}px` }}
+            className={`fixed z-50 rounded-xl border p-1.5 font-mono text-[11px] backdrop-blur-xl shadow-2xl ${
+              isDark
+                ? 'border-[#1F2937] bg-[#111827]/95 text-slate-200'
+                : 'border-slate-200 bg-white/95 text-slate-800'
+            }`}
+          >
+            <div className={`mb-1 border-b px-2 py-1.5 ${divider}`}>
+              <div className="truncate font-sans text-xs font-semibold">{entity.name}</div>
+              <div className="truncate text-[10px] opacity-55">
+                {entity.kind.toUpperCase()} · {entity.id}
+              </div>
+            </div>
+
+            <button
+              type="button"
+              onClick={() => {
+                spawnDownstreamEntity(entity.id);
+                setEntityContextMenu(null);
+              }}
+              className={`flex w-full items-center justify-between rounded-lg px-2.5 py-1.5 text-left transition ${itemClass}`}
+            >
+              <span className="flex items-center gap-2">
+                <GitBranchPlus className="h-3.5 w-3.5 text-sky-400" />
+                <span>派生下游节点并连线</span>
+              </span>
+              <span className="text-[10px] opacity-45">Tab</span>
+            </button>
+
+            <button
+              type="button"
+              onClick={() => {
+                setConnectSourceId(entity.id);
+                setEntityContextMenu(null);
+              }}
+              className={`flex w-full items-center gap-2 rounded-lg px-2.5 py-1.5 text-left transition ${itemClass}`}
+            >
+              <Link2 className="h-3.5 w-3.5 text-emerald-400" />
+              <span>连线至其他节点…</span>
+            </button>
+
+            {canDrill && (
+              <button
+                type="button"
+                onClick={() => {
+                  drillDownEntity(entity.id);
+                  setEntityContextMenu(null);
+                }}
+                className={`flex w-full items-center gap-2 rounded-lg px-2.5 py-1.5 text-left text-sky-400 transition hover:bg-sky-500/15`}
+              >
+                <ArrowDownRight className="h-3.5 w-3.5" />
+                <span>进入下钻子视图</span>
+              </button>
+            )}
+
+            <div className={`my-1.5 border-t ${divider}`} />
+
+            <button
+              type="button"
+              onClick={() => {
+                setEgoFocus(isEgo ? null : { entityId: entity.id, hops: 1 });
+                setEntityContextMenu(null);
+              }}
+              className={`flex w-full items-center gap-2 rounded-lg px-2.5 py-1.5 text-left transition ${itemClass}`}
+            >
+              <Crosshair className="h-3.5 w-3.5 opacity-75" />
+              <span>{isEgo ? '取消 1-Hop 聚焦' : '1-Hop 邻域聚焦'}</span>
+            </button>
+
+            <button
+              type="button"
+              onClick={() => {
+                toggleNodeCollapsed(entity.id);
+                setEntityContextMenu(null);
+              }}
+              className={`flex w-full items-center gap-2 rounded-lg px-2.5 py-1.5 text-left transition ${itemClass}`}
+            >
+              {isCollapsed ? (
+                <UnfoldVertical className="h-3.5 w-3.5 opacity-75" />
+              ) : (
+                <FoldVertical className="h-3.5 w-3.5 opacity-75" />
+              )}
+              <span>{isCollapsed ? '展开卡片详情' : '折叠卡片'}</span>
+            </button>
+
+            <button
+              type="button"
+              onClick={() => {
+                toggleNodeLock(entity.id);
+                setEntityContextMenu(null);
+              }}
+              className={`flex w-full items-center gap-2 rounded-lg px-2.5 py-1.5 text-left transition ${itemClass}`}
+            >
+              {isLocked ? (
+                <Unlock className="h-3.5 w-3.5 text-amber-400" />
+              ) : (
+                <Lock className="h-3.5 w-3.5 opacity-75" />
+              )}
+              <span>{isLocked ? '解锁节点位置' : '锁定节点位置'}</span>
+            </button>
+
+            <button
+              type="button"
+              onClick={() => {
+                selectEntity(entity.id);
+                setEntityContextMenu(null);
+              }}
+              className={`flex w-full items-center gap-2 rounded-lg px-2.5 py-1.5 text-left transition ${itemClass}`}
+            >
+              <Sliders className="h-3.5 w-3.5 opacity-75" />
+              <span>打开属性检查器</span>
+            </button>
+
+            <div className={`my-1.5 border-t ${divider}`} />
+
+            <button
+              type="button"
+              onClick={() => {
+                removeEntityFromActiveView(entity.id);
+                setEntityContextMenu(null);
+              }}
+              className="flex w-full items-center gap-2 rounded-lg px-2.5 py-1.5 text-left text-amber-400 transition hover:bg-amber-500/15"
+            >
+              <EyeOff className="h-3.5 w-3.5" />
+              <span>仅从当前视图移除</span>
+            </button>
+
+            <button
+              type="button"
+              onClick={() => {
+                deleteEntityFromModel(entity.id);
+                setEntityContextMenu(null);
+              }}
+              className="flex w-full items-center gap-2 rounded-lg px-2.5 py-1.5 text-left text-rose-400 transition hover:bg-rose-500/15"
+            >
+              <Trash2 className="h-3.5 w-3.5" />
+              <span>从模型永久删除</span>
+            </button>
+          </div>
+        );
+      })()}
+
+      {/* 边右键上下文菜单（支持自动路由重置、方向反转、视图隐藏与模型删除） */}
+      {edgeContextMenu !== null && (() => {
+        const edgeObj = projection.edges.find((e) => e.id === edgeContextMenu.edgeId);
+        const vw = typeof window !== 'undefined' ? window.innerWidth : 1280;
+        const vh = typeof window !== 'undefined' ? window.innerHeight : 800;
+        const menuW = 224;
+        const menuH = 250;
+        const left = Math.max(8, Math.min(edgeContextMenu.clientX, vw - menuW - 8));
+        const top = Math.max(8, Math.min(edgeContextMenu.clientY, vh - menuH - 8));
+        const divider = isDark ? 'border-slate-800' : 'border-slate-200';
+
+        const singleDirectRelId =
+          edgeObj !== undefined &&
+          !edgeObj.isRolledUp &&
+          edgeObj.underlyingRelationIds.length === 1
+            ? (edgeObj.underlyingRelationIds[0] ?? null)
+            : null;
+        const srcName = edgeObj
+          ? (workspace.model.entities[edgeObj.sourceEntityId]?.name ?? edgeObj.sourceEntityId)
+          : '';
+        const tgtName = edgeObj
+          ? (workspace.model.entities[edgeObj.targetEntityId]?.name ?? edgeObj.targetEntityId)
+          : '';
+
+        return (
+          <div
+            data-testid="edge-context-menu"
+            style={{ left: `${left}px`, top: `${top}px`, width: `${menuW}px` }}
+            className={`fixed z-50 rounded-xl border p-1.5 font-mono text-[11px] backdrop-blur-xl shadow-2xl ${
+              isDark
+                ? 'border-[#1F2937] bg-[#111827]/95 text-slate-200'
+                : 'border-slate-200 bg-white/95 text-slate-800'
+            }`}
+          >
+            {edgeObj !== undefined && (
+              <div className={`mb-1 border-b px-2 py-1.5 ${divider}`}>
+                <div className="truncate font-sans text-xs font-semibold">
+                  {srcName} → {tgtName}
+                </div>
+                <div className="truncate text-[10px] opacity-55">
+                  {edgeObj.kind.toUpperCase()} · {edgeObj.badgeText}
+                </div>
+              </div>
+            )}
+
+            <button
+              type="button"
+              disabled={!manualWaypointEdgeIds.has(edgeContextMenu.edgeId)}
+              onClick={() => {
+                resetEdgeToAutoRoute(edgeContextMenu.edgeId);
+                setEdgeContextMenu(null);
+              }}
+              className="flex w-full items-center gap-2 rounded-lg px-2.5 py-1.5 text-left transition hover:bg-sky-500/15 hover:text-sky-400 disabled:opacity-35"
+            >
+              <RotateCcw className="h-3.5 w-3.5" />
+              <span>重置为自动路由</span>
+            </button>
+
+            {singleDirectRelId !== null && (
+              <button
+                type="button"
+                onClick={() => {
+                  reverseRelationDirection(singleDirectRelId);
+                  setEdgeContextMenu(null);
+                }}
+                className="flex w-full items-center gap-2 rounded-lg px-2.5 py-1.5 text-left transition hover:bg-slate-500/15"
+              >
+                <ArrowLeftRight className="h-3.5 w-3.5" />
+                <span>反转连线方向</span>
+              </button>
+            )}
+
+            <button
+              type="button"
+              onClick={() => {
+                selectEdge(edgeContextMenu.edgeId);
+                setEdgeContextMenu(null);
+              }}
+              className="flex w-full items-center gap-2 rounded-lg px-2.5 py-1.5 text-left transition hover:bg-slate-500/15"
+            >
+              <Sliders className="h-3.5 w-3.5" />
+              <span>打开边属性检查器</span>
+            </button>
+
+            <div className={`my-1.5 border-t ${divider}`} />
+
+            <button
+              type="button"
+              onClick={() => {
+                toggleEdgeHidden(edgeContextMenu.edgeId);
+                setEdgeContextMenu(null);
+              }}
+              className="flex w-full items-center gap-2 rounded-lg px-2.5 py-1.5 text-left text-amber-400 transition hover:bg-amber-500/15"
+            >
+              <EyeOff className="h-3.5 w-3.5" />
+              <span>仅在当前视图隐藏</span>
+            </button>
+
+            {edgeObj !== undefined && edgeObj.underlyingRelationIds.length > 0 && (
+              <button
+                type="button"
+                onClick={() => {
+                  deleteRelationsFromModel(edgeObj.underlyingRelationIds);
+                  setEdgeContextMenu(null);
+                }}
+                className="flex w-full items-center gap-2 rounded-lg px-2.5 py-1.5 text-left text-rose-400 transition hover:bg-rose-500/15"
+              >
+                <Trash2 className="h-3.5 w-3.5" />
+                <span>
+                  从模型删除连线
+                  {edgeObj.underlyingRelationIds.length > 1
+                    ? ` (${edgeObj.underlyingRelationIds.length} 条)`
+                    : ''}
+                </span>
+              </button>
+            )}
+          </div>
+        );
+      })()}
+
+      {/* Routing X-Ray 开启时左下角浮现的实时调参微卡 */}
+      <RoutingXRayTunerCard
+        gridCols={routing.debug.gridX.length}
+        gridRows={routing.debug.gridY.length}
+        crossingCount={routing.crossings.length}
+      />
+    </>
+  );
+}

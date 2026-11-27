@@ -1,0 +1,40 @@
+schemaVersion: "0.2"
+id: view_l1_system
+name: L1 系统上下文
+kind: architecture
+autoRollupEdges: true
+consolidateEdges: true
+defaultFlowId: flow_place_order
+nodes:
+  db_order:
+    x: 760
+    y: 120
+    pinned: true
+  gw_api:
+    x: 38
+    y: 226
+    pinned: true
+  mq_events:
+    x: 760
+    y: 400
+    pinned: true
+  svc_inventory:
+    x: 394
+    y: 400
+    pinned: true
+  svc_order:
+    x: 380
+    y: 200
+    pinned: true
+  svc_payment:
+    x: 760
+    y: 260
+    pinned: true
+visualGroups:
+  - id: vg_trade_zone
+    title: Trade Domain
+    x: 330
+    y: 70
+    width: 680
+    height: 450
+    tone: blue

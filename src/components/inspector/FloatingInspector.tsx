@@ -1,0 +1,1293 @@
+import { useMemo, useState } from 'react';
+import {
+  ArrowDownRight,
+  Crosshair,
+  Eye,
+  EyeOff,
+  Lock,
+  Plus,
+  Route,
+  Trash2,
+  Unlock,
+  X,
+} from 'lucide-react';
+import { ENTITY_ACCENT_COLORS, ID_PATTERN } from '../../core/schema/constants';
+import type {
+  Cardinality,
+  Entity,
+  EntityMember,
+  Flow,
+  MemberKind,
+  ProjectionFilterOptions,
+  RelationKind,
+  RenderedEdge,
+} from '../../core/schema/types';
+import { projectView } from '../../core/engine/projection';
+import { useWorkspaceStore } from '../../store/useWorkspaceStore';
+
+function sanitizeMemberSlug(raw: string): string {
+  const slug = raw
+    .toLowerCase()
+    .replace(/[^a-z0-9_]+/g, '_')
+    .replace(/^_+|_+$/g, '');
+  if (slug === '') return 'item';
+  return /^[a-z]/.test(slug) ? slug : `m_${slug}`;
+}
+
+function defaultMemberKindForEntity(entity: Entity): MemberKind {
+  if (entity.kind === 'table') return 'column';
+  if (entity.kind === 'queue') return 'topic';
+  return 'endpoint';
+}
+
+function defaultMemberPrefix(kind: MemberKind): string {
+  if (kind === 'column') return 'col_';
+  if (kind === 'topic') return 'top_';
+  return 'ep_';
+}
+
+/**
+ * 收集某个实体的所有后代实体 ID（含自身），带 visited 防环保护
+ */
+function collectEntityFamily(
+  rootId: string,
+  entities: Record<string, Entity>,
+): Set<string> {
+  const family = new Set<string>([rootId]);
+  for (const candidate of Object.values(entities)) {
+    const visited = new Set<string>();
+    let curr: string | undefined = candidate.id;
+    while (curr !== undefined) {
+      if (curr === rootId) {
+        family.add(candidate.id);
+        break;
+      }
+      if (visited.has(curr)) break;
+      visited.add(curr);
+      const ent: Entity | undefined = entities[curr];
+      curr = ent?.parentId;
+    }
+  }
+  return family;
+}
+
+export function FloatingInspector() {
+  const workspace = useWorkspaceStore((s) => s.workspace);
+  const activeViewId = useWorkspaceStore((s) => s.activeViewId);
+  const selectedEntityId = useWorkspaceStore((s) => s.selectedEntityId);
+  const selectedEdgeId = useWorkspaceStore((s) => s.selectedEdgeId);
+  const lockedEntityIds = useWorkspaceStore((s) => s.lockedEntityIds);
+  const egoFocus = useWorkspaceStore((s) => s.egoFocus);
+  const activeFlowId = useWorkspaceStore((s) => s.activeFlowId);
+  const enabledChannels = useWorkspaceStore((s) => s.enabledChannels);
+  const consolidateEdgesOverride = useWorkspaceStore((s) => s.consolidateEdgesOverride);
+  const theme = useWorkspaceStore((s) => s.theme);
+  const zenMode = useWorkspaceStore((s) => s.zenMode);
+  const drawerOpen = useWorkspaceStore((s) => s.drawerOpen);
+  const drawerHeight = useWorkspaceStore((s) => s.drawerHeight);
+
+  const clearSelection = useWorkspaceStore((s) => s.clearSelection);
+  const updateEntity = useWorkspaceStore((s) => s.updateEntity);
+  const updateRelation = useWorkspaceStore((s) => s.updateRelation);
+  const addStepToFlow = useWorkspaceStore((s) => s.addStepToFlow);
+  const removeStepFromFlow = useWorkspaceStore((s) => s.removeStepFromFlow);
+  const createView = useWorkspaceStore((s) => s.createView);
+  const toggleNodeLock = useWorkspaceStore((s) => s.toggleNodeLock);
+  const toggleEdgeHidden = useWorkspaceStore((s) => s.toggleEdgeHidden);
+  const setEgoFocus = useWorkspaceStore((s) => s.setEgoFocus);
+  const setActiveFlow = useWorkspaceStore((s) => s.setActiveFlow);
+  const drillDownEntity = useWorkspaceStore((s) => s.drillDownEntity);
+
+  const [newMemberName, setNewMemberName] = useState('');
+  const [newMemberType, setNewMemberType] = useState('');
+  const [stepFlowDraft, setStepFlowDraft] = useState<string>('');
+  const [stepOrderDraft, setStepOrderDraft] = useState<string>('1');
+
+  const activeView = workspace.views[activeViewId];
+  const selectedEntity =
+    selectedEntityId !== null ? workspace.model.entities[selectedEntityId] : undefined;
+
+  // 若选中边，按当前视图投影解析对应的 RenderedEdge
+  const selectedEdge: RenderedEdge | undefined = useMemo(() => {
+    if (selectedEdgeId === null || activeView === undefined) return undefined;
+    const opts: ProjectionFilterOptions = { enabledChannels };
+    if (consolidateEdgesOverride !== null) {
+      opts.consolidateEdgesOverride = consolidateEdgesOverride;
+    }
+    const proj = projectView(workspace.model, activeView, opts);
+    return proj.edges.find((e) => e.id === selectedEdgeId);
+  }, [selectedEdgeId, activeView, workspace.model, enabledChannels, consolidateEdgesOverride]);
+
+  // 反向链路索引（Reverse Flow Index）
+  const participatingFlows = useMemo(() => {
+    if (selectedEntity === undefined) return [];
+    const family = collectEntityFamily(selectedEntity.id, workspace.model.entities);
+    const hits: Array<{ flow: Flow; orders: number[] }> = [];
+
+    for (const flow of Object.values(workspace.model.flows)) {
+      const orders = new Set<number>();
+      for (const step of flow.steps) {
+        const rel = workspace.model.relations[step.relationId];
+        if (rel === undefined) continue;
+        if (family.has(rel.source.entityId) || family.has(rel.target.entityId)) {
+          orders.add(step.order);
+        }
+      }
+      if (orders.size > 0) {
+        hits.push({
+          flow,
+          orders: Array.from(orders).sort((a, b) => a - b),
+        });
+      }
+    }
+    return hits;
+  }, [selectedEntity, workspace.model.entities, workspace.model.flows, workspace.model.relations]);
+
+  const drillView = useMemo(() => {
+    if (selectedEntity === undefined) return undefined;
+    return Object.values(workspace.views).find((v) => v.rootEntityId === selectedEntity.id);
+  }, [selectedEntity, workspace.views]);
+
+  // 未选中或 Zen 模式时不渲染任何 DOM（零占位）
+  if (zenMode || (selectedEntity === undefined && selectedEdge === undefined)) {
+    return null;
+  }
+
+  const isDark = theme === 'dark';
+  const panelClass = isDark
+    ? 'bg-[#111827]/95 border-[#1F2937] text-slate-200 shadow-2xl shadow-black/50'
+    : 'bg-white/95 border-slate-200 text-slate-800 shadow-xl shadow-slate-900/10';
+  const inputClass = isDark
+    ? 'bg-[#0B0F17] border-[#1F2937] text-slate-100 focus:border-sky-500'
+    : 'bg-slate-50 border-slate-200 text-slate-900 focus:border-sky-600';
+  const sectionBorder = isDark ? 'border-slate-800' : 'border-slate-200';
+  const mutedText = isDark ? 'text-slate-400' : 'text-slate-500';
+  const bottomOffset = drawerOpen ? drawerHeight + 40 : 40;
+
+  const renderSpecForm = (entity: Entity): React.ReactNode => {
+    switch (entity.kind) {
+      case 'domain':
+        return (
+          <div className="space-y-2">
+            <label className="block">
+              <span className={`text-[10px] font-mono ${mutedText}`}>boundaryType</span>
+              <select
+                value={entity.spec?.boundaryType ?? 'business_domain'}
+                onChange={(e) => {
+                  const val = e.target.value;
+                  if (val === 'business_domain' || val === 'vpc' || val === 'k8s_namespace') {
+                    updateEntity(entity.id, (prev) => {
+                      if (prev.kind !== 'domain') return prev;
+                      return { ...prev, spec: { ...prev.spec, boundaryType: val } };
+                    });
+                  }
+                }}
+                className={`mt-1 w-full rounded border px-2 py-1 font-mono text-xs outline-none ${inputClass}`}
+              >
+                <option value="business_domain">business_domain</option>
+                <option value="vpc">vpc</option>
+                <option value="k8s_namespace">k8s_namespace</option>
+              </select>
+            </label>
+            <label className="block">
+              <span className={`text-[10px] font-mono ${mutedText}`}>owner</span>
+              <input
+                type="text"
+                value={entity.spec?.owner ?? ''}
+                onChange={(e) =>
+                  updateEntity(entity.id, (prev) => {
+                    if (prev.kind !== 'domain') return prev;
+                    return { ...prev, spec: { ...prev.spec, owner: e.target.value } };
+                  })
+                }
+                className={`mt-1 w-full rounded border px-2 py-1 font-mono text-xs outline-none ${inputClass}`}
+              />
+            </label>
+            <label className="block">
+              <span className={`text-[10px] font-mono ${mutedText}`}>securityZone</span>
+              <select
+                value={entity.spec?.securityZone ?? 'internal'}
+                onChange={(e) => {
+                  const val = e.target.value;
+                  if (val === 'public' || val === 'dmz' || val === 'internal' || val === 'restricted') {
+                    updateEntity(entity.id, (prev) => {
+                      if (prev.kind !== 'domain') return prev;
+                      return { ...prev, spec: { ...prev.spec, securityZone: val } };
+                    });
+                  }
+                }}
+                className={`mt-1 w-full rounded border px-2 py-1 font-mono text-xs outline-none ${inputClass}`}
+              >
+                <option value="public">public</option>
+                <option value="dmz">dmz</option>
+                <option value="internal">internal</option>
+                <option value="restricted">restricted</option>
+              </select>
+            </label>
+          </div>
+        );
+
+      case 'gateway':
+        return (
+          <div className="space-y-2">
+            <div className="grid grid-cols-2 gap-2">
+              <label className="block">
+                <span className={`text-[10px] font-mono ${mutedText}`}>runtime</span>
+                <input
+                  type="text"
+                  value={entity.spec?.runtime ?? ''}
+                  onChange={(e) =>
+                    updateEntity(entity.id, (prev) => {
+                      if (prev.kind !== 'gateway') return prev;
+                      return { ...prev, spec: { ...prev.spec, runtime: e.target.value } };
+                    })
+                  }
+                  className={`mt-1 w-full rounded border px-2 py-1 font-mono text-xs outline-none ${inputClass}`}
+                />
+              </label>
+              <label className="block">
+                <span className={`text-[10px] font-mono ${mutedText}`}>authMode</span>
+                <select
+                  value={entity.spec?.authMode ?? 'JWT'}
+                  onChange={(e) => {
+                    const v = e.target.value;
+                    if (v === 'JWT' || v === 'mTLS' || v === 'API_Key' || v === 'OAuth2' || v === 'None') {
+                      updateEntity(entity.id, (prev) => {
+                        if (prev.kind !== 'gateway') return prev;
+                        return { ...prev, spec: { ...prev.spec, authMode: v } };
+                      });
+                    }
+                  }}
+                  className={`mt-1 w-full rounded border px-2 py-1 font-mono text-xs outline-none ${inputClass}`}
+                >
+                  <option value="JWT">JWT</option>
+                  <option value="mTLS">mTLS</option>
+                  <option value="API_Key">API_Key</option>
+                  <option value="OAuth2">OAuth2</option>
+                  <option value="None">None</option>
+                </select>
+              </label>
+            </div>
+            <div className="grid grid-cols-2 gap-2">
+              <label className="block">
+                <span className={`text-[10px] font-mono ${mutedText}`}>rateLimit</span>
+                <input
+                  type="text"
+                  value={entity.spec?.rateLimit ?? ''}
+                  onChange={(e) =>
+                    updateEntity(entity.id, (prev) => {
+                      if (prev.kind !== 'gateway') return prev;
+                      return { ...prev, spec: { ...prev.spec, rateLimit: e.target.value } };
+                    })
+                  }
+                  className={`mt-1 w-full rounded border px-2 py-1 font-mono text-xs outline-none ${inputClass}`}
+                />
+              </label>
+              <label className="block">
+                <span className={`text-[10px] font-mono ${mutedText}`}>sla</span>
+                <input
+                  type="text"
+                  value={entity.spec?.sla ?? ''}
+                  onChange={(e) =>
+                    updateEntity(entity.id, (prev) => {
+                      if (prev.kind !== 'gateway') return prev;
+                      return { ...prev, spec: { ...prev.spec, sla: e.target.value } };
+                    })
+                  }
+                  className={`mt-1 w-full rounded border px-2 py-1 font-mono text-xs outline-none ${inputClass}`}
+                />
+              </label>
+            </div>
+          </div>
+        );
+
+      case 'service':
+        return (
+          <div className="space-y-2">
+            <div className="grid grid-cols-2 gap-2">
+              <label className="block">
+                <span className={`text-[10px] font-mono ${mutedText}`}>runtime</span>
+                <input
+                  type="text"
+                  value={entity.spec?.runtime ?? ''}
+                  onChange={(e) =>
+                    updateEntity(entity.id, (prev) => {
+                      if (prev.kind !== 'service') return prev;
+                      return { ...prev, spec: { ...prev.spec, runtime: e.target.value } };
+                    })
+                  }
+                  className={`mt-1 w-full rounded border px-2 py-1 font-mono text-xs outline-none ${inputClass}`}
+                />
+              </label>
+              <label className="block">
+                <span className={`text-[10px] font-mono ${mutedText}`}>tier</span>
+                <select
+                  value={entity.spec?.tier ?? 'P0'}
+                  onChange={(e) => {
+                    const v = e.target.value;
+                    if (v === 'P0' || v === 'P1' || v === 'P2') {
+                      updateEntity(entity.id, (prev) => {
+                        if (prev.kind !== 'service') return prev;
+                        return { ...prev, spec: { ...prev.spec, tier: v } };
+                      });
+                    }
+                  }}
+                  className={`mt-1 w-full rounded border px-2 py-1 font-mono text-xs outline-none ${inputClass}`}
+                >
+                  <option value="P0">P0</option>
+                  <option value="P1">P1</option>
+                  <option value="P2">P2</option>
+                </select>
+              </label>
+            </div>
+            <div className="grid grid-cols-2 gap-2">
+              <label className="block">
+                <span className={`text-[10px] font-mono ${mutedText}`}>deployKind</span>
+                <select
+                  value={entity.spec?.deployKind ?? 'Stateless'}
+                  onChange={(e) => {
+                    const v = e.target.value;
+                    if (v === 'Stateless' || v === 'Worker' || v === 'CronJob' || v === 'Daemon') {
+                      updateEntity(entity.id, (prev) => {
+                        if (prev.kind !== 'service') return prev;
+                        return { ...prev, spec: { ...prev.spec, deployKind: v } };
+                      });
+                    }
+                  }}
+                  className={`mt-1 w-full rounded border px-2 py-1 font-mono text-xs outline-none ${inputClass}`}
+                >
+                  <option value="Stateless">Stateless</option>
+                  <option value="Worker">Worker</option>
+                  <option value="CronJob">CronJob</option>
+                  <option value="Daemon">Daemon</option>
+                </select>
+              </label>
+              <label className="block">
+                <span className={`text-[10px] font-mono ${mutedText}`}>sla</span>
+                <input
+                  type="text"
+                  value={entity.spec?.sla ?? ''}
+                  onChange={(e) =>
+                    updateEntity(entity.id, (prev) => {
+                      if (prev.kind !== 'service') return prev;
+                      return { ...prev, spec: { ...prev.spec, sla: e.target.value } };
+                    })
+                  }
+                  className={`mt-1 w-full rounded border px-2 py-1 font-mono text-xs outline-none ${inputClass}`}
+                />
+              </label>
+            </div>
+            <label className="block">
+              <span className={`text-[10px] font-mono ${mutedText}`}>owner</span>
+              <input
+                type="text"
+                value={entity.spec?.owner ?? ''}
+                onChange={(e) =>
+                  updateEntity(entity.id, (prev) => {
+                    if (prev.kind !== 'service') return prev;
+                    return { ...prev, spec: { ...prev.spec, owner: e.target.value } };
+                  })
+                }
+                className={`mt-1 w-full rounded border px-2 py-1 font-mono text-xs outline-none ${inputClass}`}
+              />
+            </label>
+          </div>
+        );
+
+      case 'database':
+        return (
+          <div className="space-y-2">
+            <div className="grid grid-cols-2 gap-2">
+              <label className="block">
+                <span className={`text-[10px] font-mono ${mutedText}`}>engine</span>
+                <input
+                  type="text"
+                  value={entity.spec?.engine ?? ''}
+                  onChange={(e) =>
+                    updateEntity(entity.id, (prev) => {
+                      if (prev.kind !== 'database') return prev;
+                      return { ...prev, spec: { ...prev.spec, engine: e.target.value } };
+                    })
+                  }
+                  className={`mt-1 w-full rounded border px-2 py-1 font-mono text-xs outline-none ${inputClass}`}
+                />
+              </label>
+              <label className="block">
+                <span className={`text-[10px] font-mono ${mutedText}`}>topology</span>
+                <select
+                  value={entity.spec?.topology ?? 'Single'}
+                  onChange={(e) => {
+                    const v = e.target.value;
+                    if (v === 'Single' || v === 'Primary-Replica' || v === 'Multi-AZ' || v === 'Sharded') {
+                      updateEntity(entity.id, (prev) => {
+                        if (prev.kind !== 'database') return prev;
+                        return { ...prev, spec: { ...prev.spec, topology: v } };
+                      });
+                    }
+                  }}
+                  className={`mt-1 w-full rounded border px-2 py-1 font-mono text-xs outline-none ${inputClass}`}
+                >
+                  <option value="Single">Single</option>
+                  <option value="Primary-Replica">Primary-Replica</option>
+                  <option value="Multi-AZ">Multi-AZ</option>
+                  <option value="Sharded">Sharded</option>
+                </select>
+              </label>
+            </div>
+            <label className="block">
+              <span className={`text-[10px] font-mono ${mutedText}`}>backupPolicy</span>
+              <input
+                type="text"
+                value={entity.spec?.backupPolicy ?? ''}
+                onChange={(e) =>
+                  updateEntity(entity.id, (prev) => {
+                    if (prev.kind !== 'database') return prev;
+                    return { ...prev, spec: { ...prev.spec, backupPolicy: e.target.value } };
+                  })
+                }
+                className={`mt-1 w-full rounded border px-2 py-1 font-mono text-xs outline-none ${inputClass}`}
+              />
+            </label>
+          </div>
+        );
+
+      case 'queue':
+        return (
+          <div className="space-y-2">
+            <label className="block">
+              <span className={`text-[10px] font-mono ${mutedText}`}>engine</span>
+              <input
+                type="text"
+                value={entity.spec?.engine ?? ''}
+                onChange={(e) =>
+                  updateEntity(entity.id, (prev) => {
+                    if (prev.kind !== 'queue') return prev;
+                    return { ...prev, spec: { ...prev.spec, engine: e.target.value } };
+                  })
+                }
+                className={`mt-1 w-full rounded border px-2 py-1 font-mono text-xs outline-none ${inputClass}`}
+              />
+            </label>
+            <div className="grid grid-cols-2 gap-2">
+              <label className="block">
+                <span className={`text-[10px] font-mono ${mutedText}`}>delivery</span>
+                <select
+                  value={entity.spec?.deliverySemantics ?? 'At-least-once'}
+                  onChange={(e) => {
+                    const v = e.target.value;
+                    if (v === 'At-least-once' || v === 'At-most-once' || v === 'Exactly-once') {
+                      updateEntity(entity.id, (prev) => {
+                        if (prev.kind !== 'queue') return prev;
+                        return { ...prev, spec: { ...prev.spec, deliverySemantics: v } };
+                      });
+                    }
+                  }}
+                  className={`mt-1 w-full rounded border px-2 py-1 font-mono text-xs outline-none ${inputClass}`}
+                >
+                  <option value="At-least-once">At-least-once</option>
+                  <option value="At-most-once">At-most-once</option>
+                  <option value="Exactly-once">Exactly-once</option>
+                </select>
+              </label>
+              <label className="block">
+                <span className={`text-[10px] font-mono ${mutedText}`}>retention</span>
+                <input
+                  type="text"
+                  value={entity.spec?.retention ?? ''}
+                  onChange={(e) =>
+                    updateEntity(entity.id, (prev) => {
+                      if (prev.kind !== 'queue') return prev;
+                      return { ...prev, spec: { ...prev.spec, retention: e.target.value } };
+                    })
+                  }
+                  className={`mt-1 w-full rounded border px-2 py-1 font-mono text-xs outline-none ${inputClass}`}
+                />
+              </label>
+            </div>
+          </div>
+        );
+
+      case 'cache':
+        return (
+          <div className="space-y-2">
+            <label className="block">
+              <span className={`text-[10px] font-mono ${mutedText}`}>engine</span>
+              <input
+                type="text"
+                value={entity.spec?.engine ?? ''}
+                onChange={(e) =>
+                  updateEntity(entity.id, (prev) => {
+                    if (prev.kind !== 'cache') return prev;
+                    return { ...prev, spec: { ...prev.spec, engine: e.target.value } };
+                  })
+                }
+                className={`mt-1 w-full rounded border px-2 py-1 font-mono text-xs outline-none ${inputClass}`}
+              />
+            </label>
+            <label className="block">
+              <span className={`text-[10px] font-mono ${mutedText}`}>evictionPolicy</span>
+              <input
+                type="text"
+                value={entity.spec?.evictionPolicy ?? ''}
+                onChange={(e) =>
+                  updateEntity(entity.id, (prev) => {
+                    if (prev.kind !== 'cache') return prev;
+                    return { ...prev, spec: { ...prev.spec, evictionPolicy: e.target.value } };
+                  })
+                }
+                className={`mt-1 w-full rounded border px-2 py-1 font-mono text-xs outline-none ${inputClass}`}
+              />
+            </label>
+          </div>
+        );
+
+      case 'table':
+        return (
+          <div className="space-y-2">
+            <div className="grid grid-cols-2 gap-2">
+              <label className="block">
+                <span className={`text-[10px] font-mono ${mutedText}`}>schemaName</span>
+                <input
+                  type="text"
+                  value={entity.spec?.schemaName ?? 'public'}
+                  onChange={(e) =>
+                    updateEntity(entity.id, (prev) => {
+                      if (prev.kind !== 'table') return prev;
+                      return { ...prev, spec: { ...prev.spec, schemaName: e.target.value } };
+                    })
+                  }
+                  className={`mt-1 w-full rounded border px-2 py-1 font-mono text-xs outline-none ${inputClass}`}
+                />
+              </label>
+              <label className="block">
+                <span className={`text-[10px] font-mono ${mutedText}`}>tableKind</span>
+                <select
+                  value={entity.spec?.tableKind ?? 'entity'}
+                  onChange={(e) => {
+                    const v = e.target.value;
+                    if (v === 'entity' || v === 'junction' || v === 'log' || v === 'partitioned') {
+                      updateEntity(entity.id, (prev) => {
+                        if (prev.kind !== 'table') return prev;
+                        return { ...prev, spec: { ...prev.spec, tableKind: v } };
+                      });
+                    }
+                  }}
+                  className={`mt-1 w-full rounded border px-2 py-1 font-mono text-xs outline-none ${inputClass}`}
+                >
+                  <option value="entity">entity</option>
+                  <option value="junction">junction</option>
+                  <option value="log">log</option>
+                  <option value="partitioned">partitioned</option>
+                </select>
+              </label>
+            </div>
+            {(entity.spec?.compositeIndexes?.length ?? 0) > 0 && (
+              <div>
+                <span className={`text-[10px] font-mono ${mutedText}`}>compositeIndexes</span>
+                <div className="mt-1 space-y-1">
+                  {entity.spec?.compositeIndexes?.map((cols, idx) => (
+                    <div
+                      key={`${cols.join('_')}_${idx}`}
+                      className={`rounded border px-2 py-0.5 font-mono text-[10px] ${inputClass}`}
+                    >
+                      ({cols.join(', ')})
+                    </div>
+                  ))}
+                </div>
+              </div>
+            )}
+          </div>
+        );
+
+      case 'component':
+        return (
+          <div className="space-y-2">
+            <label className="block">
+              <span className={`text-[10px] font-mono ${mutedText}`}>modulePath</span>
+              <input
+                type="text"
+                value={entity.spec?.modulePath ?? ''}
+                onChange={(e) =>
+                  updateEntity(entity.id, (prev) => {
+                    if (prev.kind !== 'component') return prev;
+                    return { ...prev, spec: { ...prev.spec, modulePath: e.target.value } };
+                  })
+                }
+                className={`mt-1 w-full rounded border px-2 py-1 font-mono text-xs outline-none ${inputClass}`}
+              />
+            </label>
+            <label className="block">
+              <span className={`text-[10px] font-mono ${mutedText}`}>responsibility</span>
+              <input
+                type="text"
+                value={entity.spec?.responsibility ?? ''}
+                onChange={(e) =>
+                  updateEntity(entity.id, (prev) => {
+                    if (prev.kind !== 'component') return prev;
+                    return { ...prev, spec: { ...prev.spec, responsibility: e.target.value } };
+                  })
+                }
+                className={`mt-1 w-full rounded border px-2 py-1 font-mono text-xs outline-none ${inputClass}`}
+              />
+            </label>
+          </div>
+        );
+
+      case 'external':
+        return (
+          <div className="space-y-2">
+            <label className="block">
+              <span className={`text-[10px] font-mono ${mutedText}`}>vendor</span>
+              <input
+                type="text"
+                value={entity.spec?.vendor ?? ''}
+                onChange={(e) =>
+                  updateEntity(entity.id, (prev) => {
+                    if (prev.kind !== 'external') return prev;
+                    return { ...prev, spec: { ...prev.spec, vendor: e.target.value } };
+                  })
+                }
+                className={`mt-1 w-full rounded border px-2 py-1 font-mono text-xs outline-none ${inputClass}`}
+              />
+            </label>
+            <label className="flex items-center gap-2 text-xs">
+              <input
+                type="checkbox"
+                checked={entity.spec?.degradable === true}
+                onChange={(e) =>
+                  updateEntity(entity.id, (prev) => {
+                    if (prev.kind !== 'external') return prev;
+                    return { ...prev, spec: { ...prev.spec, degradable: e.target.checked } };
+                  })
+                }
+              />
+              <span>可降级 (degradable)</span>
+            </label>
+          </div>
+        );
+    }
+  };
+
+  const handleAddMember = (entity: Entity): void => {
+    const trimmed = newMemberName.trim();
+    if (trimmed === '') return;
+    const memberKind = defaultMemberKindForEntity(entity);
+    const prefix = defaultMemberPrefix(memberKind);
+    const existingIds = new Set((entity.members ?? []).map((m) => m.id));
+    let candidateId = `${prefix}${sanitizeMemberSlug(trimmed)}`.slice(0, 56);
+    if (!ID_PATTERN.test(candidateId)) {
+      candidateId = `${prefix}item`;
+    }
+    let idx = 2;
+    while (existingIds.has(candidateId)) {
+      candidateId = `${candidateId.slice(0, 52)}_${idx}`;
+      idx += 1;
+    }
+
+    const nextMember: EntityMember = {
+      id: candidateId,
+      name: trimmed,
+      kind: memberKind,
+    };
+    const dtype = newMemberType.trim();
+    if (dtype !== '') {
+      nextMember.dataType = dtype;
+    }
+
+    updateEntity(
+      entity.id,
+      (prev) => ({
+        ...prev,
+        members: [...(prev.members ?? []), nextMember],
+      }),
+      `新增成员 ${trimmed}`,
+    );
+    setNewMemberName('');
+    setNewMemberType('');
+  };
+
+  // ---------------- 边检查器 ----------------
+  if (selectedEdge !== undefined) {
+    const srcName = workspace.model.entities[selectedEdge.sourceEntityId]?.name ?? selectedEdge.sourceEntityId;
+    const tgtName = workspace.model.entities[selectedEdge.targetEntityId]?.name ?? selectedEdge.targetEntityId;
+    const isEdgeHidden = activeView?.edges?.[selectedEdge.id]?.hidden === true;
+
+    return (
+      <aside
+        data-testid="floating-inspector"
+        style={{ bottom: `${bottomOffset}px` }}
+        className={`fixed right-3 top-16 z-30 flex w-[280px] flex-col overflow-hidden rounded-xl border backdrop-blur-xl ${panelClass}`}
+      >
+        <div className={`flex items-center justify-between border-b px-3 py-2.5 ${sectionBorder}`}>
+          <div className="min-w-0">
+            <div className="flex items-center gap-1.5">
+              <span className="rounded bg-sky-500/15 px-1.5 py-0.5 font-mono text-[10px] font-semibold uppercase text-sky-400">
+                {selectedEdge.kind}
+              </span>
+              {selectedEdge.isRolledUp && (
+                <span className="rounded bg-amber-500/15 px-1.5 py-0.5 font-mono text-[10px] text-amber-400">
+                  上卷
+                </span>
+              )}
+              {selectedEdge.isConsolidated && (
+                <span className="rounded bg-indigo-500/15 px-1.5 py-0.5 font-mono text-[10px] text-indigo-400">
+                  折叠
+                </span>
+              )}
+            </div>
+            <div className="mt-1 truncate text-xs font-semibold">
+              {srcName} → {tgtName}
+            </div>
+          </div>
+          <button
+            type="button"
+            onClick={clearSelection}
+            className="rounded p-1 opacity-60 hover:bg-slate-500/15 hover:opacity-100"
+            title="关闭检查器 (Esc)"
+          >
+            <X className="h-3.5 w-3.5" />
+          </button>
+        </div>
+
+        <div className="flex-1 space-y-3 overflow-y-auto p-3 text-xs">
+          <div className="flex items-center justify-between">
+            <span className={`font-mono text-[11px] ${mutedText}`}>
+              徽章：{selectedEdge.badgeText}
+            </span>
+            <button
+              type="button"
+              onClick={() => toggleEdgeHidden(selectedEdge.id)}
+              className="flex items-center gap-1 rounded border border-slate-700/60 px-2 py-1 font-mono text-[10px] hover:bg-slate-500/15"
+            >
+              {isEdgeHidden ? <Eye className="h-3 w-3" /> : <EyeOff className="h-3 w-3" />}
+              <span>{isEdgeHidden ? '恢复主干边' : '隐藏主干边'}</span>
+            </button>
+          </div>
+
+          <div className={`border-t pt-3 ${sectionBorder}`}>
+            <div className={`mb-2 font-mono text-[10px] uppercase tracking-wider ${mutedText}`}>
+              底层 Relation 明细 ({selectedEdge.underlyingRelationIds.length})
+            </div>
+            <div className="space-y-2.5">
+              {selectedEdge.underlyingRelationIds.map((relId) => {
+                const rel = workspace.model.relations[relId];
+                if (rel === undefined) return null;
+                const relHidden = activeView?.edges?.[relId]?.hidden === true;
+                const rSrc = workspace.model.entities[rel.source.entityId]?.name ?? rel.source.entityId;
+                const rTgt = workspace.model.entities[rel.target.entityId]?.name ?? rel.target.entityId;
+                const allFlows = Object.values(workspace.model.flows);
+                const linkedSteps = allFlows.flatMap((fl) =>
+                  fl.steps
+                    .filter((s) => s.relationId === rel.id)
+                    .map((s) => ({ flowId: fl.id, flowName: fl.name, order: s.order })),
+                );
+                const targetFlowId =
+                  stepFlowDraft !== '' && workspace.model.flows[stepFlowDraft] !== undefined
+                    ? stepFlowDraft
+                    : (allFlows[0]?.id ?? '');
+
+                return (
+                  <div
+                    key={relId}
+                    className={`space-y-2 rounded-lg border p-2.5 ${sectionBorder} ${relHidden ? 'opacity-55' : ''}`}
+                  >
+                    <div className="flex items-center justify-between gap-1">
+                      <span className="truncate font-mono text-[10px] text-sky-400">
+                        {rel.id}
+                      </span>
+                      <button
+                        type="button"
+                        onClick={() => toggleEdgeHidden(relId)}
+                        className="shrink-0 rounded px-1.5 py-0.5 font-mono text-[10px] hover:bg-slate-500/20"
+                        title="在当前视图中单独隐藏/恢复此关系"
+                      >
+                        {relHidden ? '恢复' : '隐藏'}
+                      </button>
+                    </div>
+                    <div className={`font-mono text-[10px] ${mutedText}`}>
+                      {rSrc} → {rTgt}
+                    </div>
+
+                    {/* 关系语义实时编辑（仅脏标 model/relations.yaml） */}
+                    <div className="grid grid-cols-2 gap-1.5">
+                      <label className="block">
+                        <span className={`text-[9.5px] font-mono ${mutedText}`}>kind</span>
+                        <select
+                          value={rel.kind}
+                          onChange={(e) => {
+                            const v = e.target.value;
+                            if (
+                              v === 'sync' ||
+                              v === 'async' ||
+                              v === 'data_rw' ||
+                              v === 'foreign_key' ||
+                              v === 'depends'
+                            ) {
+                              const nextKind: RelationKind = v;
+                              updateRelation(rel.id, (prev) => ({ ...prev, kind: nextKind }));
+                            }
+                          }}
+                          className={`mt-0.5 w-full rounded border px-1.5 py-0.5 font-mono text-[10.5px] outline-none ${inputClass}`}
+                        >
+                          <option value="sync">sync</option>
+                          <option value="async">async</option>
+                          <option value="data_rw">data_rw</option>
+                          <option value="foreign_key">foreign_key</option>
+                          <option value="depends">depends</option>
+                        </select>
+                      </label>
+                      <label className="block">
+                        <span className={`text-[9.5px] font-mono ${mutedText}`}>protocol</span>
+                        <input
+                          type="text"
+                          value={rel.protocol ?? ''}
+                          placeholder="HTTP/2 / gRPC"
+                          onChange={(e) =>
+                            updateRelation(rel.id, (prev) => {
+                              const next = { ...prev };
+                              if (e.target.value !== '') next.protocol = e.target.value;
+                              else delete next.protocol;
+                              return next;
+                            })
+                          }
+                          className={`mt-0.5 w-full rounded border px-1.5 py-0.5 font-mono text-[10.5px] outline-none ${inputClass}`}
+                        />
+                      </label>
+                    </div>
+
+                    <div className="grid grid-cols-2 gap-1.5">
+                      <label className="block">
+                        <span className={`text-[9.5px] font-mono ${mutedText}`}>label</span>
+                        <input
+                          type="text"
+                          value={rel.label ?? ''}
+                          placeholder="动作描述"
+                          onChange={(e) =>
+                            updateRelation(rel.id, (prev) => {
+                              const next = { ...prev };
+                              if (e.target.value !== '') next.label = e.target.value;
+                              else delete next.label;
+                              return next;
+                            })
+                          }
+                          className={`mt-0.5 w-full rounded border px-1.5 py-0.5 text-[10.5px] outline-none ${inputClass}`}
+                        />
+                      </label>
+                      {rel.kind === 'foreign_key' ? (
+                        <label className="block">
+                          <span className={`text-[9.5px] font-mono ${mutedText}`}>cardinality</span>
+                          <select
+                            value={rel.cardinality ?? 'N:1'}
+                            onChange={(e) => {
+                              const v = e.target.value;
+                              if (v === '1:1' || v === '1:N' || v === 'N:1' || v === 'N:M') {
+                                const nextCard: Cardinality = v;
+                                updateRelation(rel.id, (prev) => ({
+                                  ...prev,
+                                  cardinality: nextCard,
+                                }));
+                              }
+                            }}
+                            className={`mt-0.5 w-full rounded border px-1.5 py-0.5 font-mono text-[10.5px] outline-none ${inputClass}`}
+                          >
+                            <option value="N:1">N:1</option>
+                            <option value="1:N">1:N</option>
+                            <option value="1:1">1:1</option>
+                            <option value="N:M">N:M</option>
+                          </select>
+                        </label>
+                      ) : (
+                        <label className="block">
+                          <span className={`text-[9.5px] font-mono ${mutedText}`}>timeoutMs</span>
+                          <input
+                            type="number"
+                            value={rel.timeoutMs ?? ''}
+                            placeholder="1000"
+                            onChange={(e) => {
+                              const raw = e.target.value.trim();
+                              updateRelation(rel.id, (prev) => {
+                                const next = { ...prev };
+                                const num = Number(raw);
+                                if (raw !== '' && Number.isFinite(num) && num >= 0) {
+                                  next.timeoutMs = Math.round(num);
+                                } else {
+                                  delete next.timeoutMs;
+                                }
+                                return next;
+                              });
+                            }}
+                            className={`mt-0.5 w-full rounded border px-1.5 py-0.5 font-mono text-[10.5px] outline-none ${inputClass}`}
+                          />
+                        </label>
+                      )}
+                    </div>
+
+                    {rel.kind !== 'foreign_key' && (
+                      <label className="flex items-center gap-1.5 font-mono text-[10px]">
+                        <input
+                          type="checkbox"
+                          checked={rel.retryable === true}
+                          onChange={(e) =>
+                            updateRelation(rel.id, (prev) => {
+                              const next = { ...prev };
+                              if (e.target.checked) next.retryable = true;
+                              else delete next.retryable;
+                              return next;
+                            })
+                          }
+                        />
+                        <span>幂等可重试 (retryable)</span>
+                      </label>
+                    )}
+
+                    {/* 所属链路编排（直接将关系加入/移出 Flow） */}
+                    {allFlows.length > 0 && (
+                      <div className={`border-t pt-2 ${sectionBorder}`}>
+                        {linkedSteps.length > 0 && (
+                          <div className="mb-1.5 flex flex-wrap gap-1">
+                            {linkedSteps.map((st, sIdx) => (
+                              <span
+                                key={`${st.flowId}-${st.order}-${sIdx}`}
+                                className="inline-flex items-center gap-1 rounded bg-sky-500/15 px-1.5 py-0.5 font-mono text-[9.5px] text-sky-400"
+                              >
+                                <span>
+                                  {st.flowName} #{st.order}
+                                </span>
+                                <button
+                                  type="button"
+                                  onClick={() => removeStepFromFlow(st.flowId, rel.id, st.order)}
+                                  className="hover:text-rose-400"
+                                  title="从该链路移除此步骤"
+                                >
+                                  ×
+                                </button>
+                              </span>
+                            ))}
+                          </div>
+                        )}
+                        <div className="flex items-center gap-1">
+                          <select
+                            value={targetFlowId}
+                            onChange={(e) => setStepFlowDraft(e.target.value)}
+                            className={`min-w-0 flex-1 rounded border px-1.5 py-0.5 text-[10px] outline-none ${inputClass}`}
+                          >
+                            {allFlows.map((fl) => (
+                              <option key={fl.id} value={fl.id}>
+                                {fl.name}
+                              </option>
+                            ))}
+                          </select>
+                          <input
+                            type="number"
+                            min={1}
+                            value={stepOrderDraft}
+                            onChange={(e) => setStepOrderDraft(e.target.value)}
+                            className={`w-11 rounded border px-1 py-0.5 font-mono text-[10px] outline-none ${inputClass}`}
+                            title="步骤序号"
+                          />
+                          <button
+                            type="button"
+                            onClick={() => {
+                              if (targetFlowId === '') return;
+                              const ord = Math.max(1, Math.round(Number(stepOrderDraft) || 1));
+                              addStepToFlow(targetFlowId, {
+                                order: ord,
+                                relationId: rel.id,
+                                branch: rel.kind === 'async' ? 'async' : 'main',
+                              });
+                            }}
+                            className="shrink-0 rounded border border-sky-500/40 bg-sky-500/15 px-1.5 py-0.5 font-mono text-[10px] text-sky-400 hover:bg-sky-500/25"
+                            title="将此关系追加至所选业务链路"
+                          >
+                            +链路
+                          </button>
+                        </div>
+                      </div>
+                    )}
+                  </div>
+                );
+              })}
+            </div>
+          </div>
+        </div>
+      </aside>
+    );
+  }
+
+  // ---------------- 实体检查器 ----------------
+  if (selectedEntity === undefined) return null;
+  const accent = ENTITY_ACCENT_COLORS[selectedEntity.kind];
+  const isLocked = lockedEntityIds.includes(selectedEntity.id);
+  const isEgoFocused = egoFocus?.entityId === selectedEntity.id;
+
+  return (
+    <aside
+      data-testid="floating-inspector"
+      style={{ bottom: `${bottomOffset}px` }}
+      className={`fixed right-3 top-16 z-30 flex w-[280px] flex-col overflow-hidden rounded-xl border backdrop-blur-xl ${panelClass}`}
+    >
+      {/* 头部：语义色点 + 类型 + 只读 ID */}
+      <div className={`flex items-start justify-between border-b px-3 py-2.5 ${sectionBorder}`}>
+        <div className="min-w-0">
+          <div className="flex items-center gap-1.5">
+            <span
+              className="h-2.5 w-2.5 shrink-0 rounded-sm"
+              style={{ backgroundColor: accent }}
+            />
+            <span className="font-mono text-[10px] font-semibold uppercase tracking-wider opacity-80">
+              {selectedEntity.kind}
+            </span>
+          </div>
+          <div className={`mt-0.5 truncate font-mono text-[11px] ${mutedText}`}>
+            {selectedEntity.id}
+          </div>
+        </div>
+        <button
+          type="button"
+          onClick={clearSelection}
+          className="rounded p-1 opacity-60 hover:bg-slate-500/15 hover:opacity-100"
+          title="关闭检查器 (Esc)"
+        >
+          <X className="h-3.5 w-3.5" />
+        </button>
+      </div>
+
+      <div className="flex-1 space-y-3.5 overflow-y-auto p-3 text-xs">
+        {/* 快捷视图操作：1-Hop 聚焦 / 锁定位置 / 下钻 */}
+        <div className="flex flex-wrap gap-1.5">
+          <button
+            type="button"
+            onClick={() =>
+              setEgoFocus(isEgoFocused ? null : { entityId: selectedEntity.id, hops: 1 })
+            }
+            className={`flex items-center gap-1 rounded-md border px-2 py-1 font-mono text-[10px] transition ${
+              isEgoFocused
+                ? 'border-sky-500/60 bg-sky-500/15 text-sky-400'
+                : `${sectionBorder} hover:bg-slate-500/15`
+            }`}
+          >
+            <Crosshair className="h-3 w-3" />
+            <span>{isEgoFocused ? '取消 1-Hop' : '1-Hop 聚焦'}</span>
+          </button>
+
+          <button
+            type="button"
+            onClick={() => toggleNodeLock(selectedEntity.id)}
+            className={`flex items-center gap-1 rounded-md border px-2 py-1 font-mono text-[10px] transition ${
+              isLocked
+                ? 'border-amber-500/60 bg-amber-500/15 text-amber-400'
+                : `${sectionBorder} hover:bg-slate-500/15`
+            }`}
+          >
+            {isLocked ? <Lock className="h-3 w-3" /> : <Unlock className="h-3 w-3" />}
+            <span>{isLocked ? '已锁定位置' : '锁定位置'}</span>
+          </button>
+
+          {drillView !== undefined ? (
+            <button
+              type="button"
+              onClick={() => drillDownEntity(selectedEntity.id)}
+              className="flex w-full items-center justify-center gap-1.5 rounded-md border border-sky-500/40 bg-sky-500/15 px-2.5 py-1.5 font-mono text-[11px] font-medium text-sky-400 hover:bg-sky-500/25"
+            >
+              <ArrowDownRight className="h-3.5 w-3.5" />
+              <span>下钻：{drillView.name}</span>
+            </button>
+          ) : (
+            selectedEntity.kind !== 'table' && (
+              <button
+                type="button"
+                onClick={() =>
+                  createView({
+                    name:
+                      selectedEntity.kind === 'database'
+                        ? `${selectedEntity.name} · ER 模型`
+                        : `${selectedEntity.name} · 内部架构`,
+                    kind: selectedEntity.kind === 'database' ? 'er' : 'architecture',
+                    rootEntityId: selectedEntity.id,
+                  })
+                }
+                className={`flex w-full items-center justify-center gap-1.5 rounded-md border px-2.5 py-1.5 font-mono text-[10.5px] transition ${sectionBorder} hover:border-sky-500/40 hover:bg-sky-500/10 hover:text-sky-400`}
+              >
+                <Plus className="h-3.5 w-3.5" />
+                <span>
+                  {selectedEntity.kind === 'database'
+                    ? '创建 ER 下钻视图'
+                    : '创建 L2 内部下钻视图'}
+                </span>
+              </button>
+            )
+          )}
+        </div>
+
+        {/* 基础语义字段（严格仅脏标 model/*.yaml） */}
+        <div className={`space-y-2 border-t pt-3 ${sectionBorder}`}>
+          <div className={`font-mono text-[10px] uppercase tracking-wider ${mutedText}`}>
+            基础信息 (Model)
+          </div>
+          <label className="block">
+            <span className={`text-[10px] font-mono ${mutedText}`}>name（严禁修改 id）</span>
+            <input
+              type="text"
+              value={selectedEntity.name}
+              onChange={(e) =>
+                updateEntity(
+                  selectedEntity.id,
+                  (prev) => ({ ...prev, name: e.target.value }),
+                  `重命名实体 ${selectedEntity.id}`,
+                )
+              }
+              className={`mt-1 w-full rounded border px-2 py-1 text-xs outline-none ${inputClass}`}
+            />
+          </label>
+          <label className="block">
+            <span className={`text-[10px] font-mono ${mutedText}`}>summary</span>
+            <textarea
+              rows={2}
+              value={selectedEntity.summary ?? ''}
+              onChange={(e) =>
+                updateEntity(selectedEntity.id, (prev) => ({
+                  ...prev,
+                  summary: e.target.value,
+                }))
+              }
+              className={`mt-1 w-full resize-none rounded border px-2 py-1 text-xs outline-none ${inputClass}`}
+            />
+          </label>
+          {selectedEntity.kind !== 'table' && (
+            <label className="block">
+              <span className={`text-[10px] font-mono ${mutedText}`}>tech（逗号分隔）</span>
+              <input
+                type="text"
+                value={(selectedEntity.tech ?? []).join(', ')}
+                onChange={(e) => {
+                  const list = e.target.value
+                    .split(',')
+                    .map((s) => s.trim())
+                    .filter((s) => s !== '');
+                  updateEntity(selectedEntity.id, (prev) => {
+                    const next = { ...prev };
+                    if (list.length > 0) next.tech = list;
+                    else delete next.tech;
+                    return next;
+                  });
+                }}
+                className={`mt-1 w-full rounded border px-2 py-1 font-mono text-xs outline-none ${inputClass}`}
+              />
+            </label>
+          )}
+        </div>
+
+        {/* 强类型 Spec 表单 */}
+        <div className={`space-y-2 border-t pt-3 ${sectionBorder}`}>
+          <div className={`font-mono text-[10px] uppercase tracking-wider ${mutedText}`}>
+            强类型规格 ({selectedEntity.kind}.spec)
+          </div>
+          {renderSpecForm(selectedEntity)}
+        </div>
+
+        {/* 成员列表编辑器（Endpoint / Topic / Column） */}
+        <div className={`space-y-2 border-t pt-3 ${sectionBorder}`}>
+          <div className={`font-mono text-[10px] uppercase tracking-wider ${mutedText}`}>
+            成员列表 ({selectedEntity.members?.length ?? 0})
+          </div>
+          <div className="space-y-1.5">
+            {(selectedEntity.members ?? []).map((member) => (
+              <div
+                key={member.id}
+                className={`flex items-center justify-between gap-1.5 rounded border px-2 py-1 ${sectionBorder}`}
+              >
+                <div className="min-w-0 flex-1">
+                  <div className="truncate font-mono text-[11px]">{member.name}</div>
+                  <div className={`truncate font-mono text-[9.5px] ${mutedText}`}>
+                    {member.dataType ?? member.kind}
+                    {member.constraints !== undefined && member.constraints.length > 0
+                      ? ` · ${member.constraints.join('/')}`
+                      : ''}
+                  </div>
+                </div>
+                <button
+                  type="button"
+                  onClick={() =>
+                    updateEntity(
+                      selectedEntity.id,
+                      (prev) => ({
+                        ...prev,
+                        members: (prev.members ?? []).filter((m) => m.id !== member.id),
+                      }),
+                      `删除成员 ${member.name}`,
+                    )
+                  }
+                  className="shrink-0 rounded p-1 opacity-50 hover:bg-rose-500/15 hover:text-rose-400 hover:opacity-100"
+                  title="删除成员"
+                >
+                  <Trash2 className="h-3 w-3" />
+                </button>
+              </div>
+            ))}
+          </div>
+
+          <div className="flex gap-1">
+            <input
+              type="text"
+              placeholder={selectedEntity.kind === 'table' ? '列名' : '接口/主题名'}
+              value={newMemberName}
+              onChange={(e) => setNewMemberName(e.target.value)}
+              className={`min-w-0 flex-1 rounded border px-2 py-1 font-mono text-[11px] outline-none ${inputClass}`}
+            />
+            <input
+              type="text"
+              placeholder="类型"
+              value={newMemberType}
+              onChange={(e) => setNewMemberType(e.target.value)}
+              className={`w-16 rounded border px-1.5 py-1 font-mono text-[11px] outline-none ${inputClass}`}
+            />
+            <button
+              type="button"
+              onClick={() => handleAddMember(selectedEntity)}
+              className="flex shrink-0 items-center justify-center rounded border border-sky-500/40 bg-sky-500/15 px-2 text-sky-400 hover:bg-sky-500/25"
+              title="新增成员"
+            >
+              <Plus className="h-3.5 w-3.5" />
+            </button>
+          </div>
+        </div>
+
+        {/* 参与的链路（Reverse Flow Index） */}
+        <div className={`space-y-2 border-t pt-3 ${sectionBorder}`}>
+          <div className={`font-mono text-[10px] uppercase tracking-wider ${mutedText}`}>
+            参与的链路 ({participatingFlows.length})
+          </div>
+          {participatingFlows.length === 0 ? (
+            <div className={`text-[11px] ${mutedText}`}>暂未参与任何已定义业务链路</div>
+          ) : (
+            <div className="space-y-1.5">
+              {participatingFlows.map(({ flow, orders }) => {
+                const isActive = activeFlowId === flow.id;
+                return (
+                  <button
+                    key={flow.id}
+                    type="button"
+                    onClick={() => setActiveFlow(isActive ? null : flow.id)}
+                    className={`flex w-full items-center justify-between rounded-lg border px-2.5 py-1.5 text-left transition ${
+                      isActive
+                        ? 'border-sky-500/60 bg-sky-500/15 text-sky-400'
+                        : `${sectionBorder} hover:bg-slate-500/15`
+                    }`}
+                  >
+                    <div className="flex min-w-0 items-center gap-1.5">
+                      <Route className="h-3 w-3 shrink-0" />
+                      <span className="truncate text-[11px] font-medium">{flow.name}</span>
+                    </div>
+                    <span className="ml-1 shrink-0 font-mono text-[10px] opacity-75">
+                      #{orders.join(',')}
+                    </span>
+                  </button>
+                );
+              })}
+            </div>
+          )}
+        </div>
+      </div>
+    </aside>
+  );
+}

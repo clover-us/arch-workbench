@@ -1,0 +1,1103 @@
+import { useEffect, useMemo, useRef, useState } from 'react';
+import {
+  Archive,
+  ArchiveRestore,
+  ArrowRight,
+  Boxes,
+  Check,
+  Cpu,
+  Download,
+  FolderKanban,
+  FolderOpen,
+  GitFork,
+  HardDrive,
+  LayoutTemplate,
+  Menu,
+  Moon,
+  MoreVertical,
+  Network,
+  Pencil,
+  Pin,
+  Plus,
+  Search,
+  Settings,
+  Sun,
+  Trash2,
+  X,
+} from 'lucide-react';
+import {
+  PROJECT_TEMPLATES,
+  type ProjectTemplateId,
+} from '../../core/schema/projectTemplates';
+import { useWorkspaceStore } from '../../store/useWorkspaceStore';
+import type { ProjectEntry } from '../../utils/projectRegistry';
+import { isTauriDesktopRuntime } from '../../utils/tauriBridge';
+import { HomeImportModal } from './HomeImportModal';
+
+type HomeScopeTab = 'active' | 'archived';
+
+export function ProjectsHome() {
+  const projects = useWorkspaceStore((s) => s.projects);
+  const activeProjectId = useWorkspaceStore((s) => s.activeProjectId);
+  const theme = useWorkspaceStore((s) => s.theme);
+  const toggleTheme = useWorkspaceStore((s) => s.toggleTheme);
+  const openMcpConfig = useWorkspaceStore((s) => s.openMcpConfig);
+  const openSettings = useWorkspaceStore((s) => s.openSettings);
+  const appPreferences = useWorkspaceStore((s) => s.appPreferences);
+  const openProject = useWorkspaceStore((s) => s.openProject);
+  const enterActiveWorkspace = useWorkspaceStore((s) => s.enterActiveWorkspace);
+  const pickAndOpenLocalWorkspace = useWorkspaceStore((s) => s.pickAndOpenLocalWorkspace);
+  const createSandboxProject = useWorkspaceStore((s) => s.createSandboxProject);
+  const createLocalProjectFromTemplate = useWorkspaceStore(
+    (s) => s.createLocalProjectFromTemplate,
+  );
+  const toggleProjectPinned = useWorkspaceStore((s) => s.toggleProjectPinned);
+  const toggleProjectArchived = useWorkspaceStore((s) => s.toggleProjectArchived);
+  const renameProject = useWorkspaceStore((s) => s.renameProject);
+  const removeProjectFromList = useWorkspaceStore((s) => s.removeProjectFromList);
+
+  const isDesktop = isTauriDesktopRuntime();
+
+  const [scopeTab, setScopeTab] = useState<HomeScopeTab>('active');
+  const [query, setQuery] = useState('');
+  const [notice, setNotice] = useState<{ type: 'ok' | 'err'; text: string } | null>(null);
+  const [openingId, setOpeningId] = useState<string | null>(null);
+
+  // 卡片更多菜单（⋮）与左上角菜单（≡）
+  const [menuOpenId, setMenuOpenId] = useState<string | null>(null);
+  const [topMenuOpen, setTopMenuOpen] = useState(false);
+  const menuContainerRef = useRef<HTMLDivElement | null>(null);
+  const topMenuRef = useRef<HTMLDivElement | null>(null);
+
+  // 内联重命名状态
+  const [editingId, setEditingId] = useState<string | null>(null);
+  const [editName, setEditName] = useState('');
+  const [editDesc, setEditDesc] = useState('');
+
+  // 新建项目 / 模板弹窗 & 独立导入弹窗
+  const [createOpen, setCreateOpen] = useState(false);
+  const [importOpen, setImportOpen] = useState(false);
+  const [newName, setNewName] = useState('');
+  const [newDesc, setNewDesc] = useState('');
+  const [newTemplate, setNewTemplate] = useState<ProjectTemplateId>('commerce_microservices');
+  const [newStorageMode, setNewStorageMode] = useState<'local' | 'sandbox'>(
+    isDesktop ? appPreferences.defaultStorageMode : 'sandbox',
+  );
+  const [creating, setCreating] = useState(false);
+
+  // 点击外部关闭卡片菜单或左上角菜单
+  useEffect(() => {
+    if (menuOpenId === null && !topMenuOpen) return;
+    const onPointerDown = (e: PointerEvent): void => {
+      if (
+        menuOpenId !== null &&
+        menuContainerRef.current !== null &&
+        e.target instanceof Node &&
+        !menuContainerRef.current.contains(e.target)
+      ) {
+        setMenuOpenId(null);
+      }
+      if (
+        topMenuOpen &&
+        topMenuRef.current !== null &&
+        e.target instanceof Node &&
+        !topMenuRef.current.contains(e.target)
+      ) {
+        setTopMenuOpen(false);
+      }
+    };
+    window.addEventListener('pointerdown', onPointerDown);
+    return () => window.removeEventListener('pointerdown', onPointerDown);
+  }, [menuOpenId, topMenuOpen]);
+
+  const activeProjectsCount = useMemo(
+    () => projects.filter((p) => !p.archived).length,
+    [projects],
+  );
+  const archivedProjectsCount = useMemo(
+    () => projects.filter((p) => p.archived).length,
+    [projects],
+  );
+
+  const visibleProjects = useMemo(() => {
+    const q = query.trim().toLowerCase();
+    return projects.filter((p) => {
+      if (scopeTab === 'active' && p.archived) return false;
+      if (scopeTab === 'archived' && !p.archived) return false;
+      if (q !== '') {
+        const hay = [
+          p.name,
+          p.description ?? '',
+          p.rootDir ?? '',
+          p.gitBranch ?? '',
+          ...p.tags,
+        ]
+          .join(' ')
+          .toLowerCase();
+        if (!hay.includes(q)) return false;
+      }
+      return true;
+    });
+  }, [projects, query, scopeTab]);
+
+  const activeProject = useMemo(
+    () => projects.find((p) => p.id === activeProjectId && !p.archived) ?? null,
+    [activeProjectId, projects],
+  );
+
+  const isDark = theme === 'dark';
+
+  const handleOpenProject = async (proj: ProjectEntry): Promise<void> => {
+    if (editingId === proj.id) return;
+    setMenuOpenId(null);
+    setOpeningId(proj.id);
+    setNotice(null);
+    const res = await openProject(proj.id);
+    setOpeningId(null);
+    if (!res.ok) {
+      setNotice({ type: 'err', text: res.message });
+    }
+  };
+
+  const handlePickLocalFolder = async (): Promise<void> => {
+    setNotice(null);
+    if (!isDesktop) {
+      setNotice({
+        type: 'err',
+        text: '当前为浏览器模式；请在桌面端点击「打开本地目录」直接挂载本地 .arch/ 仓库。',
+      });
+      return;
+    }
+    const res = await pickAndOpenLocalWorkspace();
+    if (!res.ok && res.message !== '已取消选择目录') {
+      setNotice({ type: 'err', text: res.message });
+    }
+  };
+
+  const openCreateModal = (tplId: ProjectTemplateId): void => {
+    const tpl = PROJECT_TEMPLATES.find((t) => t.id === tplId);
+    setNewTemplate(tplId);
+    setNewName(tpl?.defaultProjectName ?? 'New Architecture Project');
+    setNewDesc('');
+    setNewStorageMode(isDesktop ? appPreferences.defaultStorageMode : 'sandbox');
+    setCreateOpen(true);
+  };
+
+  const handleCreateSubmit = async (): Promise<void> => {
+    const trimmed = newName.trim();
+    if (trimmed === '') return;
+    setCreating(true);
+    setNotice(null);
+    try {
+      const payload: {
+        name: string;
+        description?: string;
+        templateId: ProjectTemplateId;
+      } = {
+        name: trimmed,
+        templateId: newTemplate,
+      };
+      if (newDesc.trim() !== '') {
+        payload.description = newDesc.trim();
+      }
+
+      if (newStorageMode === 'local') {
+        const res = await createLocalProjectFromTemplate(payload);
+        if (!res.ok) {
+          if (res.message !== '已取消选择目录') {
+            setNotice({ type: 'err', text: res.message });
+          }
+          setCreating(false);
+          return;
+        }
+      } else {
+        await createSandboxProject(payload);
+      }
+      setCreateOpen(false);
+    } finally {
+      setCreating(false);
+    }
+  };
+
+  const startEditing = (proj: ProjectEntry): void => {
+    setMenuOpenId(null);
+    setEditingId(proj.id);
+    setEditName(proj.name);
+    setEditDesc(proj.description ?? '');
+  };
+
+  const commitEditing = (projId: string): void => {
+    if (editName.trim() !== '') {
+      renameProject(projId, editName.trim(), editDesc.trim());
+    }
+    setEditingId(null);
+  };
+
+  const mutedText = isDark ? 'text-slate-400' : 'text-slate-500';
+  const borderSubtle = isDark ? 'border-white/[0.075]' : 'border-slate-200/90';
+  const cardSurface = isDark
+    ? 'bg-white/[0.026] border-white/[0.075] shadow-[inset_0_1px_0_rgba(255,255,255,0.045)] hover:border-white/[0.16] hover:bg-white/[0.048]'
+    : 'bg-white/90 border-slate-200/90 hover:border-indigo-400/60 hover:shadow-md';
+  const inputSurface = isDark
+    ? 'bg-white/[0.028] border-white/[0.08] text-slate-100 placeholder:text-slate-500 shadow-[inset_0_1px_0_rgba(255,255,255,0.04)] focus:border-indigo-400/50 focus:bg-white/[0.045]'
+    : 'bg-white/90 border-slate-200 text-slate-900 placeholder:text-slate-400 focus:border-indigo-500';
+  const actionBtnClass = isDark
+    ? 'border-white/[0.08] bg-white/[0.028] text-slate-200 hover:border-white/[0.16] hover:bg-white/[0.065]'
+    : 'border-slate-200 bg-white/90 text-slate-700 hover:bg-slate-100';
+
+  const renderCardIcon = (proj: ProjectEntry, index: number): React.ReactNode => {
+    if (proj.kind === 'local') {
+      return <Network className="h-4 w-4 text-violet-300" />;
+    }
+    if (index % 2 === 1) {
+      return <GitFork className="h-4 w-4 text-indigo-300" />;
+    }
+    return <Boxes className="h-4 w-4 text-sky-300" />;
+  };
+
+  return (
+    <div
+      data-testid="projects-home"
+      style={
+        isDark
+          ? {
+              backgroundColor: '#0A0A11',
+              backgroundImage: [
+                // 右上柔滑紫罗兰氛围主光源（5 级指数衰减，彻底消除生硬圆边）
+                'radial-gradient(ellipse 62% 52% at 68% -4%, rgba(124, 92, 230, 0.26) 0%, rgba(98, 70, 196, 0.14) 24%, rgba(64, 45, 136, 0.055) 48%, rgba(28, 20, 62, 0.015) 68%, rgba(10, 10, 17, 0) 86%)',
+                // Hero 图标后方极轻天青呼应微光
+                'radial-gradient(ellipse 36% 28% at 48% 18%, rgba(56, 189, 248, 0.085) 0%, rgba(56, 189, 248, 0.025) 45%, rgba(10, 10, 17, 0) 78%)',
+                // 左下深靛氛围托底光
+                'radial-gradient(ellipse 56% 48% at 24% 106%, rgba(88, 66, 176, 0.20) 0%, rgba(56, 42, 118, 0.08) 38%, rgba(10, 10, 17, 0) 76%)',
+              ].join(', '),
+            }
+          : {
+              backgroundColor: '#F5F6FA',
+              backgroundImage:
+                'radial-gradient(ellipse 65% 50% at 62% 0%, rgba(124, 58, 237, 0.09) 0%, rgba(56, 189, 248, 0.07) 42%, rgba(245, 246, 250, 0) 78%)',
+            }
+      }
+      className={`relative flex h-screen w-screen flex-col overflow-hidden font-sans select-none ${
+        isDark ? 'text-slate-100' : 'text-slate-900'
+      }`}
+    >
+      {/* 极轻建筑感径向渐隐点阵 + 细腻防色阶断层噪点纹理 */}
+      {isDark && (
+        <div
+          aria-hidden="true"
+          className="pointer-events-none fixed inset-0 overflow-hidden"
+        >
+          <div
+            className="absolute inset-0 opacity-60"
+            style={{
+              backgroundImage:
+                'radial-gradient(rgba(255, 255, 255, 0.085) 1px, transparent 1px)',
+              backgroundSize: '26px 26px',
+              maskImage:
+                'radial-gradient(ellipse 62% 52% at 50% 28%, rgba(0,0,0,0.9) 0%, rgba(0,0,0,0.25) 55%, transparent 100%)',
+              WebkitMaskImage:
+                'radial-gradient(ellipse 62% 52% at 50% 28%, rgba(0,0,0,0.9) 0%, rgba(0,0,0,0.25) 55%, transparent 100%)',
+            }}
+          />
+          <svg className="absolute inset-0 h-full w-full opacity-[0.03]">
+            <filter id="home-grain-filter">
+              <feTurbulence
+                type="fractalNoise"
+                baseFrequency="0.85"
+                numOctaves="2"
+                stitchTiles="stitch"
+              />
+            </filter>
+            <rect width="100%" height="100%" filter="url(#home-grain-filter)" />
+          </svg>
+        </div>
+      )}
+
+      {/* 顶部极简 Studio 状态条（40px） */}
+      <header
+        className={`relative z-30 flex h-10 shrink-0 items-center justify-between border-b px-3.5 backdrop-blur-md ${
+          isDark
+            ? 'border-white/[0.055] bg-[#0A0A11]/65'
+            : 'border-slate-200/80 bg-white/75'
+        }`}
+      >
+        {/* 左侧：极简汉堡菜单图标（≡） */}
+        <div ref={topMenuRef} className="relative flex min-w-[120px] items-center">
+          <button
+            type="button"
+            onClick={() => setTopMenuOpen((v) => !v)}
+            className={`inline-flex h-7 w-7 items-center justify-center rounded-lg transition ${
+              topMenuOpen
+                ? isDark
+                  ? 'bg-white/[0.1] text-slate-100'
+                  : 'bg-slate-200 text-slate-900'
+                : isDark
+                  ? 'text-slate-400 hover:bg-white/[0.07] hover:text-slate-100'
+                  : 'text-slate-600 hover:bg-slate-200/70 hover:text-slate-900'
+            }`}
+            title="导航菜单"
+          >
+            <Menu className="h-4 w-4" />
+          </button>
+
+          {topMenuOpen && (
+            <div
+              className={`absolute left-0 top-9 z-50 w-56 rounded-xl border p-1.5 text-xs shadow-2xl backdrop-blur-xl ${
+                isDark
+                  ? 'border-white/[0.1] bg-[#191528]/95 text-slate-200'
+                  : 'border-slate-200 bg-white/95 text-slate-800'
+              }`}
+            >
+              {activeProject !== null && (
+                <>
+                  <button
+                    type="button"
+                    onClick={() => {
+                      setTopMenuOpen(false);
+                      enterActiveWorkspace();
+                    }}
+                    className="flex w-full items-center justify-between gap-2 rounded-lg px-2.5 py-1.5 text-left transition hover:bg-violet-500/15 hover:text-violet-300"
+                  >
+                    <span className="truncate">继续：{activeProject.name}</span>
+                    <ArrowRight className="h-3.5 w-3.5 shrink-0 opacity-75" />
+                  </button>
+                  <div className={`my-1 border-t ${borderSubtle}`} />
+                </>
+              )}
+
+              <button
+                type="button"
+                onClick={() => {
+                  setTopMenuOpen(false);
+                  openCreateModal('blank');
+                }}
+                className={`flex w-full items-center gap-2 rounded-lg px-2.5 py-1.5 text-left transition ${
+                  isDark ? 'hover:bg-white/[0.07]' : 'hover:bg-slate-100'
+                }`}
+              >
+                <Plus className="h-3.5 w-3.5 text-violet-400" />
+                <span>新建空白项目</span>
+              </button>
+
+              <button
+                type="button"
+                onClick={() => {
+                  setTopMenuOpen(false);
+                  openCreateModal('commerce_microservices');
+                }}
+                className={`flex w-full items-center gap-2 rounded-lg px-2.5 py-1.5 text-left transition ${
+                  isDark ? 'hover:bg-white/[0.07]' : 'hover:bg-slate-100'
+                }`}
+              >
+                <LayoutTemplate className="h-3.5 w-3.5 text-sky-400" />
+                <span>从架构模板新建</span>
+              </button>
+
+              <button
+                type="button"
+                onClick={() => {
+                  setTopMenuOpen(false);
+                  setImportOpen(true);
+                }}
+                className={`flex w-full items-center gap-2 rounded-lg px-2.5 py-1.5 text-left transition ${
+                  isDark ? 'hover:bg-white/[0.07]' : 'hover:bg-slate-100'
+                }`}
+              >
+                <Download className="h-3.5 w-3.5 text-sky-400" />
+                <span>导入 SQL / Compose</span>
+              </button>
+
+              <button
+                type="button"
+                onClick={() => {
+                  setTopMenuOpen(false);
+                  void handlePickLocalFolder();
+                }}
+                className={`flex w-full items-center gap-2 rounded-lg px-2.5 py-1.5 text-left transition ${
+                  isDark ? 'hover:bg-white/[0.07]' : 'hover:bg-slate-100'
+                }`}
+              >
+                <FolderOpen className="h-3.5 w-3.5 text-emerald-400" />
+                <span>打开本地目录 (.arch/)</span>
+              </button>
+
+              <div className={`my-1 border-t ${borderSubtle}`} />
+
+              <button
+                type="button"
+                onClick={() => {
+                  setTopMenuOpen(false);
+                  openMcpConfig();
+                }}
+                className={`flex w-full items-center gap-2 rounded-lg px-2.5 py-1.5 text-left transition ${
+                  isDark ? 'hover:bg-white/[0.07]' : 'hover:bg-slate-100'
+                }`}
+              >
+                <Cpu className="h-3.5 w-3.5 text-sky-400" />
+                <span>本地 MCP Server 配置</span>
+              </button>
+
+              <button
+                type="button"
+                onClick={() => {
+                  setTopMenuOpen(false);
+                  toggleTheme();
+                }}
+                className={`flex w-full items-center gap-2 rounded-lg px-2.5 py-1.5 text-left transition ${
+                  isDark ? 'hover:bg-white/[0.07]' : 'hover:bg-slate-100'
+                }`}
+              >
+                {isDark ? (
+                  <Sun className="h-3.5 w-3.5 text-amber-400" />
+                ) : (
+                  <Moon className="h-3.5 w-3.5 text-indigo-400" />
+                )}
+                <span>{isDark ? '切换亮色主题' : '切换暗色主题'}</span>
+              </button>
+
+              <button
+                type="button"
+                onClick={() => {
+                  setTopMenuOpen(false);
+                  openSettings();
+                }}
+                className={`flex w-full items-center gap-2 rounded-lg px-2.5 py-1.5 text-left transition ${
+                  isDark ? 'hover:bg-white/[0.07]' : 'hover:bg-slate-100'
+                }`}
+              >
+                <Settings className="h-3.5 w-3.5 text-slate-400" />
+                <span>设置</span>
+              </button>
+            </div>
+          )}
+        </div>
+
+        {/* 中央：Studio 胶囊标识 */}
+        <div
+          className={`inline-flex h-6 items-center gap-1.5 rounded-full border px-3 font-sans text-[11px] font-medium leading-none tracking-wide ${
+            isDark
+              ? 'border-white/[0.09] bg-white/[0.04] text-slate-200'
+              : 'border-slate-200 bg-white text-slate-700 shadow-sm'
+          }`}
+        >
+          <span className="h-1.5 w-1.5 shrink-0 rounded-full bg-emerald-400 shadow-[0_0_8px_rgba(52,211,153,0.8)]" />
+          <span className="leading-none">Arch Workbench Studio</span>
+        </div>
+
+        {/* 右侧：版本号 + MCP + 主题切换 */}
+        <div className="flex min-w-[160px] items-center justify-end gap-1.5">
+          <button
+            type="button"
+            onClick={openMcpConfig}
+            className={`inline-flex h-6 items-center gap-1.5 rounded-md px-2 font-sans text-[11px] font-medium leading-none transition ${
+              isDark
+                ? 'text-slate-400 hover:bg-white/[0.06] hover:text-sky-300'
+                : 'text-slate-500 hover:bg-slate-200/70 hover:text-sky-700'
+            }`}
+            title="本地 MCP Server 接入配置"
+          >
+            <Cpu className="h-3.5 w-3.5 shrink-0" />
+            <span className="leading-none">MCP</span>
+          </button>
+
+          <button
+            type="button"
+            onClick={toggleTheme}
+            className={`inline-flex h-6 w-6 items-center justify-center rounded-md transition ${
+              isDark
+                ? 'text-slate-400 hover:bg-white/[0.06] hover:text-slate-100'
+                : 'text-slate-500 hover:bg-slate-200/70 hover:text-slate-900'
+            }`}
+            title={isDark ? '切换亮色主题' : '切换暗色主题'}
+          >
+            {isDark ? <Sun className="h-3.5 w-3.5 shrink-0" /> : <Moon className="h-3.5 w-3.5 shrink-0" />}
+          </button>
+
+          <span
+            className={`inline-flex h-6 items-center pl-1 font-sans text-[11px] font-medium leading-none tabular-nums opacity-55 ${mutedText}`}
+          >
+            v0.7.0
+          </span>
+        </div>
+      </header>
+
+      {/* 主内容滚动区 */}
+      <div className="relative z-10 flex-1 overflow-y-auto px-6 pb-14 pt-12">
+        <div className="mx-auto flex w-full max-w-[960px] flex-col items-center">
+          {/* 居中 Hero 品牌区 */}
+          <div className="flex flex-col items-center text-center">
+            <div className="flex items-center gap-3.5">
+              <div
+                className={`relative flex h-11 w-11 items-center justify-center overflow-hidden rounded-2xl border ${
+                  isDark
+                    ? 'border-white/[0.1] bg-white/[0.04] p-1 shadow-[0_0_28px_rgba(56,189,248,0.25)]'
+                    : 'border-sky-200/80 bg-white shadow-[0_6px_20px_rgba(14,165,233,0.16)]'
+                }`}
+              >
+                <img
+                  src={isDark ? '/icon.png' : '/icon-light.png'}
+                  alt="Arch Workbench"
+                  className={
+                    isDark
+                      ? 'h-full w-full rounded-xl object-cover'
+                      : 'h-full w-full object-cover'
+                  }
+                />
+              </div>
+
+              <h1 className="flex items-center gap-2.5 text-[28px] font-bold tracking-tight leading-none">
+                <span
+                  className={`bg-gradient-to-r bg-clip-text text-transparent ${
+                    isDark
+                      ? 'from-sky-300 via-cyan-300 to-indigo-400'
+                      : 'from-sky-600 via-cyan-600 to-indigo-600'
+                  }`}
+                >
+                  Arch Workbench
+                </span>
+                <span className="text-lg font-normal opacity-35">·</span>
+                <span className={isDark ? 'text-slate-100' : 'text-slate-800'}>
+                  研构
+                </span>
+              </h1>
+            </div>
+
+            <p
+              className={`mt-3 font-mono text-[12px] italic tracking-wide ${
+                isDark ? 'text-sky-400/90' : 'text-sky-600'
+              }`}
+            >
+              Structure first, clarity follows.
+            </p>
+            <p className={`mt-1.5 text-[12.5px] tracking-wide ${mutedText}`}>
+              研思成构，让复杂系统清晰可见。
+            </p>
+          </div>
+
+          {/* 居中搜索栏 */}
+          <div className="relative mt-7 w-full max-w-[620px]">
+            <Search
+              className={`pointer-events-none absolute left-3.5 top-1/2 h-4 w-4 -translate-y-1/2 opacity-55 ${mutedText}`}
+            />
+            <input
+              type="text"
+              value={query}
+              onChange={(e) => setQuery(e.target.value)}
+              placeholder="搜索项目、本地目录或架构标签…"
+              className={`h-10 w-full rounded-xl border pl-10 pr-9 text-[12.5px] outline-none backdrop-blur-md transition ${inputSurface}`}
+            />
+            {query !== '' && (
+              <button
+                type="button"
+                onClick={() => setQuery('')}
+                className="absolute right-2.5 top-1/2 -translate-y-1/2 rounded p-1 opacity-55 hover:opacity-100"
+              >
+                <X className="h-3.5 w-3.5" />
+              </button>
+            )}
+          </div>
+
+          {/* 筛选与快捷动作栏（与下方三列卡片左右严格对齐） */}
+          <div className="mt-9 flex w-full flex-wrap items-center justify-between gap-3">
+            {/* 左侧：活跃项目 / 归档项目 分段胶囊 */}
+            <div
+              className={`inline-flex items-center gap-1 rounded-xl border p-1 ${
+                isDark
+                  ? 'border-white/[0.08] bg-white/[0.03]'
+                  : 'border-slate-200 bg-white/80'
+              }`}
+            >
+              <button
+                type="button"
+                onClick={() => setScopeTab('active')}
+                className={`inline-flex items-center gap-1.5 rounded-lg px-3 py-1.5 text-xs font-medium leading-none transition ${
+                  scopeTab === 'active'
+                    ? 'bg-gradient-to-r from-violet-600 to-indigo-500 text-white shadow-sm shadow-violet-600/30'
+                    : `${mutedText} hover:text-slate-200`
+                }`}
+              >
+                <FolderKanban className="h-3.5 w-3.5 shrink-0" />
+                <span>我的项目</span>
+              </button>
+
+              <button
+                type="button"
+                onClick={() => setScopeTab('archived')}
+                className={`inline-flex items-center gap-1.5 rounded-lg px-3 py-1.5 text-xs font-medium leading-none transition ${
+                  scopeTab === 'archived'
+                    ? 'bg-gradient-to-r from-violet-600 to-indigo-500 text-white shadow-sm shadow-violet-600/30'
+                    : `${mutedText} hover:text-slate-200`
+                }`}
+              >
+                <Archive className="h-3.5 w-3.5 shrink-0" />
+                <span>
+                  归档项目{archivedProjectsCount > 0 ? ` (${archivedProjectsCount})` : ''}
+                </span>
+              </button>
+            </div>
+
+            {/* 右侧：三个玻璃动作按钮 + 项目数 */}
+            <div className="flex flex-wrap items-center gap-2">
+              <button
+                type="button"
+                onClick={() => void handlePickLocalFolder()}
+                className={`inline-flex h-8 items-center gap-1.5 rounded-lg border px-3 text-xs font-medium leading-none transition ${
+                  isDark
+                    ? 'border-emerald-500/25 bg-emerald-500/[0.08] text-emerald-300 hover:border-emerald-400/45 hover:bg-emerald-500/[0.14]'
+                    : 'border-emerald-200 bg-emerald-50 text-emerald-700 hover:bg-emerald-100'
+                }`}
+              >
+                <FolderOpen className="h-3.5 w-3.5 shrink-0" />
+                <span>打开本地目录</span>
+              </button>
+
+              <button
+                type="button"
+                onClick={() => setImportOpen(true)}
+                className={`inline-flex h-8 items-center gap-1.5 rounded-lg border px-3 text-xs font-medium leading-none transition ${actionBtnClass}`}
+                title="从 Docker Compose / PostgreSQL SQL / OpenAPI / Protobuf 导入并创建新项目"
+              >
+                <Download className="h-3.5 w-3.5 shrink-0 text-sky-400" />
+                <span>导入 SQL / Compose</span>
+              </button>
+
+              <button
+                type="button"
+                onClick={() => openCreateModal('commerce_microservices')}
+                className={`inline-flex h-8 items-center gap-1.5 rounded-lg border px-3 text-xs font-medium leading-none transition ${actionBtnClass}`}
+              >
+                <LayoutTemplate className="h-3.5 w-3.5 shrink-0 text-indigo-400" />
+                <span>从模板新建</span>
+              </button>
+
+              <span className={`ml-1 text-xs leading-none tabular-nums ${mutedText}`}>
+                项目 <strong className={isDark ? 'text-slate-200' : 'text-slate-800'}>
+                  {scopeTab === 'active' ? activeProjectsCount : archivedProjectsCount}
+                </strong>
+              </span>
+            </div>
+          </div>
+
+          {notice !== null && (
+            <div
+              className={`mt-4 flex w-full items-center justify-between rounded-xl border px-3.5 py-2 text-xs ${
+                notice.type === 'err'
+                  ? 'border-rose-500/35 bg-rose-500/10 text-rose-400'
+                  : 'border-emerald-500/35 bg-emerald-500/10 text-emerald-400'
+              }`}
+            >
+              <span>{notice.text}</span>
+              <button
+                type="button"
+                onClick={() => setNotice(null)}
+                className="rounded p-0.5 hover:bg-slate-500/20"
+              >
+                <X className="h-3.5 w-3.5" />
+              </button>
+            </div>
+          )}
+
+          {/* 3 列项目卡片网格（首卡固定为「新建空白项目」） */}
+          <div
+            ref={menuContainerRef}
+            className="mt-5 grid w-full grid-cols-1 gap-4 md:grid-cols-3"
+          >
+            {scopeTab === 'active' && (
+              <button
+                type="button"
+                onClick={() => openCreateModal('blank')}
+                className={`group flex min-h-[152px] flex-col justify-between rounded-2xl border p-5 text-left backdrop-blur-md transition ${cardSurface}`}
+              >
+                <div
+                  className={`flex h-9 w-9 items-center justify-center rounded-xl border transition ${
+                    isDark
+                      ? 'border-indigo-400/25 bg-indigo-500/15 text-indigo-300 group-hover:border-sky-400/40 group-hover:bg-sky-500/20 group-hover:text-sky-300'
+                      : 'border-indigo-200 bg-indigo-50 text-indigo-600 group-hover:bg-sky-50 group-hover:text-sky-600'
+                  }`}
+                >
+                  <Plus className="h-4 w-4" />
+                </div>
+
+                <div>
+                  <div className="text-[14px] font-semibold tracking-tight group-hover:text-sky-400">
+                    新建空白项目
+                  </div>
+                  <p className={`mt-1.5 text-xs leading-relaxed ${mutedText}`}>
+                    开出 1 个空白架构画布，自由组合全量语义原语
+                  </p>
+                </div>
+              </button>
+            )}
+
+            {visibleProjects.map((proj, idx) => {
+              const isEditing = editingId === proj.id;
+              const isOpening = openingId === proj.id;
+              const isMenuOpen = menuOpenId === proj.id;
+
+              const metaParts: string[] = [
+                proj.kind === 'local' ? '本地项目' : '沙盒项目',
+              ];
+              if (proj.gitBranch !== undefined && proj.gitBranch !== null) {
+                metaParts.push(proj.gitBranch);
+              }
+              metaParts.push(`${proj.entityCount} 实体`);
+              metaParts.push(`${proj.viewCount} 视图`);
+
+              return (
+                <div
+                  key={proj.id}
+                  data-testid={`project-card-${proj.id}`}
+                  onClick={() => {
+                    if (!isEditing) {
+                      void handleOpenProject(proj);
+                    }
+                  }}
+                  title={proj.rootDir ?? proj.description ?? proj.name}
+                  className={`group relative flex min-h-[152px] cursor-pointer flex-col justify-between rounded-2xl border p-5 backdrop-blur-md transition ${cardSurface}`}
+                >
+                  {/* 顶部：图标徽章 + 置顶标记 + 极简 ⋮ 菜单 */}
+                  <div className="flex items-start justify-between">
+                    <div className="flex items-center gap-2">
+                      <div
+                        className={`flex h-9 w-9 items-center justify-center rounded-xl border ${
+                          isDark
+                            ? 'border-white/[0.08] bg-white/[0.04]'
+                            : 'border-slate-200 bg-slate-100/80'
+                        }`}
+                      >
+                        {renderCardIcon(proj, idx)}
+                      </div>
+                      {proj.pinned && (
+                        <Pin className="h-3.5 w-3.5 text-amber-400" />
+                      )}
+                    </div>
+
+                    <div
+                      className="relative"
+                      onClick={(e) => e.stopPropagation()}
+                    >
+                      <button
+                        type="button"
+                        onClick={() =>
+                          setMenuOpenId((prev) => (prev === proj.id ? null : proj.id))
+                        }
+                        className={`flex h-7 w-7 items-center justify-center rounded-lg transition ${
+                          isMenuOpen
+                            ? 'bg-white/[0.1] opacity-100'
+                            : 'opacity-45 hover:bg-white/[0.08] hover:opacity-100'
+                        }`}
+                        title="项目操作"
+                      >
+                        <MoreVertical className="h-4 w-4" />
+                      </button>
+
+                      {isMenuOpen && (
+                        <div
+                          className={`absolute right-0 top-8 z-40 w-44 rounded-xl border p-1.5 text-xs shadow-2xl backdrop-blur-xl ${
+                            isDark
+                              ? 'border-white/[0.1] bg-[#141726]/95 text-slate-200'
+                              : 'border-slate-200 bg-white/95 text-slate-800'
+                          }`}
+                        >
+                          <button
+                            type="button"
+                            onClick={() => {
+                              setMenuOpenId(null);
+                              toggleProjectPinned(proj.id);
+                            }}
+                            className="flex w-full items-center gap-2 rounded-lg px-2.5 py-1.5 text-left transition hover:bg-sky-500/15 hover:text-sky-400"
+                          >
+                            <Pin className="h-3.5 w-3.5" />
+                            <span>{proj.pinned ? '取消置顶' : '置顶项目'}</span>
+                          </button>
+
+                          <button
+                            type="button"
+                            onClick={() => startEditing(proj)}
+                            className="flex w-full items-center gap-2 rounded-lg px-2.5 py-1.5 text-left transition hover:bg-sky-500/15 hover:text-sky-400"
+                          >
+                            <Pencil className="h-3.5 w-3.5" />
+                            <span>重命名</span>
+                          </button>
+
+                          <button
+                            type="button"
+                            onClick={() => {
+                              setMenuOpenId(null);
+                              toggleProjectArchived(proj.id);
+                            }}
+                            className="flex w-full items-center gap-2 rounded-lg px-2.5 py-1.5 text-left transition hover:bg-sky-500/15 hover:text-sky-400"
+                          >
+                            {proj.archived ? (
+                              <>
+                                <ArchiveRestore className="h-3.5 w-3.5" />
+                                <span>恢复到我的项目</span>
+                              </>
+                            ) : (
+                              <>
+                                <Archive className="h-3.5 w-3.5" />
+                                <span>归档项目</span>
+                              </>
+                            )}
+                          </button>
+
+                          <div className={`my-1 border-t ${borderSubtle}`} />
+
+                          <button
+                            type="button"
+                            onClick={() => {
+                              setMenuOpenId(null);
+                              removeProjectFromList(proj.id);
+                            }}
+                            className="flex w-full items-center gap-2 rounded-lg px-2.5 py-1.5 text-left text-rose-400 transition hover:bg-rose-500/15"
+                          >
+                            <Trash2 className="h-3.5 w-3.5" />
+                            <span>
+                              {proj.kind === 'local' ? '移出列表' : '删除项目'}
+                            </span>
+                          </button>
+                        </div>
+                      )}
+                    </div>
+                  </div>
+
+                  {/* 底部：标题 + 极简单行元信息 / 内联重命名 */}
+                  {isEditing ? (
+                    <div
+                      className="mt-3 space-y-2"
+                      onClick={(e) => e.stopPropagation()}
+                    >
+                      <input
+                        type="text"
+                        value={editName}
+                        onChange={(e) => setEditName(e.target.value)}
+                        onKeyDown={(e) => {
+                          if (e.key === 'Enter') commitEditing(proj.id);
+                          if (e.key === 'Escape') setEditingId(null);
+                        }}
+                        autoFocus
+                        className={`h-8 w-full rounded-lg border px-2.5 text-xs font-medium outline-none ${inputSurface}`}
+                        placeholder="项目名称"
+                      />
+                      <div className="flex justify-end gap-1.5">
+                        <button
+                          type="button"
+                          onClick={() => setEditingId(null)}
+                          className={`rounded-md px-2 py-1 text-[11px] ${mutedText} hover:bg-white/[0.06]`}
+                        >
+                          取消
+                        </button>
+                        <button
+                          type="button"
+                          onClick={() => commitEditing(proj.id)}
+                          className="inline-flex items-center gap-1 rounded-md bg-sky-500 px-2.5 py-1 text-[11px] font-semibold text-slate-950 hover:bg-sky-400"
+                        >
+                          <Check className="h-3 w-3" />
+                          <span>保存</span>
+                        </button>
+                      </div>
+                    </div>
+                  ) : (
+                    <div>
+                      <div className="truncate text-[14px] font-semibold tracking-tight group-hover:text-sky-400">
+                        {proj.name}
+                      </div>
+                      <div className={`mt-1.5 truncate font-mono text-[11.5px] tabular-nums ${mutedText}`}>
+                        {isOpening ? '正在载入工作区…' : metaParts.join(' · ')}
+                      </div>
+                    </div>
+                  )}
+                </div>
+              );
+            })}
+          </div>
+
+          {scopeTab === 'archived' && visibleProjects.length === 0 && (
+            <div
+              className={`mt-6 flex w-full flex-col items-center justify-center rounded-2xl border border-dashed py-14 text-center ${borderSubtle}`}
+            >
+              <Archive className={`mb-2 h-7 w-7 opacity-35 ${mutedText}`} />
+              <div className="text-xs font-medium">暂无归档项目</div>
+              <p className={`mt-1 text-[11.5px] ${mutedText}`}>
+                在项目卡片右上角「⋮」菜单中可将暂不常用的项目归档。
+              </p>
+            </div>
+          )}
+        </div>
+      </div>
+
+      {/* 新建项目 / 模板选择弹窗 */}
+      {createOpen && (
+        <div
+          data-testid="create-project-modal"
+          className="fixed inset-0 z-50 flex items-center justify-center bg-black/60 px-4 backdrop-blur-sm"
+          onPointerDown={(e) => {
+            if (e.target === e.currentTarget) {
+              setCreateOpen(false);
+            }
+          }}
+        >
+          <div
+            className={`w-full max-w-lg overflow-hidden rounded-2xl border shadow-2xl ${
+              isDark
+                ? 'border-white/[0.1] bg-[#131624] text-slate-100'
+                : 'border-slate-200 bg-white text-slate-900'
+            }`}
+          >
+            <div className={`flex items-center justify-between border-b px-5 py-3.5 ${borderSubtle}`}>
+              <div className="flex items-center gap-2">
+                <Plus className="h-4 w-4 text-sky-400" />
+                <span className="text-sm font-semibold">新建架构项目</span>
+              </div>
+              <button
+                type="button"
+                onClick={() => setCreateOpen(false)}
+                className="rounded p-1 opacity-60 hover:bg-white/[0.08] hover:opacity-100"
+              >
+                <X className="h-4 w-4" />
+              </button>
+            </div>
+
+            <div className="space-y-4 p-5 text-xs">
+              <div>
+                <label className={`mb-1 block text-[11px] font-medium ${mutedText}`}>
+                  项目名称
+                </label>
+                <input
+                  type="text"
+                  value={newName}
+                  onChange={(e) => setNewName(e.target.value)}
+                  onKeyDown={(e) => {
+                    if (e.key === 'Enter') void handleCreateSubmit();
+                  }}
+                  autoFocus
+                  placeholder="例如：微服务网关与 RPC 架构"
+                  className={`h-9 w-full rounded-xl border px-3 text-xs outline-none ${inputSurface}`}
+                />
+              </div>
+
+              <div>
+                <label className={`mb-1 block text-[11px] font-medium ${mutedText}`}>
+                  项目说明（可选）
+                </label>
+                <input
+                  type="text"
+                  value={newDesc}
+                  onChange={(e) => setNewDesc(e.target.value)}
+                  placeholder="简要记录系统边界或团队归属"
+                  className={`h-9 w-full rounded-xl border px-3 text-xs outline-none ${inputSurface}`}
+                />
+              </div>
+
+              <div>
+                <label className={`mb-1.5 block text-[11px] font-medium ${mutedText}`}>
+                  初始架构模板
+                </label>
+                <div className="space-y-1.5">
+                  {PROJECT_TEMPLATES.map((tpl) => {
+                    const selected = newTemplate === tpl.id;
+                    return (
+                      <button
+                        key={tpl.id}
+                        type="button"
+                        onClick={() => setNewTemplate(tpl.id)}
+                        className={`flex w-full items-center justify-between rounded-xl border px-3 py-2.5 text-left transition ${
+                          selected
+                            ? 'border-sky-500/60 bg-sky-500/15 text-sky-300'
+                            : `${borderSubtle} hover:bg-white/[0.04]`
+                        }`}
+                      >
+                        <div className="min-w-0 pr-3">
+                          <div className="font-medium">{tpl.name}</div>
+                          <div className={`mt-0.5 truncate text-[11px] ${mutedText}`}>
+                            {tpl.previewStats} · {tpl.description}
+                          </div>
+                        </div>
+                        <span className="shrink-0 font-mono text-[10px] opacity-75">
+                          {tpl.badge}
+                        </span>
+                      </button>
+                    );
+                  })}
+                </div>
+              </div>
+
+              <div>
+                <label className={`mb-1.5 block text-[11px] font-medium ${mutedText}`}>
+                  存储方式
+                </label>
+                <div className="grid grid-cols-2 gap-2">
+                  <button
+                    type="button"
+                    disabled={!isDesktop}
+                    onClick={() => setNewStorageMode('local')}
+                    className={`flex flex-col items-start rounded-xl border p-3 text-left transition disabled:cursor-not-allowed disabled:opacity-40 ${
+                      newStorageMode === 'local'
+                        ? 'border-emerald-500/60 bg-emerald-500/15'
+                        : `${borderSubtle} hover:bg-white/[0.04]`
+                    }`}
+                  >
+                    <div className="flex items-center gap-1.5 font-semibold text-emerald-400">
+                      <HardDrive className="h-3.5 w-3.5" />
+                      <span>本地磁盘目录 (.arch/)</span>
+                    </div>
+                    <span className={`mt-1 text-[10.5px] ${mutedText}`}>
+                      {isDesktop
+                        ? '选择本地目录直接落盘 Git 友好 YAML'
+                        : '仅桌面端可用（当前为浏览器模式）'}
+                    </span>
+                  </button>
+
+                  <button
+                    type="button"
+                    onClick={() => setNewStorageMode('sandbox')}
+                    className={`flex flex-col items-start rounded-xl border p-3 text-left transition ${
+                      newStorageMode === 'sandbox'
+                        ? 'border-sky-500/60 bg-sky-500/15'
+                        : `${borderSubtle} hover:bg-white/[0.04]`
+                    }`}
+                  >
+                    <div className="flex items-center gap-1.5 font-semibold text-sky-400">
+                      <Boxes className="h-3.5 w-3.5" />
+                      <span>工作台沙盒项目</span>
+                    </div>
+                    <span className={`mt-1 text-[10.5px] ${mutedText}`}>
+                      即开即画，自动保存在本地浏览器存储中
+                    </span>
+                  </button>
+                </div>
+              </div>
+            </div>
+
+            <div className={`flex items-center justify-end gap-2 border-t px-5 py-3 ${borderSubtle}`}>
+              <button
+                type="button"
+                onClick={() => setCreateOpen(false)}
+                className={`rounded-xl px-3.5 py-1.5 text-xs ${mutedText} hover:bg-white/[0.06]`}
+              >
+                取消
+              </button>
+              <button
+                type="button"
+                disabled={creating || newName.trim() === ''}
+                onClick={() => void handleCreateSubmit()}
+                className="inline-flex items-center gap-1.5 rounded-xl bg-gradient-to-r from-indigo-500 to-sky-500 px-4 py-1.5 text-xs font-semibold text-white shadow-sm transition hover:brightness-110 disabled:opacity-50"
+              >
+                <span>
+                  {creating
+                    ? '创建中…'
+                    : newStorageMode === 'local'
+                      ? '选择目录并创建'
+                      : '创建并进入画布'}
+                </span>
+              </button>
+            </div>
+          </div>
+        </div>
+      )}
+
+      {/* 主页独立工程资产导入弹窗（Docker Compose / PostgreSQL DDL / OpenAPI & Protobuf） */}
+      <HomeImportModal open={importOpen} onClose={() => setImportOpen(false)} />
+    </div>
+  );
+}

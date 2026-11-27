@@ -1,0 +1,19 @@
+[package]
+name = "arch-workbench-desktop"
+version = "0.7.0"
+edition = "2021"
+description = "Arch Workbench Tauri 2.0 Pure Rust Local-First Desktop Host"
+
+[build-dependencies]
+tauri-build = { version = "2", features = [] }
+
+[dependencies]
+tauri = { version = "2", features = ["image-png"] }
+serde = { version = "1", features = ["derive"] }
+serde_json = "1"
+notify = "6"
+sha2 = "0.10"
+rfd = "0.15"
+
+[features]
+custom-protocol = ["tauri/custom-protocol"]

@@ -1,0 +1,95 @@
+schemaVersion: "0.2"
+entities:
+  tbl_order_items:
+    kind: table
+    name: order_items
+    parentId: db_order
+    summary: 订单商品明细行项
+    spec:
+      schemaName: public
+      tableKind: entity
+    members:
+      - id: col_item_id
+        name: id
+        kind: column
+        dataType: uuid
+        constraints:
+          - PK
+      - id: col_item_order_id
+        name: order_id
+        kind: column
+        dataType: uuid
+        constraints:
+          - FK
+          - NN
+          - IDX
+      - id: col_item_sku_id
+        name: sku_id
+        kind: column
+        dataType: varchar(64)
+        constraints:
+          - NN
+      - id: col_item_qty
+        name: quantity
+        kind: column
+        dataType: integer
+        constraints:
+          - NN
+        defaultValue: "1"
+      - id: col_item_unit_price
+        name: unit_price_cents
+        kind: column
+        dataType: bigint
+        constraints:
+          - NN
+
+  tbl_orders:
+    kind: table
+    name: orders
+    parentId: db_order
+    summary: 交易订单主表
+    spec:
+      schemaName: public
+      tableKind: entity
+      compositeIndexes:
+        - - user_id
+          - created_at
+    members:
+      - id: col_ord_id
+        name: id
+        kind: column
+        dataType: uuid
+        constraints:
+          - PK
+      - id: col_ord_user_id
+        name: user_id
+        kind: column
+        dataType: uuid
+        constraints:
+          - NN
+          - IDX
+      - id: col_ord_buyer_phone
+        name: buyer_phone
+        kind: column
+        dataType: varchar(32)
+        sensitive: true
+      - id: col_ord_status
+        name: status
+        kind: column
+        dataType: varchar(24)
+        constraints:
+          - NN
+        defaultValue: "'PENDING'"
+      - id: col_ord_total_cents
+        name: total_cents
+        kind: column
+        dataType: bigint
+        constraints:
+          - NN
+      - id: col_ord_created_at
+        name: created_at
+        kind: column
+        dataType: timestamptz
+        constraints:
+          - NN
+        defaultValue: now()

@@ -1,0 +1,346 @@
+import type { WorkspaceState } from '../core/schema/types';
+
+export type CommandItemCategory = 'entity' | 'member' | 'flow' | 'view' | 'action';
+
+export interface CommandPaletteItem {
+  id: string;
+  category: CommandItemCategory;
+  title: string;
+  subtitle: string;
+  keywords: string;
+  badge?: string;
+  entityId?: string;
+  memberId?: string;
+  flowId?: string;
+  viewId?: string;
+  actionId?:
+    | 'toggle_xray'
+    | 'toggle_theme'
+    | 'toggle_style'
+    | 'toggle_zen'
+    | 'fit_view'
+    | 'open_yaml'
+    | 'open_sql'
+    | 'open_assets'
+    | 'open_lint'
+    | 'clear_flow'
+    | 'export_dual_svg'
+    | 'export_dual_png'
+    | 'reset_all_routes'
+    | 'open_local_workspace'
+    | 'open_mcp_config'
+    | 'open_settings'
+    | 'go_home';
+}
+
+/**
+ * 简单高效的不区分大小写子串/子序列模糊打分（返回 >0 表示命中，分数越高越靠前）
+ */
+export function fuzzyScore(query: string, target: string): number {
+  const q = query.trim().toLowerCase();
+  if (q === '') return 1;
+  const t = target.toLowerCase();
+
+  if (t === q) return 1000;
+  if (t.startsWith(q)) return 800;
+
+  const subIdx = t.indexOf(q);
+  if (subIdx >= 0) {
+    return 600 - Math.min(subIdx, 200);
+  }
+
+  // 多词全部子串命中（如 "order db"、"x ray"）
+  const tokens = q.split(/\s+/).filter((tok) => tok !== '');
+  if (tokens.length > 1 && tokens.every((tok) => t.includes(tok))) {
+    return 500;
+  }
+
+  // 字符子序列匹配
+  let qi = 0;
+  let consecutive = 0;
+  let score = 0;
+  for (let ti = 0; ti < t.length && qi < q.length; ti += 1) {
+    if (t[ti] === q[qi]) {
+      qi += 1;
+      consecutive += 1;
+      score += 10 + consecutive * 4;
+    } else {
+      consecutive = 0;
+    }
+  }
+  return qi === q.length ? score : 0;
+}
+
+export function buildCommandPaletteItems(
+  workspace: WorkspaceState,
+  activeFlowId: string | null,
+  routingXRayEnabled: boolean,
+): CommandPaletteItem[] {
+  const items: CommandPaletteItem[] = [];
+
+  // 1. 动作指令（含隐藏路由透视层 Routing X-Ray）
+  items.push(
+    {
+      id: 'action:go_home',
+      category: 'action',
+      title: '返回项目主页 (Projects Hub)',
+      subtitle: '管理与切换多个本地仓库及沙盒架构项目',
+      keywords: 'home projects hub workspace list 返回 主页 项目 切换 管理',
+      badge: 'HOME',
+      actionId: 'go_home',
+    },
+    {
+      id: 'action:open_local_workspace',
+      category: 'action',
+      title: '打开本地代码仓库 / 初始化 .arch/ 工作区',
+      subtitle: '桌面端直接选择本地目录挂载（空目录自动初始化 .arch/ 骨架）',
+      keywords: 'open folder directory local repo init arch 打开 本地 目录 仓库 工作区',
+      badge: 'LOCAL',
+      actionId: 'open_local_workspace',
+    },
+    {
+      id: 'action:toggle_xray',
+      category: 'action',
+      title: routingXRayEnabled
+        ? '关闭路由透视层 (Routing X-Ray)'
+        : '开启路由透视层 (Routing X-Ray)',
+      subtitle: '显示膨胀障碍框、稀疏可见性网格、端口 Stub 与跨线探测环 (Shift+X)',
+      keywords: 'routing x-ray xray 透视 调试 路由 网格 障碍 clearance bend penalty shift+x',
+      badge: 'Shift+X',
+      actionId: 'toggle_xray',
+    },
+    {
+      id: 'action:fit_view',
+      category: 'action',
+      title: '自适应画布 (Fit to View)',
+      subtitle: '自动缩放并居中当前视图内所有节点',
+      keywords: 'fit view zoom center 自适应 居中 缩放 0',
+      badge: '0',
+      actionId: 'fit_view',
+    },
+    {
+      id: 'action:toggle_theme',
+      category: 'action',
+      title: '切换暗色 / 亮色主题',
+      subtitle: '无损切换画布与悬浮面板色彩主题',
+      keywords: 'theme dark light 主题 暗色 亮色',
+      actionId: 'toggle_theme',
+    },
+    {
+      id: 'action:toggle_style',
+      category: 'action',
+      title: '切换精密工程风 / 手绘草图风',
+      subtitle: 'SVG 滤镜无损切换渲染风格，不改动坐标',
+      keywords: 'style engineering sketch 工程 草图 手绘 风格',
+      actionId: 'toggle_style',
+    },
+    {
+      id: 'action:toggle_zen',
+      category: 'action',
+      title: '切换 Zen 纯净画布模式',
+      subtitle: '隐藏全部悬浮栏与底部状态条，专注架构阅读',
+      keywords: 'zen focus mode 纯净 禅模式 z',
+      badge: 'Z',
+      actionId: 'toggle_zen',
+    },
+    {
+      id: 'action:open_yaml',
+      category: 'action',
+      title: '打开源码与 Diff 抽屉 (YAML & Diff)',
+      subtitle: '查看 .arch/ 虚拟文件树与 Model/View 隔离行级 Diff',
+      keywords: 'yaml diff git source 源码 对比 抽屉',
+      actionId: 'open_yaml',
+    },
+    {
+      id: 'action:open_sql',
+      category: 'action',
+      title: '打开 PostgreSQL SQL 同步抽屉',
+      subtitle: '正向增量导入 DDL 或按外键拓扑排序反向生成 SQL',
+      keywords: 'sql ddl postgres er sync 同步 数据库 表结构',
+      actionId: 'open_sql',
+    },
+    {
+      id: 'action:open_assets',
+      category: 'action',
+      title: '打开工程资产导入与架构漂移检测',
+      subtitle: '解析 Docker Compose / OpenAPI / Protobuf 并比对 .arch/ 架构漂移',
+      keywords: 'docker compose openapi swagger protobuf proto drift 漂移 导入 工程资产',
+      badge: 'v0.6',
+      actionId: 'open_assets',
+    },
+    {
+      id: 'action:open_mcp_config',
+      category: 'action',
+      title: '查看 / 复制本地 MCP Server 配置',
+      subtitle: '将 .arch/ 架构与 ER 模型接入 Claude Code / Cursor / Antigravity',
+      keywords: 'mcp server ai agent claude cursor antigravity stdio json-rpc 配置 接入',
+      badge: 'MCP',
+      actionId: 'open_mcp_config',
+    },
+    {
+      id: 'action:open_settings',
+      category: 'action',
+      title: '打开工作台设置 (Settings)',
+      subtitle: '配置外观主题、画布网格、连线交叉样式、启动页与快捷键',
+      keywords: 'settings preferences config theme grid startup 设置 偏好 选项 配置',
+      actionId: 'open_settings',
+    },
+    {
+      id: 'action:open_lint',
+      category: 'action',
+      title: '打开契约校验与自愈面板 (Lint)',
+      subtitle: '检查 Hard Errors / Soft Warnings 并执行一键自愈',
+      keywords: 'lint validate heal 校验 诊断 自愈',
+      actionId: 'open_lint',
+    },
+    {
+      id: 'action:export_dual_svg',
+      category: 'action',
+      title: '导出双主题矢量 SVG (Dark + Light)',
+      subtitle: '一键生成暗色/亮色双主题高锐度 SVG，直贴 README / RFC',
+      keywords: 'export svg dark light dual 导出 矢量 图片 readme',
+      badge: 'SVG×2',
+      actionId: 'export_dual_svg',
+    },
+    {
+      id: 'action:export_dual_png',
+      category: 'action',
+      title: '导出双主题高清 PNG (Dark + Light @2x)',
+      subtitle: '一键生成 2x Retina 暗色与亮色双主题 PNG',
+      keywords: 'export png dark light dual retina 导出 图片',
+      badge: 'PNG×2',
+      actionId: 'export_dual_png',
+    },
+    {
+      id: 'action:reset_all_routes',
+      category: 'action',
+      title: '重置当前视图全部手动拐点为自动路由',
+      subtitle: '清除本视图所有 EdgeProjection.waypoints，恢复 A* 自动避障',
+      keywords: 'reset route auto waypoints 重置 路由 拐点 自动',
+      actionId: 'reset_all_routes',
+    },
+  );
+
+  if (activeFlowId !== null) {
+    items.push({
+      id: 'action:clear_flow',
+      category: 'action',
+      title: '退出当前链路切片 (Clear Flow Lens)',
+      subtitle: '恢复全图所有节点与连线可见性',
+      keywords: 'clear reset flow lens 退出 重置 链路',
+      actionId: 'clear_flow',
+    });
+  }
+
+  // 2. 视图跳转
+  for (const view of Object.values(workspace.views)) {
+    items.push({
+      id: `view:${view.id}`,
+      category: 'view',
+      title: view.name,
+      subtitle: `切换画布视图 · ${view.id}`,
+      keywords: `${view.name} ${view.id} ${view.kind} view 视图`,
+      badge: view.kind.toUpperCase(),
+      viewId: view.id,
+    });
+  }
+
+  // 3. 业务链路（Flow Lens）
+  for (const flow of Object.values(workspace.model.flows)) {
+    const flowItem: CommandPaletteItem = {
+      id: `flow:${flow.id}`,
+      category: 'flow',
+      title: flow.name,
+      subtitle: `${flow.category ?? '业务链路'} · ${flow.steps.length} 步${flow.trigger !== undefined ? ` · ${flow.trigger}` : ''}`,
+      keywords: `${flow.name} ${flow.id} ${flow.category ?? ''} ${flow.criticality ?? ''} ${flow.trigger ?? ''} flow 链路`,
+      flowId: flow.id,
+    };
+    if (flow.criticality !== undefined) {
+      flowItem.badge = flow.criticality;
+    }
+    items.push(flowItem);
+  }
+
+  // 4. 全工作区实体 + 成员/表字段
+  for (const entity of Object.values(workspace.model.entities)) {
+    items.push({
+      id: `entity:${entity.id}`,
+      category: 'entity',
+      title: entity.name,
+      subtitle: `${entity.id}${entity.summary !== undefined ? ` · ${entity.summary}` : ''}`,
+      keywords: `${entity.name} ${entity.id} ${entity.kind} ${entity.summary ?? ''} ${(entity.tech ?? []).join(' ')}`,
+      badge: entity.kind.toUpperCase(),
+      entityId: entity.id,
+    });
+
+    for (const member of entity.members ?? []) {
+      const badge =
+        member.kind === 'column'
+          ? (member.constraints?.join('/') || 'COL')
+          : member.kind.toUpperCase();
+      items.push({
+        id: `member:${entity.id}:${member.id}`,
+        category: 'member',
+        title: `${entity.name}.${member.name}`,
+        subtitle: `${member.dataType ?? member.kind} · 所属 ${entity.name} (${entity.id})`,
+        keywords: `${entity.name} ${member.name} ${member.id} ${member.dataType ?? ''} ${member.kind} ${(member.constraints ?? []).join(' ')}`,
+        badge,
+        entityId: entity.id,
+        memberId: member.id,
+      });
+    }
+  }
+
+  return items;
+}
+
+export function searchCommandPalette(
+  items: CommandPaletteItem[],
+  query: string,
+  limit = 24,
+): CommandPaletteItem[] {
+  const q = query.trim();
+  if (q === '') {
+    // 空查询时优先展示常用动作、链路与视图
+    const priorityOrder: Record<CommandItemCategory, number> = {
+      action: 0,
+      flow: 1,
+      view: 2,
+      entity: 3,
+      member: 4,
+    };
+    return [...items]
+      .sort((a, b) => priorityOrder[a.category] - priorityOrder[b.category])
+      .slice(0, limit);
+  }
+
+  const scored: Array<{ item: CommandPaletteItem; score: number }> = [];
+  for (const item of items) {
+    const titleScore = fuzzyScore(q, item.title) * 2;
+    const kwScore = fuzzyScore(q, item.keywords);
+    const subScore = fuzzyScore(q, item.subtitle);
+    const total = Math.max(titleScore, kwScore, subScore);
+    if (total > 0) {
+      scored.push({ item, score: total });
+    }
+  }
+
+  scored.sort((a, b) => b.score - a.score);
+  return scored.slice(0, limit).map((entry) => entry.item);
+}
+
+/**
+ * 快捷键静音判定纯函数（AGENTS.md 第 4 节）：
+ * 焦点位于 input / textarea / select / contentEditable 时必须返回 true
+ */
+export function shouldSilenceGlobalShortcut(target: {
+  tagName?: string;
+  isContentEditable?: boolean;
+  insideContentEditable?: boolean;
+} | null): boolean {
+  if (target === null) return false;
+  const tag = (target.tagName ?? '').toUpperCase();
+  if (tag === 'INPUT' || tag === 'TEXTAREA' || tag === 'SELECT') return true;
+  if (target.isContentEditable === true || target.insideContentEditable === true) return true;
+  return false;
+}

@@ -1,0 +1,160 @@
+schemaVersion: "0.2"
+entities:
+  db_order:
+    kind: database
+    name: Order DB
+    parentId: dom_trade
+    summary: 交易域核心订单与明细关系型存储
+    tech:
+      - PostgreSQL 16
+    spec:
+      engine: PostgreSQL 16
+      topology: Multi-AZ
+      backupPolicy: PITR 30d
+      owner: trade-team
+    meta:
+      owner: trade-team
+      replica: multi-az
+
+  dom_trade:
+    kind: domain
+    name: Trade Domain
+    summary: 核心交易、库存与支付履约业务域
+    spec:
+      boundaryType: business_domain
+      owner: trade-platform
+      securityZone: internal
+
+  gw_api:
+    kind: gateway
+    name: API Gateway
+    summary: 统一流量入口、鉴权与限流网关
+    tech:
+      - Envoy 1.31
+      - HTTP/2
+    spec:
+      runtime: Envoy 1.31
+      authMode: JWT
+      rateLimit: 20k req/s
+      sla: 99.99%
+    members:
+      - id: ep_gw_create_order
+        name: POST /v1/orders
+        kind: endpoint
+        idempotent: true
+      - id: ep_gw_query_order
+        name: GET /v1/orders/:id
+        kind: endpoint
+        idempotent: true
+      - id: ep_gw_refund_order
+        name: POST /v1/orders/:id/refund
+        kind: endpoint
+        idempotent: true
+
+  mq_events:
+    kind: queue
+    name: Event Bus
+    summary: 交易领域事件异步解耦与对账总线
+    tech:
+      - Kafka 3.7
+    spec:
+      engine: Kafka 3.7
+      deliverySemantics: At-least-once
+      retention: 7d
+    members:
+      - id: top_order_created
+        name: trade.order.created
+        kind: topic
+        partitions: 12
+      - id: top_payment_settled
+        name: pay.payment.settled
+        kind: topic
+        partitions: 12
+
+  svc_inventory:
+    kind: service
+    name: Inventory Service
+    parentId: dom_trade
+    summary: SKU 可售库存预占、扣减与超时释放
+    tech:
+      - Go 1.23
+      - gRPC
+    spec:
+      runtime: Go 1.23
+      deployKind: Stateless
+      tier: P0
+      sla: 99.99%
+      owner: supply-team
+    members:
+      - id: ep_inv_lock
+        name: LockStock
+        kind: endpoint
+        dataType: LockStockReq
+        idempotent: true
+      - id: ep_inv_release
+        name: ReleaseStock
+        kind: endpoint
+        dataType: ReleaseStockReq
+        idempotent: true
+
+  svc_order:
+    kind: service
+    name: Order Service
+    parentId: dom_trade
+    summary: 订单状态机编排、事务落库与逆向退款协调
+    tech:
+      - Go 1.23
+      - gRPC
+    spec:
+      runtime: Go 1.23
+      deployKind: Stateless
+      tier: P0
+      sla: 99.99%
+      owner: trade-team
+    members:
+      - id: ep_create_order
+        name: CreateOrder
+        kind: endpoint
+        dataType: CreateOrderReq
+        idempotent: true
+      - id: ep_get_order
+        name: GetOrder
+        kind: endpoint
+        dataType: GetOrderReq
+        idempotent: true
+      - id: ep_refund_order
+        name: RefundOrder
+        kind: endpoint
+        dataType: RefundOrderReq
+        idempotent: true
+    links:
+      - label: GitHub Repo
+        url: https://github.com/org/order-service
+      - label: Grafana Dashboard
+        url: https://grafana.internal/d/order-svc
+
+  svc_payment:
+    kind: service
+    name: Payment Service
+    parentId: dom_trade
+    summary: 支付渠道路由、扣款事务与原路退款清结算
+    tech:
+      - Java 21
+      - gRPC
+    spec:
+      runtime: Java 21
+      deployKind: Stateless
+      tier: P0
+      sla: 99.99%
+      owner: pay-team
+    members:
+      - id: ep_pay_charge
+        name: Charge
+        kind: endpoint
+        dataType: ChargeReq
+        idempotent: true
+      - id: ep_pay_refund
+        name: Refund
+        kind: endpoint
+        dataType: RefundReq
+        idempotent: true

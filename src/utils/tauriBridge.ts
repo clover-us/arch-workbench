@@ -1,0 +1,128 @@
+import type {
+  ExternalFileChangeEvent,
+  GitStatusInfo,
+  NativeFsTransport,
+} from '../core/storage/nativeFs';
+
+interface TauriInternals {
+  invoke<T>(cmd: string, args?: Record<string, unknown>): Promise<T>;
+}
+
+interface TauriEventApi {
+  listen<T>(
+    event: string,
+    handler: (evt: { payload: T }) => void,
+  ): Promise<() => void>;
+}
+
+declare global {
+  interface Window {
+    __TAURI_INTERNALS__?: TauriInternals;
+    __TAURI__?: {
+      event?: TauriEventApi;
+    };
+  }
+}
+
+export function isTauriDesktopRuntime(): boolean {
+  return typeof window !== 'undefined' && window.__TAURI_INTERNALS__ !== undefined;
+}
+
+/**
+ * Tauri 2.0 运行时 IPC 桥接（零额外 npm 依赖，零类型断言）
+ */
+export class TauriNativeFsTransport implements NativeFsTransport {
+  private getInternals(): TauriInternals {
+    if (typeof window === 'undefined' || window.__TAURI_INTERNALS__ === undefined) {
+      throw new Error('当前非 Tauri 2.0 桌面运行环境，无法调用本地文件系统 IPC');
+    }
+    return window.__TAURI_INTERNALS__;
+  }
+
+  public async getDefaultWorkspaceDir(): Promise<string | null> {
+    return this.getInternals().invoke('arch_default_workspace_dir');
+  }
+
+  public async pickDirectory(): Promise<string | null> {
+    return this.getInternals().invoke('arch_pick_directory');
+  }
+
+  public async initWorkspace(
+    rootDir: string,
+    name?: string,
+  ): Promise<{ rootDir: string; files: Record<string, string> }> {
+    return this.getInternals().invoke('arch_init_workspace', {
+      rootDir,
+      name: name ?? null,
+    });
+  }
+
+  public async openWorkspace(
+    rootDir: string,
+  ): Promise<{ rootDir: string; files: Record<string, string> }> {
+    return this.getInternals().invoke('arch_open_workspace', { rootDir });
+  }
+
+  public async listFiles(): Promise<string[]> {
+    return this.getInternals().invoke('arch_list_files');
+  }
+
+  public async readFile(relativePath: string): Promise<string | null> {
+    return this.getInternals().invoke('arch_read_file', { path: relativePath });
+  }
+
+  public async writeFileAtomic(
+    relativePath: string,
+    content: string,
+  ): Promise<{ sha256: string }> {
+    return this.getInternals().invoke('arch_write_file_atomic', {
+      path: relativePath,
+      content,
+    });
+  }
+
+  public async deleteFile(relativePath: string): Promise<void> {
+    await this.getInternals().invoke('arch_delete_file', { path: relativePath });
+  }
+
+  public async getGitStatus(): Promise<GitStatusInfo> {
+    return this.getInternals().invoke('arch_git_status');
+  }
+
+  public async getGitBaseline(relativePath: string): Promise<string | null> {
+    return this.getInternals().invoke('arch_git_baseline', { path: relativePath });
+  }
+
+  public subscribeExternalChange(
+    handler: (event: ExternalFileChangeEvent) => void,
+  ): () => void {
+    const listen =
+      typeof window !== 'undefined' ? window.__TAURI__?.event?.listen : undefined;
+    if (listen === undefined) {
+      return () => undefined;
+    }
+
+    let disposed = false;
+    let unlistenFn: (() => void) | null = null;
+
+    void listen<ExternalFileChangeEvent>('workspace:external-change', (evt) => {
+      if (!disposed) {
+        handler(evt.payload);
+      }
+    }).then((unlisten) => {
+      if (disposed) {
+        unlisten();
+      } else {
+        unlistenFn = unlisten;
+      }
+    });
+
+    return () => {
+      disposed = true;
+      if (unlistenFn !== null) {
+        unlistenFn();
+        unlistenFn = null;
+      }
+    };
+  }
+}

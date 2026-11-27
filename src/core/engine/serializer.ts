@@ -1,0 +1,1537 @@
+import yaml from 'js-yaml';
+import {
+  SUPPORTED_SCHEMA_VERSION,
+  WORKSPACE_FILE_PATHS,
+} from '../schema/constants';
+import type {
+  AnchorSide,
+  BaseEntity,
+  CacheSpec,
+  Cardinality,
+  ColumnConstraint,
+  ComponentSpec,
+  DatabaseSpec,
+  DiagnosticItem,
+  DomainSpec,
+  EdgeProjection,
+  EndpointRef,
+  Entity,
+  EntityKind,
+  EntityMember,
+  ExternalLink,
+  ExternalSpec,
+  Flow,
+  FlowStep,
+  GatewaySpec,
+  GroupTone,
+  MemberKind,
+  NodeLodOverride,
+  NodeProjection,
+  Point,
+  QueueSpec,
+  Relation,
+  RelationKind,
+  ServiceSpec,
+  TableSpec,
+  ViewDocument,
+  ViewKind,
+  VisualGroup,
+  WorkspaceConfig,
+  WorkspaceState,
+} from '../schema/types';
+import type { FileDiffLine } from '../storage/adapter';
+
+export type SerializedWorkspaceFiles = Record<string, string>;
+
+export interface DeserializeWorkspaceResult {
+  workspace: WorkspaceState;
+  rawEntityFileSource: Record<string, 'entities.yaml' | 'schemas.yaml'>;
+  diagnostics: DiagnosticItem[];
+}
+
+function compareAscii(a: string, b: string): number {
+  if (a < b) return -1;
+  if (a > b) return 1;
+  return 0;
+}
+
+function sortedKeys<T>(record: Record<string, T>): string[] {
+  return Object.keys(record).sort(compareAscii);
+}
+
+function roundInt(value: number): number {
+  const rounded = Math.round(value);
+  return rounded === 0 ? 0 : rounded;
+}
+
+function roundTwoDecimals(value: number): number {
+  const rounded = Math.round(value * 100) / 100;
+  return rounded === 0 ? 0 : rounded;
+}
+
+function dumpDeterministicYaml(data: unknown): string {
+  const raw = yaml.dump(data, {
+    indent: 2,
+    lineWidth: -1,
+    noRefs: true,
+    noCompatMode: true,
+    quotingType: '"',
+    forceQuotes: false,
+    sortKeys: false,
+  });
+  return `${raw.replace(/\r\n/g, '\n').trimEnd()}\n`;
+}
+
+function isPlainRecord(value: unknown): value is Record<string, unknown> {
+  return typeof value === 'object' && value !== null && !Array.isArray(value);
+}
+
+function normalizeSpecObject(spec: object | undefined): Record<string, unknown> | undefined {
+  if (spec === undefined) return undefined;
+  const entries = Object.entries(spec).sort(([a], [b]) => compareAscii(a, b));
+  const out: Record<string, unknown> = {};
+  for (const [key, val] of entries) {
+    if (val === undefined) continue;
+    if (Array.isArray(val)) {
+      if (val.length === 0) continue;
+      out[key] = val.map((item) => (Array.isArray(item) ? [...item] : item));
+    } else {
+      out[key] = val;
+    }
+  }
+  return Object.keys(out).length > 0 ? out : undefined;
+}
+
+function normalizeMeta(meta: Record<string, string> | undefined): Record<string, string> | undefined {
+  if (meta === undefined) return undefined;
+  const out: Record<string, string> = {};
+  for (const key of sortedKeys(meta)) {
+    const val = meta[key];
+    if (val !== undefined) {
+      out[key] = val;
+    }
+  }
+  return Object.keys(out).length > 0 ? out : undefined;
+}
+
+function normalizeMember(member: EntityMember): Record<string, unknown> {
+  const out: Record<string, unknown> = {
+    id: member.id,
+    name: member.name,
+    kind: member.kind,
+  };
+  if (member.dataType !== undefined && member.dataType !== '') {
+    out['dataType'] = member.dataType;
+  }
+  if (member.constraints !== undefined && member.constraints.length > 0) {
+    out['constraints'] = [...member.constraints];
+  }
+  if (member.defaultValue !== undefined) {
+    out['defaultValue'] = member.defaultValue;
+  }
+  if (member.sensitive === true) {
+    out['sensitive'] = true;
+  }
+  if (member.idempotent === true) {
+    out['idempotent'] = true;
+  }
+  if (member.partitions !== undefined) {
+    out['partitions'] = roundInt(member.partitions);
+  }
+  if (member.description !== undefined && member.description !== '') {
+    out['description'] = member.description;
+  }
+  return out;
+}
+
+/**
+ * 严格白名单序列化单个 Entity（杜绝任何视觉/排版字段渗入 model/*.yaml）
+ */
+function normalizeEntityBody(entity: Entity): Record<string, unknown> {
+  const out: Record<string, unknown> = {
+    kind: entity.kind,
+    name: entity.name,
+  };
+  if (entity.parentId !== undefined && entity.parentId !== '') {
+    out['parentId'] = entity.parentId;
+  }
+  if (entity.summary !== undefined && entity.summary !== '') {
+    out['summary'] = entity.summary;
+  }
+  if (entity.tech !== undefined && entity.tech.length > 0) {
+    out['tech'] = [...entity.tech];
+  }
+  const normalizedSpec = normalizeSpecObject(entity.spec);
+  if (normalizedSpec !== undefined) {
+    out['spec'] = normalizedSpec;
+  }
+  if (entity.members !== undefined && entity.members.length > 0) {
+    out['members'] = entity.members.map(normalizeMember);
+  }
+  if (entity.tags !== undefined && entity.tags.length > 0) {
+    out['tags'] = [...entity.tags];
+  }
+  if (entity.links !== undefined && entity.links.length > 0) {
+    out['links'] = entity.links.map((link) => ({
+      label: link.label,
+      url: link.url,
+    }));
+  }
+  const normalizedMeta = normalizeMeta(entity.meta);
+  if (normalizedMeta !== undefined) {
+    out['meta'] = normalizedMeta;
+  }
+  return out;
+}
+
+function normalizeEndpointRef(ref: EndpointRef): Record<string, unknown> {
+  const out: Record<string, unknown> = {
+    entityId: ref.entityId,
+  };
+  if (ref.memberId !== undefined && ref.memberId !== '') {
+    out['memberId'] = ref.memberId;
+  }
+  return out;
+}
+
+function normalizeRelationBody(rel: Relation): Record<string, unknown> {
+  const out: Record<string, unknown> = {
+    kind: rel.kind,
+    source: normalizeEndpointRef(rel.source),
+    target: normalizeEndpointRef(rel.target),
+  };
+  if (rel.protocol !== undefined && rel.protocol !== '') {
+    out['protocol'] = rel.protocol;
+  }
+  if (rel.label !== undefined && rel.label !== '') {
+    out['label'] = rel.label;
+  }
+  if (rel.timeoutMs !== undefined) {
+    out['timeoutMs'] = roundInt(rel.timeoutMs);
+  }
+  if (rel.retryable === true) {
+    out['retryable'] = true;
+  }
+  if (rel.bidirectional === true) {
+    out['bidirectional'] = true;
+  }
+  if (rel.cardinality !== undefined) {
+    out['cardinality'] = rel.cardinality;
+  }
+  if (rel.description !== undefined && rel.description !== '') {
+    out['description'] = rel.description;
+  }
+  return out;
+}
+
+function normalizeFlowStep(step: FlowStep): Record<string, unknown> {
+  const out: Record<string, unknown> = {
+    order: roundInt(step.order),
+    relationId: step.relationId,
+  };
+  if (step.branch !== undefined) {
+    out['branch'] = step.branch;
+  }
+  if (step.note !== undefined && step.note !== '') {
+    out['note'] = step.note;
+  }
+  return out;
+}
+
+function normalizeFlowBody(flow: Flow): Record<string, unknown> {
+  const out: Record<string, unknown> = {
+    name: flow.name,
+  };
+  if (flow.category !== undefined && flow.category !== '') {
+    out['category'] = flow.category;
+  }
+  if (flow.criticality !== undefined) {
+    out['criticality'] = flow.criticality;
+  }
+  if (flow.trigger !== undefined && flow.trigger !== '') {
+    out['trigger'] = flow.trigger;
+  }
+  if (flow.description !== undefined && flow.description !== '') {
+    out['description'] = flow.description;
+  }
+  out['steps'] = flow.steps.map(normalizeFlowStep);
+  return out;
+}
+
+function normalizeNodeProjection(node: NodeProjection): Record<string, unknown> {
+  const out: Record<string, unknown> = {
+    x: roundInt(node.x),
+    y: roundInt(node.y),
+  };
+  if (node.width !== undefined) {
+    out['width'] = roundInt(node.width);
+  }
+  if (node.height !== undefined) {
+    out['height'] = roundInt(node.height);
+  }
+  if (node.pinned === true) {
+    out['pinned'] = true;
+  }
+  if (node.collapsed === true) {
+    out['collapsed'] = true;
+  }
+  if (node.lodOverride !== undefined && node.lodOverride !== 'auto') {
+    out['lodOverride'] = node.lodOverride;
+  }
+  return out;
+}
+
+function normalizeEdgeProjection(edge: EdgeProjection): Record<string, unknown> | undefined {
+  const out: Record<string, unknown> = {};
+  if (edge.waypoints !== undefined && edge.waypoints.length > 0) {
+    out['waypoints'] = edge.waypoints.map((pt) => ({
+      x: roundInt(pt.x),
+      y: roundInt(pt.y),
+    }));
+  }
+  if (edge.sourceAnchor !== undefined && edge.sourceAnchor !== 'auto') {
+    out['sourceAnchor'] = edge.sourceAnchor;
+  }
+  if (edge.targetAnchor !== undefined && edge.targetAnchor !== 'auto') {
+    out['targetAnchor'] = edge.targetAnchor;
+  }
+  if (edge.labelRatio !== undefined) {
+    const ratio = roundTwoDecimals(edge.labelRatio);
+    if (ratio !== 0.5) {
+      out['labelRatio'] = ratio;
+    }
+  }
+  if (edge.hidden === true) {
+    out['hidden'] = true;
+  }
+  return Object.keys(out).length > 0 ? out : undefined;
+}
+
+function normalizeVisualGroup(group: VisualGroup): Record<string, unknown> {
+  const out: Record<string, unknown> = {
+    id: group.id,
+    title: group.title,
+    x: roundInt(group.x),
+    y: roundInt(group.y),
+    width: roundInt(group.width),
+    height: roundInt(group.height),
+  };
+  if (group.tone !== undefined && group.tone !== 'neutral') {
+    out['tone'] = group.tone;
+  }
+  if (group.zIndex !== undefined && group.zIndex !== 0) {
+    out['zIndex'] = roundInt(group.zIndex);
+  }
+  return out;
+}
+
+/**
+ * 严格白名单序列化 ViewDocument：
+ * - 严禁写入 viewport（瞬态浏览态绝不落盘）
+ * - 严禁写入任何语义层字段
+ */
+function normalizeViewDocument(view: ViewDocument): Record<string, unknown> {
+  const out: Record<string, unknown> = {
+    schemaVersion: view.schemaVersion,
+    id: view.id,
+    name: view.name,
+    kind: view.kind,
+  };
+  if (view.rootEntityId !== undefined && view.rootEntityId !== '') {
+    out['rootEntityId'] = view.rootEntityId;
+  }
+  if (view.autoRollupEdges !== undefined) {
+    out['autoRollupEdges'] = view.autoRollupEdges;
+  }
+  if (view.consolidateEdges !== undefined) {
+    out['consolidateEdges'] = view.consolidateEdges;
+  }
+  if (view.defaultFlowId !== undefined && view.defaultFlowId !== '') {
+    out['defaultFlowId'] = view.defaultFlowId;
+  }
+
+  const normalizedNodes: Record<string, Record<string, unknown>> = {};
+  for (const nodeId of sortedKeys(view.nodes)) {
+    const node = view.nodes[nodeId];
+    if (node === undefined) continue;
+    normalizedNodes[nodeId] = normalizeNodeProjection(node);
+  }
+  out['nodes'] = normalizedNodes;
+
+  if (view.edges !== undefined) {
+    const normalizedEdges: Record<string, Record<string, unknown>> = {};
+    for (const edgeKey of sortedKeys(view.edges)) {
+      const edge = view.edges[edgeKey];
+      if (edge === undefined) continue;
+      const cleaned = normalizeEdgeProjection(edge);
+      if (cleaned !== undefined) {
+        normalizedEdges[edgeKey] = cleaned;
+      }
+    }
+    if (Object.keys(normalizedEdges).length > 0) {
+      out['edges'] = normalizedEdges;
+    }
+  }
+
+  if (view.visualGroups !== undefined && view.visualGroups.length > 0) {
+    out['visualGroups'] = view.visualGroups.map(normalizeVisualGroup);
+  }
+
+  return out;
+}
+
+function normalizeWorkspaceConfig(config: WorkspaceConfig): Record<string, unknown> {
+  const out: Record<string, unknown> = {
+    schemaVersion: config.schemaVersion,
+    id: config.id,
+    name: config.name,
+  };
+  if (config.description !== undefined && config.description !== '') {
+    out['description'] = config.description;
+  }
+  out['defaultViewId'] = config.defaultViewId;
+  out['preferences'] = {
+    theme: config.preferences.theme,
+    styleMode: config.preferences.styleMode,
+    gridSize: roundInt(config.preferences.gridSize),
+  };
+  return out;
+}
+
+/**
+ * 按 SPEC-v0.3 确定性规则将 WorkspaceState 序列化为 .arch/ 分区文件字典：
+ * - UTF-8 无 BOM + LF 换行 + 末尾单换行 + 2 空格缩进 + 禁用 YAML 锚点
+ * - 所有 Map 键 ASCII 升序；members/steps/waypoints 保序
+ * - 坐标与尺寸取整、labelRatio 保留 2 位小数、默认值省略、viewport 绝不落盘
+ * - 严格分区：kind !== 'table' -> model/entities.yaml；kind === 'table' -> model/schemas.yaml
+ */
+export function serializeWorkspace(workspace: WorkspaceState): SerializedWorkspaceFiles {
+  const files: SerializedWorkspaceFiles = {};
+
+  // 1. workspace.yaml
+  files[WORKSPACE_FILE_PATHS.WORKSPACE] = dumpDeterministicYaml(
+    normalizeWorkspaceConfig(workspace.config),
+  );
+
+  // 2. model/entities.yaml & model/schemas.yaml（严格分区 + ASCII 升序）
+  const nonTableEntities: Record<string, Record<string, unknown>> = {};
+  const tableEntities: Record<string, Record<string, unknown>> = {};
+
+  for (const entityId of sortedKeys(workspace.model.entities)) {
+    const entity = workspace.model.entities[entityId];
+    if (entity === undefined) continue;
+    const body = normalizeEntityBody(entity);
+    if (entity.kind === 'table') {
+      tableEntities[entityId] = body;
+    } else {
+      nonTableEntities[entityId] = body;
+    }
+  }
+
+  files[WORKSPACE_FILE_PATHS.ENTITIES] = dumpDeterministicYaml({
+    schemaVersion: workspace.model.schemaVersion,
+    entities: nonTableEntities,
+  });
+
+  files[WORKSPACE_FILE_PATHS.SCHEMAS] = dumpDeterministicYaml({
+    schemaVersion: workspace.model.schemaVersion,
+    entities: tableEntities,
+  });
+
+  // 3. model/relations.yaml
+  const normalizedRelations: Record<string, Record<string, unknown>> = {};
+  for (const relId of sortedKeys(workspace.model.relations)) {
+    const rel = workspace.model.relations[relId];
+    if (rel === undefined) continue;
+    normalizedRelations[relId] = normalizeRelationBody(rel);
+  }
+  files[WORKSPACE_FILE_PATHS.RELATIONS] = dumpDeterministicYaml({
+    schemaVersion: workspace.model.schemaVersion,
+    relations: normalizedRelations,
+  });
+
+  // 4. model/flows.yaml
+  const normalizedFlows: Record<string, Record<string, unknown>> = {};
+  for (const flowId of sortedKeys(workspace.model.flows)) {
+    const flow = workspace.model.flows[flowId];
+    if (flow === undefined) continue;
+    normalizedFlows[flowId] = normalizeFlowBody(flow);
+  }
+  files[WORKSPACE_FILE_PATHS.FLOWS] = dumpDeterministicYaml({
+    schemaVersion: workspace.model.schemaVersion,
+    flows: normalizedFlows,
+  });
+
+  // 5. views/<view-id>.view.yaml
+  for (const viewId of sortedKeys(workspace.views)) {
+    const view = workspace.views[viewId];
+    if (view === undefined) continue;
+    files[WORKSPACE_FILE_PATHS.viewPath(view.id)] = dumpDeterministicYaml(
+      normalizeViewDocument(view),
+    );
+  }
+
+  return files;
+}
+
+// ----------------------------------------------------------------------------
+// Deserialization Helpers (zero any, zero `as` casts, strict runtime narrowing)
+// ----------------------------------------------------------------------------
+
+function isEntityKind(value: string): value is EntityKind {
+  switch (value) {
+    case 'domain':
+    case 'gateway':
+    case 'service':
+    case 'component':
+    case 'database':
+    case 'cache':
+    case 'queue':
+    case 'table':
+    case 'external':
+      return true;
+    default:
+      return false;
+  }
+}
+
+function isMemberKind(value: string): value is MemberKind {
+  return value === 'endpoint' || value === 'topic' || value === 'column';
+}
+
+function isColumnConstraint(value: string): value is ColumnConstraint {
+  return (
+    value === 'PK' ||
+    value === 'FK' ||
+    value === 'NN' ||
+    value === 'UQ' ||
+    value === 'IDX'
+  );
+}
+
+function isRelationKind(value: string): value is RelationKind {
+  return (
+    value === 'sync' ||
+    value === 'async' ||
+    value === 'data_rw' ||
+    value === 'foreign_key' ||
+    value === 'depends'
+  );
+}
+
+function isCardinality(value: string): value is Cardinality {
+  return value === '1:1' || value === '1:N' || value === 'N:1' || value === 'N:M';
+}
+
+function isViewKind(value: string): value is ViewKind {
+  return value === 'architecture' || value === 'er' || value === 'flow';
+}
+
+function isNodeLodOverride(value: string): value is NodeLodOverride {
+  return value === 'auto' || value === 'compact' || value === 'detail';
+}
+
+function isAnchorSide(value: string): value is AnchorSide {
+  return (
+    value === 'auto' ||
+    value === 'top' ||
+    value === 'right' ||
+    value === 'bottom' ||
+    value === 'left'
+  );
+}
+
+function isGroupTone(value: string): value is GroupTone {
+  return (
+    value === 'neutral' ||
+    value === 'blue' ||
+    value === 'emerald' ||
+    value === 'amber' ||
+    value === 'rose' ||
+    value === 'violet'
+  );
+}
+
+function readString(obj: Record<string, unknown>, key: string): string | undefined {
+  const v = obj[key];
+  return typeof v === 'string' ? v : undefined;
+}
+
+function readNumber(obj: Record<string, unknown>, key: string): number | undefined {
+  const v = obj[key];
+  return typeof v === 'number' && Number.isFinite(v) ? v : undefined;
+}
+
+function readBoolean(obj: Record<string, unknown>, key: string): boolean | undefined {
+  const v = obj[key];
+  return typeof v === 'boolean' ? v : undefined;
+}
+
+function readStringArray(obj: Record<string, unknown>, key: string): string[] | undefined {
+  const v = obj[key];
+  if (!Array.isArray(v)) return undefined;
+  return v.filter((item): item is string => typeof item === 'string');
+}
+
+function checkSchemaVersionField(
+  rawVersion: unknown,
+  filePath: string,
+  diagnostics: DiagnosticItem[],
+  targetId?: string,
+): void {
+  if (rawVersion !== SUPPORTED_SCHEMA_VERSION) {
+    const diag: DiagnosticItem = {
+      code: 'E_SCHEMA_VERSION',
+      severity: 'error',
+      message: `文件 ${filePath} 的 schemaVersion "${String(rawVersion)}" 不受支持，仅支持 "${SUPPORTED_SCHEMA_VERSION}"`,
+      filePath,
+    };
+    if (targetId !== undefined) {
+      diag.targetId = targetId;
+    }
+    diagnostics.push(diag);
+  }
+}
+
+function parseMember(raw: unknown): EntityMember | undefined {
+  if (!isPlainRecord(raw)) return undefined;
+  const id = readString(raw, 'id');
+  const name = readString(raw, 'name');
+  const kindRaw = readString(raw, 'kind');
+  if (id === undefined || name === undefined || kindRaw === undefined || !isMemberKind(kindRaw)) {
+    return undefined;
+  }
+
+  const member: EntityMember = { id, name, kind: kindRaw };
+  const dataType = readString(raw, 'dataType');
+  if (dataType !== undefined) member.dataType = dataType;
+
+  const rawConstraints = readStringArray(raw, 'constraints');
+  if (rawConstraints !== undefined && rawConstraints.length > 0) {
+    const constraints = rawConstraints.filter(isColumnConstraint);
+    if (constraints.length > 0) member.constraints = constraints;
+  }
+
+  const defaultValue = raw['defaultValue'];
+  if (typeof defaultValue === 'string') {
+    member.defaultValue = defaultValue;
+  } else if (typeof defaultValue === 'number' || typeof defaultValue === 'boolean') {
+    member.defaultValue = String(defaultValue);
+  }
+
+  const sensitive = readBoolean(raw, 'sensitive');
+  if (sensitive !== undefined) member.sensitive = sensitive;
+
+  const idempotent = readBoolean(raw, 'idempotent');
+  if (idempotent !== undefined) member.idempotent = idempotent;
+
+  const partitions = readNumber(raw, 'partitions');
+  if (partitions !== undefined) member.partitions = partitions;
+
+  const description = readString(raw, 'description');
+  if (description !== undefined) member.description = description;
+
+  return member;
+}
+
+function parseLinks(raw: unknown): ExternalLink[] | undefined {
+  if (!Array.isArray(raw)) return undefined;
+  const links: ExternalLink[] = [];
+  for (const item of raw) {
+    if (!isPlainRecord(item)) continue;
+    const label = readString(item, 'label');
+    const url = readString(item, 'url');
+    if (label !== undefined && url !== undefined) {
+      links.push({ label, url });
+    }
+  }
+  return links.length > 0 ? links : undefined;
+}
+
+function parseMeta(raw: unknown): Record<string, string> | undefined {
+  if (!isPlainRecord(raw)) return undefined;
+  const meta: Record<string, string> = {};
+  for (const key of sortedKeys(raw)) {
+    const val = raw[key];
+    if (typeof val === 'string') {
+      meta[key] = val;
+    } else if (typeof val === 'number' || typeof val === 'boolean') {
+      meta[key] = String(val);
+    }
+  }
+  return Object.keys(meta).length > 0 ? meta : undefined;
+}
+
+function parseDomainSpec(raw: Record<string, unknown>): Partial<DomainSpec> {
+  const out: Partial<DomainSpec> = {};
+  const bt = readString(raw, 'boundaryType');
+  if (bt === 'business_domain' || bt === 'vpc' || bt === 'k8s_namespace') {
+    out.boundaryType = bt;
+  }
+  const owner = readString(raw, 'owner');
+  if (owner !== undefined) out.owner = owner;
+  const sz = readString(raw, 'securityZone');
+  if (sz === 'public' || sz === 'dmz' || sz === 'internal' || sz === 'restricted') {
+    out.securityZone = sz;
+  }
+  return out;
+}
+
+function parseGatewaySpec(raw: Record<string, unknown>): Partial<GatewaySpec> {
+  const out: Partial<GatewaySpec> = {};
+  const runtime = readString(raw, 'runtime');
+  if (runtime !== undefined) out.runtime = runtime;
+  const authMode = readString(raw, 'authMode');
+  if (
+    authMode === 'JWT' ||
+    authMode === 'mTLS' ||
+    authMode === 'API_Key' ||
+    authMode === 'OAuth2' ||
+    authMode === 'None'
+  ) {
+    out.authMode = authMode;
+  }
+  const rateLimit = readString(raw, 'rateLimit');
+  if (rateLimit !== undefined) out.rateLimit = rateLimit;
+  const sla = readString(raw, 'sla');
+  if (sla !== undefined) out.sla = sla;
+  return out;
+}
+
+function parseServiceSpec(raw: Record<string, unknown>): Partial<ServiceSpec> {
+  const out: Partial<ServiceSpec> = {};
+  const runtime = readString(raw, 'runtime');
+  if (runtime !== undefined) out.runtime = runtime;
+  const deployKind = readString(raw, 'deployKind');
+  if (
+    deployKind === 'Stateless' ||
+    deployKind === 'Worker' ||
+    deployKind === 'CronJob' ||
+    deployKind === 'Daemon'
+  ) {
+    out.deployKind = deployKind;
+  }
+  const tier = readString(raw, 'tier');
+  if (tier === 'P0' || tier === 'P1' || tier === 'P2') out.tier = tier;
+  const sla = readString(raw, 'sla');
+  if (sla !== undefined) out.sla = sla;
+  const owner = readString(raw, 'owner');
+  if (owner !== undefined) out.owner = owner;
+  return out;
+}
+
+function parseComponentSpec(raw: Record<string, unknown>): Partial<ComponentSpec> {
+  const out: Partial<ComponentSpec> = {};
+  const modulePath = readString(raw, 'modulePath');
+  if (modulePath !== undefined) out.modulePath = modulePath;
+  const responsibility = readString(raw, 'responsibility');
+  if (responsibility !== undefined) out.responsibility = responsibility;
+  return out;
+}
+
+function parseDatabaseSpec(raw: Record<string, unknown>): Partial<DatabaseSpec> {
+  const out: Partial<DatabaseSpec> = {};
+  const engine = readString(raw, 'engine');
+  if (engine !== undefined) out.engine = engine;
+  const topology = readString(raw, 'topology');
+  if (
+    topology === 'Single' ||
+    topology === 'Primary-Replica' ||
+    topology === 'Multi-AZ' ||
+    topology === 'Sharded'
+  ) {
+    out.topology = topology;
+  }
+  const backupPolicy = readString(raw, 'backupPolicy');
+  if (backupPolicy !== undefined) out.backupPolicy = backupPolicy;
+  const owner = readString(raw, 'owner');
+  if (owner !== undefined) out.owner = owner;
+  return out;
+}
+
+function parseCacheSpec(raw: Record<string, unknown>): Partial<CacheSpec> {
+  const out: Partial<CacheSpec> = {};
+  const engine = readString(raw, 'engine');
+  if (engine !== undefined) out.engine = engine;
+  const topology = readString(raw, 'topology');
+  if (topology === 'Standalone' || topology === 'Sentinel' || topology === 'Cluster') {
+    out.topology = topology;
+  }
+  const evictionPolicy = readString(raw, 'evictionPolicy');
+  if (evictionPolicy !== undefined) out.evictionPolicy = evictionPolicy;
+  return out;
+}
+
+function parseQueueSpec(raw: Record<string, unknown>): Partial<QueueSpec> {
+  const out: Partial<QueueSpec> = {};
+  const engine = readString(raw, 'engine');
+  if (engine !== undefined) out.engine = engine;
+  const deliverySemantics = readString(raw, 'deliverySemantics');
+  if (
+    deliverySemantics === 'At-least-once' ||
+    deliverySemantics === 'At-most-once' ||
+    deliverySemantics === 'Exactly-once'
+  ) {
+    out.deliverySemantics = deliverySemantics;
+  }
+  const retention = readString(raw, 'retention');
+  if (retention !== undefined) out.retention = retention;
+  return out;
+}
+
+function parseTableSpec(raw: Record<string, unknown>): Partial<TableSpec> {
+  const out: Partial<TableSpec> = {};
+  const schemaName = readString(raw, 'schemaName');
+  if (schemaName !== undefined) out.schemaName = schemaName;
+  const tableKind = readString(raw, 'tableKind');
+  if (
+    tableKind === 'entity' ||
+    tableKind === 'junction' ||
+    tableKind === 'log' ||
+    tableKind === 'partitioned'
+  ) {
+    out.tableKind = tableKind;
+  }
+  const rawIdx = raw['compositeIndexes'];
+  if (Array.isArray(rawIdx)) {
+    const indexes: string[][] = [];
+    for (const item of rawIdx) {
+      if (Array.isArray(item)) {
+        const cols = item.filter((c): c is string => typeof c === 'string');
+        if (cols.length > 0) indexes.push(cols);
+      }
+    }
+    if (indexes.length > 0) out.compositeIndexes = indexes;
+  }
+  return out;
+}
+
+function parseExternalSpec(raw: Record<string, unknown>): Partial<ExternalSpec> {
+  const out: Partial<ExternalSpec> = {};
+  const vendor = readString(raw, 'vendor');
+  if (vendor !== undefined) out.vendor = vendor;
+  const degradable = readBoolean(raw, 'degradable');
+  if (degradable !== undefined) out.degradable = degradable;
+  const rateLimit = readString(raw, 'rateLimit');
+  if (rateLimit !== undefined) out.rateLimit = rateLimit;
+  return out;
+}
+
+function applyCommonEntityFields<K extends EntityKind>(
+  target: BaseEntity<K>,
+  raw: Record<string, unknown>,
+): BaseEntity<K> {
+  const parentId = readString(raw, 'parentId');
+  if (parentId !== undefined) target.parentId = parentId;
+
+  const summary = readString(raw, 'summary');
+  if (summary !== undefined) target.summary = summary;
+
+  const tech = readStringArray(raw, 'tech');
+  if (tech !== undefined && tech.length > 0) target.tech = tech;
+
+  if (Array.isArray(raw['members'])) {
+    const members: EntityMember[] = [];
+    for (const item of raw['members']) {
+      const parsed = parseMember(item);
+      if (parsed !== undefined) members.push(parsed);
+    }
+    if (members.length > 0) target.members = members;
+  }
+
+  const tags = readStringArray(raw, 'tags');
+  if (tags !== undefined && tags.length > 0) target.tags = tags;
+
+  const links = parseLinks(raw['links']);
+  if (links !== undefined) target.links = links;
+
+  const meta = parseMeta(raw['meta']);
+  if (meta !== undefined) target.meta = meta;
+
+  return target;
+}
+
+function parseEntity(mapKey: string, raw: unknown): Entity | undefined {
+  if (!isPlainRecord(raw)) return undefined;
+  const kindRaw = readString(raw, 'kind');
+  const name = readString(raw, 'name');
+  if (kindRaw === undefined || !isEntityKind(kindRaw) || name === undefined) {
+    return undefined;
+  }
+  const id = readString(raw, 'id') ?? mapKey;
+  const rawSpec = isPlainRecord(raw['spec']) ? raw['spec'] : undefined;
+
+  switch (kindRaw) {
+    case 'domain': {
+      const entity: BaseEntity<'domain'> = { id, kind: 'domain', name };
+      if (rawSpec !== undefined) {
+        const spec = parseDomainSpec(rawSpec);
+        if (Object.keys(spec).length > 0) entity.spec = spec;
+      }
+      return applyCommonEntityFields(entity, raw);
+    }
+    case 'gateway': {
+      const entity: BaseEntity<'gateway'> = { id, kind: 'gateway', name };
+      if (rawSpec !== undefined) {
+        const spec = parseGatewaySpec(rawSpec);
+        if (Object.keys(spec).length > 0) entity.spec = spec;
+      }
+      return applyCommonEntityFields(entity, raw);
+    }
+    case 'service': {
+      const entity: BaseEntity<'service'> = { id, kind: 'service', name };
+      if (rawSpec !== undefined) {
+        const spec = parseServiceSpec(rawSpec);
+        if (Object.keys(spec).length > 0) entity.spec = spec;
+      }
+      return applyCommonEntityFields(entity, raw);
+    }
+    case 'component': {
+      const entity: BaseEntity<'component'> = { id, kind: 'component', name };
+      if (rawSpec !== undefined) {
+        const spec = parseComponentSpec(rawSpec);
+        if (Object.keys(spec).length > 0) entity.spec = spec;
+      }
+      return applyCommonEntityFields(entity, raw);
+    }
+    case 'database': {
+      const entity: BaseEntity<'database'> = { id, kind: 'database', name };
+      if (rawSpec !== undefined) {
+        const spec = parseDatabaseSpec(rawSpec);
+        if (Object.keys(spec).length > 0) entity.spec = spec;
+      }
+      return applyCommonEntityFields(entity, raw);
+    }
+    case 'cache': {
+      const entity: BaseEntity<'cache'> = { id, kind: 'cache', name };
+      if (rawSpec !== undefined) {
+        const spec = parseCacheSpec(rawSpec);
+        if (Object.keys(spec).length > 0) entity.spec = spec;
+      }
+      return applyCommonEntityFields(entity, raw);
+    }
+    case 'queue': {
+      const entity: BaseEntity<'queue'> = { id, kind: 'queue', name };
+      if (rawSpec !== undefined) {
+        const spec = parseQueueSpec(rawSpec);
+        if (Object.keys(spec).length > 0) entity.spec = spec;
+      }
+      return applyCommonEntityFields(entity, raw);
+    }
+    case 'table': {
+      const entity: BaseEntity<'table'> = { id, kind: 'table', name };
+      if (rawSpec !== undefined) {
+        const spec = parseTableSpec(rawSpec);
+        if (Object.keys(spec).length > 0) entity.spec = spec;
+      }
+      return applyCommonEntityFields(entity, raw);
+    }
+    case 'external': {
+      const entity: BaseEntity<'external'> = { id, kind: 'external', name };
+      if (rawSpec !== undefined) {
+        const spec = parseExternalSpec(rawSpec);
+        if (Object.keys(spec).length > 0) entity.spec = spec;
+      }
+      return applyCommonEntityFields(entity, raw);
+    }
+  }
+}
+
+function parseEndpointRef(raw: unknown): EndpointRef | undefined {
+  if (!isPlainRecord(raw)) return undefined;
+  const entityId = readString(raw, 'entityId');
+  if (entityId === undefined) return undefined;
+  const ref: EndpointRef = { entityId };
+  const memberId = readString(raw, 'memberId');
+  if (memberId !== undefined) ref.memberId = memberId;
+  return ref;
+}
+
+function parseRelation(mapKey: string, raw: unknown): Relation | undefined {
+  if (!isPlainRecord(raw)) return undefined;
+  const kindRaw = readString(raw, 'kind');
+  const source = parseEndpointRef(raw['source']);
+  const target = parseEndpointRef(raw['target']);
+  if (kindRaw === undefined || !isRelationKind(kindRaw) || source === undefined || target === undefined) {
+    return undefined;
+  }
+
+  const rel: Relation = {
+    id: readString(raw, 'id') ?? mapKey,
+    kind: kindRaw,
+    source,
+    target,
+  };
+
+  const protocol = readString(raw, 'protocol');
+  if (protocol !== undefined) rel.protocol = protocol;
+
+  const label = readString(raw, 'label');
+  if (label !== undefined) rel.label = label;
+
+  const timeoutMs = readNumber(raw, 'timeoutMs');
+  if (timeoutMs !== undefined) rel.timeoutMs = timeoutMs;
+
+  const retryable = readBoolean(raw, 'retryable');
+  if (retryable !== undefined) rel.retryable = retryable;
+
+  const bidirectional = readBoolean(raw, 'bidirectional');
+  if (bidirectional !== undefined) rel.bidirectional = bidirectional;
+
+  const cardinalityRaw = readString(raw, 'cardinality');
+  if (cardinalityRaw !== undefined && isCardinality(cardinalityRaw)) {
+    rel.cardinality = cardinalityRaw;
+  }
+
+  const description = readString(raw, 'description');
+  if (description !== undefined) rel.description = description;
+
+  return rel;
+}
+
+function parseFlow(mapKey: string, raw: unknown): Flow | undefined {
+  if (!isPlainRecord(raw)) return undefined;
+  const name = readString(raw, 'name');
+  if (name === undefined) return undefined;
+
+  const steps: FlowStep[] = [];
+  if (Array.isArray(raw['steps'])) {
+    for (const item of raw['steps']) {
+      if (!isPlainRecord(item)) continue;
+      const order = readNumber(item, 'order');
+      const relationId = readString(item, 'relationId');
+      if (order === undefined || relationId === undefined) continue;
+      const step: FlowStep = { order, relationId };
+      const branch = readString(item, 'branch');
+      if (branch === 'main' || branch === 'fallback' || branch === 'async') {
+        step.branch = branch;
+      }
+      const note = readString(item, 'note');
+      if (note !== undefined) step.note = note;
+      steps.push(step);
+    }
+  }
+
+  const flow: Flow = {
+    id: readString(raw, 'id') ?? mapKey,
+    name,
+    steps,
+  };
+
+  const category = readString(raw, 'category');
+  if (category !== undefined) flow.category = category;
+
+  const criticality = readString(raw, 'criticality');
+  if (criticality === 'P0' || criticality === 'P1' || criticality === 'P2') {
+    flow.criticality = criticality;
+  }
+
+  const trigger = readString(raw, 'trigger');
+  if (trigger !== undefined) flow.trigger = trigger;
+
+  const description = readString(raw, 'description');
+  if (description !== undefined) flow.description = description;
+
+  return flow;
+}
+
+function parseNodeProjection(raw: unknown): NodeProjection | undefined {
+  if (!isPlainRecord(raw)) return undefined;
+  const x = readNumber(raw, 'x');
+  const y = readNumber(raw, 'y');
+  if (x === undefined || y === undefined) return undefined;
+
+  const node: NodeProjection = { x, y };
+  const width = readNumber(raw, 'width');
+  if (width !== undefined) node.width = width;
+
+  const height = readNumber(raw, 'height');
+  if (height !== undefined) node.height = height;
+
+  const pinned = readBoolean(raw, 'pinned');
+  if (pinned !== undefined) node.pinned = pinned;
+
+  const collapsed = readBoolean(raw, 'collapsed');
+  if (collapsed !== undefined) node.collapsed = collapsed;
+
+  const lodOverride = readString(raw, 'lodOverride');
+  if (lodOverride !== undefined && isNodeLodOverride(lodOverride)) {
+    node.lodOverride = lodOverride;
+  }
+  return node;
+}
+
+function parseEdgeProjection(raw: unknown): EdgeProjection | undefined {
+  if (!isPlainRecord(raw)) return undefined;
+  const edge: EdgeProjection = {};
+
+  if (Array.isArray(raw['waypoints'])) {
+    const waypoints: Point[] = [];
+    for (const pt of raw['waypoints']) {
+      if (!isPlainRecord(pt)) continue;
+      const x = readNumber(pt, 'x');
+      const y = readNumber(pt, 'y');
+      if (x !== undefined && y !== undefined) {
+        waypoints.push({ x, y });
+      }
+    }
+    if (waypoints.length > 0) edge.waypoints = waypoints;
+  }
+
+  const sourceAnchor = readString(raw, 'sourceAnchor');
+  if (sourceAnchor !== undefined && isAnchorSide(sourceAnchor)) {
+    edge.sourceAnchor = sourceAnchor;
+  }
+
+  const targetAnchor = readString(raw, 'targetAnchor');
+  if (targetAnchor !== undefined && isAnchorSide(targetAnchor)) {
+    edge.targetAnchor = targetAnchor;
+  }
+
+  const labelRatio = readNumber(raw, 'labelRatio');
+  if (labelRatio !== undefined) edge.labelRatio = labelRatio;
+
+  const hidden = readBoolean(raw, 'hidden');
+  if (hidden !== undefined) edge.hidden = hidden;
+
+  return edge;
+}
+
+function parseVisualGroups(raw: unknown): VisualGroup[] | undefined {
+  if (!Array.isArray(raw)) return undefined;
+  const groups: VisualGroup[] = [];
+  for (const item of raw) {
+    if (!isPlainRecord(item)) continue;
+    const id = readString(item, 'id');
+    const title = readString(item, 'title');
+    const x = readNumber(item, 'x');
+    const y = readNumber(item, 'y');
+    const width = readNumber(item, 'width');
+    const height = readNumber(item, 'height');
+    if (
+      id === undefined ||
+      title === undefined ||
+      x === undefined ||
+      y === undefined ||
+      width === undefined ||
+      height === undefined
+    ) {
+      continue;
+    }
+    const group: VisualGroup = { id, title, x, y, width, height };
+    const tone = readString(item, 'tone');
+    if (tone !== undefined && isGroupTone(tone)) {
+      group.tone = tone;
+    }
+    const zIndex = readNumber(item, 'zIndex');
+    if (zIndex !== undefined) group.zIndex = zIndex;
+    groups.push(group);
+  }
+  return groups.length > 0 ? groups : undefined;
+}
+
+function parseViewDocument(
+  fileStem: string,
+  filePath: string,
+  raw: unknown,
+  diagnostics: DiagnosticItem[],
+): ViewDocument | undefined {
+  if (!isPlainRecord(raw)) return undefined;
+  const id = readString(raw, 'id') ?? fileStem;
+  checkSchemaVersionField(raw['schemaVersion'], filePath, diagnostics, id);
+
+  const name = readString(raw, 'name') ?? id;
+  const kindRaw = readString(raw, 'kind');
+  const kind: ViewKind =
+    kindRaw !== undefined && isViewKind(kindRaw) ? kindRaw : 'architecture';
+
+  const nodes: Record<string, NodeProjection> = {};
+  if (isPlainRecord(raw['nodes'])) {
+    for (const nodeId of sortedKeys(raw['nodes'])) {
+      const parsedNode = parseNodeProjection(raw['nodes'][nodeId]);
+      if (parsedNode !== undefined) {
+        nodes[nodeId] = parsedNode;
+      }
+    }
+  }
+
+  const view: ViewDocument = {
+    schemaVersion: SUPPORTED_SCHEMA_VERSION,
+    id,
+    name,
+    kind,
+    nodes,
+  };
+
+  const rootEntityId = readString(raw, 'rootEntityId');
+  if (rootEntityId !== undefined) view.rootEntityId = rootEntityId;
+
+  const autoRollupEdges = readBoolean(raw, 'autoRollupEdges');
+  if (autoRollupEdges !== undefined) view.autoRollupEdges = autoRollupEdges;
+
+  const consolidateEdges = readBoolean(raw, 'consolidateEdges');
+  if (consolidateEdges !== undefined) view.consolidateEdges = consolidateEdges;
+
+  const defaultFlowId = readString(raw, 'defaultFlowId');
+  if (defaultFlowId !== undefined) view.defaultFlowId = defaultFlowId;
+
+  if (isPlainRecord(raw['edges'])) {
+    const edges: Record<string, EdgeProjection> = {};
+    for (const edgeKey of sortedKeys(raw['edges'])) {
+      const parsedEdge = parseEdgeProjection(raw['edges'][edgeKey]);
+      if (parsedEdge !== undefined) {
+        edges[edgeKey] = parsedEdge;
+      }
+    }
+    if (Object.keys(edges).length > 0) view.edges = edges;
+  }
+
+  const visualGroups = parseVisualGroups(raw['visualGroups']);
+  if (visualGroups !== undefined) view.visualGroups = visualGroups;
+
+  return view;
+}
+
+function safeLoadYaml(
+  filePath: string,
+  content: string,
+  diagnostics: DiagnosticItem[],
+): unknown {
+  try {
+    return yaml.load(content);
+  } catch (err) {
+    const message = err instanceof Error ? err.message : String(err);
+    diagnostics.push({
+      code: 'E_YAML_SYNTAX',
+      severity: 'error',
+      message: `YAML 语法解析失败 (${filePath}): ${message}`,
+      filePath,
+    });
+    return undefined;
+  }
+}
+
+/**
+ * 容错反序列化：保留 YAML 语法错误、版本号错误与跨文件重复 ID 诊断，供存储层和校验器消费
+ */
+export function deserializeWorkspaceWithDiagnostics(
+  files: SerializedWorkspaceFiles,
+): DeserializeWorkspaceResult {
+  const diagnostics: DiagnosticItem[] = [];
+  const rawEntityFileSource: Record<string, 'entities.yaml' | 'schemas.yaml'> = {};
+
+  // 1. workspace.yaml
+  const rawConfigContent = files[WORKSPACE_FILE_PATHS.WORKSPACE];
+  let config: WorkspaceConfig = {
+    schemaVersion: SUPPORTED_SCHEMA_VERSION,
+    id: 'ws_default',
+    name: 'Untitled Workspace',
+    defaultViewId: 'view_l1_system',
+    preferences: {
+      theme: 'dark',
+      styleMode: 'engineering',
+      gridSize: 20,
+    },
+  };
+
+  if (rawConfigContent !== undefined) {
+    const loadedConfig = safeLoadYaml(
+      WORKSPACE_FILE_PATHS.WORKSPACE,
+      rawConfigContent,
+      diagnostics,
+    );
+    if (isPlainRecord(loadedConfig)) {
+      const configId = readString(loadedConfig, 'id') ?? config.id;
+      checkSchemaVersionField(
+        loadedConfig['schemaVersion'],
+        WORKSPACE_FILE_PATHS.WORKSPACE,
+        diagnostics,
+        configId,
+      );
+
+      const rawPrefs = isPlainRecord(loadedConfig['preferences'])
+        ? loadedConfig['preferences']
+        : {};
+      const themeRaw = readString(rawPrefs, 'theme');
+      const styleRaw = readString(rawPrefs, 'styleMode');
+      const gridSize = readNumber(rawPrefs, 'gridSize') ?? 20;
+
+      const parsedConfig: WorkspaceConfig = {
+        schemaVersion: SUPPORTED_SCHEMA_VERSION,
+        id: configId,
+        name: readString(loadedConfig, 'name') ?? config.name,
+        defaultViewId: readString(loadedConfig, 'defaultViewId') ?? config.defaultViewId,
+        preferences: {
+          theme: themeRaw === 'light' ? 'light' : 'dark',
+          styleMode: styleRaw === 'sketch' ? 'sketch' : 'engineering',
+          gridSize,
+        },
+      };
+      const description = readString(loadedConfig, 'description');
+      if (description !== undefined) {
+        parsedConfig.description = description;
+      }
+      config = parsedConfig;
+    }
+  }
+
+  // 2. model/entities.yaml & model/schemas.yaml
+  const entities: Record<string, Entity> = {};
+
+  const loadEntityFile = (
+    filePath: string,
+    sourceTag: 'entities.yaml' | 'schemas.yaml',
+  ): void => {
+    const content = files[filePath];
+    if (content === undefined) return;
+    const loaded = safeLoadYaml(filePath, content, diagnostics);
+    if (!isPlainRecord(loaded)) return;
+
+    checkSchemaVersionField(loaded['schemaVersion'], filePath, diagnostics);
+
+    if (isPlainRecord(loaded['entities'])) {
+      for (const key of sortedKeys(loaded['entities'])) {
+        const parsed = parseEntity(key, loaded['entities'][key]);
+        if (parsed === undefined) continue;
+
+        if (entities[key] !== undefined) {
+          diagnostics.push({
+            code: 'E_DUPLICATE_ID',
+            severity: 'error',
+            message: `实体标识符 "${key}" 同时存在于 entities.yaml 与 schemas.yaml`,
+            filePath,
+            targetId: key,
+          });
+        }
+        entities[key] = parsed;
+        rawEntityFileSource[key] = sourceTag;
+      }
+    }
+  };
+
+  loadEntityFile(WORKSPACE_FILE_PATHS.ENTITIES, 'entities.yaml');
+  loadEntityFile(WORKSPACE_FILE_PATHS.SCHEMAS, 'schemas.yaml');
+
+  // 3. model/relations.yaml
+  const relations: Record<string, Relation> = {};
+  const rawRelationsContent = files[WORKSPACE_FILE_PATHS.RELATIONS];
+  if (rawRelationsContent !== undefined) {
+    const loaded = safeLoadYaml(
+      WORKSPACE_FILE_PATHS.RELATIONS,
+      rawRelationsContent,
+      diagnostics,
+    );
+    if (isPlainRecord(loaded)) {
+      checkSchemaVersionField(
+        loaded['schemaVersion'],
+        WORKSPACE_FILE_PATHS.RELATIONS,
+        diagnostics,
+      );
+      if (isPlainRecord(loaded['relations'])) {
+        for (const key of sortedKeys(loaded['relations'])) {
+          const parsed = parseRelation(key, loaded['relations'][key]);
+          if (parsed !== undefined) {
+            relations[key] = parsed;
+          }
+        }
+      }
+    }
+  }
+
+  // 4. model/flows.yaml
+  const flows: Record<string, Flow> = {};
+  const rawFlowsContent = files[WORKSPACE_FILE_PATHS.FLOWS];
+  if (rawFlowsContent !== undefined) {
+    const loaded = safeLoadYaml(WORKSPACE_FILE_PATHS.FLOWS, rawFlowsContent, diagnostics);
+    if (isPlainRecord(loaded)) {
+      checkSchemaVersionField(
+        loaded['schemaVersion'],
+        WORKSPACE_FILE_PATHS.FLOWS,
+        diagnostics,
+      );
+      if (isPlainRecord(loaded['flows'])) {
+        for (const key of sortedKeys(loaded['flows'])) {
+          const parsed = parseFlow(key, loaded['flows'][key]);
+          if (parsed !== undefined) {
+            flows[key] = parsed;
+          }
+        }
+      }
+    }
+  }
+
+  // 5. views/*.view.yaml
+  const views: Record<string, ViewDocument> = {};
+  for (const path of sortedKeys(files)) {
+    if (!path.startsWith('views/') || !path.endsWith('.view.yaml')) continue;
+    const content = files[path];
+    if (content === undefined) continue;
+    const stem = path.slice('views/'.length, -'.view.yaml'.length);
+    const loaded = safeLoadYaml(path, content, diagnostics);
+    if (loaded === undefined) continue;
+    const parsedView = parseViewDocument(stem, path, loaded, diagnostics);
+    if (parsedView !== undefined) {
+      views[stem] = parsedView;
+    }
+  }
+
+  return {
+    workspace: {
+      config,
+      model: {
+        schemaVersion: SUPPORTED_SCHEMA_VERSION,
+        entities,
+        relations,
+        flows,
+      },
+      views,
+    },
+    rawEntityFileSource,
+    diagnostics,
+  };
+}
+
+/**
+ * 从 .arch/ YAML 文件字典反序列化为 WorkspaceState（含分区归位提示）
+ */
+export function deserializeWorkspace(files: SerializedWorkspaceFiles): {
+  workspace: WorkspaceState;
+  rawEntityFileSource: Record<string, 'entities.yaml' | 'schemas.yaml'>;
+} {
+  const { workspace, rawEntityFileSource, diagnostics } =
+    deserializeWorkspaceWithDiagnostics(files);
+  const syntaxError = diagnostics.find((d) => d.code === 'E_YAML_SYNTAX');
+  if (syntaxError !== undefined) {
+    throw new Error(syntaxError.message);
+  }
+  return { workspace, rawEntityFileSource };
+}
+
+// ----------------------------------------------------------------------------
+// Line-Level Diff (Prefix/Suffix Trim + LCS DP)
+// ----------------------------------------------------------------------------
+
+function splitLines(text: string): string[] {
+  const normalized = text.replace(/\r\n/g, '\n');
+  if (normalized === '') return [];
+  const trimmed = normalized.endsWith('\n') ? normalized.slice(0, -1) : normalized;
+  return trimmed.split('\n');
+}
+
+/**
+ * 计算两份文本之间的行级 Diff（供 YAML & Diff 抽屉使用）
+ */
+export function computeLineDiff(before: string, after: string): FileDiffLine[] {
+  const a = splitLines(before);
+  const b = splitLines(after);
+
+  if (a.length === 0 && b.length === 0) {
+    return [];
+  }
+
+  let prefix = 0;
+  const minLen = Math.min(a.length, b.length);
+  while (prefix < minLen && a[prefix] === b[prefix]) {
+    prefix += 1;
+  }
+
+  let suffix = 0;
+  while (
+    suffix < a.length - prefix &&
+    suffix < b.length - prefix &&
+    a[a.length - 1 - suffix] === b[b.length - 1 - suffix]
+  ) {
+    suffix += 1;
+  }
+
+  const result: FileDiffLine[] = [];
+  for (let i = 0; i < prefix; i += 1) {
+    const line = a[i];
+    if (line !== undefined) {
+      result.push({ type: 'context', line });
+    }
+  }
+
+  const aMid = a.slice(prefix, a.length - suffix);
+  const bMid = b.slice(prefix, b.length - suffix);
+  const m = aMid.length;
+  const n = bMid.length;
+
+  if (m === 0 && n > 0) {
+    for (const line of bMid) {
+      result.push({ type: 'add', line });
+    }
+  } else if (n === 0 && m > 0) {
+    for (const line of aMid) {
+      result.push({ type: 'remove', line });
+    }
+  } else if (m > 0 && n > 0) {
+    if (m * n > 2_000_000) {
+      for (const line of aMid) {
+        result.push({ type: 'remove', line });
+      }
+      for (const line of bMid) {
+        result.push({ type: 'add', line });
+      }
+    } else {
+      const cols = n + 1;
+      const dp = new Int32Array((m + 1) * cols);
+
+      for (let i = m - 1; i >= 0; i -= 1) {
+        const ai = aMid[i];
+        const rowOffset = i * cols;
+        const nextRowOffset = (i + 1) * cols;
+        for (let j = n - 1; j >= 0; j -= 1) {
+          if (ai === bMid[j]) {
+            dp[rowOffset + j] = (dp[nextRowOffset + j + 1] ?? 0) + 1;
+          } else {
+            const down = dp[nextRowOffset + j] ?? 0;
+            const right = dp[rowOffset + j + 1] ?? 0;
+            dp[rowOffset + j] = down >= right ? down : right;
+          }
+        }
+      }
+
+      let i = 0;
+      let j = 0;
+      while (i < m && j < n) {
+        const ai = aMid[i];
+        const bj = bMid[j];
+        if (ai === bj && ai !== undefined) {
+          result.push({ type: 'context', line: ai });
+          i += 1;
+          j += 1;
+        } else {
+          const down = dp[(i + 1) * cols + j] ?? 0;
+          const right = dp[i * cols + (j + 1)] ?? 0;
+          if (down >= right) {
+            if (ai !== undefined) result.push({ type: 'remove', line: ai });
+            i += 1;
+          } else {
+            if (bj !== undefined) result.push({ type: 'add', line: bj });
+            j += 1;
+          }
+        }
+      }
+      while (i < m) {
+        const ai = aMid[i];
+        if (ai !== undefined) result.push({ type: 'remove', line: ai });
+        i += 1;
+      }
+      while (j < n) {
+        const bj = bMid[j];
+        if (bj !== undefined) result.push({ type: 'add', line: bj });
+        j += 1;
+      }
+    }
+  }
+
+  for (let i = a.length - suffix; i < a.length; i += 1) {
+    const line = a[i];
+    if (line !== undefined) {
+      result.push({ type: 'context', line });
+    }
+  }
+
+  return result;
+}

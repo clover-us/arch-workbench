@@ -1,0 +1,147 @@
+import { AlertCircle, AlertTriangle, CheckCircle2, Code2, Container, Database, FileCode2, GitBranch, ShieldCheck } from 'lucide-react';
+import { useWorkspaceStore, type DrawerTab } from '../../store/useWorkspaceStore';
+import type { ArchCanvasStats } from '../canvas/ArchCanvas';
+
+interface BottomStatusBarProps {
+  stats: ArchCanvasStats;
+}
+
+export function BottomStatusBar({ stats }: BottomStatusBarProps) {
+  const workspace = useWorkspaceStore((s) => s.workspace);
+  const activeViewId = useWorkspaceStore((s) => s.activeViewId);
+  const storageMode = useWorkspaceStore((s) => s.storageMode);
+  const gitBranch = useWorkspaceStore((s) => s.gitBranch);
+  const fileStatuses = useWorkspaceStore((s) => s.fileStatuses);
+  const validationReport = useWorkspaceStore((s) => s.validationReport);
+  const driftReport = useWorkspaceStore((s) => s.driftReport);
+  const drawerOpen = useWorkspaceStore((s) => s.drawerOpen);
+  const drawerTab = useWorkspaceStore((s) => s.drawerTab);
+  const theme = useWorkspaceStore((s) => s.theme);
+  const toggleDrawerTab = useWorkspaceStore((s) => s.toggleDrawerTab);
+
+  const activeView = workspace.views[activeViewId];
+  const dirtyCount = fileStatuses.filter((f) => f.dirty).length;
+  const errorCount = validationReport.errors.length;
+  const warningCount = validationReport.warnings.length;
+
+  const noiseReductionPct =
+    stats.rawEdgeCount > 0
+      ? Math.round(((stats.rawEdgeCount - stats.visibleEdgeCount) / stats.rawEdgeCount) * 100)
+      : 0;
+
+  const isDark = theme === 'dark';
+  const barClass = isDark
+    ? 'bg-[#0F172A]/95 border-[#1F2937] text-slate-300'
+    : 'bg-slate-100/95 border-slate-200 text-slate-700';
+
+  const tabBtn = (tab: DrawerTab, label: string, icon: React.ReactNode, badge?: string) => {
+    const active = drawerOpen && drawerTab === tab;
+    return (
+      <button
+        type="button"
+        onClick={() => toggleDrawerTab(tab)}
+        className={`inline-flex h-full items-center gap-1.5 px-2.5 text-[11px] leading-none transition ${
+          active
+            ? 'bg-sky-500/20 text-sky-400 font-medium'
+            : isDark
+              ? 'hover:bg-slate-800 hover:text-slate-100'
+              : 'hover:bg-slate-200/80 hover:text-slate-900'
+        }`}
+      >
+        <span className="inline-flex shrink-0 items-center justify-center">{icon}</span>
+        <span className="leading-none">{label}</span>
+        {badge !== undefined && (
+          <span className="inline-flex items-center rounded bg-amber-500/20 px-1 py-0.5 font-mono text-[10px] leading-none tabular-nums text-amber-400">
+            {badge}
+          </span>
+        )}
+      </button>
+    );
+  };
+
+  return (
+    <div
+      data-testid="bottom-status-bar"
+      className={`flex h-[28px] w-full shrink-0 items-center justify-between border-t px-3 font-sans text-[11px] leading-none select-none ${barClass}`}
+    >
+      {/* 左侧：Native Disk + Git 分支 + 视图摘要 + 降噪率 + Lint 实时状态 */}
+      <div className="flex min-w-0 items-center gap-2.5">
+        {storageMode === 'native' && (
+          <span className="inline-flex items-center rounded bg-emerald-500/15 px-1.5 py-0.5 font-mono text-[10px] font-semibold leading-none text-emerald-400">
+            LOCAL DISK
+          </span>
+        )}
+        {gitBranch !== null && (
+          <span className="inline-flex items-center gap-1 rounded bg-sky-500/15 px-1.5 py-0.5 font-mono text-[10px] leading-none text-sky-400">
+            <GitBranch className="h-3 w-3 shrink-0" />
+            <span className="leading-none">{gitBranch}</span>
+          </span>
+        )}
+        <span className="truncate font-medium leading-none">
+          {activeView?.name ?? activeViewId}
+        </span>
+        <span className="opacity-40 leading-none">·</span>
+        <span className="tabular-nums leading-none">{stats.entityCount} 实体</span>
+        <span className="opacity-40 leading-none">·</span>
+        <span className="tabular-nums leading-none">
+          {stats.visibleEdgeCount}/{stats.rawEdgeCount} 边
+          {noiseReductionPct > 0 ? ` (-${noiseReductionPct}%)` : ''}
+        </span>
+
+        <button
+          type="button"
+          onClick={() => toggleDrawerTab('lint')}
+          className="ml-1 inline-flex items-center gap-1.5 rounded px-1.5 py-1 leading-none hover:bg-slate-500/15"
+        >
+          {errorCount > 0 ? (
+            <>
+              <AlertCircle className="h-3.5 w-3.5 shrink-0 text-rose-400" />
+              <span className="tabular-nums leading-none text-rose-400">
+                {errorCount} 错误{warningCount > 0 ? ` / ${warningCount} 警告` : ''}
+              </span>
+            </>
+          ) : warningCount > 0 ? (
+            <>
+              <AlertTriangle className="h-3.5 w-3.5 shrink-0 text-amber-400" />
+              <span className="tabular-nums leading-none text-amber-400">{warningCount} 警告</span>
+            </>
+          ) : (
+            <>
+              <CheckCircle2 className="h-3.5 w-3.5 shrink-0 text-emerald-400" />
+              <span className="leading-none text-emerald-400">Lint Clean</span>
+            </>
+          )}
+        </button>
+      </div>
+
+      {/* 右侧：抽屉页签快捷入口 */}
+      <div className="flex h-full items-center">
+        {tabBtn(
+          'yaml',
+          'YAML & Diff',
+          <FileCode2 className="h-3.5 w-3.5" />,
+          dirtyCount > 0 ? `${dirtyCount}M` : undefined,
+        )}
+        {tabBtn('sql', 'SQL 同步', <Database className="h-3.5 w-3.5" />)}
+        {tabBtn(
+          'assets',
+          '工程资产 & 漂移',
+          <Container className="h-3.5 w-3.5" />,
+          driftReport !== null && driftReport.driftCount > 0
+            ? `${driftReport.driftCount}D`
+            : undefined,
+        )}
+        {tabBtn(
+          'lint',
+          '契约校验',
+          errorCount > 0 ? (
+            <Code2 className="h-3.5 w-3.5 text-rose-400" />
+          ) : (
+            <ShieldCheck className="h-3.5 w-3.5" />
+          ),
+          errorCount + warningCount > 0 ? String(errorCount + warningCount) : undefined,
+        )}
+      </div>
+    </div>
+  );
+}

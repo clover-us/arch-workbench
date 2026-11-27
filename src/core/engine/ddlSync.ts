@@ -1,0 +1,1046 @@
+import { ID_PATTERN } from '../schema/constants';
+import type {
+  BaseEntity,
+  ColumnConstraint,
+  Entity,
+  EntityMember,
+  Rect,
+  Relation,
+  TableEntity,
+  TableSpec,
+  ViewDocument,
+  WorkspaceState,
+} from '../schema/types';
+import { measureCardBounds } from './router';
+
+export interface DdlSyncResult {
+  workspace: WorkspaceState;
+  addedTables: string[];
+  updatedTables: string[];
+  addedForeignKeys: number;
+}
+
+interface ParsedForeignKey {
+  sourceTable: string;
+  sourceColumn: string;
+  targetTable: string;
+  targetColumn: string;
+}
+
+interface ParsedColumn {
+  name: string;
+  dataType: string;
+  constraints: ColumnConstraint[];
+  defaultValue?: string;
+}
+
+interface ParsedTable {
+  schemaName: string;
+  name: string;
+  columns: ParsedColumn[];
+  compositeIndexes: string[][];
+}
+
+interface ParsedIndex {
+  tableName: string;
+  columns: string[];
+  unique: boolean;
+}
+
+function compareAscii(a: string, b: string): number {
+  if (a < b) return -1;
+  if (a > b) return 1;
+  return 0;
+}
+
+function stripQuotes(identifier: string): string {
+  const trimmed = identifier.trim();
+  if (
+    (trimmed.startsWith('"') && trimmed.endsWith('"')) ||
+    (trimmed.startsWith('`') && trimmed.endsWith('`'))
+  ) {
+    return trimmed.slice(1, -1);
+  }
+  return trimmed;
+}
+
+function sanitizeSlug(raw: string): string {
+  const cleaned = raw
+    .toLowerCase()
+    .replace(/[^a-z0-9_]+/g, '_')
+    .replace(/^_+|_+$/g, '');
+  if (cleaned === '') return 'item';
+  return /^[a-z]/.test(cleaned) ? cleaned : `n_${cleaned}`;
+}
+
+function makeUniqueValidId(
+  prefix: string,
+  slug: string,
+  usedIds: ReadonlySet<string>,
+): string {
+  const baseRaw = `${prefix}${slug}`.slice(0, 60);
+  const base = ID_PATTERN.test(baseRaw) ? baseRaw : `${prefix}item`;
+  if (!usedIds.has(base)) return base;
+
+  let suffix = 2;
+  while (suffix < 10000) {
+    const candidate = `${base.slice(0, 58)}_${suffix}`;
+    if (!usedIds.has(candidate) && ID_PATTERN.test(candidate)) {
+      return candidate;
+    }
+    suffix += 1;
+  }
+  return `${prefix}id_${Date.now() % 100000}`;
+}
+
+/**
+ * 剥离 PostgreSQL 单行注释（--）与块注释（/* ... *\/），同时保护单引号字符串字面量
+ */
+function stripSqlComments(sql: string): string {
+  let out = '';
+  let i = 0;
+  let inSingleQuote = false;
+  let inDoubleQuote = false;
+
+  while (i < sql.length) {
+    const ch = sql[i] ?? '';
+    const next = sql[i + 1] ?? '';
+
+    if (inSingleQuote) {
+      out += ch;
+      if (ch === "'" && next === "'") {
+        out += next;
+        i += 2;
+        continue;
+      }
+      if (ch === "'") inSingleQuote = false;
+      i += 1;
+      continue;
+    }
+
+    if (inDoubleQuote) {
+      out += ch;
+      if (ch === '"') inDoubleQuote = false;
+      i += 1;
+      continue;
+    }
+
+    if (ch === "'") {
+      inSingleQuote = true;
+      out += ch;
+      i += 1;
+      continue;
+    }
+
+    if (ch === '"') {
+      inDoubleQuote = true;
+      out += ch;
+      i += 1;
+      continue;
+    }
+
+    if (ch === '-' && next === '-') {
+      i += 2;
+      while (i < sql.length && sql[i] !== '\n') {
+        i += 1;
+      }
+      continue;
+    }
+
+    if (ch === '/' && next === '*') {
+      i += 2;
+      while (i + 1 < sql.length && !(sql[i] === '*' && sql[i + 1] === '/')) {
+        i += 1;
+      }
+      i += 2;
+      out += ' ';
+      continue;
+    }
+
+    out += ch;
+    i += 1;
+  }
+
+  return out;
+}
+
+function splitTopLevel(input: string, delimiter: string): string[] {
+  const parts: string[] = [];
+  let current = '';
+  let depth = 0;
+  let inSingleQuote = false;
+  let inDoubleQuote = false;
+
+  for (let i = 0; i < input.length; i += 1) {
+    const ch = input[i] ?? '';
+    const next = input[i + 1] ?? '';
+
+    if (inSingleQuote) {
+      current += ch;
+      if (ch === "'" && next === "'") {
+        current += next;
+        i += 1;
+        continue;
+      }
+      if (ch === "'") inSingleQuote = false;
+      continue;
+    }
+
+    if (inDoubleQuote) {
+      current += ch;
+      if (ch === '"') inDoubleQuote = false;
+      continue;
+    }
+
+    if (ch === "'") {
+      inSingleQuote = true;
+      current += ch;
+      continue;
+    }
+
+    if (ch === '"') {
+      inDoubleQuote = true;
+      current += ch;
+      continue;
+    }
+
+    if (ch === '(') depth += 1;
+    else if (ch === ')' && depth > 0) depth -= 1;
+
+    if (ch === delimiter && depth === 0) {
+      const trimmed = current.trim();
+      if (trimmed !== '') parts.push(trimmed);
+      current = '';
+    } else {
+      current += ch;
+    }
+  }
+
+  const tail = current.trim();
+  if (tail !== '') parts.push(tail);
+  return parts;
+}
+
+function splitQualifiedName(rawName: string): { schemaName: string; tableName: string } {
+  const parts = rawName.split('.');
+  if (parts.length >= 2) {
+    const schema = stripQuotes(parts[parts.length - 2] ?? 'public');
+    const table = stripQuotes(parts[parts.length - 1] ?? '');
+    return { schemaName: schema || 'public', tableName: table };
+  }
+  return { schemaName: 'public', tableName: stripQuotes(rawName) };
+}
+
+function addConstraintUnique(list: ColumnConstraint[], c: ColumnConstraint): void {
+  if (!list.includes(c)) {
+    list.push(c);
+  }
+}
+
+function addCompositeIndexUnique(indexes: string[][], cols: string[]): void {
+  if (cols.length < 2) return;
+  const key = cols.map((c) => c.toLowerCase()).join(',');
+  const exists = indexes.some(
+    (existing) => existing.map((c) => c.toLowerCase()).join(',') === key,
+  );
+  if (!exists) {
+    indexes.push([...cols]);
+  }
+}
+
+const COLUMN_STOP_KEYWORDS = new Set([
+  'PRIMARY',
+  'NOT',
+  'NULL',
+  'UNIQUE',
+  'DEFAULT',
+  'REFERENCES',
+  'CHECK',
+  'CONSTRAINT',
+  'GENERATED',
+  'COLLATE',
+]);
+
+function extractDefaultExpression(afterDefault: string): string {
+  const trimmed = afterDefault.trimStart();
+  if (trimmed === '') return '';
+
+  // 单引号字面量 DEFAULT 'CREATED'
+  if (trimmed.startsWith("'")) {
+    let idx = 1;
+    while (idx < trimmed.length) {
+      if (trimmed[idx] === "'" && trimmed[idx + 1] === "'") {
+        idx += 2;
+        continue;
+      }
+      if (trimmed[idx] === "'") {
+        idx += 1;
+        break;
+      }
+      idx += 1;
+    }
+    return trimmed.slice(0, idx);
+  }
+
+  // 函数调用或标量值（如 now()、gen_random_uuid()、1、true）
+  let depth = 0;
+  let idx = 0;
+  while (idx < trimmed.length) {
+    const ch = trimmed[idx] ?? '';
+    if (ch === '(') depth += 1;
+    else if (ch === ')' && depth > 0) depth -= 1;
+    else if (depth === 0 && /\s/.test(ch)) break;
+    idx += 1;
+  }
+  return trimmed.slice(0, idx);
+}
+
+function parseColumnDefinition(
+  clause: string,
+  tableName: string,
+  foreignKeys: ParsedForeignKey[],
+): ParsedColumn | null {
+  const trimmed = clause.trim();
+  if (trimmed === '') return null;
+
+  // 提取列名（支持双引号标识符）
+  const colMatch = /^("[^"]+"|[a-zA-Z_][a-zA-Z0-9_$]*)\s+([\s\S]+)$/.exec(trimmed);
+  if (colMatch === null) return null;
+
+  const colName = stripQuotes(colMatch[1] ?? '');
+  const rest = (colMatch[2] ?? '').trim();
+  if (colName === '' || rest === '') return null;
+
+  // 逐词解析 dataType（支持 varchar(32)、numeric(10, 2)、timestamp with time zone）
+  let i = 0;
+  let depth = 0;
+  let typeEnd = 0;
+
+  while (i < rest.length) {
+    while (i < rest.length && /\s/.test(rest[i] ?? '')) i += 1;
+    if (i >= rest.length) break;
+
+    const wordStart = i;
+    while (i < rest.length) {
+      const ch = rest[i] ?? '';
+      if (ch === '(') depth += 1;
+      else if (ch === ')' && depth > 0) depth -= 1;
+      else if (depth === 0 && /\s/.test(ch)) break;
+      i += 1;
+    }
+
+    const token = rest.slice(wordStart, i);
+    const upper = token.toUpperCase();
+    if (typeEnd > 0 && COLUMN_STOP_KEYWORDS.has(upper)) {
+      i = wordStart;
+      break;
+    }
+    typeEnd = i;
+  }
+
+  const dataType = rest.slice(0, typeEnd).trim().replace(/\s+/g, ' ');
+  const tail = rest.slice(typeEnd).trim();
+  const constraints: ColumnConstraint[] = [];
+
+  if (/\bPRIMARY\s+KEY\b/i.test(tail)) {
+    addConstraintUnique(constraints, 'PK');
+  }
+  if (/\bNOT\s+NULL\b/i.test(tail)) {
+    addConstraintUnique(constraints, 'NN');
+  }
+  if (/\bUNIQUE\b/i.test(tail)) {
+    addConstraintUnique(constraints, 'UQ');
+  }
+
+  // 解析行内 REFERENCES
+  const refMatch =
+    /\bREFERENCES\s+((?:"[^"]+"|[a-zA-Z_][a-zA-Z0-9_$]*)(?:\.(?:"[^"]+"|[a-zA-Z_][a-zA-Z0-9_$]*))?)\s*(?:\(\s*("[^"]+"|[a-zA-Z_][a-zA-Z0-9_$]*)\s*\))?/i.exec(
+      tail,
+    );
+  if (refMatch !== null) {
+    addConstraintUnique(constraints, 'FK');
+    const { tableName: targetTable } = splitQualifiedName(refMatch[1] ?? '');
+    const targetCol = stripQuotes(refMatch[2] ?? 'id');
+    if (targetTable !== '') {
+      foreignKeys.push({
+        sourceTable: tableName,
+        sourceColumn: colName,
+        targetTable,
+        targetColumn: targetCol,
+      });
+    }
+  }
+
+  // 解析 DEFAULT 表达式
+  let defaultValue: string | undefined;
+  const defMatch = /\bDEFAULT\s+([\s\S]+)$/i.exec(tail);
+  if (defMatch !== null) {
+    const expr = extractDefaultExpression(defMatch[1] ?? '');
+    if (expr !== '') {
+      defaultValue = expr;
+    }
+  }
+
+  const parsed: ParsedColumn = {
+    name: colName,
+    dataType: dataType || 'text',
+    constraints,
+  };
+  if (defaultValue !== undefined) {
+    parsed.defaultValue = defaultValue;
+  }
+  return parsed;
+}
+
+function parseCreateTableStatement(
+  stmt: string,
+  foreignKeys: ParsedForeignKey[],
+): ParsedTable | null {
+  const headerMatch =
+    /^CREATE\s+(?:TEMP\s+|TEMPORARY\s+|UNLOGGED\s+)?TABLE\s+(?:IF\s+NOT\s+EXISTS\s+)?((?:"[^"]+"|[a-zA-Z_][a-zA-Z0-9_$]*)(?:\.(?:"[^"]+"|[a-zA-Z_][a-zA-Z0-9_$]*))?)\s*\(/i.exec(
+      stmt,
+    );
+  if (headerMatch === null) return null;
+
+  const { schemaName, tableName } = splitQualifiedName(headerMatch[1] ?? '');
+  if (tableName === '') return null;
+
+  const openParenIdx = stmt.indexOf('(', headerMatch[0].length - 1);
+  if (openParenIdx < 0) return null;
+
+  // 匹配外层括号闭合位置
+  let depth = 0;
+  let closeParenIdx = -1;
+  let inSingle = false;
+  for (let i = openParenIdx; i < stmt.length; i += 1) {
+    const ch = stmt[i] ?? '';
+    if (inSingle) {
+      if (ch === "'" && stmt[i + 1] === "'") {
+        i += 1;
+        continue;
+      }
+      if (ch === "'") inSingle = false;
+      continue;
+    }
+    if (ch === "'") {
+      inSingle = true;
+      continue;
+    }
+    if (ch === '(') depth += 1;
+    else if (ch === ')') {
+      depth -= 1;
+      if (depth === 0) {
+        closeParenIdx = i;
+        break;
+      }
+    }
+  }
+  if (closeParenIdx <= openParenIdx) return null;
+
+  const body = stmt.slice(openParenIdx + 1, closeParenIdx);
+  const clauses = splitTopLevel(body, ',');
+
+  const columns: ParsedColumn[] = [];
+  const compositeIndexes: string[][] = [];
+  const tablePkCols: string[] = [];
+  const tableUniqueSingleCols: string[] = [];
+
+  for (const rawClause of clauses) {
+    const clause = rawClause.trim();
+    if (clause === '') continue;
+
+    // 剥离可选表级 CONSTRAINT <name> 前缀
+    const strippedConstraint = clause.replace(
+      /^CONSTRAINT\s+(?:"[^"]+"|[a-zA-Z_][a-zA-Z0-9_$]*)\s+/i,
+      '',
+    );
+
+    // 表级 PRIMARY KEY (...)
+    const pkMatch = /^PRIMARY\s+KEY\s*\(([^)]+)\)/i.exec(strippedConstraint);
+    if (pkMatch !== null) {
+      const cols = (pkMatch[1] ?? '')
+        .split(',')
+        .map((c) => stripQuotes(c))
+        .filter((c) => c !== '');
+      tablePkCols.push(...cols);
+      continue;
+    }
+
+    // 表级 FOREIGN KEY (...) REFERENCES ...
+    const fkMatch =
+      /^FOREIGN\s+KEY\s*\(([^)]+)\)\s*REFERENCES\s+((?:"[^"]+"|[a-zA-Z_][a-zA-Z0-9_$]*)(?:\.(?:"[^"]+"|[a-zA-Z_][a-zA-Z0-9_$]*))?)\s*(?:\(([^)]+)\))?/i.exec(
+        strippedConstraint,
+      );
+    if (fkMatch !== null) {
+      const srcCols = (fkMatch[1] ?? '')
+        .split(',')
+        .map((c) => stripQuotes(c))
+        .filter((c) => c !== '');
+      const { tableName: tgtTable } = splitQualifiedName(fkMatch[2] ?? '');
+      const tgtCols = (fkMatch[3] ?? 'id')
+        .split(',')
+        .map((c) => stripQuotes(c))
+        .filter((c) => c !== '');
+
+      for (let k = 0; k < srcCols.length; k += 1) {
+        const sc = srcCols[k];
+        const tc = tgtCols[k] ?? tgtCols[0] ?? 'id';
+        if (sc !== undefined && tgtTable !== '') {
+          foreignKeys.push({
+            sourceTable: tableName,
+            sourceColumn: sc,
+            targetTable: tgtTable,
+            targetColumn: tc,
+          });
+        }
+      }
+      continue;
+    }
+
+    // 表级 UNIQUE (...)
+    const uqMatch = /^UNIQUE\s*\(([^)]+)\)/i.exec(strippedConstraint);
+    if (uqMatch !== null) {
+      const cols = (uqMatch[1] ?? '')
+        .split(',')
+        .map((c) => stripQuotes(c))
+        .filter((c) => c !== '');
+      if (cols.length === 1 && cols[0] !== undefined) {
+        tableUniqueSingleCols.push(cols[0]);
+      } else if (cols.length > 1) {
+        addCompositeIndexUnique(compositeIndexes, cols);
+      }
+      continue;
+    }
+
+    // 跳过表级 CHECK (...) / EXCLUDE (...)
+    if (/^(CHECK|EXCLUDE)\b/i.test(strippedConstraint)) {
+      continue;
+    }
+
+    const parsedCol = parseColumnDefinition(clause, tableName, foreignKeys);
+    if (parsedCol !== null) {
+      columns.push(parsedCol);
+    }
+  }
+
+  for (const pkCol of tablePkCols) {
+    const target = columns.find((c) => c.name.toLowerCase() === pkCol.toLowerCase());
+    if (target !== undefined) addConstraintUnique(target.constraints, 'PK');
+  }
+  for (const uqCol of tableUniqueSingleCols) {
+    const target = columns.find((c) => c.name.toLowerCase() === uqCol.toLowerCase());
+    if (target !== undefined) addConstraintUnique(target.constraints, 'UQ');
+  }
+  for (const fk of foreignKeys) {
+    if (fk.sourceTable.toLowerCase() !== tableName.toLowerCase()) continue;
+    const target = columns.find(
+      (c) => c.name.toLowerCase() === fk.sourceColumn.toLowerCase(),
+    );
+    if (target !== undefined) addConstraintUnique(target.constraints, 'FK');
+  }
+
+  return { schemaName, name: tableName, columns, compositeIndexes };
+}
+
+function parseCreateIndexStatement(stmt: string): ParsedIndex | null {
+  const match =
+    /^CREATE\s+(UNIQUE\s+)?INDEX\s+(?:CONCURRENTLY\s+)?(?:IF\s+NOT\s+EXISTS\s+)?(?:"[^"]+"|[a-zA-Z_][a-zA-Z0-9_$]*)\s+ON\s+(?:ONLY\s+)?((?:"[^"]+"|[a-zA-Z_][a-zA-Z0-9_$]*)(?:\.(?:"[^"]+"|[a-zA-Z_][a-zA-Z0-9_$]*))?)\s*(?:USING\s+[a-zA-Z_][a-zA-Z0-9_]*\s*)?\(([^)]+)\)/i.exec(
+      stmt,
+    );
+  if (match === null) return null;
+
+  const unique = match[1] !== undefined && match[1].trim() !== '';
+  const { tableName } = splitQualifiedName(match[2] ?? '');
+  const cols = (match[3] ?? '')
+    .split(',')
+    .map((part) => {
+      const colToken = part.trim().split(/\s+/)[0] ?? '';
+      return stripQuotes(colToken);
+    })
+    .filter((c) => c !== '');
+
+  if (tableName === '' || cols.length === 0) return null;
+  return { tableName, columns: cols, unique };
+}
+
+function rectsOverlap(a: Rect, b: Rect, pad: number): boolean {
+  return (
+    a.x < b.x + b.width + pad &&
+    a.x + a.width + pad > b.x &&
+    a.y < b.y + b.height + pad &&
+    a.y + a.height + pad > b.y
+  );
+}
+
+function allocateNonOverlappingSlot(
+  view: ViewDocument,
+  modelEntities: Record<string, Entity>,
+  newTable: TableEntity,
+): { x: number; y: number } {
+  const existingRects: Rect[] = [];
+  for (const [nodeId, node] of Object.entries(view.nodes)) {
+    const ent = modelEntities[nodeId];
+    if (ent === undefined) continue;
+    const measured = measureCardBounds(ent, node.x, node.y, 'detail', node.collapsed);
+    existingRects.push({
+      x: node.x,
+      y: node.y,
+      width: node.width ?? measured.width,
+      height: node.height ?? measured.height,
+    });
+  }
+
+  const probeBounds = measureCardBounds(newTable, 0, 0, 'detail', false);
+  const startX = 120;
+  const startY = 140;
+  const colStep = 380;
+  const rowStep = 280;
+  const colsPerRow = 3;
+
+  for (let row = 0; row < 50; row += 1) {
+    for (let col = 0; col < colsPerRow; col += 1) {
+      const x = startX + col * colStep;
+      const y = startY + row * rowStep;
+      const candidate: Rect = {
+        x,
+        y,
+        width: probeBounds.width,
+        height: probeBounds.height,
+      };
+      const collides = existingRects.some((r) => rectsOverlap(candidate, r, 32));
+      if (!collides) {
+        return { x, y };
+      }
+    }
+  }
+
+  return { x: startX, y: startY + existingRects.length * rowStep };
+}
+
+/**
+ * 解析 PostgreSQL DDL 并以非破坏性方式增量合并至指定数据库与 ER 视图：
+ * - 命中已有表名时复用原 Entity.id、原字段 id 与视图中既有坐标
+ * - 新增表自动分配不重叠网格槽位
+ * - 自动解析行内/表级 PK/FK/NN/UQ/DEFAULT 及单列/多列 CREATE [UNIQUE] INDEX
+ */
+export function syncSqlDdlToWorkspace(
+  workspace: WorkspaceState,
+  databaseEntityId: string,
+  erViewId: string,
+  sql: string,
+): DdlSyncResult {
+  const nextWorkspace = structuredClone(workspace);
+  const cleanedSql = stripSqlComments(sql);
+  const statements = splitTopLevel(cleanedSql, ';');
+
+  const parsedTables: ParsedTable[] = [];
+  const parsedIndexes: ParsedIndex[] = [];
+  const parsedForeignKeys: ParsedForeignKey[] = [];
+
+  for (const rawStmt of statements) {
+    const stmt = rawStmt.trim();
+    if (stmt === '') continue;
+
+    if (/^CREATE\s+(?:TEMP\s+|TEMPORARY\s+|UNLOGGED\s+)?TABLE\b/i.test(stmt)) {
+      const table = parseCreateTableStatement(stmt, parsedForeignKeys);
+      if (table !== null) parsedTables.push(table);
+    } else if (/^CREATE\s+(?:UNIQUE\s+)?INDEX\b/i.test(stmt)) {
+      const idx = parseCreateIndexStatement(stmt);
+      if (idx !== null) parsedIndexes.push(idx);
+    }
+  }
+
+  // 构建已占用全局 ID 集合
+  const usedGlobalIds = new Set<string>([
+    nextWorkspace.config.id,
+    ...Object.keys(nextWorkspace.model.entities),
+    ...Object.keys(nextWorkspace.model.relations),
+    ...Object.keys(nextWorkspace.model.flows),
+    ...Object.keys(nextWorkspace.views),
+  ]);
+
+  // 索引目标数据库下已存在的表（按小写表名 -> TableEntity）
+  const tableByLowerName = new Map<string, TableEntity>();
+  for (const entity of Object.values(nextWorkspace.model.entities)) {
+    if (entity.kind === 'table' && entity.parentId === databaseEntityId) {
+      tableByLowerName.set(entity.name.toLowerCase(), entity);
+    }
+  }
+
+  // 把 CREATE INDEX 合并到刚解析的 ParsedTable 或已有表中
+  for (const idx of parsedIndexes) {
+    const targetParsed = parsedTables.find(
+      (t) => t.name.toLowerCase() === idx.tableName.toLowerCase(),
+    );
+    if (targetParsed !== undefined) {
+      if (idx.columns.length === 1 && idx.columns[0] !== undefined) {
+        const col = targetParsed.columns.find(
+          (c) => c.name.toLowerCase() === idx.columns[0]?.toLowerCase(),
+        );
+        if (col !== undefined) {
+          addConstraintUnique(col.constraints, 'IDX');
+          if (idx.unique) addConstraintUnique(col.constraints, 'UQ');
+        }
+      } else if (idx.columns.length > 1) {
+        addCompositeIndexUnique(targetParsed.compositeIndexes, idx.columns);
+      }
+      continue;
+    }
+
+    // 针对已存在但本次 SQL 仅追加了 CREATE INDEX 的表
+    const existingTable = tableByLowerName.get(idx.tableName.toLowerCase());
+    if (existingTable !== undefined) {
+      if (idx.columns.length === 1 && idx.columns[0] !== undefined) {
+        const member = existingTable.members?.find(
+          (m) => m.name.toLowerCase() === idx.columns[0]?.toLowerCase(),
+        );
+        if (member !== undefined) {
+          const cons = member.constraints ?? [];
+          addConstraintUnique(cons, 'IDX');
+          if (idx.unique) addConstraintUnique(cons, 'UQ');
+          member.constraints = cons;
+        }
+      } else if (idx.columns.length > 1) {
+        const spec: Partial<TableSpec> = existingTable.spec ?? {};
+        const comp = spec.compositeIndexes ?? [];
+        addCompositeIndexUnique(comp, idx.columns);
+        spec.compositeIndexes = comp;
+        existingTable.spec = spec;
+      }
+    }
+  }
+
+  const erView = nextWorkspace.views[erViewId];
+  const addedTables: string[] = [];
+  const updatedTables: string[] = [];
+
+  for (const parsed of parsedTables) {
+    const lowerName = parsed.name.toLowerCase();
+    const existing = tableByLowerName.get(lowerName);
+
+    if (existing !== undefined) {
+      // 非破坏性更新：复用原 Entity.id、原字段 id 与原视图坐标
+      const existingMembers = existing.members ?? [];
+      const existingByName = new Map<string, EntityMember>();
+      const usedMemberIds = new Set<string>(existingMembers.map((m) => m.id));
+      for (const m of existingMembers) {
+        existingByName.set(m.name.toLowerCase(), m);
+      }
+
+      const tableSlug = sanitizeSlug(parsed.name).slice(0, 12);
+      const nextMembers: EntityMember[] = parsed.columns.map((col) => {
+        const prevMember = existingByName.get(col.name.toLowerCase());
+        const memberId =
+          prevMember !== undefined
+            ? prevMember.id
+            : makeUniqueValidId(`col_${tableSlug}_`, sanitizeSlug(col.name), usedMemberIds);
+        usedMemberIds.add(memberId);
+
+        const nextMember: EntityMember = {
+          id: memberId,
+          name: col.name,
+          kind: 'column',
+          dataType: col.dataType,
+        };
+        if (col.constraints.length > 0) {
+          nextMember.constraints = [...col.constraints];
+        }
+        if (col.defaultValue !== undefined) {
+          nextMember.defaultValue = col.defaultValue;
+        }
+        if (prevMember?.sensitive === true) {
+          nextMember.sensitive = true;
+        }
+        if (prevMember?.description !== undefined) {
+          nextMember.description = prevMember.description;
+        }
+        return nextMember;
+      });
+
+      const nextSpec: Partial<TableSpec> = {
+        ...existing.spec,
+        schemaName: parsed.schemaName,
+        tableKind: existing.spec?.tableKind ?? 'entity',
+      };
+      const mergedComposite = [...(existing.spec?.compositeIndexes ?? [])];
+      for (const idxCols of parsed.compositeIndexes) {
+        addCompositeIndexUnique(mergedComposite, idxCols);
+      }
+      if (mergedComposite.length > 0) {
+        nextSpec.compositeIndexes = mergedComposite;
+      }
+
+      existing.members = nextMembers;
+      existing.spec = nextSpec;
+      updatedTables.push(parsed.name);
+
+      // 若该表原本尚未出现在 ER 视图中，则为其补分配不重叠坐标；已存在则严禁覆盖坐标
+      if (erView !== undefined && erView.nodes[existing.id] === undefined) {
+        const slot = allocateNonOverlappingSlot(erView, nextWorkspace.model.entities, existing);
+        erView.nodes[existing.id] = { x: slot.x, y: slot.y, pinned: true };
+      }
+      continue;
+    }
+
+    // 新增表实体
+    const tableId = makeUniqueValidId('tbl_', sanitizeSlug(parsed.name), usedGlobalIds);
+    usedGlobalIds.add(tableId);
+
+    const tableSlug = sanitizeSlug(parsed.name).slice(0, 12);
+    const usedMemberIds = new Set<string>();
+    const members: EntityMember[] = parsed.columns.map((col) => {
+      const colId = makeUniqueValidId(`col_${tableSlug}_`, sanitizeSlug(col.name), usedMemberIds);
+      usedMemberIds.add(colId);
+      const member: EntityMember = {
+        id: colId,
+        name: col.name,
+        kind: 'column',
+        dataType: col.dataType,
+      };
+      if (col.constraints.length > 0) {
+        member.constraints = [...col.constraints];
+      }
+      if (col.defaultValue !== undefined) {
+        member.defaultValue = col.defaultValue;
+      }
+      return member;
+    });
+
+    const spec: Partial<TableSpec> = {
+      schemaName: parsed.schemaName,
+      tableKind: 'entity',
+    };
+    if (parsed.compositeIndexes.length > 0) {
+      spec.compositeIndexes = parsed.compositeIndexes.map((cols) => [...cols]);
+    }
+
+    const newTable: BaseEntity<'table'> = {
+      id: tableId,
+      kind: 'table',
+      name: parsed.name,
+      parentId: databaseEntityId,
+      spec,
+      members,
+    };
+
+    nextWorkspace.model.entities[tableId] = newTable;
+    tableByLowerName.set(lowerName, newTable);
+    addedTables.push(parsed.name);
+
+    if (erView !== undefined) {
+      const slot = allocateNonOverlappingSlot(erView, nextWorkspace.model.entities, newTable);
+      erView.nodes[tableId] = { x: slot.x, y: slot.y, pinned: true };
+    }
+  }
+
+  // 合并外键关系（foreign_key）
+  let addedForeignKeys = 0;
+  for (const fk of parsedForeignKeys) {
+    const srcTable = tableByLowerName.get(fk.sourceTable.toLowerCase());
+    const tgtTable = tableByLowerName.get(fk.targetTable.toLowerCase());
+    if (srcTable === undefined || tgtTable === undefined) continue;
+
+    const srcMember = srcTable.members?.find(
+      (m) => m.name.toLowerCase() === fk.sourceColumn.toLowerCase(),
+    );
+    const tgtMember = tgtTable.members?.find(
+      (m) => m.name.toLowerCase() === fk.targetColumn.toLowerCase(),
+    );
+    if (srcMember === undefined || tgtMember === undefined) continue;
+
+    // 确保源列标有 FK 约束
+    const srcCons = srcMember.constraints ?? [];
+    addConstraintUnique(srcCons, 'FK');
+    srcMember.constraints = srcCons;
+
+    const alreadyExists = Object.values(nextWorkspace.model.relations).some(
+      (rel) =>
+        rel.kind === 'foreign_key' &&
+        rel.source.entityId === srcTable.id &&
+        rel.source.memberId === srcMember.id &&
+        rel.target.entityId === tgtTable.id &&
+        rel.target.memberId === tgtMember.id,
+    );
+    if (alreadyExists) continue;
+
+    const relSlug = `${sanitizeSlug(srcTable.name).slice(0, 16)}_${sanitizeSlug(srcMember.name).slice(0, 16)}_${sanitizeSlug(tgtTable.name).slice(0, 16)}`;
+    const relId = makeUniqueValidId('rel_fk_', relSlug, usedGlobalIds);
+    usedGlobalIds.add(relId);
+
+    const newRel: Relation = {
+      id: relId,
+      kind: 'foreign_key',
+      source: { entityId: srcTable.id, memberId: srcMember.id },
+      target: { entityId: tgtTable.id, memberId: tgtMember.id },
+      cardinality: 'N:1',
+    };
+    nextWorkspace.model.relations[relId] = newRel;
+    addedForeignKeys += 1;
+  }
+
+  return {
+    workspace: nextWorkspace,
+    addedTables,
+    updatedTables,
+    addedForeignKeys,
+  };
+}
+
+/**
+ * 将指定数据库下的 ER 表按外键依赖拓扑排序（主表先于子表）确定性反向导出为标准 PostgreSQL DDL
+ */
+export function exportDatabaseToSqlDdl(
+  workspace: WorkspaceState,
+  databaseEntityId: string,
+): string {
+  const tables: TableEntity[] = [];
+  const tableById = new Map<string, TableEntity>();
+
+  for (const entity of Object.values(workspace.model.entities)) {
+    if (entity.kind === 'table' && entity.parentId === databaseEntityId) {
+      tables.push(entity);
+      tableById.set(entity.id, entity);
+    }
+  }
+
+  if (tables.length === 0) {
+    return '-- 当前数据库下暂无可导出的表实体\n';
+  }
+
+  // 收集表之间的外键依赖：child(source) 依赖 parent(target) -> parent 必须排在 child 之前
+  const inDegree = new Map<string, number>();
+  const dependents = new Map<string, Set<string>>();
+  const fkBySourceCol = new Map<string, { targetTableName: string; targetColName: string }>();
+
+  for (const tbl of tables) {
+    inDegree.set(tbl.id, 0);
+    dependents.set(tbl.id, new Set<string>());
+  }
+
+  for (const relId of Object.keys(workspace.model.relations).sort(compareAscii)) {
+    const rel = workspace.model.relations[relId];
+    if (rel === undefined || rel.kind !== 'foreign_key') continue;
+    const child = tableById.get(rel.source.entityId);
+    const parent = tableById.get(rel.target.entityId);
+    if (child === undefined || parent === undefined) continue;
+
+    if (rel.source.memberId !== undefined && rel.target.memberId !== undefined) {
+      const targetCol = parent.members?.find((m) => m.id === rel.target.memberId);
+      if (targetCol !== undefined) {
+        fkBySourceCol.set(`${child.id}:${rel.source.memberId}`, {
+          targetTableName: parent.name,
+          targetColName: targetCol.name,
+        });
+      }
+    }
+
+    if (child.id !== parent.id) {
+      const deps = dependents.get(parent.id);
+      if (deps !== undefined && !deps.has(child.id)) {
+        deps.add(child.id);
+        inDegree.set(child.id, (inDegree.get(child.id) ?? 0) + 1);
+      }
+    }
+  }
+
+  // Kahn 拓扑排序（同入度按表名 ASCII 升序保证确定性）
+  const ready = tables
+    .filter((t) => (inDegree.get(t.id) ?? 0) === 0)
+    .sort((a, b) => compareAscii(a.name, b.name));
+
+  const orderedTables: TableEntity[] = [];
+  const emitted = new Set<string>();
+
+  while (ready.length > 0) {
+    const current = ready.shift();
+    if (current === undefined) break;
+    orderedTables.push(current);
+    emitted.add(current.id);
+
+    const nextIds = Array.from(dependents.get(current.id) ?? []).sort(compareAscii);
+    for (const childId of nextIds) {
+      const deg = (inDegree.get(childId) ?? 1) - 1;
+      inDegree.set(childId, deg);
+      if (deg === 0) {
+        const childTable = tableById.get(childId);
+        if (childTable !== undefined) {
+          ready.push(childTable);
+          ready.sort((a, b) => compareAscii(a.name, b.name));
+        }
+      }
+    }
+  }
+
+  // 若存在循环外键，确定性补齐剩余表
+  const remaining = tables
+    .filter((t) => !emitted.has(t.id))
+    .sort((a, b) => compareAscii(a.name, b.name));
+  orderedTables.push(...remaining);
+
+  const blocks: string[] = [];
+  const dbName = workspace.model.entities[databaseEntityId]?.name ?? databaseEntityId;
+  blocks.push(`-- Generated by Arch Workbench from database: ${dbName} (${databaseEntityId})`);
+
+  for (const tbl of orderedTables) {
+    const columns = (tbl.members ?? []).filter((m) => m.kind === 'column');
+    const pkColumns = columns.filter((c) => c.constraints?.includes('PK') ?? false);
+    const isCompositePk = pkColumns.length > 1;
+
+    const colLines: string[] = [];
+    const indexStatements: string[] = [];
+
+    for (const col of columns) {
+      const tokens: string[] = [col.name, col.dataType ?? 'text'];
+      const cons = col.constraints ?? [];
+
+      if (!isCompositePk && cons.includes('PK')) {
+        tokens.push('PRIMARY KEY');
+      }
+      if (cons.includes('UQ') && !cons.includes('PK')) {
+        tokens.push('UNIQUE');
+      }
+      if (cons.includes('NN') && !cons.includes('PK')) {
+        tokens.push('NOT NULL');
+      }
+      if (col.defaultValue !== undefined && col.defaultValue !== '') {
+        tokens.push(`DEFAULT ${col.defaultValue}`);
+      }
+
+      const fkTarget = fkBySourceCol.get(`${tbl.id}:${col.id}`);
+      if (fkTarget !== undefined) {
+        tokens.push(`REFERENCES ${fkTarget.targetTableName}(${fkTarget.targetColName})`);
+      }
+
+      colLines.push(`  ${tokens.join(' ')}`);
+
+      if (cons.includes('IDX')) {
+        indexStatements.push(
+          `CREATE INDEX idx_${sanitizeSlug(tbl.name)}_${sanitizeSlug(col.name)} ON ${tbl.name} (${col.name});`,
+        );
+      }
+    }
+
+    if (isCompositePk) {
+      colLines.push(`  PRIMARY KEY (${pkColumns.map((c) => c.name).join(', ')})`);
+    }
+
+    const compositeIndexes = tbl.spec?.compositeIndexes ?? [];
+    for (const cols of compositeIndexes) {
+      if (cols.length >= 2) {
+        const slugCols = cols.map(sanitizeSlug).join('_');
+        indexStatements.push(
+          `CREATE INDEX idx_${sanitizeSlug(tbl.name)}_${slugCols} ON ${tbl.name} (${cols.join(', ')});`,
+        );
+      }
+    }
+
+    const tableSql = `CREATE TABLE ${tbl.name} (\n${colLines.join(',\n')}\n);`;
+    blocks.push(
+      indexStatements.length > 0
+        ? `${tableSql}\n\n${indexStatements.join('\n')}`
+        : tableSql,
+    );
+  }
+
+  return `${blocks.join('\n\n')}\n`;
+}

@@ -1,0 +1,849 @@
+import { useEffect, useMemo, useRef, useState } from 'react';
+import {
+  ChevronDown,
+  ChevronLeft,
+  ChevronRight,
+  Command,
+  Download,
+  FolderOpen,
+  GitBranch,
+  Home,
+  Layers,
+  Maximize2,
+  Minimize2,
+  Moon,
+  PenTool,
+  Plus,
+  Redo2,
+  Route,
+  SlidersHorizontal,
+  Sun,
+  Trash2,
+  Undo2,
+  X,
+} from 'lucide-react';
+import type { Flow, RelationKind, ViewKind } from '../../core/schema/types';
+import { resolveLodFromZoom, useWorkspaceStore } from '../../store/useWorkspaceStore';
+import {
+  downloadDualThemePng,
+  downloadDualThemeSvg,
+  downloadThemeSvg,
+} from '../../utils/exportDownload';
+import { isTauriDesktopRuntime } from '../../utils/tauriBridge';
+import type { ArchCanvasStats } from '../canvas/ArchCanvas';
+
+interface TopFloatingBarProps {
+  stats: ArchCanvasStats;
+  onFitView: () => void;
+}
+
+const CHANNEL_BUTTONS: Array<{ kind: RelationKind; label: string; dotClass: string }> = [
+  { kind: 'sync', label: 'Sync', dotClass: 'bg-sky-400' },
+  { kind: 'async', label: 'Async', dotClass: 'bg-emerald-400' },
+  { kind: 'data_rw', label: 'Data RW', dotClass: 'bg-amber-400' },
+];
+
+export function TopFloatingBar({ stats, onFitView }: TopFloatingBarProps) {
+  const workspace = useWorkspaceStore((s) => s.workspace);
+  const activeViewId = useWorkspaceStore((s) => s.activeViewId);
+  const viewports = useWorkspaceStore((s) => s.viewports);
+  const enabledChannels = useWorkspaceStore((s) => s.enabledChannels);
+  const consolidateEdgesOverride = useWorkspaceStore((s) => s.consolidateEdgesOverride);
+  const activeFlowId = useWorkspaceStore((s) => s.activeFlowId);
+  const activeFlowStepOrder = useWorkspaceStore((s) => s.activeFlowStepOrder);
+  const theme = useWorkspaceStore((s) => s.theme);
+  const styleMode = useWorkspaceStore((s) => s.styleMode);
+  const zenMode = useWorkspaceStore((s) => s.zenMode);
+  const drawerOpen = useWorkspaceStore((s) => s.drawerOpen);
+  const drawerHeight = useWorkspaceStore((s) => s.drawerHeight);
+  const routerOptions = useWorkspaceStore((s) => s.routerOptions);
+  const history = useWorkspaceStore((s) => s.history);
+
+  const setActiveView = useWorkspaceStore((s) => s.setActiveView);
+  const createView = useWorkspaceStore((s) => s.createView);
+  const deleteView = useWorkspaceStore((s) => s.deleteView);
+  const createFlow = useWorkspaceStore((s) => s.createFlow);
+  const deleteFlow = useWorkspaceStore((s) => s.deleteFlow);
+  const pickAndOpenLocalWorkspace = useWorkspaceStore((s) => s.pickAndOpenLocalWorkspace);
+  const nativeRootDir = useWorkspaceStore((s) => s.nativeRootDir);
+  const setViewport = useWorkspaceStore((s) => s.setViewport);
+  const toggleChannel = useWorkspaceStore((s) => s.toggleChannel);
+  const toggleConsolidateEdges = useWorkspaceStore((s) => s.toggleConsolidateEdges);
+  const setActiveFlow = useWorkspaceStore((s) => s.setActiveFlow);
+  const setActiveFlowStepOrder = useWorkspaceStore((s) => s.setActiveFlowStepOrder);
+  const stepActiveFlow = useWorkspaceStore((s) => s.stepActiveFlow);
+  const toggleTheme = useWorkspaceStore((s) => s.toggleTheme);
+  const toggleStyleMode = useWorkspaceStore((s) => s.toggleStyleMode);
+  const toggleZenMode = useWorkspaceStore((s) => s.toggleZenMode);
+  const openCommandPalette = useWorkspaceStore((s) => s.openCommandPalette);
+  const goHome = useWorkspaceStore((s) => s.goHome);
+  const undo = useWorkspaceStore((s) => s.undo);
+  const redo = useWorkspaceStore((s) => s.redo);
+
+  const [viewMenuOpen, setViewMenuOpen] = useState(false);
+  const [flowMenuOpen, setFlowMenuOpen] = useState(false);
+  const [exportMenuOpen, setExportMenuOpen] = useState(false);
+  const [newViewName, setNewViewName] = useState('');
+  const [newViewKind, setNewViewKind] = useState<ViewKind>('architecture');
+  const [newFlowName, setNewFlowName] = useState('');
+  const [newFlowCrit, setNewFlowCrit] = useState<'P0' | 'P1' | 'P2'>('P1');
+  const menuContainerRef = useRef<HTMLDivElement | null>(null);
+
+  useEffect(() => {
+    const onPointerDown = (e: PointerEvent): void => {
+      if (
+        menuContainerRef.current !== null &&
+        e.target instanceof Node &&
+        !menuContainerRef.current.contains(e.target)
+      ) {
+        setViewMenuOpen(false);
+        setFlowMenuOpen(false);
+        setExportMenuOpen(false);
+      }
+    };
+    window.addEventListener('pointerdown', onPointerDown);
+    return () => window.removeEventListener('pointerdown', onPointerDown);
+  }, []);
+
+  const activeView = workspace.views[activeViewId];
+  const viewport = viewports[activeViewId] ?? { x: 100, y: 80, zoom: 1 };
+  const currentLod = resolveLodFromZoom(viewport.zoom);
+  const zoomPercent = Math.round(viewport.zoom * 100);
+
+  const isConsolidated =
+    consolidateEdgesOverride ?? (activeView?.consolidateEdges !== false);
+
+  // 构建面包屑路径（如 L1 系统上下文 / Order DB · ER 模型）
+  const breadcrumbs = useMemo(() => {
+    const chain: Array<{ id: string; name: string }> = [];
+    if (activeView === undefined) return chain;
+    if (activeView.rootEntityId !== undefined) {
+      const parentView = Object.values(workspace.views).find(
+        (v) => v.id !== activeView.id && v.nodes[activeView.rootEntityId ?? ''] !== undefined,
+      );
+      if (parentView !== undefined) {
+        chain.push({ id: parentView.id, name: parentView.name });
+      }
+    }
+    chain.push({ id: activeView.id, name: activeView.name });
+    return chain;
+  }, [activeView, workspace.views]);
+
+  // 按 category 分组业务链路
+  const groupedFlows = useMemo(() => {
+    const map = new Map<string, Flow[]>();
+    for (const flow of Object.values(workspace.model.flows)) {
+      const cat = flow.category ?? '其他链路';
+      const list = map.get(cat);
+      if (list === undefined) {
+        map.set(cat, [flow]);
+      } else {
+        list.push(flow);
+      }
+    }
+    return Array.from(map.entries());
+  }, [workspace.model.flows]);
+
+  const activeFlow = activeFlowId !== null ? workspace.model.flows[activeFlowId] : undefined;
+  const activeFlowOrders = useMemo(() => {
+    if (activeFlow === undefined) return [];
+    return Array.from(new Set(activeFlow.steps.map((s) => s.order))).sort((a, b) => a - b);
+  }, [activeFlow]);
+
+  const activeStepNotes = useMemo(() => {
+    if (activeFlow === undefined || activeFlowStepOrder === null) return [];
+    return activeFlow.steps
+      .filter((s) => s.order === activeFlowStepOrder)
+      .map((s) => s.note)
+      .filter((n): n is string => n !== undefined && n !== '');
+  }, [activeFlow, activeFlowStepOrder]);
+
+  const isDark = theme === 'dark';
+  const capsuleClass = isDark
+    ? 'bg-[#111827]/85 border-[#1F2937] text-slate-200 shadow-lg shadow-black/30'
+    : 'bg-white/90 border-slate-200 text-slate-800 shadow-md shadow-slate-900/5';
+  const subtleBtnClass = isDark
+    ? 'text-slate-400 hover:text-slate-100 hover:bg-slate-800/80'
+    : 'text-slate-500 hover:text-slate-900 hover:bg-slate-100';
+  const dividerClass = isDark ? 'bg-slate-800' : 'bg-slate-200';
+  const dropdownClass = isDark
+    ? 'bg-[#111827]/95 border-[#1F2937] text-slate-200 shadow-2xl shadow-black/50'
+    : 'bg-white/95 border-slate-200 text-slate-800 shadow-xl shadow-slate-900/10';
+
+  const applyZoomPreset = (targetZoom: number): void => {
+    const vw = typeof window !== 'undefined' ? window.innerWidth : 1280;
+    const vh = typeof window !== 'undefined' ? window.innerHeight : 800;
+    const cx = vw / 2;
+    const cy = vh / 2;
+    const worldX = (cx - viewport.x) / viewport.zoom;
+    const worldY = (cy - viewport.y) / viewport.zoom;
+    setViewport(activeViewId, {
+      x: Math.round(cx - worldX * targetZoom),
+      y: Math.round(cy - worldY * targetZoom),
+      zoom: targetZoom,
+    });
+  };
+
+  if (zenMode) {
+    return (
+      <div className="pointer-events-none fixed inset-x-0 top-3 z-30 flex justify-end px-4">
+        <button
+          type="button"
+          onClick={toggleZenMode}
+          className={`pointer-events-auto flex h-8 items-center gap-1.5 rounded-full border px-3 font-mono text-xs backdrop-blur-md transition opacity-45 hover:opacity-100 ${capsuleClass}`}
+          title="退出 Zen 模式 (Z / Esc)"
+        >
+          <Minimize2 className="h-3.5 w-3.5" />
+          <span>Zen · 按 Z 退出</span>
+        </button>
+      </div>
+    );
+  }
+
+  return (
+    <>
+      {/* 顶部 40px 极简悬浮胶囊 */}
+      <div
+        ref={menuContainerRef}
+        className="pointer-events-none fixed inset-x-0 top-3 z-30 flex flex-col items-center gap-2 px-3"
+      >
+        <div className="flex w-full items-center justify-between gap-2">
+          {/* 左上：返回项目主页 + 工作区名 + 面包屑 + 视图切换 */}
+          <div
+            className={`pointer-events-auto relative flex h-10 items-center gap-1.5 rounded-full border pl-1.5 pr-3 backdrop-blur-md ${capsuleClass}`}
+          >
+            <button
+              type="button"
+              onClick={goHome}
+              className={`flex h-7 w-7 shrink-0 items-center justify-center rounded-full transition ${subtleBtnClass}`}
+              title="返回项目主页 (Projects Hub)"
+            >
+              <Home className="h-3.5 w-3.5" />
+            </button>
+            <span className={`h-3.5 w-px ${dividerClass}`} />
+            <Layers className="h-3.5 w-3.5 shrink-0 text-sky-400" />
+            <span className="hidden text-xs font-semibold tracking-tight sm:inline">
+              {workspace.config.name}
+            </span>
+            <span className={`mx-1 h-3.5 w-px ${dividerClass}`} />
+
+            <nav className="flex items-center gap-1 text-xs" aria-label="Breadcrumb">
+              {breadcrumbs.map((crumb, idx) => {
+                const isLast = idx === breadcrumbs.length - 1;
+                return (
+                  <div key={crumb.id} className="flex items-center gap-1">
+                    {idx > 0 && <ChevronRight className="h-3 w-3 opacity-45" />}
+                    {isLast ? (
+                      <button
+                        type="button"
+                        onClick={() => {
+                          setViewMenuOpen((v) => !v);
+                          setFlowMenuOpen(false);
+                        }}
+                        className={`flex items-center gap-1 rounded-md px-1.5 py-1 font-medium transition ${subtleBtnClass}`}
+                      >
+                        <span>{crumb.name}</span>
+                        <ChevronDown className="h-3 w-3 opacity-70" />
+                      </button>
+                    ) : (
+                      <button
+                        type="button"
+                        onClick={() => setActiveView(crumb.id)}
+                        className={`rounded-md px-1.5 py-1 transition ${subtleBtnClass}`}
+                      >
+                        {crumb.name}
+                      </button>
+                    )}
+                  </div>
+                );
+              })}
+            </nav>
+
+            {viewMenuOpen && (
+              <div
+                className={`absolute left-2 top-12 z-40 w-72 rounded-xl border p-2 backdrop-blur-xl ${dropdownClass}`}
+              >
+                {isTauriDesktopRuntime() && (
+                  <div className={`mb-2 border-b pb-2 ${isDark ? 'border-slate-800' : 'border-slate-200'}`}>
+                    <button
+                      type="button"
+                      onClick={() => {
+                        setViewMenuOpen(false);
+                        void pickAndOpenLocalWorkspace();
+                      }}
+                      className="flex w-full items-center gap-2 rounded-lg bg-sky-500/15 px-2.5 py-1.5 text-left font-mono text-[11px] font-medium text-sky-400 transition hover:bg-sky-500/25"
+                    >
+                      <FolderOpen className="h-3.5 w-3.5 shrink-0" />
+                      <span>打开本地仓库目录 (.arch/)</span>
+                    </button>
+                    {nativeRootDir !== null && (
+                      <div className="mt-1 truncate px-1 font-mono text-[9.5px] opacity-55" title={nativeRootDir}>
+                        {nativeRootDir}
+                      </div>
+                    )}
+                  </div>
+                )}
+
+                <div className="px-2 py-1 font-mono text-[10px] uppercase tracking-wider opacity-50">
+                  Views ({Object.keys(workspace.views).length})
+                </div>
+                <div className="space-y-0.5">
+                  {Object.values(workspace.views).map((v) => {
+                    const active = v.id === activeViewId;
+                    const canDelete = Object.keys(workspace.views).length > 1;
+                    return (
+                      <div
+                        key={v.id}
+                        className={`flex items-center justify-between rounded-lg px-2 py-1 text-xs transition ${
+                          active
+                            ? 'bg-sky-500/15 text-sky-400 font-medium'
+                            : subtleBtnClass
+                        }`}
+                      >
+                        <button
+                          type="button"
+                          onClick={() => {
+                            setActiveView(v.id);
+                            setViewMenuOpen(false);
+                          }}
+                          className="flex min-w-0 flex-1 items-center justify-between gap-2 text-left"
+                        >
+                          <span className="truncate">{v.name}</span>
+                          <span className="shrink-0 rounded bg-slate-500/15 px-1.5 py-0.5 font-mono text-[9.5px] uppercase opacity-75">
+                            {v.kind}
+                          </span>
+                        </button>
+                        {canDelete && (
+                          <button
+                            type="button"
+                            onClick={() => deleteView(v.id)}
+                            className="ml-1 rounded p-1 opacity-45 hover:bg-rose-500/15 hover:text-rose-400 hover:opacity-100"
+                            title={`删除视图 ${v.name}`}
+                          >
+                            <Trash2 className="h-3 w-3" />
+                          </button>
+                        )}
+                      </div>
+                    );
+                  })}
+                </div>
+
+                {/* 内联新建视图 */}
+                <div className={`mt-2 flex items-center gap-1 border-t pt-2 ${isDark ? 'border-slate-800' : 'border-slate-200'}`}>
+                  <input
+                    type="text"
+                    value={newViewName}
+                    onChange={(e) => setNewViewName(e.target.value)}
+                    placeholder="新建视图名称…"
+                    className={`min-w-0 flex-1 rounded border px-2 py-1 text-[11px] outline-none ${
+                      isDark
+                        ? 'border-slate-700 bg-[#0B0F17] text-slate-100'
+                        : 'border-slate-300 bg-slate-50 text-slate-900'
+                    }`}
+                  />
+                  <select
+                    value={newViewKind}
+                    onChange={(e) => {
+                      const k = e.target.value;
+                      if (k === 'architecture' || k === 'er' || k === 'flow') {
+                        setNewViewKind(k);
+                      }
+                    }}
+                    className={`rounded border px-1.5 py-1 font-mono text-[10px] outline-none ${
+                      isDark
+                        ? 'border-slate-700 bg-[#0B0F17] text-slate-200'
+                        : 'border-slate-300 bg-slate-50 text-slate-800'
+                    }`}
+                  >
+                    <option value="architecture">Arch</option>
+                    <option value="er">ER</option>
+                  </select>
+                  <button
+                    type="button"
+                    onClick={() => {
+                      if (newViewName.trim() === '') return;
+                      createView({ name: newViewName.trim(), kind: newViewKind });
+                      setNewViewName('');
+                      setViewMenuOpen(false);
+                    }}
+                    className="flex h-7 w-7 shrink-0 items-center justify-center rounded border border-sky-500/40 bg-sky-500/15 text-sky-400 hover:bg-sky-500/25"
+                    title="创建新视图"
+                  >
+                    <Plus className="h-3.5 w-3.5" />
+                  </button>
+                </div>
+              </div>
+            )}
+          </div>
+
+          {/* 中上：降维工具栏（Flow Lens / 通道滤镜 / 同源折叠） */}
+          <div
+            className={`pointer-events-auto relative flex h-10 items-center gap-1 rounded-full border px-2 backdrop-blur-md ${capsuleClass}`}
+          >
+            {/* Flow Lens 下拉触发器 */}
+            <button
+              type="button"
+              onClick={() => {
+                setFlowMenuOpen((v) => !v);
+                setViewMenuOpen(false);
+              }}
+              className={`flex h-7 items-center gap-1.5 rounded-full px-2.5 text-xs font-medium transition ${
+                activeFlow !== undefined
+                  ? 'bg-sky-500/20 text-sky-400 ring-1 ring-sky-500/40'
+                  : subtleBtnClass
+              }`}
+              title="链路切片器 (Flow Lens)"
+            >
+              <Route className="h-3.5 w-3.5" />
+              <span className="max-w-[130px] truncate">
+                {activeFlow !== undefined ? activeFlow.name : 'Flow Lens'}
+              </span>
+              <ChevronDown className="h-3 w-3 opacity-70" />
+            </button>
+
+            {activeFlow !== undefined && (
+              <button
+                type="button"
+                onClick={() => setActiveFlow(null)}
+                className={`flex h-6 w-6 items-center justify-center rounded-full transition ${subtleBtnClass}`}
+                title="关闭链路切片"
+              >
+                <X className="h-3 w-3" />
+              </button>
+            )}
+
+            <span className={`mx-1 h-3.5 w-px ${dividerClass}`} />
+
+            {/* 通道滤镜 */}
+            <div className="flex items-center gap-0.5">
+              {CHANNEL_BUTTONS.map(({ kind, label, dotClass }) => {
+                const active = enabledChannels.includes(kind);
+                return (
+                  <button
+                    key={kind}
+                    type="button"
+                    onClick={() => toggleChannel(kind)}
+                    className={`flex h-7 items-center gap-1.5 rounded-full px-2 font-mono text-[11px] transition ${
+                      active
+                        ? isDark
+                          ? 'bg-slate-800 text-slate-100'
+                          : 'bg-slate-200/80 text-slate-900'
+                        : 'opacity-40 hover:opacity-75'
+                    }`}
+                  >
+                    <span className={`h-1.5 w-1.5 rounded-full ${dotClass}`} />
+                    <span>{label}</span>
+                  </button>
+                );
+              })}
+            </div>
+
+            {activeView?.kind !== 'er' && (
+              <>
+                <span className={`mx-1 h-3.5 w-px ${dividerClass}`} />
+                <button
+                  type="button"
+                  onClick={toggleConsolidateEdges}
+                  className={`flex h-7 items-center gap-1.5 rounded-full px-2.5 font-mono text-[11px] transition ${
+                    isConsolidated
+                      ? 'bg-sky-500/15 text-sky-400'
+                      : subtleBtnClass
+                  }`}
+                  title="切换同源多边自动折叠"
+                >
+                  <GitBranch className="h-3 w-3" />
+                  <span>折叠</span>
+                  <span className="opacity-70">
+                    {stats.visibleEdgeCount}/{stats.rawEdgeCount}
+                  </span>
+                </button>
+              </>
+            )}
+
+            {/* Flow Lens 下拉菜单 */}
+            {flowMenuOpen && (
+              <div
+                className={`absolute left-0 top-12 z-40 w-72 rounded-xl border p-1.5 backdrop-blur-xl ${dropdownClass}`}
+              >
+                <div className="flex items-center justify-between px-2 py-1">
+                  <span className="font-mono text-[10px] uppercase tracking-wider opacity-50">
+                    Business Flows
+                  </span>
+                  {activeFlow !== undefined && (
+                    <button
+                      type="button"
+                      onClick={() => {
+                        setActiveFlow(null);
+                        setFlowMenuOpen(false);
+                      }}
+                      className="font-mono text-[10px] text-sky-400 hover:underline"
+                    >
+                      重置全图
+                    </button>
+                  )}
+                </div>
+
+                {groupedFlows.map(([category, flows]) => (
+                  <div key={category} className="mt-1">
+                    <div className="px-2 py-0.5 text-[10px] font-medium opacity-50">
+                      {category}
+                    </div>
+                    {flows.map((flow) => {
+                      const isActive = flow.id === activeFlowId;
+                      return (
+                        <div
+                          key={flow.id}
+                          className={`mt-0.5 flex items-center justify-between rounded-lg px-2 py-1 text-xs transition ${
+                            isActive
+                              ? 'bg-sky-500/15 text-sky-400 font-medium'
+                              : subtleBtnClass
+                          }`}
+                        >
+                          <button
+                            type="button"
+                            onClick={() => {
+                              setActiveFlow(isActive ? null : flow.id);
+                              setFlowMenuOpen(false);
+                            }}
+                            className="flex min-w-0 flex-1 items-center justify-between text-left"
+                          >
+                            <span className="truncate">{flow.name}</span>
+                            {flow.criticality !== undefined && (
+                              <span
+                                className={`ml-2 shrink-0 rounded px-1.5 py-0.5 font-mono text-[10px] font-semibold ${
+                                  flow.criticality === 'P0'
+                                    ? 'bg-rose-500/15 text-rose-400'
+                                    : 'bg-amber-500/15 text-amber-400'
+                                }`}
+                              >
+                                {flow.criticality}
+                              </span>
+                            )}
+                          </button>
+                          <button
+                            type="button"
+                            onClick={() => deleteFlow(flow.id)}
+                            className="ml-1 rounded p-1 opacity-45 hover:bg-rose-500/15 hover:text-rose-400 hover:opacity-100"
+                            title={`删除链路 ${flow.name}`}
+                          >
+                            <Trash2 className="h-3 w-3" />
+                          </button>
+                        </div>
+                      );
+                    })}
+                  </div>
+                ))}
+
+                {/* 内联新建业务链路 */}
+                <div className={`mt-2 flex items-center gap-1 border-t pt-2 ${isDark ? 'border-slate-800' : 'border-slate-200'}`}>
+                  <input
+                    type="text"
+                    value={newFlowName}
+                    onChange={(e) => setNewFlowName(e.target.value)}
+                    placeholder="新建业务链路名称…"
+                    className={`min-w-0 flex-1 rounded border px-2 py-1 text-[11px] outline-none ${
+                      isDark
+                        ? 'border-slate-700 bg-[#0B0F17] text-slate-100'
+                        : 'border-slate-300 bg-slate-50 text-slate-900'
+                    }`}
+                  />
+                  <select
+                    value={newFlowCrit}
+                    onChange={(e) => {
+                      const v = e.target.value;
+                      if (v === 'P0' || v === 'P1' || v === 'P2') setNewFlowCrit(v);
+                    }}
+                    className={`rounded border px-1.5 py-1 font-mono text-[10px] outline-none ${
+                      isDark
+                        ? 'border-slate-700 bg-[#0B0F17] text-slate-200'
+                        : 'border-slate-300 bg-slate-50 text-slate-800'
+                    }`}
+                  >
+                    <option value="P0">P0</option>
+                    <option value="P1">P1</option>
+                    <option value="P2">P2</option>
+                  </select>
+                  <button
+                    type="button"
+                    onClick={() => {
+                      if (newFlowName.trim() === '') return;
+                      createFlow({
+                        name: newFlowName.trim(),
+                        category: '自定义链路',
+                        criticality: newFlowCrit,
+                      });
+                      setNewFlowName('');
+                      setFlowMenuOpen(false);
+                    }}
+                    className="flex h-7 w-7 shrink-0 items-center justify-center rounded border border-sky-500/40 bg-sky-500/15 text-sky-400 hover:bg-sky-500/25"
+                    title="新建业务链路"
+                  >
+                    <Plus className="h-3.5 w-3.5" />
+                  </button>
+                </div>
+              </div>
+            )}
+          </div>
+
+          {/* 右上：Undo/Redo · Cmd+K · 工程/草图 · 暗/亮 · Zen */}
+          <div
+            className={`pointer-events-auto flex h-10 items-center gap-0.5 rounded-full border px-2 backdrop-blur-md ${capsuleClass}`}
+          >
+            <button
+              type="button"
+              onClick={undo}
+              disabled={!history.canUndo}
+              className={`flex h-7 w-7 items-center justify-center rounded-full transition disabled:opacity-30 ${subtleBtnClass}`}
+              title={history.lastUndoLabel !== undefined ? `撤销：${history.lastUndoLabel} (Ctrl+Z)` : '撤销 (Ctrl+Z)'}
+            >
+              <Undo2 className="h-3.5 w-3.5" />
+            </button>
+            <button
+              type="button"
+              onClick={redo}
+              disabled={!history.canRedo}
+              className={`flex h-7 w-7 items-center justify-center rounded-full transition disabled:opacity-30 ${subtleBtnClass}`}
+              title={history.lastRedoLabel !== undefined ? `重做：${history.lastRedoLabel} (Ctrl+Shift+Z)` : '重做 (Ctrl+Shift+Z)'}
+            >
+              <Redo2 className="h-3.5 w-3.5" />
+            </button>
+
+            <span className={`mx-1 h-3.5 w-px ${dividerClass}`} />
+
+            <button
+              type="button"
+              onClick={openCommandPalette}
+              className={`hidden h-7 w-7 items-center justify-center rounded-full transition md:flex ${subtleBtnClass}`}
+              title="打开全局命令面板 (Cmd/Ctrl + K)"
+            >
+              <Command className="h-3.5 w-3.5" />
+            </button>
+
+            <button
+              type="button"
+              onClick={toggleStyleMode}
+              className={`flex h-7 w-7 items-center justify-center rounded-full transition ${
+                styleMode === 'sketch'
+                  ? 'bg-amber-500/15 text-amber-400'
+                  : subtleBtnClass
+              }`}
+              title={
+                styleMode === 'engineering'
+                  ? '当前：精密工程风（点击切换手绘草图风）'
+                  : '当前：手绘草图风（点击切换精密工程风）'
+              }
+            >
+              {styleMode === 'engineering' ? (
+                <SlidersHorizontal className="h-3.5 w-3.5" />
+              ) : (
+                <PenTool className="h-3.5 w-3.5" />
+              )}
+            </button>
+
+            {/* 双主题矢量/高清导出菜单 */}
+            <div className="relative">
+              <button
+                type="button"
+                onClick={() => {
+                  setExportMenuOpen((v) => !v);
+                  setViewMenuOpen(false);
+                  setFlowMenuOpen(false);
+                }}
+                className={`flex h-7 w-7 items-center justify-center rounded-full transition ${subtleBtnClass}`}
+                title="导出双主题 SVG / PNG"
+              >
+                <Download className="h-3.5 w-3.5" />
+              </button>
+              {exportMenuOpen && (
+                <div
+                  className={`absolute right-0 top-10 z-40 w-56 rounded-xl border p-1.5 font-mono text-[11px] backdrop-blur-xl ${dropdownClass}`}
+                >
+                  <div className="px-2 py-1 text-[10px] uppercase tracking-wider opacity-50">
+                    Vector &amp; Image Export
+                  </div>
+                  <button
+                    type="button"
+                    onClick={() => {
+                      downloadDualThemeSvg(workspace, activeViewId, { routerOptions });
+                      setExportMenuOpen(false);
+                    }}
+                    className={`flex w-full items-center justify-between rounded-lg px-2.5 py-1.5 text-left transition ${subtleBtnClass}`}
+                  >
+                    <span>双主题 SVG (暗 + 亮)</span>
+                    <span className="text-[9.5px] text-sky-400">×2</span>
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => {
+                      void downloadDualThemePng(workspace, activeViewId, { routerOptions });
+                      setExportMenuOpen(false);
+                    }}
+                    className={`flex w-full items-center justify-between rounded-lg px-2.5 py-1.5 text-left transition ${subtleBtnClass}`}
+                  >
+                    <span>双主题 PNG (2x)</span>
+                    <span className="text-[9.5px] text-emerald-400">×2</span>
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => {
+                      downloadThemeSvg(workspace, activeViewId, theme, { routerOptions });
+                      setExportMenuOpen(false);
+                    }}
+                    className={`flex w-full items-center justify-between rounded-lg px-2.5 py-1.5 text-left transition ${subtleBtnClass}`}
+                  >
+                    <span>仅当前主题 SVG</span>
+                    <span className="text-[9.5px] opacity-60">{theme}</span>
+                  </button>
+                </div>
+              )}
+            </div>
+
+            <button
+              type="button"
+              onClick={toggleTheme}
+              className={`flex h-7 w-7 items-center justify-center rounded-full transition ${subtleBtnClass}`}
+              title={isDark ? '切换亮色主题' : '切换暗色主题'}
+            >
+              {isDark ? <Sun className="h-3.5 w-3.5" /> : <Moon className="h-3.5 w-3.5" />}
+            </button>
+
+            <button
+              type="button"
+              onClick={toggleZenMode}
+              className={`flex h-7 items-center gap-1 rounded-full px-2 font-mono text-[11px] transition ${subtleBtnClass}`}
+              title="Zen 纯净模式 (Z)"
+            >
+              <Maximize2 className="h-3 w-3" />
+              <span className="hidden xl:inline">Zen</span>
+            </button>
+          </div>
+        </div>
+
+        {/* 激活 Flow Lens 后浮现的极简步进条（支持 ← / → 键盘步进与并发同序号高亮） */}
+        {activeFlow !== undefined && (
+          <div
+            className={`pointer-events-auto flex items-center gap-1.5 rounded-full border px-3 py-1 text-xs backdrop-blur-md ${capsuleClass}`}
+          >
+            <button
+              type="button"
+              onClick={() => stepActiveFlow(-1)}
+              className={`flex h-6 w-6 items-center justify-center rounded-full transition ${subtleBtnClass}`}
+              title="上一步 (←)"
+            >
+              <ChevronLeft className="h-3.5 w-3.5" />
+            </button>
+
+            <button
+              type="button"
+              onClick={() => setActiveFlowStepOrder(null)}
+              className={`rounded-full px-2 py-0.5 font-mono text-[11px] transition ${
+                activeFlowStepOrder === null
+                  ? 'bg-sky-500 text-slate-950 font-semibold'
+                  : subtleBtnClass
+              }`}
+            >
+              全链路
+            </button>
+
+            {activeFlowOrders.map((order) => {
+              const active = activeFlowStepOrder === order;
+              return (
+                <button
+                  key={order}
+                  type="button"
+                  onClick={() => setActiveFlowStepOrder(active ? null : order)}
+                  className={`flex h-6 min-w-6 items-center justify-center rounded-full px-1.5 font-mono text-[11px] transition ${
+                    active
+                      ? 'bg-sky-500 text-slate-950 font-semibold'
+                      : subtleBtnClass
+                  }`}
+                >
+                  #{order}
+                </button>
+              );
+            })}
+
+            <button
+              type="button"
+              onClick={() => stepActiveFlow(1)}
+              className={`flex h-6 w-6 items-center justify-center rounded-full transition ${subtleBtnClass}`}
+              title="下一步 (→)"
+            >
+              <ChevronRight className="h-3.5 w-3.5" />
+            </button>
+
+            {activeStepNotes.length > 0 && (
+              <>
+                <span className={`mx-1 h-3.5 w-px ${dividerClass}`} />
+                <span className="max-w-md truncate text-[11px] opacity-80">
+                  {activeStepNotes.join(' · ')}
+                </span>
+              </>
+            )}
+          </div>
+        )}
+      </div>
+
+      {/* 左下悬浮微件：缩放百分比 + 三档 LOD 快捷按钮 + 自适应画布 */}
+      <div
+        style={{ bottom: `${drawerOpen ? drawerHeight + 40 : 40}px` }}
+        className={`fixed left-4 z-30 flex h-9 items-center gap-1 rounded-full border px-2 font-sans text-[11px] leading-none backdrop-blur-md ${capsuleClass}`}
+      >
+        <span className="w-11 text-center font-mono font-semibold tabular-nums leading-none">
+          {zoomPercent}%
+        </span>
+        <span className={`h-3.5 w-px ${dividerClass}`} />
+
+        <button
+          type="button"
+          onClick={() => applyZoomPreset(0.4)}
+          className={`rounded-full px-2 py-1 transition ${
+            currentLod === 'macro'
+              ? 'bg-sky-500/20 text-sky-400 font-semibold'
+              : subtleBtnClass
+          }`}
+          title="远景鸟瞰 LOD (< 50%)"
+        >
+          鸟瞰 40%
+        </button>
+
+        <button
+          type="button"
+          onClick={() => applyZoomPreset(1)}
+          className={`rounded-full px-2 py-1 transition ${
+            currentLod === 'standard'
+              ? 'bg-sky-500/20 text-sky-400 font-semibold'
+              : subtleBtnClass
+          }`}
+          title="中景常规 LOD (50% - 125%)"
+        >
+          常规 100%
+        </button>
+
+        <button
+          type="button"
+          onClick={() => applyZoomPreset(1.4)}
+          className={`rounded-full px-2 py-1 transition ${
+            currentLod === 'detail'
+              ? 'bg-sky-500/20 text-sky-400 font-semibold'
+              : subtleBtnClass
+          }`}
+          title="近景深潜 LOD (> 125%)"
+        >
+          深潜 140%
+        </button>
+
+        <span className={`h-3.5 w-px ${dividerClass}`} />
+
+        <button
+          type="button"
+          onClick={onFitView}
+          className={`rounded-full px-2 py-1 transition ${subtleBtnClass}`}
+          title="自适应画布 (0)"
+        >
+          自适应
+        </button>
+      </div>
+    </>
+  );
+}

@@ -1,0 +1,152 @@
+import { useEffect, useState } from 'react';
+import { FileText, GitCompare, RotateCcw } from 'lucide-react';
+import { useWorkspaceStore } from '../../store/useWorkspaceStore';
+
+export function YamlDiffTab() {
+  const fileStatuses = useWorkspaceStore((s) => s.fileStatuses);
+  const theme = useWorkspaceStore((s) => s.theme);
+  const resetVfsBaseline = useWorkspaceStore((s) => s.resetVfsBaseline);
+  const flushPersistNow = useWorkspaceStore((s) => s.flushPersistNow);
+
+  const [selectedPath, setSelectedPath] = useState<string>('model/entities.yaml');
+  const [viewMode, setViewMode] = useState<'full' | 'diff'>('full');
+
+  useEffect(() => {
+    void flushPersistNow();
+  }, [flushPersistNow]);
+
+  const activeFile =
+    fileStatuses.find((f) => f.path === selectedPath) ?? fileStatuses[0];
+
+  const isDark = theme === 'dark';
+  const borderClass = isDark ? 'border-[#1F2937]' : 'border-slate-200';
+  const codeBg = isDark ? 'bg-[#0B0F17]' : 'bg-slate-50';
+  const mutedText = isDark ? 'text-slate-400' : 'text-slate-500';
+
+  const dirtyCount = fileStatuses.filter((f) => f.dirty).length;
+
+  return (
+    <div className="flex h-full w-full overflow-hidden">
+      {/* 左侧 .arch/ 虚拟文件树 */}
+      <div className={`flex w-60 shrink-0 flex-col border-r ${borderClass}`}>
+        <div className={`flex items-center justify-between border-b px-3 py-1.5 font-mono text-[10px] uppercase tracking-wider ${borderClass} ${mutedText}`}>
+          <span>.arch/ ({fileStatuses.length})</span>
+          <span className={dirtyCount > 0 ? 'text-amber-400' : 'text-emerald-400'}>
+            {dirtyCount > 0 ? `${dirtyCount} Dirty` : 'All Clean'}
+          </span>
+        </div>
+        <div className="flex-1 overflow-y-auto p-1.5 font-mono text-[11px]">
+          {fileStatuses.map((file) => {
+            const isSelected = file.path === activeFile?.path;
+            return (
+              <button
+                key={file.path}
+                type="button"
+                onClick={() => setSelectedPath(file.path)}
+                className={`mb-0.5 flex w-full items-center justify-between rounded px-2 py-1 text-left transition ${
+                  isSelected
+                    ? 'bg-sky-500/15 text-sky-400 font-medium'
+                    : isDark
+                      ? 'text-slate-300 hover:bg-slate-800/80'
+                      : 'text-slate-700 hover:bg-slate-200/70'
+                }`}
+              >
+                <span className="truncate">{file.path}</span>
+                <span
+                  className={`ml-2 shrink-0 rounded px-1 text-[9.5px] font-semibold ${
+                    file.dirty
+                      ? 'bg-amber-500/20 text-amber-400'
+                      : 'text-emerald-500/70'
+                  }`}
+                >
+                  {file.dirty ? 'M' : 'Clean'}
+                </span>
+              </button>
+            );
+          })}
+        </div>
+      </div>
+
+      {/* 右侧 YAML / 行级 Diff 视图 */}
+      <div className="flex min-w-0 flex-1 flex-col">
+        <div className={`flex items-center justify-between border-b px-3 py-1.5 font-mono text-[11px] ${borderClass}`}>
+          <div className="flex items-center gap-2">
+            <span className="font-semibold">{activeFile?.path ?? '-'}</span>
+            {activeFile?.dirty && (
+              <span className="rounded bg-amber-500/15 px-1.5 py-0.5 text-[10px] text-amber-400">
+                Modified
+              </span>
+            )}
+          </div>
+
+          <div className="flex items-center gap-1.5">
+            <button
+              type="button"
+              onClick={() => setViewMode('full')}
+              className={`flex items-center gap-1 rounded px-2 py-0.5 text-[10px] ${
+                viewMode === 'full'
+                  ? 'bg-sky-500/20 text-sky-400'
+                  : `${mutedText} hover:bg-slate-500/15`
+              }`}
+            >
+              <FileText className="h-3 w-3" />
+              <span>完整文件</span>
+            </button>
+            <button
+              type="button"
+              onClick={() => setViewMode('diff')}
+              className={`flex items-center gap-1 rounded px-2 py-0.5 text-[10px] ${
+                viewMode === 'diff'
+                  ? 'bg-sky-500/20 text-sky-400'
+                  : `${mutedText} hover:bg-slate-500/15`
+              }`}
+            >
+              <GitCompare className="h-3 w-3" />
+              <span>行级 Diff</span>
+            </button>
+
+            <button
+              type="button"
+              onClick={() => void resetVfsBaseline()}
+              disabled={dirtyCount === 0}
+              className={`ml-1 flex items-center gap-1 rounded border px-2 py-0.5 text-[10px] transition disabled:opacity-35 ${borderClass} hover:bg-slate-500/15`}
+              title="将当前虚拟文件树设为新的 Git 基线（清零 Dirty 标记）"
+            >
+              <RotateCcw className="h-3 w-3" />
+              <span>重置基线</span>
+            </button>
+          </div>
+        </div>
+
+        <div className={`flex-1 overflow-auto p-3 font-mono text-[11px] leading-relaxed ${codeBg}`}>
+          {activeFile === undefined ? (
+            <div className={mutedText}>暂无文件</div>
+          ) : viewMode === 'full' ? (
+            <pre className="whitespace-pre">{activeFile.currentContent}</pre>
+          ) : !activeFile.dirty ? (
+            <div className={mutedText}>
+              该文件与基线完全一致（0 行变更 · Clean）。
+            </div>
+          ) : (
+            <div className="space-y-0.5">
+              {activeFile.diff.map((d, idx) => {
+                const lineClass =
+                  d.type === 'add'
+                    ? 'bg-emerald-500/15 text-emerald-400'
+                    : d.type === 'remove'
+                      ? 'bg-rose-500/15 text-rose-400'
+                      : mutedText;
+                const prefix = d.type === 'add' ? '+' : d.type === 'remove' ? '-' : ' ';
+                return (
+                  <div key={idx} className={`whitespace-pre px-2 ${lineClass}`}>
+                    {prefix} {d.line}
+                  </div>
+                );
+              })}
+            </div>
+          )}
+        </div>
+      </div>
+    </div>
+  );
+}

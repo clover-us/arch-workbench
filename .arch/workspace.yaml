@@ -1,0 +1,8 @@
+schemaVersion: "0.2"
+id: ws_commerce_core
+name: Commerce Core Architecture
+defaultViewId: view_l1_system
+preferences:
+  theme: dark
+  styleMode: engineering
+  gridSize: 20
