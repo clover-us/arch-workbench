@@ -339,11 +339,15 @@ export type DiagnosticCode =
   | 'E_INVALID_ID'
   | 'E_DUPLICATE_ID'
   | 'E_PARENT_CYCLE'
+  | 'E_NODES_SHAPE'
+  | 'E_EDGES_SHAPE'
+  | 'E_INVALID_ENUM'
   | 'W_DANGLING_PARENT'
   | 'W_DANGLING_REL_REF'
   | 'W_DANGLING_VIEW_NODE'
   | 'W_DANGLING_VIEW_EDGE'
-  | 'W_PARTITION_MISMATCH';
+  | 'W_PARTITION_MISMATCH'
+  | 'W_UNKNOWN_FIELD';
 
 export interface DiagnosticItem {
   code: DiagnosticCode;

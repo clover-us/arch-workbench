@@ -208,20 +208,54 @@ function findEntityByNameOrMeta(
   name: string,
   kind: EntityKind,
   entities: Record<string, Entity>,
+  k8sKind?: string,
 ): Entity | undefined {
   const slug = sanitizeSlug(name);
   const tokens = normalizeMatchTokens(name);
-  const expectedId = `${prefixForKind(kind)}${slug}`;
+  const nameLower = name.toLowerCase();
 
-  if (entities[expectedId] !== undefined) return entities[expectedId];
-  if (entities[slug] !== undefined) return entities[slug];
+  // 1. 优先精确匹配 (k8sKind, k8sName)，避免 ConfigMap/ServiceAccount 与同名 Deployment 互撞或重复生成
+  if (k8sKind !== undefined) {
+    for (const ent of Object.values(entities)) {
+      if (
+        ent.meta?.['k8sName']?.toLowerCase() === nameLower &&
+        ent.meta?.['k8sKind']?.toLowerCase() === k8sKind.toLowerCase()
+      ) {
+        return ent;
+      }
+    }
+    if (k8sKind === 'ConfigMap') {
+      const cmId = makeEntityId('component', `cm_${name}`);
+      if (entities[cmId] !== undefined) return entities[cmId];
+      return undefined;
+    }
+    if (k8sKind === 'ServiceAccount') {
+      const saId = makeEntityId('component', `sa_${name}`);
+      if (entities[saId] !== undefined) return entities[saId];
+      return undefined;
+    }
+  }
+
+  const expectedId = `${prefixForKind(kind)}${slug}`;
+  if (entities[expectedId] !== undefined && entities[expectedId].kind === kind) {
+    return entities[expectedId];
+  }
+  if (entities[slug] !== undefined && entities[slug].kind === kind) {
+    return entities[slug];
+  }
 
   for (const ent of Object.values(entities)) {
-    if (ent.meta?.['composeService']?.toLowerCase() === name.toLowerCase()) return ent;
-    if (ent.meta?.['k8sName']?.toLowerCase() === name.toLowerCase()) return ent;
-    if (normalizeMatchTokens(ent.name) === tokens) return ent;
+    if (ent.meta?.['composeService']?.toLowerCase() === nameLower) return ent;
+    if (ent.meta?.['k8sName']?.toLowerCase() === nameLower && ent.kind === kind) return ent;
+    if (ent.kind === kind && normalizeMatchTokens(ent.name) === tokens) return ent;
   }
   return undefined;
+}
+
+function makeStableK8sEntityId(k8sKind: string, inferredKind: EntityKind, rawName: string): string {
+  if (k8sKind === 'ConfigMap') return makeEntityId('component', `cm_${rawName}`);
+  if (k8sKind === 'ServiceAccount') return makeEntityId('component', `sa_${rawName}`);
+  return makeEntityId(inferredKind, rawName);
 }
 
 function inferRelationKind(targetKind: EntityKind): RelationKind {
@@ -653,18 +687,43 @@ export function scanAssetsToStaging(
     }
   }
 
-  // 2. Kubernetes Manifest 资产扫描
-  for (const asset of assets.filter((a) => a.kind === 'kubernetes')) {
-    let parsedK8s;
+  // 2. Kubernetes Manifest 资产扫描（跨文件聚合，支持 Deployment -> 另一文件的 ConfigMap / ServiceAccount / Service 依赖）
+  const k8sAssets = assets.filter((a) => a.kind === 'kubernetes');
+  const k8sParsedEntries: Array<{ filePath: string; parsed: ReturnType<typeof parseK8sManifests> }> = [];
+  for (const asset of k8sAssets) {
     try {
-      parsedK8s = parseK8sManifests(asset.content);
+      k8sParsedEntries.push({ filePath: asset.filePath, parsed: parseK8sManifests(asset.content) });
     } catch {
       continue;
     }
+  }
 
-    const nsToDomainId = new Map<string, string>();
+  // 合并全仓 K8s YAML 为一次联合解析，以捕获跨文件的环境变量服务引用（如 frontend.yaml 引用 ledgerwriter.yaml 的 Service）
+  const combinedK8sDeps: Array<{
+    filePath: string;
+    dep: ReturnType<typeof parseK8sManifests>['dependencies'][number];
+  }> = [];
+  if (k8sAssets.length > 1) {
+    try {
+      const mergedK8s = parseK8sManifests(k8sAssets.map((a) => a.content).join('\n---\n'));
+      const fallbackPath = k8sAssets[0]?.filePath ?? 'kubernetes';
+      for (const dep of mergedK8s.dependencies) {
+        combinedK8sDeps.push({ filePath: fallbackPath, dep });
+      }
+    } catch {
+      // 单文件解析结果兜底
+    }
+  }
+
+  const nsToDomainId = new Map<string, string>();
+  const workloadToEntityId = new Map<string, { id: string; kind: EntityKind }>();
+  const configMapToEntityId = new Map<string, { id: string; kind: EntityKind }>();
+  const serviceAccountToEntityId = new Map<string, { id: string; kind: EntityKind }>();
+
+  for (const { filePath, parsed: parsedK8s } of k8sParsedEntries) {
     for (const ns of parsedK8s.namespaces) {
-      const existingNs = findEntityByNameOrMeta(ns, 'domain', workspace.model.entities);
+      if (nsToDomainId.has(ns)) continue;
+      const existingNs = findEntityByNameOrMeta(ns, 'domain', workspace.model.entities, 'Namespace');
       if (existingNs !== undefined) {
         nsToDomainId.set(ns, existingNs.id);
         discoveredEntityIds.add(existingNs.id);
@@ -676,9 +735,9 @@ export function scanAssetsToStaging(
           domId,
           'domain',
           `${toDisplayName(ns)} Namespace`,
-          `Kubernetes namespace "${ns}" (${asset.filePath})`,
+          `Kubernetes namespace "${ns}" (${filePath})`,
           ['Kubernetes'],
-          { k8sName: ns, sourceFile: asset.filePath },
+          { k8sName: ns, k8sKind: 'Namespace', sourceFile: filePath },
         );
         registerCandidate({
           id: `cand_ent_${domId}`,
@@ -686,10 +745,10 @@ export function scanAssetsToStaging(
           action: 'create',
           confidence: 'high',
           title: `新增 K8s 命名空间域 ${entity.name} (${domId})`,
-          summary: `来自 ${asset.filePath} 的 Kubernetes Namespace "${ns}"`,
+          summary: `来自 ${filePath} 的 Kubernetes Namespace "${ns}"`,
           evidence: {
             sourceKind: 'kubernetes',
-            filePath: asset.filePath,
+            filePath,
             rule: 'k8s.Namespace',
           },
           entity,
@@ -697,26 +756,52 @@ export function scanAssetsToStaging(
       }
     }
 
-    const workloadToEntityId = new Map<string, { id: string; kind: EntityKind }>();
     for (const w of parsedK8s.workloads) {
       if (w.k8sKind === 'Namespace') continue;
-      const matched = findEntityByNameOrMeta(w.name, w.inferredKind, workspace.model.entities);
+      const targetMap =
+        w.k8sKind === 'ConfigMap'
+          ? configMapToEntityId
+          : w.k8sKind === 'ServiceAccount'
+            ? serviceAccountToEntityId
+            : workloadToEntityId;
+
+      if (targetMap.has(w.name)) continue;
+
+      const matched = findEntityByNameOrMeta(
+        w.name,
+        w.inferredKind,
+        workspace.model.entities,
+        w.k8sKind,
+      );
       if (matched !== undefined) {
-        workloadToEntityId.set(w.name, { id: matched.id, kind: matched.kind });
+        targetMap.set(w.name, { id: matched.id, kind: matched.kind });
         discoveredEntityIds.add(matched.id);
       } else {
-        const newId = makeEntityId(w.inferredKind, w.name);
-        workloadToEntityId.set(w.name, { id: newId, kind: w.inferredKind });
+        const newId = makeStableK8sEntityId(w.k8sKind, w.inferredKind, w.name);
+        targetMap.set(w.name, { id: newId, kind: w.inferredKind });
         discoveredEntityIds.add(newId);
-        const tech = w.image !== undefined ? [w.image, 'Kubernetes'] : ['Kubernetes'];
+        const tech =
+          w.k8sKind === 'ConfigMap'
+            ? ['Kubernetes', 'ConfigMap']
+            : w.k8sKind === 'ServiceAccount'
+              ? ['Kubernetes', 'RBAC']
+              : w.image !== undefined
+                ? [w.image, 'Kubernetes']
+                : ['Kubernetes'];
         const parentDom = nsToDomainId.get(w.namespace);
+        const displayName =
+          w.k8sKind === 'ConfigMap'
+            ? `${toDisplayName(w.name)} (ConfigMap)`
+            : w.k8sKind === 'ServiceAccount'
+              ? `${toDisplayName(w.name)} (SA)`
+              : toDisplayName(w.name);
         const entity = buildEntityObject(
           newId,
           w.inferredKind,
-          toDisplayName(w.name),
-          `K8s ${w.k8sKind} (${w.namespace}) from ${asset.filePath}`,
+          displayName,
+          `K8s ${w.k8sKind} (${w.namespace}) from ${filePath}`,
           tech,
-          { k8sName: w.name, k8sKind: w.k8sKind, sourceFile: asset.filePath },
+          { k8sName: w.name, k8sKind: w.k8sKind, sourceFile: filePath },
           parentDom,
         );
         const candId = `cand_ent_${newId}`;
@@ -729,7 +814,7 @@ export function scanAssetsToStaging(
           summary: `Manifest 声明了 ${w.k8sKind}/${w.name}（namespace: ${w.namespace}）`,
           evidence: {
             sourceKind: 'kubernetes',
-            filePath: asset.filePath,
+            filePath,
             rule: w.rule,
             ...(w.image !== undefined ? { snippet: `image: ${w.image}` } : {}),
           },
@@ -738,56 +823,73 @@ export function scanAssetsToStaging(
         driftItems.push({
           code: 'DRIFT_MISSING_ENTITY',
           severity: 'warning',
-          title: `未登记 K8s 工作负载：${w.name}`,
-          detail: `${asset.filePath} 中声明了 ${w.k8sKind} "${w.name}"，尚未进入正式模型。`,
+          title: `未登记 K8s ${w.k8sKind}：${w.name}`,
+          detail: `${filePath} 中声明了 ${w.k8sKind} "${w.name}"，尚未进入正式模型。`,
           sourceKind: 'kubernetes',
-          filePath: asset.filePath,
+          filePath,
           candidateId: candId,
         });
       }
     }
 
     for (const dep of parsedK8s.dependencies) {
-      const src = workloadToEntityId.get(dep.sourceName);
-      const dst = workloadToEntityId.get(dep.targetName);
-      if (src === undefined || dst === undefined || src.id === dst.id) continue;
-      if (hasFormalRelation(src.id, dst.id)) continue;
-
-      const relId = `rel_${sanitizeSlug(src.id)}_${sanitizeSlug(dst.id)}`.slice(0, 60);
-      const relation: Relation = {
-        id: ID_PATTERN.test(relId) ? relId : `rel_k8s_${sanitizeSlug(dep.targetName)}`,
-        kind: inferRelationKind(dst.kind),
-        source: { entityId: src.id },
-        target: { entityId: dst.id },
-        protocol: dep.protocol,
-        label: dep.label,
-      };
-      const candId = `cand_rel_${relation.id}`;
-      registerCandidate({
-        id: candId,
-        itemKind: 'relation',
-        action: 'create',
-        confidence: dep.confidence,
-        title: `新增 K8s 调用边 ${src.id} → ${dst.id}`,
-        summary: `通过 ${dep.rule} 推断 ${dep.sourceName} 调用 ${dep.targetName}`,
-        evidence: {
-          sourceKind: 'kubernetes',
-          filePath: asset.filePath,
-          rule: dep.rule,
-          ...(dep.evidenceSnippet !== undefined ? { snippet: dep.evidenceSnippet } : {}),
-        },
-        relation,
-      });
-      driftItems.push({
-        code: 'DRIFT_UNDOCUMENTED_DEPENDENCY',
-        severity: 'warning',
-        title: `未建边 K8s 调用：${src.id} → ${dst.id}`,
-        detail: `${asset.filePath}（${dep.rule}）检测到依赖线索 ${dep.evidenceSnippet ?? `${dep.sourceName} -> ${dep.targetName}`}。`,
-        sourceKind: 'kubernetes',
-        filePath: asset.filePath,
-        candidateId: candId,
-      });
+      combinedK8sDeps.push({ filePath, dep });
     }
+  }
+
+  const seenK8sRelPair = new Set<string>();
+  for (const { filePath, dep } of combinedK8sDeps) {
+    const src = workloadToEntityId.get(dep.sourceName);
+    const dst =
+      dep.targetK8sKind === 'ConfigMap'
+        ? configMapToEntityId.get(dep.targetName)
+        : dep.targetK8sKind === 'ServiceAccount'
+          ? serviceAccountToEntityId.get(dep.targetName)
+          : workloadToEntityId.get(dep.targetName);
+    if (src === undefined || dst === undefined || src.id === dst.id) continue;
+    const pairKey = `${src.id}->${dst.id}`;
+    if (seenK8sRelPair.has(pairKey)) continue;
+    seenK8sRelPair.add(pairKey);
+    if (hasFormalRelation(src.id, dst.id)) continue;
+
+    const relId = `rel_${sanitizeSlug(src.id)}_${sanitizeSlug(dst.id)}`.slice(0, 60);
+    const relKind: RelationKind =
+      dep.targetK8sKind === 'ConfigMap' || dep.targetK8sKind === 'ServiceAccount'
+        ? 'depends'
+        : inferRelationKind(dst.kind);
+    const relation: Relation = {
+      id: ID_PATTERN.test(relId) ? relId : `rel_k8s_${sanitizeSlug(dep.targetName)}`,
+      kind: relKind,
+      source: { entityId: src.id },
+      target: { entityId: dst.id },
+      protocol: dep.protocol,
+      label: dep.label,
+    };
+    const candId = `cand_rel_${relation.id}`;
+    registerCandidate({
+      id: candId,
+      itemKind: 'relation',
+      action: 'create',
+      confidence: dep.confidence,
+      title: `新增 K8s 调用边 ${src.id} → ${dst.id}`,
+      summary: `通过 ${dep.rule} 推断 ${dep.sourceName} 依赖 ${dep.targetName}`,
+      evidence: {
+        sourceKind: 'kubernetes',
+        filePath,
+        rule: dep.rule,
+        ...(dep.evidenceSnippet !== undefined ? { snippet: dep.evidenceSnippet } : {}),
+      },
+      relation,
+    });
+    driftItems.push({
+      code: 'DRIFT_UNDOCUMENTED_DEPENDENCY',
+      severity: 'warning',
+      title: `未建边 K8s 依赖：${src.id} → ${dst.id}`,
+      detail: `${filePath}（${dep.rule}）检测到依赖线索 ${dep.evidenceSnippet ?? `${dep.sourceName} -> ${dep.targetName}`}。`,
+      sourceKind: 'kubernetes',
+      filePath,
+      candidateId: candId,
+    });
   }
 
   // 3. OpenAPI / Protobuf 契约扫描 -> 匹配服务实体并生成候选 Endpoint 成员
@@ -870,7 +972,8 @@ export function scanAssetsToStaging(
         : undefined) ??
       Object.values(workspace.model.entities).find((e) => e.kind === 'database');
     const erView = Object.values(workspace.views).find((v) => v.kind === 'er');
-    const dbId = dbEnt?.id ?? 'db_main';
+    // 若当前正式模型中尚无 database 实体，传空字符串以避免硬塞不存在的 db_main 制造 W_DANGLING_PARENT
+    const dbId = dbEnt?.id ?? '';
     const erViewId = erView?.id ?? Object.keys(workspace.views)[0] ?? 'view_er';
 
     let synced;

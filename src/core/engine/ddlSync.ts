@@ -660,10 +660,19 @@ export function syncSqlDdlToWorkspace(
   ]);
 
   // 索引目标数据库下已存在的表（按小写表名 -> TableEntity）
+  // 优先精确匹配 parentId === databaseEntityId；若未指定数据库（''）或存在无父库表则复用同名表，杜绝重复扫描生成 _2/_3
   const tableByLowerName = new Map<string, TableEntity>();
+  const targetParentId = databaseEntityId.trim() === '' ? undefined : databaseEntityId;
   for (const entity of Object.values(nextWorkspace.model.entities)) {
-    if (entity.kind === 'table' && entity.parentId === databaseEntityId) {
+    if (entity.kind === 'table' && entity.parentId === targetParentId) {
       tableByLowerName.set(entity.name.toLowerCase(), entity);
+    }
+  }
+  for (const entity of Object.values(nextWorkspace.model.entities)) {
+    if (entity.kind === 'table' && !tableByLowerName.has(entity.name.toLowerCase())) {
+      if (targetParentId === undefined || entity.parentId === undefined) {
+        tableByLowerName.set(entity.name.toLowerCase(), entity);
+      }
     }
   }
 
@@ -818,10 +827,12 @@ export function syncSqlDdlToWorkspace(
       id: tableId,
       kind: 'table',
       name: parsed.name,
-      parentId: databaseEntityId,
       spec,
       members,
     };
+    if (targetParentId !== undefined) {
+      newTable.parentId = targetParentId;
+    }
 
     nextWorkspace.model.entities[tableId] = newTable;
     tableByLowerName.set(lowerName, newTable);

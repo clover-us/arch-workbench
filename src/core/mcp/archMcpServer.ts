@@ -29,14 +29,28 @@ import {
 import { validateWorkspace } from '../engine/validator';
 import { ID_PATTERN, WORKSPACE_FILE_PATHS } from '../schema/constants';
 import type {
+  CacheSpec,
   Cardinality,
   ColumnConstraint,
+  ComponentSpec,
+  ContractField,
+  DatabaseSpec,
+  DomainSpec,
   Entity,
   EntityKind,
   EntityMember,
+  ExternalSpec,
+  Flow,
+  FlowLoopKind,
+  FlowStep,
+  FlowStepLoop,
+  GatewaySpec,
   MemberKind,
+  QueueSpec,
   Relation,
   RelationKind,
+  ServiceSpec,
+  TableSpec,
   ValidationReport,
   WorkspaceState,
 } from '../schema/types';
@@ -182,15 +196,148 @@ function readOptionalStringArray(args: Record<string, unknown>, key: string): st
   return out;
 }
 
-function parseMembersInput(raw: unknown): EntityMember[] | undefined {
-  if (!Array.isArray(raw)) return undefined;
+function readOptionalNumber(args: Record<string, unknown>, key: string): number | undefined {
+  const v = args[key];
+  return typeof v === 'number' && Number.isFinite(v) ? v : undefined;
+}
+
+function findUnknownKeys(
+  obj: Record<string, unknown>,
+  allowed: ReadonlySet<string>,
+): string[] {
+  return Object.keys(obj)
+    .filter((k) => !allowed.has(k))
+    .sort(compareAscii);
+}
+
+const ENTITY_UPSERT_ALLOWED_KEYS = new Set([
+  'id',
+  'kind',
+  'name',
+  'parentId',
+  'summary',
+  'tech',
+  'tags',
+  'spec',
+  'meta',
+  'members',
+  'replaceMembers',
+  'dryRun',
+]);
+
+const RELATION_UPSERT_ALLOWED_KEYS = new Set([
+  'id',
+  'kind',
+  'sourceEntityId',
+  'sourceMemberId',
+  'targetEntityId',
+  'targetMemberId',
+  'protocol',
+  'label',
+  'timeoutMs',
+  'retryable',
+  'bidirectional',
+  'cardinality',
+  'description',
+  'replace',
+  'dryRun',
+]);
+
+const FLOW_UPSERT_ALLOWED_KEYS = new Set([
+  'id',
+  'name',
+  'category',
+  'criticality',
+  'trigger',
+  'description',
+  'steps',
+]);
+
+const FLOW_STEP_ALLOWED_KEYS = new Set([
+  'order',
+  'relationId',
+  'memberId',
+  'branch',
+  'loop',
+  'condition',
+  'payloadSummary',
+  'note',
+]);
+
+const MEMBER_INPUT_ALLOWED_KEYS = new Set([
+  'id',
+  'name',
+  'kind',
+  'dataType',
+  'constraints',
+  'defaultValue',
+  'sensitive',
+  'idempotent',
+  'partitions',
+  'description',
+  'contractRef',
+  'requestFields',
+  'responseFields',
+]);
+
+function parseContractFieldsStrict(
+  raw: unknown,
+  label: string,
+): { fields?: ContractField[]; error?: string } {
+  if (raw === undefined) return {};
+  if (!Array.isArray(raw)) {
+    return { error: `${label} must be an array of { name, type, required?, repeated?, description? }` };
+  }
+  const fields: ContractField[] = [];
+  for (let i = 0; i < raw.length; i += 1) {
+    const item = raw[i];
+    if (!isPlainObject(item)) {
+      return { error: `${label}[${i}] must be an object` };
+    }
+    const name = typeof item['name'] === 'string' ? item['name'].trim() : '';
+    const type = typeof item['type'] === 'string' ? item['type'].trim() : '';
+    if (name === '' || type === '') {
+      return { error: `${label}[${i}] requires non-empty string fields "name" and "type"` };
+    }
+    const f: ContractField = { name, type };
+    if (item['required'] === true) f.required = true;
+    if (item['repeated'] === true) f.repeated = true;
+    if (typeof item['description'] === 'string' && item['description'].trim() !== '') {
+      f.description = item['description'].trim();
+    }
+    fields.push(f);
+  }
+  return { fields };
+}
+
+function parseMembersInputStrict(
+  raw: unknown,
+): { members?: EntityMember[]; error?: string } {
+  if (raw === undefined) return {};
+  if (!Array.isArray(raw)) {
+    return { error: 'Argument "members" must be an array of EntityMember objects' };
+  }
   const members: EntityMember[] = [];
-  for (const item of raw) {
-    if (!isPlainObject(item)) continue;
+  for (let i = 0; i < raw.length; i += 1) {
+    const item = raw[i];
+    if (!isPlainObject(item)) {
+      return { error: `members[${i}] must be an object` };
+    }
+    const unknown = findUnknownKeys(item, MEMBER_INPUT_ALLOWED_KEYS);
+    if (unknown.length > 0) {
+      return { error: `members[${i}] has unknown field(s): ${unknown.join(', ')}` };
+    }
     const id = typeof item['id'] === 'string' ? item['id'].trim() : '';
     const name = typeof item['name'] === 'string' ? item['name'].trim() : '';
     const kindRaw = item['kind'];
-    if (id === '' || name === '' || !isMemberKind(kindRaw)) continue;
+    if (id === '' || name === '') {
+      return { error: `members[${i}] requires non-empty string fields "id" and "name"` };
+    }
+    if (!isMemberKind(kindRaw)) {
+      return {
+        error: `members[${i}].kind "${String(kindRaw)}" is invalid; expected endpoint | topic | column`,
+      };
+    }
     const member: EntityMember = { id, name, kind: kindRaw };
     if (typeof item['dataType'] === 'string' && item['dataType'].trim() !== '') {
       member.dataType = item['dataType'].trim();
@@ -198,21 +345,712 @@ function parseMembersInput(raw: unknown): EntityMember[] | undefined {
     if (typeof item['defaultValue'] === 'string' && item['defaultValue'].trim() !== '') {
       member.defaultValue = item['defaultValue'].trim();
     }
+    if (typeof item['sensitive'] === 'boolean') {
+      member.sensitive = item['sensitive'];
+    }
+    if (typeof item['idempotent'] === 'boolean') {
+      member.idempotent = item['idempotent'];
+    }
+    if (typeof item['partitions'] === 'number' && Number.isFinite(item['partitions'])) {
+      member.partitions = item['partitions'];
+    }
     if (typeof item['description'] === 'string' && item['description'].trim() !== '') {
       member.description = item['description'].trim();
     }
-    if (Array.isArray(item['constraints'])) {
+    if (typeof item['contractRef'] === 'string' && item['contractRef'].trim() !== '') {
+      member.contractRef = item['contractRef'].trim();
+    }
+    const reqFields = parseContractFieldsStrict(item['requestFields'], `members[${i}].requestFields`);
+    if (reqFields.error !== undefined) return { error: reqFields.error };
+    if (reqFields.fields !== undefined && reqFields.fields.length > 0) {
+      member.requestFields = reqFields.fields;
+    }
+    const resFields = parseContractFieldsStrict(item['responseFields'], `members[${i}].responseFields`);
+    if (resFields.error !== undefined) return { error: resFields.error };
+    if (resFields.fields !== undefined && resFields.fields.length > 0) {
+      member.responseFields = resFields.fields;
+    }
+    if (item['constraints'] !== undefined) {
+      if (!Array.isArray(item['constraints'])) {
+        return { error: `members[${i}].constraints must be an array` };
+      }
       const cons: ColumnConstraint[] = [];
       for (const c of item['constraints']) {
-        if (isColumnConstraint(c) && !cons.includes(c)) {
-          cons.push(c);
+        if (!isColumnConstraint(c)) {
+          return {
+            error: `members[${i}].constraints contains invalid value "${String(c)}"; expected PK | FK | NN | UQ | IDX`,
+          };
         }
+        if (!cons.includes(c)) cons.push(c);
       }
       if (cons.length > 0) member.constraints = cons;
     }
     members.push(member);
   }
-  return members;
+  return { members };
+}
+
+function mergeMembersById(
+  existing: readonly EntityMember[] | undefined,
+  incoming: readonly EntityMember[],
+  replace: boolean,
+): EntityMember[] {
+  if (replace || existing === undefined || existing.length === 0) {
+    return [...incoming];
+  }
+  const result = existing.map((m) => ({ ...m }));
+  const indexById = new Map<string, number>();
+  result.forEach((m, idx) => indexById.set(m.id, idx));
+  for (const nextMember of incoming) {
+    const existingIdx = indexById.get(nextMember.id);
+    if (existingIdx !== undefined) {
+      result[existingIdx] = { ...result[existingIdx], ...nextMember };
+    } else {
+      indexById.set(nextMember.id, result.length);
+      result.push({ ...nextMember });
+    }
+  }
+  return result;
+}
+
+function parseMetaInputStrict(
+  raw: unknown,
+  existing: Record<string, string> | undefined,
+): { meta?: Record<string, string>; error?: string } {
+  if (raw === undefined) return {};
+  if (!isPlainObject(raw)) {
+    return { error: 'Argument "meta" must be a key-value object of strings' };
+  }
+  const merged: Record<string, string> = existing !== undefined ? { ...existing } : {};
+  for (const [k, v] of Object.entries(raw)) {
+    if (v === '' || v === null) {
+      delete merged[k];
+    } else if (typeof v === 'string') {
+      merged[k] = v;
+    } else if (typeof v === 'number' || typeof v === 'boolean') {
+      merged[k] = String(v);
+    } else {
+      return { error: `meta["${k}"] must be a string, number, or boolean` };
+    }
+  }
+  return { meta: merged };
+}
+
+function applySpecToEntityStrict(
+  target: Entity,
+  rawSpec: unknown,
+): { error?: string } {
+  if (rawSpec === undefined) return {};
+  if (!isPlainObject(rawSpec)) {
+    return { error: 'Argument "spec" must be an object' };
+  }
+
+  const checkAllowed = (allowed: readonly string[]): string | undefined => {
+    const unknown = findUnknownKeys(rawSpec, new Set(allowed));
+    if (unknown.length > 0) {
+      return `spec for kind "${target.kind}" has unknown field(s): ${unknown.join(', ')}. Allowed: ${allowed.join(', ')}`;
+    }
+    return undefined;
+  };
+
+  switch (target.kind) {
+    case 'domain': {
+      const err = checkAllowed(['boundaryType', 'owner', 'securityZone']);
+      if (err !== undefined) return { error: err };
+      const next: Partial<DomainSpec> = { ...(target.spec ?? {}) };
+      if (rawSpec['boundaryType'] !== undefined) {
+        const v = rawSpec['boundaryType'];
+        if (v !== 'business_domain' && v !== 'vpc' && v !== 'k8s_namespace') {
+          return { error: `spec.boundaryType "${String(v)}" is invalid; expected business_domain | vpc | k8s_namespace` };
+        }
+        next.boundaryType = v;
+      }
+      if (rawSpec['owner'] !== undefined) {
+        if (typeof rawSpec['owner'] !== 'string') return { error: 'spec.owner must be a string' };
+        if (rawSpec['owner'].trim() === '') delete next.owner;
+        else next.owner = rawSpec['owner'].trim();
+      }
+      if (rawSpec['securityZone'] !== undefined) {
+        const v = rawSpec['securityZone'];
+        if (v !== 'public' && v !== 'dmz' && v !== 'internal' && v !== 'restricted') {
+          return { error: `spec.securityZone "${String(v)}" is invalid; expected public | dmz | internal | restricted` };
+        }
+        next.securityZone = v;
+      }
+      if (Object.keys(next).length > 0) target.spec = next;
+      else delete target.spec;
+      return {};
+    }
+    case 'gateway': {
+      const err = checkAllowed(['runtime', 'authMode', 'rateLimit', 'sla']);
+      if (err !== undefined) return { error: err };
+      const next: Partial<GatewaySpec> = { ...(target.spec ?? {}) };
+      for (const k of ['runtime', 'rateLimit', 'sla'] as const) {
+        if (rawSpec[k] !== undefined) {
+          if (typeof rawSpec[k] !== 'string') return { error: `spec.${k} must be a string` };
+          if (rawSpec[k].trim() === '') delete next[k];
+          else next[k] = rawSpec[k].trim();
+        }
+      }
+      if (rawSpec['authMode'] !== undefined) {
+        const v = rawSpec['authMode'];
+        if (v !== 'JWT' && v !== 'mTLS' && v !== 'API_Key' && v !== 'OAuth2' && v !== 'None') {
+          return { error: `spec.authMode "${String(v)}" is invalid; expected JWT | mTLS | API_Key | OAuth2 | None` };
+        }
+        next.authMode = v;
+      }
+      if (Object.keys(next).length > 0) target.spec = next;
+      else delete target.spec;
+      return {};
+    }
+    case 'service': {
+      const err = checkAllowed(['runtime', 'deployKind', 'tier', 'sla', 'owner']);
+      if (err !== undefined) return { error: err };
+      const next: Partial<ServiceSpec> = { ...(target.spec ?? {}) };
+      for (const k of ['runtime', 'sla', 'owner'] as const) {
+        if (rawSpec[k] !== undefined) {
+          if (typeof rawSpec[k] !== 'string') return { error: `spec.${k} must be a string` };
+          if (rawSpec[k].trim() === '') delete next[k];
+          else next[k] = rawSpec[k].trim();
+        }
+      }
+      if (rawSpec['deployKind'] !== undefined) {
+        const v = rawSpec['deployKind'];
+        if (v !== 'Stateless' && v !== 'Worker' && v !== 'CronJob' && v !== 'Daemon') {
+          return { error: `spec.deployKind "${String(v)}" is invalid; expected Stateless | Worker | CronJob | Daemon` };
+        }
+        next.deployKind = v;
+      }
+      if (rawSpec['tier'] !== undefined) {
+        const v = rawSpec['tier'];
+        if (v !== 'P0' && v !== 'P1' && v !== 'P2') {
+          return { error: `spec.tier "${String(v)}" is invalid; expected P0 | P1 | P2` };
+        }
+        next.tier = v;
+      }
+      if (Object.keys(next).length > 0) target.spec = next;
+      else delete target.spec;
+      return {};
+    }
+    case 'component': {
+      const err = checkAllowed(['modulePath', 'responsibility']);
+      if (err !== undefined) return { error: err };
+      const next: Partial<ComponentSpec> = { ...(target.spec ?? {}) };
+      for (const k of ['modulePath', 'responsibility'] as const) {
+        if (rawSpec[k] !== undefined) {
+          if (typeof rawSpec[k] !== 'string') return { error: `spec.${k} must be a string` };
+          if (rawSpec[k].trim() === '') delete next[k];
+          else next[k] = rawSpec[k].trim();
+        }
+      }
+      if (Object.keys(next).length > 0) target.spec = next;
+      else delete target.spec;
+      return {};
+    }
+    case 'database': {
+      const err = checkAllowed(['engine', 'topology', 'backupPolicy', 'owner']);
+      if (err !== undefined) return { error: err };
+      const next: Partial<DatabaseSpec> = { ...(target.spec ?? {}) };
+      for (const k of ['engine', 'backupPolicy', 'owner'] as const) {
+        if (rawSpec[k] !== undefined) {
+          if (typeof rawSpec[k] !== 'string') return { error: `spec.${k} must be a string` };
+          if (rawSpec[k].trim() === '') delete next[k];
+          else next[k] = rawSpec[k].trim();
+        }
+      }
+      if (rawSpec['topology'] !== undefined) {
+        const v = rawSpec['topology'];
+        if (v !== 'Single' && v !== 'Primary-Replica' && v !== 'Multi-AZ' && v !== 'Sharded') {
+          return { error: `spec.topology "${String(v)}" is invalid; expected Single | Primary-Replica | Multi-AZ | Sharded` };
+        }
+        next.topology = v;
+      }
+      if (Object.keys(next).length > 0) target.spec = next;
+      else delete target.spec;
+      return {};
+    }
+    case 'cache': {
+      const err = checkAllowed(['engine', 'topology', 'evictionPolicy']);
+      if (err !== undefined) return { error: err };
+      const next: Partial<CacheSpec> = { ...(target.spec ?? {}) };
+      for (const k of ['engine', 'evictionPolicy'] as const) {
+        if (rawSpec[k] !== undefined) {
+          if (typeof rawSpec[k] !== 'string') return { error: `spec.${k} must be a string` };
+          if (rawSpec[k].trim() === '') delete next[k];
+          else next[k] = rawSpec[k].trim();
+        }
+      }
+      if (rawSpec['topology'] !== undefined) {
+        const v = rawSpec['topology'];
+        if (v !== 'Standalone' && v !== 'Sentinel' && v !== 'Cluster') {
+          return { error: `spec.topology "${String(v)}" is invalid; expected Standalone | Sentinel | Cluster` };
+        }
+        next.topology = v;
+      }
+      if (Object.keys(next).length > 0) target.spec = next;
+      else delete target.spec;
+      return {};
+    }
+    case 'queue': {
+      const err = checkAllowed(['engine', 'deliverySemantics', 'retention']);
+      if (err !== undefined) return { error: err };
+      const next: Partial<QueueSpec> = { ...(target.spec ?? {}) };
+      for (const k of ['engine', 'retention'] as const) {
+        if (rawSpec[k] !== undefined) {
+          if (typeof rawSpec[k] !== 'string') return { error: `spec.${k} must be a string` };
+          if (rawSpec[k].trim() === '') delete next[k];
+          else next[k] = rawSpec[k].trim();
+        }
+      }
+      if (rawSpec['deliverySemantics'] !== undefined) {
+        const v = rawSpec['deliverySemantics'];
+        if (v !== 'At-least-once' && v !== 'At-most-once' && v !== 'Exactly-once') {
+          return { error: `spec.deliverySemantics "${String(v)}" is invalid; expected At-least-once | At-most-once | Exactly-once` };
+        }
+        next.deliverySemantics = v;
+      }
+      if (Object.keys(next).length > 0) target.spec = next;
+      else delete target.spec;
+      return {};
+    }
+    case 'table': {
+      const err = checkAllowed(['schemaName', 'tableKind', 'compositeIndexes']);
+      if (err !== undefined) return { error: err };
+      const next: Partial<TableSpec> = { ...(target.spec ?? {}) };
+      if (rawSpec['schemaName'] !== undefined) {
+        if (typeof rawSpec['schemaName'] !== 'string') return { error: 'spec.schemaName must be a string' };
+        if (rawSpec['schemaName'].trim() === '') delete next.schemaName;
+        else next.schemaName = rawSpec['schemaName'].trim();
+      }
+      if (rawSpec['tableKind'] !== undefined) {
+        const v = rawSpec['tableKind'];
+        if (v !== 'entity' && v !== 'junction' && v !== 'log' && v !== 'partitioned') {
+          return { error: `spec.tableKind "${String(v)}" is invalid; expected entity | junction | log | partitioned` };
+        }
+        next.tableKind = v;
+      }
+      if (rawSpec['compositeIndexes'] !== undefined) {
+        if (!Array.isArray(rawSpec['compositeIndexes'])) {
+          return { error: 'spec.compositeIndexes must be string[][]' };
+        }
+        const indexes: string[][] = [];
+        for (const row of rawSpec['compositeIndexes']) {
+          if (!Array.isArray(row) || !row.every((c) => typeof c === 'string')) {
+            return { error: 'spec.compositeIndexes entries must be string[]' };
+          }
+          if (row.length > 0) indexes.push([...row]);
+        }
+        next.compositeIndexes = indexes;
+      }
+      if (Object.keys(next).length > 0) target.spec = next;
+      else delete target.spec;
+      return {};
+    }
+    case 'external': {
+      const err = checkAllowed(['vendor', 'degradable', 'rateLimit']);
+      if (err !== undefined) return { error: err };
+      const next: Partial<ExternalSpec> = { ...(target.spec ?? {}) };
+      for (const k of ['vendor', 'rateLimit'] as const) {
+        if (rawSpec[k] !== undefined) {
+          if (typeof rawSpec[k] !== 'string') return { error: `spec.${k} must be a string` };
+          if (rawSpec[k].trim() === '') delete next[k];
+          else next[k] = rawSpec[k].trim();
+        }
+      }
+      if (rawSpec['degradable'] !== undefined) {
+        if (typeof rawSpec['degradable'] !== 'boolean') return { error: 'spec.degradable must be a boolean' };
+        next.degradable = rawSpec['degradable'];
+      }
+      if (Object.keys(next).length > 0) target.spec = next;
+      else delete target.spec;
+      return {};
+    }
+  }
+}
+
+function applyEntityUpsertToWorkspace(
+  workspace: WorkspaceState,
+  args: Record<string, unknown>,
+): { action: 'created' | 'updated'; entityId: string; error?: string } {
+  const unknownKeys = findUnknownKeys(args, ENTITY_UPSERT_ALLOWED_KEYS);
+  if (unknownKeys.length > 0) {
+    return {
+      action: 'created',
+      entityId: '',
+      error: `Unknown argument(s) in entity upsert: ${unknownKeys.join(', ')}`,
+    };
+  }
+
+  const id = readOptionalString(args, 'id')?.trim() ?? '';
+  const name = readOptionalString(args, 'name')?.trim() ?? '';
+  const kindRaw = args['kind'];
+
+  if (!ID_PATTERN.test(id)) {
+    return {
+      action: 'created',
+      entityId: id,
+      error: `Invalid Entity.id "${id}": must match ^[a-z][a-z0-9_]{1,63}$`,
+    };
+  }
+  if (!isEntityKind(kindRaw)) {
+    return {
+      action: 'created',
+      entityId: id,
+      error: `Invalid EntityKind: ${String(kindRaw)}`,
+    };
+  }
+  if (name === '') {
+    return {
+      action: 'created',
+      entityId: id,
+      error: 'Entity name must be non-empty',
+    };
+  }
+
+  const existing = workspace.model.entities[id];
+  const action: 'created' | 'updated' = existing !== undefined ? 'updated' : 'created';
+
+  const parentId = readOptionalString(args, 'parentId');
+  const summary = readOptionalString(args, 'summary');
+  const tech = readOptionalStringArray(args, 'tech');
+  const tags = readOptionalStringArray(args, 'tags');
+  const replaceMembers = readOptionalBoolean(args, 'replaceMembers') ?? false;
+
+  const parsedMembers = parseMembersInputStrict(args['members']);
+  if (parsedMembers.error !== undefined) {
+    return { action, entityId: id, error: parsedMembers.error };
+  }
+
+  const merged: Entity =
+    existing !== undefined && existing.kind === kindRaw
+      ? { ...structuredClone(existing), name }
+      : createEmptyEntity(id, kindRaw, name);
+
+  // 若切换了 kind，保留通用字段（parentId / summary / tech / tags / members / meta）避免静默丢失
+  if (existing !== undefined && existing.kind !== kindRaw) {
+    if (existing.parentId !== undefined) merged.parentId = existing.parentId;
+    if (existing.summary !== undefined) merged.summary = existing.summary;
+    if (existing.tech !== undefined) merged.tech = [...existing.tech];
+    if (existing.tags !== undefined) merged.tags = [...existing.tags];
+    if (existing.members !== undefined) merged.members = structuredClone(existing.members);
+    if (existing.meta !== undefined) merged.meta = { ...existing.meta };
+  }
+
+  if (parentId !== undefined) {
+    if (parentId.trim() === '') delete merged.parentId;
+    else merged.parentId = parentId.trim();
+  }
+  if (summary !== undefined) {
+    if (summary.trim() === '') delete merged.summary;
+    else merged.summary = summary.trim();
+  }
+  if (tech !== undefined) {
+    merged.tech = tech;
+  }
+  if (tags !== undefined) {
+    merged.tags = tags;
+  }
+  if (parsedMembers.members !== undefined) {
+    const nextMembers = mergeMembersById(merged.members, parsedMembers.members, replaceMembers);
+    if (nextMembers.length > 0) merged.members = nextMembers;
+    else delete merged.members;
+  }
+
+  const metaRes = parseMetaInputStrict(args['meta'], merged.meta);
+  if (metaRes.error !== undefined) {
+    return { action, entityId: id, error: metaRes.error };
+  }
+  if (metaRes.meta !== undefined) {
+    if (Object.keys(metaRes.meta).length > 0) merged.meta = metaRes.meta;
+    else delete merged.meta;
+  }
+
+  const specRes = applySpecToEntityStrict(merged, args['spec']);
+  if (specRes.error !== undefined) {
+    return { action, entityId: id, error: specRes.error };
+  }
+
+  workspace.model.entities[id] = merged;
+  return { action, entityId: id };
+}
+
+function applyRelationUpsertToWorkspace(
+  workspace: WorkspaceState,
+  args: Record<string, unknown>,
+): { action: 'created' | 'updated'; relationId: string; error?: string } {
+  const unknownKeys = findUnknownKeys(args, RELATION_UPSERT_ALLOWED_KEYS);
+  if (unknownKeys.length > 0) {
+    return {
+      action: 'created',
+      relationId: '',
+      error: `Unknown argument(s) in relation upsert: ${unknownKeys.join(', ')}`,
+    };
+  }
+
+  const id = readOptionalString(args, 'id')?.trim() ?? '';
+  const kindRaw = args['kind'];
+  const sourceEntityId = readOptionalString(args, 'sourceEntityId')?.trim() ?? '';
+  const targetEntityId = readOptionalString(args, 'targetEntityId')?.trim() ?? '';
+  const replace = readOptionalBoolean(args, 'replace') ?? false;
+
+  if (!ID_PATTERN.test(id)) {
+    return {
+      action: 'created',
+      relationId: id,
+      error: `Invalid Relation.id "${id}": must match ^[a-z][a-z0-9_]{1,63}$`,
+    };
+  }
+  if (!isRelationKind(kindRaw)) {
+    return {
+      action: 'created',
+      relationId: id,
+      error: `Invalid RelationKind: ${String(kindRaw)}`,
+    };
+  }
+  if (sourceEntityId === '' || targetEntityId === '') {
+    return {
+      action: 'created',
+      relationId: id,
+      error: 'sourceEntityId and targetEntityId are required',
+    };
+  }
+
+  if (workspace.model.entities[sourceEntityId] === undefined) {
+    return {
+      action: 'created',
+      relationId: id,
+      error: `Write blocked: sourceEntityId "${sourceEntityId}" does not exist in model`,
+    };
+  }
+  if (workspace.model.entities[targetEntityId] === undefined) {
+    return {
+      action: 'created',
+      relationId: id,
+      error: `Write blocked: targetEntityId "${targetEntityId}" does not exist in model`,
+    };
+  }
+
+  const existing = workspace.model.relations[id];
+  const action: 'created' | 'updated' = existing !== undefined ? 'updated' : 'created';
+  const preserveExisting = existing !== undefined && !replace;
+
+  const hasSourceMember = args['sourceMemberId'] !== undefined;
+  const hasTargetMember = args['targetMemberId'] !== undefined;
+  const sourceMemberRaw = readOptionalString(args, 'sourceMemberId')?.trim();
+  const targetMemberRaw = readOptionalString(args, 'targetMemberId')?.trim();
+
+  const effectiveSourceMember = hasSourceMember
+    ? sourceMemberRaw !== undefined && sourceMemberRaw !== ''
+      ? sourceMemberRaw
+      : undefined
+    : preserveExisting && existing.source.entityId === sourceEntityId
+      ? existing.source.memberId
+      : undefined;
+
+  const effectiveTargetMember = hasTargetMember
+    ? targetMemberRaw !== undefined && targetMemberRaw !== ''
+      ? targetMemberRaw
+      : undefined
+    : preserveExisting && existing.target.entityId === targetEntityId
+      ? existing.target.memberId
+      : undefined;
+
+  const relation: Relation = {
+    id,
+    kind: kindRaw,
+    source:
+      effectiveSourceMember !== undefined
+        ? { entityId: sourceEntityId, memberId: effectiveSourceMember }
+        : { entityId: sourceEntityId },
+    target:
+      effectiveTargetMember !== undefined
+        ? { entityId: targetEntityId, memberId: effectiveTargetMember }
+        : { entityId: targetEntityId },
+  };
+
+  // 默认保留未传入的既有属性，仅在显式传参（或 replace: true）时覆盖或清空
+  if (preserveExisting) {
+    if (existing.protocol !== undefined) relation.protocol = existing.protocol;
+    if (existing.label !== undefined) relation.label = existing.label;
+    if (existing.description !== undefined) relation.description = existing.description;
+    if (existing.timeoutMs !== undefined) relation.timeoutMs = existing.timeoutMs;
+    if (existing.retryable !== undefined) relation.retryable = existing.retryable;
+    if (existing.bidirectional !== undefined) relation.bidirectional = existing.bidirectional;
+    if (existing.cardinality !== undefined) relation.cardinality = existing.cardinality;
+  }
+
+  if (args['protocol'] !== undefined) {
+    const v = readOptionalString(args, 'protocol')?.trim() ?? '';
+    if (v === '') delete relation.protocol;
+    else relation.protocol = v;
+  }
+  if (args['label'] !== undefined) {
+    const v = readOptionalString(args, 'label')?.trim() ?? '';
+    if (v === '') delete relation.label;
+    else relation.label = v;
+  }
+  if (args['description'] !== undefined) {
+    const v = readOptionalString(args, 'description')?.trim() ?? '';
+    if (v === '') delete relation.description;
+    else relation.description = v;
+  }
+  if (args['timeoutMs'] !== undefined) {
+    const v = readOptionalNumber(args, 'timeoutMs');
+    if (v === undefined) {
+      return { action, relationId: id, error: 'timeoutMs must be a finite number' };
+    }
+    relation.timeoutMs = v;
+  }
+  if (args['retryable'] !== undefined) {
+    const v = readOptionalBoolean(args, 'retryable');
+    if (v === undefined) {
+      return { action, relationId: id, error: 'retryable must be a boolean' };
+    }
+    relation.retryable = v;
+  }
+  if (args['bidirectional'] !== undefined) {
+    const v = readOptionalBoolean(args, 'bidirectional');
+    if (v === undefined) {
+      return { action, relationId: id, error: 'bidirectional must be a boolean' };
+    }
+    relation.bidirectional = v;
+  }
+  if (args['cardinality'] !== undefined) {
+    const cRaw = args['cardinality'];
+    if (cRaw === '') {
+      delete relation.cardinality;
+    } else if (isCardinality(cRaw)) {
+      relation.cardinality = cRaw;
+    } else {
+      return {
+        action,
+        relationId: id,
+        error: `Invalid cardinality "${String(cRaw)}"; expected 1:1 | 1:N | N:1 | N:M`,
+      };
+    }
+  }
+
+  workspace.model.relations[id] = relation;
+  return { action, relationId: id };
+}
+
+function applyFlowUpsertToWorkspace(
+  workspace: WorkspaceState,
+  args: Record<string, unknown>,
+): { action: 'created' | 'updated'; flowId: string; error?: string } {
+  const unknownKeys = findUnknownKeys(args, FLOW_UPSERT_ALLOWED_KEYS);
+  if (unknownKeys.length > 0) {
+    return {
+      action: 'created',
+      flowId: '',
+      error: `Unknown argument(s) in flow upsert: ${unknownKeys.join(', ')}`,
+    };
+  }
+  const id = readOptionalString(args, 'id')?.trim() ?? '';
+  const name = readOptionalString(args, 'name')?.trim() ?? '';
+  if (!ID_PATTERN.test(id)) {
+    return {
+      action: 'created',
+      flowId: id,
+      error: `Invalid Flow.id "${id}": must match ^[a-z][a-z0-9_]{1,63}$`,
+    };
+  }
+  if (name === '') {
+    return { action: 'created', flowId: id, error: 'Flow name must be non-empty' };
+  }
+  const rawSteps = args['steps'];
+  if (!Array.isArray(rawSteps)) {
+    return { action: 'created', flowId: id, error: 'Flow steps must be an array' };
+  }
+  const steps: FlowStep[] = [];
+  for (let i = 0; i < rawSteps.length; i += 1) {
+    const item = rawSteps[i];
+    if (!isPlainObject(item)) {
+      return { action: 'created', flowId: id, error: `flow "${id}" steps[${i}] must be an object` };
+    }
+    const unknownStepKeys = findUnknownKeys(item, FLOW_STEP_ALLOWED_KEYS);
+    if (unknownStepKeys.length > 0) {
+      return {
+        action: 'created',
+        flowId: id,
+        error: `flow "${id}" steps[${i}] has unknown field(s): ${unknownStepKeys.join(', ')}`,
+      };
+    }
+    const order = readOptionalNumber(item, 'order');
+    const relationId = readOptionalString(item, 'relationId')?.trim() ?? '';
+    if (order === undefined || relationId === '') {
+      return {
+        action: 'created',
+        flowId: id,
+        error: `flow "${id}" steps[${i}] requires numeric "order" and non-empty "relationId"`,
+      };
+    }
+    const step: FlowStep = { order, relationId };
+    const memberId = readOptionalString(item, 'memberId')?.trim();
+    if (memberId !== undefined && memberId !== '') step.memberId = memberId;
+    if (item['branch'] !== undefined) {
+      const b = item['branch'];
+      if (b !== 'main' && b !== 'fallback' && b !== 'async') {
+        return {
+          action: 'created',
+          flowId: id,
+          error: `flow "${id}" steps[${i}].branch "${String(b)}" is invalid; expected main | fallback | async`,
+        };
+      }
+      step.branch = b;
+    }
+    if (item['loop'] !== undefined) {
+      if (!isPlainObject(item['loop'])) {
+        return { action: 'created', flowId: id, error: `flow "${id}" steps[${i}].loop must be an object` };
+      }
+      const lk = item['loop']['kind'];
+      if (lk !== 'for_each' && lk !== 'retry' && lk !== 'while') {
+        return {
+          action: 'created',
+          flowId: id,
+          error: `flow "${id}" steps[${i}].loop.kind "${String(lk)}" is invalid; expected for_each | retry | while`,
+        };
+      }
+      const loop: FlowStepLoop = { kind: lk as FlowLoopKind };
+      const over = readOptionalString(item['loop'], 'over')?.trim();
+      if (over !== undefined && over !== '') loop.over = over;
+      const maxAttempts = readOptionalNumber(item['loop'], 'maxAttempts');
+      if (maxAttempts !== undefined) loop.maxAttempts = maxAttempts;
+      step.loop = loop;
+    }
+    const condition = readOptionalString(item, 'condition')?.trim();
+    if (condition !== undefined && condition !== '') step.condition = condition;
+    const payloadSummary = readOptionalString(item, 'payloadSummary')?.trim();
+    if (payloadSummary !== undefined && payloadSummary !== '') step.payloadSummary = payloadSummary;
+    const note = readOptionalString(item, 'note')?.trim();
+    if (note !== undefined && note !== '') step.note = note;
+    steps.push(step);
+  }
+
+  const existing = workspace.model.flows[id];
+  const action: 'created' | 'updated' = existing !== undefined ? 'updated' : 'created';
+  const flow: Flow = { id, name, steps };
+
+  const category = readOptionalString(args, 'category')?.trim();
+  if (category !== undefined && category !== '') flow.category = category;
+  if (args['criticality'] !== undefined) {
+    const c = args['criticality'];
+    if (c !== 'P0' && c !== 'P1' && c !== 'P2') {
+      return {
+        action,
+        flowId: id,
+        error: `flow "${id}".criticality "${String(c)}" is invalid; expected P0 | P1 | P2`,
+      };
+    }
+    flow.criticality = c;
+  }
+  const trigger = readOptionalString(args, 'trigger')?.trim();
+  if (trigger !== undefined && trigger !== '') flow.trigger = trigger;
+  const description = readOptionalString(args, 'description')?.trim();
+  if (description !== undefined && description !== '') flow.description = description;
+
+  workspace.model.flows[id] = flow;
+  return { action, flowId: id };
 }
 
 /**
@@ -382,6 +1220,11 @@ function buildToolDefinitions(readOnly: boolean): McpToolDefinition[] {
             type: 'string',
             description: 'Optional repo-relative path to an OpenAPI or .proto file.',
           },
+          apiContractFormat: {
+            type: 'string',
+            enum: ['openapi', 'protobuf'],
+            description: 'Optional explicit format override (openapi | protobuf).',
+          },
         },
         additionalProperties: false,
       },
@@ -396,7 +1239,7 @@ function buildToolDefinitions(readOnly: boolean): McpToolDefinition[] {
     {
       name: 'arch_upsert_entity',
       description:
-        'Create or update a semantic entity in .arch/model/ (entities.yaml or schemas.yaml). Strictly preserves Model/View isolation (never modifies views/*.view.yaml), blocks writes on any Hard Error, and supports dryRun diff preview.',
+        'Create or update a semantic entity in .arch/model/ (entities.yaml or schemas.yaml). Preserves existing fields/members by default (merges members by id unless replaceMembers: true; merges spec/meta), rejects unknown arguments loudly, strictly preserves Model/View isolation, blocks writes on any Hard Error, and supports dryRun diff preview.',
       inputSchema: {
         type: 'object',
         properties: {
@@ -424,11 +1267,11 @@ function buildToolDefinitions(readOnly: boolean): McpToolDefinition[] {
           },
           parentId: {
             type: 'string',
-            description: 'Optional parent Entity.id (domain or database).',
+            description: 'Optional parent Entity.id (domain or database). Pass "" to clear.',
           },
           summary: {
             type: 'string',
-            description: 'Short architectural summary.',
+            description: 'Short architectural summary. Pass "" to clear.',
           },
           tech: {
             type: 'array',
@@ -439,9 +1282,20 @@ function buildToolDefinitions(readOnly: boolean): McpToolDefinition[] {
             type: 'array',
             items: { type: 'string' },
           },
+          spec: {
+            type: 'object',
+            description:
+              'Optional kind-specific spec object (merged into existing spec; unknown keys or invalid enums return an error).',
+          },
+          meta: {
+            type: 'object',
+            description:
+              'Optional arbitrary string metadata map (merged into existing meta; pass "" for a key to delete it).',
+          },
           members: {
             type: 'array',
-            description: 'Optional full replacement list of EntityMember items (endpoint / topic / column).',
+            description:
+              'Optional EntityMember items (endpoint / topic / column). Merged by member.id by default; pass replaceMembers: true to replace the entire list.',
             items: {
               type: 'object',
               properties: {
@@ -454,10 +1308,20 @@ function buildToolDefinitions(readOnly: boolean): McpToolDefinition[] {
                   items: { type: 'string', enum: ['PK', 'FK', 'NN', 'UQ', 'IDX'] },
                 },
                 defaultValue: { type: 'string' },
+                sensitive: { type: 'boolean' },
+                idempotent: { type: 'boolean' },
+                partitions: { type: 'number' },
                 description: { type: 'string' },
+                contractRef: { type: 'string' },
+                requestFields: { type: 'array', items: { type: 'object' } },
+                responseFields: { type: 'array', items: { type: 'object' } },
               },
               required: ['id', 'name', 'kind'],
             },
+          },
+          replaceMembers: {
+            type: 'boolean',
+            description: 'If true, replace existing members completely instead of merging by member.id (default: false).',
           },
           dryRun: {
             type: 'boolean',
@@ -471,7 +1335,7 @@ function buildToolDefinitions(readOnly: boolean): McpToolDefinition[] {
     {
       name: 'arch_upsert_relation',
       description:
-        'Create or update a semantic relation in .arch/model/relations.yaml. Strictly validates endpoints (blocks dangling references with Hard Error), never modifies views/*.view.yaml, and supports dryRun diff preview.',
+        'Create or update a semantic relation in .arch/model/relations.yaml. Preserves omitted fields (sourceMemberId, targetMemberId, protocol, label, description, cardinality, timeoutMs, retryable, bidirectional) when updating an existing relation unless replace: true is passed. Strictly validates endpoints, rejects unknown arguments, never modifies views/*.view.yaml, and supports dryRun diff preview.',
       inputSchema: {
         type: 'object',
         properties: {
@@ -489,7 +1353,7 @@ function buildToolDefinitions(readOnly: boolean): McpToolDefinition[] {
           },
           sourceMemberId: {
             type: 'string',
-            description: 'Optional source EntityMember.id (for column-level FK or endpoint binding).',
+            description: 'Optional source EntityMember.id (pass "" to clear).',
           },
           targetEntityId: {
             type: 'string',
@@ -497,7 +1361,7 @@ function buildToolDefinitions(readOnly: boolean): McpToolDefinition[] {
           },
           targetMemberId: {
             type: 'string',
-            description: 'Optional target EntityMember.id.',
+            description: 'Optional target EntityMember.id (pass "" to clear).',
           },
           protocol: {
             type: 'string',
@@ -507,6 +1371,15 @@ function buildToolDefinitions(readOnly: boolean): McpToolDefinition[] {
             type: 'string',
             description: 'Short edge label.',
           },
+          timeoutMs: {
+            type: 'number',
+          },
+          retryable: {
+            type: 'boolean',
+          },
+          bidirectional: {
+            type: 'boolean',
+          },
           cardinality: {
             type: 'string',
             enum: ['1:1', '1:N', 'N:1', 'N:M'],
@@ -514,12 +1387,46 @@ function buildToolDefinitions(readOnly: boolean): McpToolDefinition[] {
           description: {
             type: 'string',
           },
+          replace: {
+            type: 'boolean',
+            description: 'If true, overwrite all optional fields instead of preserving omitted existing fields (default: false).',
+          },
           dryRun: {
             type: 'boolean',
             description: 'If true, validate and return YAML diff preview without writing to disk (default: false).',
           },
         },
         required: ['id', 'kind', 'sourceEntityId', 'targetEntityId'],
+        additionalProperties: false,
+      },
+    },
+    {
+      name: 'arch_apply_batch',
+      description:
+        'Atomically apply a batch of entity, relation, and flow upserts in one transaction (entities -> relations -> flows). Validates every item strictly (unknown keys, invalid enums such as invalid flow step branch, missing endpoints, Hard Errors) and aborts with ZERO files written if any item fails.',
+      inputSchema: {
+        type: 'object',
+        properties: {
+          entities: {
+            type: 'array',
+            items: { type: 'object' },
+            description: 'Array of entity upsert payloads (same schema as arch_upsert_entity).',
+          },
+          relations: {
+            type: 'array',
+            items: { type: 'object' },
+            description: 'Array of relation upsert payloads (same schema as arch_upsert_relation).',
+          },
+          flows: {
+            type: 'array',
+            items: { type: 'object' },
+            description: 'Array of flow upsert payloads ({ id, name, category?, criticality?, trigger?, description?, steps: [{ order, relationId, memberId?, branch?: main|fallback|async, loop?, condition?, payloadSummary?, note? }] }).',
+          },
+          dryRun: {
+            type: 'boolean',
+            description: 'If true, validate the entire batch and return YAML diff preview without writing to disk (default: false).',
+          },
+        },
         additionalProperties: false,
       },
     },
@@ -908,6 +1815,22 @@ export class ArchMcpServer {
     toolName: string,
     args: Record<string, unknown>,
   ): Promise<McpToolCallResult> {
+    // 统一运行时入参白名单校验：凡传入工具未声明的未知字段立即报错，绝不静默丢弃
+    const allToolDefs = buildToolDefinitions(false);
+    const toolDef = allToolDefs.find((t) => t.name === toolName);
+    if (toolDef !== undefined && toolDef.inputSchema.additionalProperties === false) {
+      const allowed = new Set(Object.keys(toolDef.inputSchema.properties));
+      const unknown = findUnknownKeys(args, allowed);
+      if (unknown.length > 0) {
+        return makeToolJsonResult(
+          {
+            error: `Unknown argument(s) for ${toolName}: ${unknown.join(', ')}. Allowed: ${Array.from(allowed).sort(compareAscii).join(', ')}`,
+          },
+          true,
+        );
+      }
+    }
+
     switch (toolName) {
       case 'arch_get_summary':
         return this.toolGetSummary();
@@ -925,6 +1848,8 @@ export class ArchMcpServer {
         return this.toolUpsertEntity(args);
       case 'arch_upsert_relation':
         return this.toolUpsertRelation(args);
+      case 'arch_apply_batch':
+        return this.toolApplyBatch(args);
       case 'arch_import_docker_compose':
         return this.toolImportDockerCompose(args);
       case 'arch_sync_sql_ddl':
@@ -1382,65 +2307,13 @@ export class ArchMcpServer {
       );
     }
 
-    const id = readOptionalString(args, 'id')?.trim() ?? '';
-    const name = readOptionalString(args, 'name')?.trim() ?? '';
-    const kindRaw = args['kind'];
     const dryRun = readOptionalBoolean(args, 'dryRun') ?? false;
-
-    if (!ID_PATTERN.test(id)) {
-      return makeToolJsonResult(
-        { error: `Invalid Entity.id "${id}": must match ^[a-z][a-z0-9_]{1,63}$` },
-        true,
-      );
-    }
-    if (!isEntityKind(kindRaw)) {
-      return makeToolJsonResult({ error: `Invalid EntityKind: ${String(kindRaw)}` }, true);
-    }
-    if (name === '') {
-      return makeToolJsonResult({ error: 'Entity name must be non-empty' }, true);
-    }
-
     const ctx = await this.loadContext();
     const nextWorkspace = structuredClone(ctx.workspace);
-    const existing = nextWorkspace.model.entities[id];
-    const action = existing !== undefined ? 'updated' : 'created';
-
-    const parentId = readOptionalString(args, 'parentId');
-    const summary = readOptionalString(args, 'summary');
-    const tech = readOptionalStringArray(args, 'tech');
-    const tags = readOptionalStringArray(args, 'tags');
-    const members = parseMembersInput(args['members']);
-
-    const merged: Entity =
-      existing !== undefined && existing.kind === kindRaw
-        ? { ...structuredClone(existing), name }
-        : createEmptyEntity(id, kindRaw, name);
-
-    if (parentId !== undefined) {
-      if (parentId.trim() === '') {
-        delete merged.parentId;
-      } else {
-        merged.parentId = parentId.trim();
-      }
+    const applied = applyEntityUpsertToWorkspace(nextWorkspace, args);
+    if (applied.error !== undefined) {
+      return makeToolJsonResult({ error: applied.error }, true);
     }
-    if (summary !== undefined) {
-      if (summary.trim() === '') {
-        delete merged.summary;
-      } else {
-        merged.summary = summary.trim();
-      }
-    }
-    if (tech !== undefined) {
-      merged.tech = tech;
-    }
-    if (tags !== undefined) {
-      merged.tags = tags;
-    }
-    if (members !== undefined) {
-      merged.members = members;
-    }
-
-    nextWorkspace.model.entities[id] = merged;
 
     // 严格 Model/View 隔离：语义实体更新绝不写入任何 views/*.view.yaml
     const commit = await this.commitWorkspaceMutation(ctx, nextWorkspace, {
@@ -1459,8 +2332,8 @@ export class ArchMcpServer {
     }
 
     return makeToolJsonResult({
-      action,
-      entityId: id,
+      action: applied.action,
+      entityId: applied.entityId,
       dryRun: commit.dryRun,
       writtenFiles: commit.writtenFiles,
       diffs: commit.diffs,
@@ -1476,74 +2349,13 @@ export class ArchMcpServer {
       );
     }
 
-    const id = readOptionalString(args, 'id')?.trim() ?? '';
-    const kindRaw = args['kind'];
-    const sourceEntityId = readOptionalString(args, 'sourceEntityId')?.trim() ?? '';
-    const targetEntityId = readOptionalString(args, 'targetEntityId')?.trim() ?? '';
     const dryRun = readOptionalBoolean(args, 'dryRun') ?? false;
-
-    if (!ID_PATTERN.test(id)) {
-      return makeToolJsonResult(
-        { error: `Invalid Relation.id "${id}": must match ^[a-z][a-z0-9_]{1,63}$` },
-        true,
-      );
-    }
-    if (!isRelationKind(kindRaw)) {
-      return makeToolJsonResult({ error: `Invalid RelationKind: ${String(kindRaw)}` }, true);
-    }
-    if (sourceEntityId === '' || targetEntityId === '') {
-      return makeToolJsonResult(
-        { error: 'sourceEntityId and targetEntityId are required' },
-        true,
-      );
-    }
-
     const ctx = await this.loadContext();
-    const srcEnt = ctx.workspace.model.entities[sourceEntityId];
-    const tgtEnt = ctx.workspace.model.entities[targetEntityId];
-    if (srcEnt === undefined) {
-      return makeToolJsonResult(
-        { error: `Write blocked: sourceEntityId "${sourceEntityId}" does not exist in model` },
-        true,
-      );
-    }
-    if (tgtEnt === undefined) {
-      return makeToolJsonResult(
-        { error: `Write blocked: targetEntityId "${targetEntityId}" does not exist in model` },
-        true,
-      );
-    }
-
     const nextWorkspace = structuredClone(ctx.workspace);
-    const existing = nextWorkspace.model.relations[id];
-    const action = existing !== undefined ? 'updated' : 'created';
-
-    const sourceMemberId = readOptionalString(args, 'sourceMemberId')?.trim();
-    const targetMemberId = readOptionalString(args, 'targetMemberId')?.trim();
-    const protocol = readOptionalString(args, 'protocol')?.trim();
-    const label = readOptionalString(args, 'label')?.trim();
-    const description = readOptionalString(args, 'description')?.trim();
-    const cardinalityRaw = args['cardinality'];
-
-    const relation: Relation = {
-      id,
-      kind: kindRaw,
-      source:
-        sourceMemberId !== undefined && sourceMemberId !== ''
-          ? { entityId: sourceEntityId, memberId: sourceMemberId }
-          : { entityId: sourceEntityId },
-      target:
-        targetMemberId !== undefined && targetMemberId !== ''
-          ? { entityId: targetEntityId, memberId: targetMemberId }
-          : { entityId: targetEntityId },
-    };
-
-    if (protocol !== undefined && protocol !== '') relation.protocol = protocol;
-    if (label !== undefined && label !== '') relation.label = label;
-    if (description !== undefined && description !== '') relation.description = description;
-    if (isCardinality(cardinalityRaw)) relation.cardinality = cardinalityRaw;
-
-    nextWorkspace.model.relations[id] = relation;
+    const applied = applyRelationUpsertToWorkspace(nextWorkspace, args);
+    if (applied.error !== undefined) {
+      return makeToolJsonResult({ error: applied.error }, true);
+    }
 
     const commit = await this.commitWorkspaceMutation(ctx, nextWorkspace, {
       dryRun,
@@ -1561,9 +2373,130 @@ export class ArchMcpServer {
     }
 
     return makeToolJsonResult({
-      action,
-      relationId: id,
+      action: applied.action,
+      relationId: applied.relationId,
       dryRun: commit.dryRun,
+      writtenFiles: commit.writtenFiles,
+      diffs: commit.diffs,
+      lint: commit.lint,
+    });
+  }
+
+  private async toolApplyBatch(args: Record<string, unknown>): Promise<McpToolCallResult> {
+    if (this.readOnly) {
+      return makeToolJsonResult(
+        { error: 'MCP server is running in --readonly mode; write tools are disabled.' },
+        true,
+      );
+    }
+
+    const dryRun = readOptionalBoolean(args, 'dryRun') ?? false;
+    const rawEntities = args['entities'];
+    const rawRelations = args['relations'];
+    const rawFlows = args['flows'];
+
+    if (rawEntities !== undefined && !Array.isArray(rawEntities)) {
+      return makeToolJsonResult({ error: 'Argument "entities" must be an array' }, true);
+    }
+    if (rawRelations !== undefined && !Array.isArray(rawRelations)) {
+      return makeToolJsonResult({ error: 'Argument "relations" must be an array' }, true);
+    }
+    if (rawFlows !== undefined && !Array.isArray(rawFlows)) {
+      return makeToolJsonResult({ error: 'Argument "flows" must be an array' }, true);
+    }
+
+    const entityItems = rawEntities ?? [];
+    const relationItems = rawRelations ?? [];
+    const flowItems = rawFlows ?? [];
+    if (entityItems.length === 0 && relationItems.length === 0 && flowItems.length === 0) {
+      return makeToolJsonResult(
+        { error: 'Batch is empty: provide at least one item in entities, relations, or flows' },
+        true,
+      );
+    }
+
+    const ctx = await this.loadContext();
+    const nextWorkspace = structuredClone(ctx.workspace);
+    const appliedEntities: Array<{ id: string; action: 'created' | 'updated' }> = [];
+    const appliedRelations: Array<{ id: string; action: 'created' | 'updated' }> = [];
+    const appliedFlows: Array<{ id: string; action: 'created' | 'updated' }> = [];
+
+    for (let i = 0; i < entityItems.length; i += 1) {
+      const item = entityItems[i];
+      if (!isPlainObject(item)) {
+        return makeToolJsonResult(
+          { error: `Batch aborted (zero files modified): entities[${i}] must be an object` },
+          true,
+        );
+      }
+      const res = applyEntityUpsertToWorkspace(nextWorkspace, item);
+      if (res.error !== undefined) {
+        return makeToolJsonResult(
+          { error: `Batch aborted (zero files modified): entities[${i}] -> ${res.error}` },
+          true,
+        );
+      }
+      appliedEntities.push({ id: res.entityId, action: res.action });
+    }
+
+    for (let i = 0; i < relationItems.length; i += 1) {
+      const item = relationItems[i];
+      if (!isPlainObject(item)) {
+        return makeToolJsonResult(
+          { error: `Batch aborted (zero files modified): relations[${i}] must be an object` },
+          true,
+        );
+      }
+      const res = applyRelationUpsertToWorkspace(nextWorkspace, item);
+      if (res.error !== undefined) {
+        return makeToolJsonResult(
+          { error: `Batch aborted (zero files modified): relations[${i}] -> ${res.error}` },
+          true,
+        );
+      }
+      appliedRelations.push({ id: res.relationId, action: res.action });
+    }
+
+    for (let i = 0; i < flowItems.length; i += 1) {
+      const item = flowItems[i];
+      if (!isPlainObject(item)) {
+        return makeToolJsonResult(
+          { error: `Batch aborted (zero files modified): flows[${i}] must be an object` },
+          true,
+        );
+      }
+      const res = applyFlowUpsertToWorkspace(nextWorkspace, item);
+      if (res.error !== undefined) {
+        return makeToolJsonResult(
+          { error: `Batch aborted (zero files modified): flows[${i}] -> ${res.error}` },
+          true,
+        );
+      }
+      appliedFlows.push({ id: res.flowId, action: res.action });
+    }
+
+    const commit = await this.commitWorkspaceMutation(ctx, nextWorkspace, {
+      dryRun,
+      modelOnly: true,
+    });
+
+    if (!commit.ok) {
+      return makeToolJsonResult(
+        {
+          error: 'Batch aborted by Hard Validation Errors (zero files modified)',
+          lint: commit.lint,
+        },
+        true,
+      );
+    }
+
+    return makeToolJsonResult({
+      dryRun: commit.dryRun,
+      applied: {
+        entities: appliedEntities,
+        relations: appliedRelations,
+        flows: appliedFlows,
+      },
       writtenFiles: commit.writtenFiles,
       diffs: commit.diffs,
       lint: commit.lint,

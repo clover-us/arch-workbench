@@ -1,5 +1,6 @@
 import fs from 'node:fs';
 import path from 'node:path';
+import { matchGlobPath } from '../core/engine/staging';
 import type { McpWorkspaceHost } from '../core/mcp/protocol';
 import { normalizeArchRelativePath } from '../core/storage/nativeFs';
 
@@ -144,8 +145,56 @@ export class NodeMcpWorkspaceHost implements McpWorkspaceHost {
       '.next',
       'vendor',
       '__pycache__',
+      'extras',
+      'examples',
+      'example',
+      'samples',
+      'sample',
+      'testdata',
+      'fixtures',
+      '__tests__',
+      'e2e',
     ]);
     const ALLOWED_EXTS = ['.yaml', '.yml', '.json', '.proto', '.sql'];
+
+    // 读取仓库根目录 .archignore（每行一个 glob 或目录前缀，# 开头为注释）
+    const ignorePatterns: string[] = [];
+    const ignorePath = path.join(this.repoRoot, '.archignore');
+    if (fs.existsSync(ignorePath)) {
+      try {
+        const rawIgnore = fs.readFileSync(ignorePath, 'utf8');
+        for (const rawLine of rawIgnore.split(/\r?\n/)) {
+          const line = rawLine.trim();
+          if (line === '' || line.startsWith('#')) continue;
+          ignorePatterns.push(line);
+        }
+      } catch {
+        // 忽略读取错误
+      }
+    }
+
+    const isIgnoredByArchIgnore = (relPosix: string, isDir: boolean): boolean => {
+      for (const pat of ignorePatterns) {
+        const normPat = pat.replace(/\\/g, '/').replace(/^\.\//, '');
+        if (normPat.endsWith('/')) {
+          const prefix = normPat.slice(0, -1);
+          if (relPosix === prefix || relPosix.startsWith(`${prefix}/`)) return true;
+        } else if (isDir) {
+          if (relPosix === normPat || matchGlobPath(relPosix, normPat)) return true;
+        } else {
+          if (
+            relPosix === normPat ||
+            relPosix.startsWith(`${normPat}/`) ||
+            matchGlobPath(relPosix, normPat) ||
+            matchGlobPath(relPosix, `**/${normPat}`)
+          ) {
+            return true;
+          }
+        }
+      }
+      return false;
+    };
+
     const out: string[] = [];
 
     const walk = (dir: string, depth: number): void => {
@@ -158,9 +207,17 @@ export class NodeMcpWorkspaceHost implements McpWorkspaceHost {
       }
       for (const entry of entries) {
         if (out.length >= 2000) break;
+        const full = path.join(dir, entry.name);
+        const rel = path.relative(this.repoRoot, full).replace(/\\/g, '/');
         if (entry.isDirectory()) {
-          if (IGNORED_DIRS.has(entry.name) || entry.name.startsWith('.')) continue;
-          walk(path.join(dir, entry.name), depth + 1);
+          if (
+            IGNORED_DIRS.has(entry.name.toLowerCase()) ||
+            entry.name.startsWith('.') ||
+            isIgnoredByArchIgnore(rel, true)
+          ) {
+            continue;
+          }
+          walk(full, depth + 1);
           continue;
         }
         const lower = entry.name.toLowerCase();
@@ -168,8 +225,7 @@ export class NodeMcpWorkspaceHost implements McpWorkspaceHost {
         if (lower === 'package-lock.json' || lower === 'tsconfig.json' || lower === 'package.json') {
           continue;
         }
-        const full = path.join(dir, entry.name);
-        const rel = path.relative(this.repoRoot, full).replace(/\\/g, '/');
+        if (isIgnoredByArchIgnore(rel, false)) continue;
         out.push(rel);
       }
     };

@@ -713,6 +713,170 @@ function readStringArray(obj: Record<string, unknown>, key: string): string[] | 
   return v.filter((item): item is string => typeof item === 'string');
 }
 
+const ALLOWED_WORKSPACE_KEYS = new Set([
+  'schemaVersion',
+  'id',
+  'name',
+  'description',
+  'defaultViewId',
+  'preferences',
+]);
+const ALLOWED_ENTITY_FILE_KEYS = new Set(['schemaVersion', 'entities']);
+const ALLOWED_RELATION_FILE_KEYS = new Set(['schemaVersion', 'relations']);
+const ALLOWED_FLOW_FILE_KEYS = new Set(['schemaVersion', 'flows']);
+const ALLOWED_ADR_FILE_KEYS = new Set(['schemaVersion', 'adrs']);
+const ALLOWED_OVERLAY_FILE_KEYS = new Set([
+  'schemaVersion',
+  'id',
+  'name',
+  'description',
+  'entityOverrides',
+]);
+const ALLOWED_ENTITY_KEYS = new Set([
+  'id',
+  'kind',
+  'name',
+  'parentId',
+  'summary',
+  'tech',
+  'spec',
+  'members',
+  'tags',
+  'links',
+  'meta',
+]);
+const ALLOWED_MEMBER_KEYS = new Set([
+  'id',
+  'name',
+  'kind',
+  'dataType',
+  'constraints',
+  'defaultValue',
+  'sensitive',
+  'idempotent',
+  'partitions',
+  'description',
+  'contractRef',
+  'requestFields',
+  'responseFields',
+]);
+const ALLOWED_RELATION_KEYS = new Set([
+  'id',
+  'kind',
+  'source',
+  'target',
+  'protocol',
+  'label',
+  'timeoutMs',
+  'retryable',
+  'bidirectional',
+  'cardinality',
+  'description',
+]);
+const ALLOWED_FLOW_KEYS = new Set([
+  'id',
+  'name',
+  'category',
+  'criticality',
+  'trigger',
+  'description',
+  'steps',
+]);
+const ALLOWED_FLOW_STEP_KEYS = new Set([
+  'order',
+  'relationId',
+  'memberId',
+  'branch',
+  'loop',
+  'condition',
+  'payloadSummary',
+  'note',
+]);
+const ALLOWED_ADR_KEYS = new Set([
+  'id',
+  'title',
+  'status',
+  'date',
+  'deciders',
+  'context',
+  'decision',
+  'consequences',
+  'entityIds',
+  'relationIds',
+  'supersededBy',
+]);
+const ALLOWED_VIEW_KEYS = new Set([
+  'schemaVersion',
+  'id',
+  'name',
+  'kind',
+  'rootEntityId',
+  'autoRollupEdges',
+  'consolidateEdges',
+  'defaultFlowId',
+  'viewport',
+  'nodes',
+  'edges',
+  'visualGroups',
+]);
+const ALLOWED_NODE_PROJECTION_KEYS = new Set([
+  'x',
+  'y',
+  'width',
+  'height',
+  'pinned',
+  'collapsed',
+  'lodOverride',
+]);
+const ALLOWED_EDGE_PROJECTION_KEYS = new Set([
+  'waypoints',
+  'sourceAnchor',
+  'targetAnchor',
+  'labelRatio',
+  'hidden',
+]);
+
+function warnUnknownKeys(
+  raw: Record<string, unknown>,
+  allowed: ReadonlySet<string>,
+  filePath: string,
+  scopeLabel: string,
+  diagnostics: DiagnosticItem[],
+  targetId?: string,
+): void {
+  for (const key of sortedKeys(raw)) {
+    if (!allowed.has(key)) {
+      const diag: DiagnosticItem = {
+        code: 'W_UNKNOWN_FIELD',
+        severity: 'warning',
+        message: `${scopeLabel} 包含未知字段 "${key}"（将在序列化时忽略，请检查拼写）`,
+        filePath,
+      };
+      if (targetId !== undefined) diag.targetId = targetId;
+      diagnostics.push(diag);
+    }
+  }
+}
+
+function pushInvalidEnum(
+  filePath: string,
+  scopeLabel: string,
+  fieldName: string,
+  rawValue: unknown,
+  allowedValues: readonly string[],
+  diagnostics: DiagnosticItem[],
+  targetId?: string,
+): void {
+  const diag: DiagnosticItem = {
+    code: 'E_INVALID_ENUM',
+    severity: 'error',
+    message: `${scopeLabel} 的字段 "${fieldName}" 值 "${String(rawValue)}" 非法，仅支持：${allowedValues.join(' / ')}`,
+    filePath,
+  };
+  if (targetId !== undefined) diag.targetId = targetId;
+  diagnostics.push(diag);
+}
+
 function checkSchemaVersionField(
   rawVersion: unknown,
   filePath: string,
@@ -720,10 +884,14 @@ function checkSchemaVersionField(
   targetId?: string,
 ): void {
   if (rawVersion !== SUPPORTED_SCHEMA_VERSION) {
+    const hint =
+      rawVersion === undefined
+        ? `（可执行 "arch init" 生成标准骨架，或在文件顶部补齐 schemaVersion: "${SUPPORTED_SCHEMA_VERSION}"）`
+        : '';
     const diag: DiagnosticItem = {
       code: 'E_SCHEMA_VERSION',
       severity: 'error',
-      message: `文件 ${filePath} 的 schemaVersion "${String(rawVersion)}" 不受支持，仅支持 "${SUPPORTED_SCHEMA_VERSION}"`,
+      message: `文件 ${filePath} 的 schemaVersion "${String(rawVersion)}" 不受支持，仅支持 "${SUPPORTED_SCHEMA_VERSION}"${hint}`,
       filePath,
     };
     if (targetId !== undefined) {
@@ -753,13 +921,39 @@ function parseContractFields(raw: unknown): ContractField[] | undefined {
   return fields.length > 0 ? fields : undefined;
 }
 
-function parseMember(raw: unknown): EntityMember | undefined {
+function parseMember(
+  raw: unknown,
+  filePath?: string,
+  entityId?: string,
+  diagnostics?: DiagnosticItem[],
+): EntityMember | undefined {
   if (!isPlainRecord(raw)) return undefined;
   const id = readString(raw, 'id');
   const name = readString(raw, 'name');
   const kindRaw = readString(raw, 'kind');
+  if (kindRaw !== undefined && !isMemberKind(kindRaw) && filePath !== undefined && diagnostics !== undefined) {
+    pushInvalidEnum(
+      filePath,
+      `实体 "${entityId ?? 'unknown'}" 成员 "${id ?? name ?? '?'}"`,
+      'kind',
+      kindRaw,
+      ['endpoint', 'topic', 'column'],
+      diagnostics,
+      entityId,
+    );
+  }
   if (id === undefined || name === undefined || kindRaw === undefined || !isMemberKind(kindRaw)) {
     return undefined;
+  }
+  if (filePath !== undefined && diagnostics !== undefined) {
+    warnUnknownKeys(
+      raw,
+      ALLOWED_MEMBER_KEYS,
+      filePath,
+      `实体 "${entityId ?? 'unknown'}" 成员 "${id}"`,
+      diagnostics,
+      entityId,
+    );
   }
 
   const member: EntityMember = { id, name, kind: kindRaw };
@@ -989,6 +1183,8 @@ function parseExternalSpec(raw: Record<string, unknown>): Partial<ExternalSpec> 
 function applyCommonEntityFields<K extends EntityKind>(
   target: BaseEntity<K>,
   raw: Record<string, unknown>,
+  filePath?: string,
+  diagnostics?: DiagnosticItem[],
 ): BaseEntity<K> {
   const parentId = readString(raw, 'parentId');
   if (parentId !== undefined) target.parentId = parentId;
@@ -1002,7 +1198,7 @@ function applyCommonEntityFields<K extends EntityKind>(
   if (Array.isArray(raw['members'])) {
     const members: EntityMember[] = [];
     for (const item of raw['members']) {
-      const parsed = parseMember(item);
+      const parsed = parseMember(item, filePath, target.id, diagnostics);
       if (parsed !== undefined) members.push(parsed);
     }
     if (members.length > 0) target.members = members;
@@ -1020,14 +1216,33 @@ function applyCommonEntityFields<K extends EntityKind>(
   return target;
 }
 
-function parseEntity(mapKey: string, raw: unknown): Entity | undefined {
+function parseEntity(
+  mapKey: string,
+  raw: unknown,
+  filePath?: string,
+  diagnostics?: DiagnosticItem[],
+): Entity | undefined {
   if (!isPlainRecord(raw)) return undefined;
+  const id = readString(raw, 'id') ?? mapKey;
   const kindRaw = readString(raw, 'kind');
   const name = readString(raw, 'name');
+  if (filePath !== undefined && diagnostics !== undefined) {
+    warnUnknownKeys(raw, ALLOWED_ENTITY_KEYS, filePath, `实体 "${id}"`, diagnostics, id);
+    if (kindRaw !== undefined && !isEntityKind(kindRaw)) {
+      pushInvalidEnum(
+        filePath,
+        `实体 "${id}"`,
+        'kind',
+        kindRaw,
+        ['domain', 'gateway', 'service', 'component', 'database', 'cache', 'queue', 'table', 'external'],
+        diagnostics,
+        id,
+      );
+    }
+  }
   if (kindRaw === undefined || !isEntityKind(kindRaw) || name === undefined) {
     return undefined;
   }
-  const id = readString(raw, 'id') ?? mapKey;
   const rawSpec = isPlainRecord(raw['spec']) ? raw['spec'] : undefined;
 
   switch (kindRaw) {
@@ -1037,7 +1252,7 @@ function parseEntity(mapKey: string, raw: unknown): Entity | undefined {
         const spec = parseDomainSpec(rawSpec);
         if (Object.keys(spec).length > 0) entity.spec = spec;
       }
-      return applyCommonEntityFields(entity, raw);
+      return applyCommonEntityFields(entity, raw, filePath, diagnostics);
     }
     case 'gateway': {
       const entity: BaseEntity<'gateway'> = { id, kind: 'gateway', name };
@@ -1045,7 +1260,7 @@ function parseEntity(mapKey: string, raw: unknown): Entity | undefined {
         const spec = parseGatewaySpec(rawSpec);
         if (Object.keys(spec).length > 0) entity.spec = spec;
       }
-      return applyCommonEntityFields(entity, raw);
+      return applyCommonEntityFields(entity, raw, filePath, diagnostics);
     }
     case 'service': {
       const entity: BaseEntity<'service'> = { id, kind: 'service', name };
@@ -1053,7 +1268,7 @@ function parseEntity(mapKey: string, raw: unknown): Entity | undefined {
         const spec = parseServiceSpec(rawSpec);
         if (Object.keys(spec).length > 0) entity.spec = spec;
       }
-      return applyCommonEntityFields(entity, raw);
+      return applyCommonEntityFields(entity, raw, filePath, diagnostics);
     }
     case 'component': {
       const entity: BaseEntity<'component'> = { id, kind: 'component', name };
@@ -1061,7 +1276,7 @@ function parseEntity(mapKey: string, raw: unknown): Entity | undefined {
         const spec = parseComponentSpec(rawSpec);
         if (Object.keys(spec).length > 0) entity.spec = spec;
       }
-      return applyCommonEntityFields(entity, raw);
+      return applyCommonEntityFields(entity, raw, filePath, diagnostics);
     }
     case 'database': {
       const entity: BaseEntity<'database'> = { id, kind: 'database', name };
@@ -1069,7 +1284,7 @@ function parseEntity(mapKey: string, raw: unknown): Entity | undefined {
         const spec = parseDatabaseSpec(rawSpec);
         if (Object.keys(spec).length > 0) entity.spec = spec;
       }
-      return applyCommonEntityFields(entity, raw);
+      return applyCommonEntityFields(entity, raw, filePath, diagnostics);
     }
     case 'cache': {
       const entity: BaseEntity<'cache'> = { id, kind: 'cache', name };
@@ -1077,7 +1292,7 @@ function parseEntity(mapKey: string, raw: unknown): Entity | undefined {
         const spec = parseCacheSpec(rawSpec);
         if (Object.keys(spec).length > 0) entity.spec = spec;
       }
-      return applyCommonEntityFields(entity, raw);
+      return applyCommonEntityFields(entity, raw, filePath, diagnostics);
     }
     case 'queue': {
       const entity: BaseEntity<'queue'> = { id, kind: 'queue', name };
@@ -1085,7 +1300,7 @@ function parseEntity(mapKey: string, raw: unknown): Entity | undefined {
         const spec = parseQueueSpec(rawSpec);
         if (Object.keys(spec).length > 0) entity.spec = spec;
       }
-      return applyCommonEntityFields(entity, raw);
+      return applyCommonEntityFields(entity, raw, filePath, diagnostics);
     }
     case 'table': {
       const entity: BaseEntity<'table'> = { id, kind: 'table', name };
@@ -1093,7 +1308,7 @@ function parseEntity(mapKey: string, raw: unknown): Entity | undefined {
         const spec = parseTableSpec(rawSpec);
         if (Object.keys(spec).length > 0) entity.spec = spec;
       }
-      return applyCommonEntityFields(entity, raw);
+      return applyCommonEntityFields(entity, raw, filePath, diagnostics);
     }
     case 'external': {
       const entity: BaseEntity<'external'> = { id, kind: 'external', name };
@@ -1101,7 +1316,7 @@ function parseEntity(mapKey: string, raw: unknown): Entity | undefined {
         const spec = parseExternalSpec(rawSpec);
         if (Object.keys(spec).length > 0) entity.spec = spec;
       }
-      return applyCommonEntityFields(entity, raw);
+      return applyCommonEntityFields(entity, raw, filePath, diagnostics);
     }
   }
 }
@@ -1116,17 +1331,37 @@ function parseEndpointRef(raw: unknown): EndpointRef | undefined {
   return ref;
 }
 
-function parseRelation(mapKey: string, raw: unknown): Relation | undefined {
+function parseRelation(
+  mapKey: string,
+  raw: unknown,
+  filePath?: string,
+  diagnostics?: DiagnosticItem[],
+): Relation | undefined {
   if (!isPlainRecord(raw)) return undefined;
+  const relId = readString(raw, 'id') ?? mapKey;
   const kindRaw = readString(raw, 'kind');
   const source = parseEndpointRef(raw['source']);
   const target = parseEndpointRef(raw['target']);
+  if (filePath !== undefined && diagnostics !== undefined) {
+    warnUnknownKeys(raw, ALLOWED_RELATION_KEYS, filePath, `关系 "${relId}"`, diagnostics, relId);
+    if (kindRaw !== undefined && !isRelationKind(kindRaw)) {
+      pushInvalidEnum(
+        filePath,
+        `关系 "${relId}"`,
+        'kind',
+        kindRaw,
+        ['sync', 'async', 'data_rw', 'foreign_key', 'depends'],
+        diagnostics,
+        relId,
+      );
+    }
+  }
   if (kindRaw === undefined || !isRelationKind(kindRaw) || source === undefined || target === undefined) {
     return undefined;
   }
 
   const rel: Relation = {
-    id: readString(raw, 'id') ?? mapKey,
+    id: relId,
     kind: kindRaw,
     source,
     target,
@@ -1148,8 +1383,20 @@ function parseRelation(mapKey: string, raw: unknown): Relation | undefined {
   if (bidirectional !== undefined) rel.bidirectional = bidirectional;
 
   const cardinalityRaw = readString(raw, 'cardinality');
-  if (cardinalityRaw !== undefined && isCardinality(cardinalityRaw)) {
-    rel.cardinality = cardinalityRaw;
+  if (cardinalityRaw !== undefined) {
+    if (isCardinality(cardinalityRaw)) {
+      rel.cardinality = cardinalityRaw;
+    } else if (filePath !== undefined && diagnostics !== undefined) {
+      pushInvalidEnum(
+        filePath,
+        `关系 "${relId}"`,
+        'cardinality',
+        cardinalityRaw,
+        ['1:1', '1:N', 'N:1', 'N:M'],
+        diagnostics,
+        relId,
+      );
+    }
   }
 
   const description = readString(raw, 'description');
@@ -1158,8 +1405,17 @@ function parseRelation(mapKey: string, raw: unknown): Relation | undefined {
   return rel;
 }
 
-function parseFlow(mapKey: string, raw: unknown): Flow | undefined {
+function parseFlow(
+  mapKey: string,
+  raw: unknown,
+  filePath?: string,
+  diagnostics?: DiagnosticItem[],
+): Flow | undefined {
   if (!isPlainRecord(raw)) return undefined;
+  const flowId = readString(raw, 'id') ?? mapKey;
+  if (filePath !== undefined && diagnostics !== undefined) {
+    warnUnknownKeys(raw, ALLOWED_FLOW_KEYS, filePath, `链路 "${flowId}"`, diagnostics, flowId);
+  }
   const name = readString(raw, 'name');
   if (name === undefined) return undefined;
 
@@ -1170,15 +1426,37 @@ function parseFlow(mapKey: string, raw: unknown): Flow | undefined {
       const order = readNumber(item, 'order');
       const relationId = readString(item, 'relationId');
       if (order === undefined || relationId === undefined) continue;
+      if (filePath !== undefined && diagnostics !== undefined) {
+        warnUnknownKeys(
+          item,
+          ALLOWED_FLOW_STEP_KEYS,
+          filePath,
+          `链路 "${flowId}" 步骤 #${order}`,
+          diagnostics,
+          flowId,
+        );
+      }
       const step: FlowStep = { order, relationId };
       const memberId = readString(item, 'memberId');
       if (memberId !== undefined) step.memberId = memberId;
-      const branch = readString(item, 'branch');
-      if (branch === 'main' || branch === 'fallback' || branch === 'async') {
-        step.branch = branch;
+      const rawBranch = item['branch'];
+      if (rawBranch !== undefined) {
+        if (rawBranch === 'main' || rawBranch === 'fallback' || rawBranch === 'async') {
+          step.branch = rawBranch;
+        } else if (filePath !== undefined && diagnostics !== undefined) {
+          pushInvalidEnum(
+            filePath,
+            `链路 "${flowId}" 步骤 #${order}`,
+            'branch',
+            rawBranch,
+            ['main', 'fallback', 'async'],
+            diagnostics,
+            flowId,
+          );
+        }
       }
       if (isPlainRecord(item['loop'])) {
-        const lk = readString(item['loop'], 'kind');
+        const lk = item['loop']['kind'];
         if (lk === 'for_each' || lk === 'retry' || lk === 'while') {
           const loop: FlowStepLoop = { kind: lk as FlowLoopKind };
           const over = readString(item['loop'], 'over');
@@ -1186,6 +1464,16 @@ function parseFlow(mapKey: string, raw: unknown): Flow | undefined {
           const maxAttempts = readNumber(item['loop'], 'maxAttempts');
           if (maxAttempts !== undefined) loop.maxAttempts = maxAttempts;
           step.loop = loop;
+        } else if (lk !== undefined && filePath !== undefined && diagnostics !== undefined) {
+          pushInvalidEnum(
+            filePath,
+            `链路 "${flowId}" 步骤 #${order}`,
+            'loop.kind',
+            lk,
+            ['for_each', 'retry', 'while'],
+            diagnostics,
+            flowId,
+          );
         }
       }
       const condition = readString(item, 'condition');
@@ -1199,7 +1487,7 @@ function parseFlow(mapKey: string, raw: unknown): Flow | undefined {
   }
 
   const flow: Flow = {
-    id: readString(raw, 'id') ?? mapKey,
+    id: flowId,
     name,
     steps,
   };
@@ -1207,9 +1495,21 @@ function parseFlow(mapKey: string, raw: unknown): Flow | undefined {
   const category = readString(raw, 'category');
   if (category !== undefined) flow.category = category;
 
-  const criticality = readString(raw, 'criticality');
-  if (criticality === 'P0' || criticality === 'P1' || criticality === 'P2') {
-    flow.criticality = criticality;
+  const rawCriticality = raw['criticality'];
+  if (rawCriticality !== undefined) {
+    if (rawCriticality === 'P0' || rawCriticality === 'P1' || rawCriticality === 'P2') {
+      flow.criticality = rawCriticality;
+    } else if (filePath !== undefined && diagnostics !== undefined) {
+      pushInvalidEnum(
+        filePath,
+        `链路 "${flowId}"`,
+        'criticality',
+        rawCriticality,
+        ['P0', 'P1', 'P2'],
+        diagnostics,
+        flowId,
+      );
+    }
   }
 
   const trigger = readString(raw, 'trigger');
@@ -1221,10 +1521,19 @@ function parseFlow(mapKey: string, raw: unknown): Flow | undefined {
   return flow;
 }
 
-function parseAdr(mapKey: string, raw: unknown): ArchitectureDecisionRecord | undefined {
+function parseAdr(
+  mapKey: string,
+  raw: unknown,
+  filePath?: string,
+  diagnostics?: DiagnosticItem[],
+): ArchitectureDecisionRecord | undefined {
   if (!isPlainRecord(raw)) return undefined;
+  const adrId = readString(raw, 'id') ?? mapKey;
+  if (filePath !== undefined && diagnostics !== undefined) {
+    warnUnknownKeys(raw, ALLOWED_ADR_KEYS, filePath, `ADR "${adrId}"`, diagnostics, adrId);
+  }
   const title = readString(raw, 'title');
-  const statusRaw = readString(raw, 'status');
+  const statusRaw = raw['status'];
   const date = readString(raw, 'date');
   const context = readString(raw, 'context');
   const decision = readString(raw, 'decision');
@@ -1236,16 +1545,28 @@ function parseAdr(mapKey: string, raw: unknown): ArchitectureDecisionRecord | un
   ) {
     return undefined;
   }
-  const status: AdrStatus =
+  let status: AdrStatus = 'proposed';
+  if (
     statusRaw === 'proposed' ||
     statusRaw === 'accepted' ||
     statusRaw === 'deprecated' ||
     statusRaw === 'superseded'
-      ? statusRaw
-      : 'proposed';
+  ) {
+    status = statusRaw;
+  } else if (statusRaw !== undefined && filePath !== undefined && diagnostics !== undefined) {
+    pushInvalidEnum(
+      filePath,
+      `ADR "${adrId}"`,
+      'status',
+      statusRaw,
+      ['proposed', 'accepted', 'deprecated', 'superseded'],
+      diagnostics,
+      adrId,
+    );
+  }
 
   const adr: ArchitectureDecisionRecord = {
-    id: readString(raw, 'id') ?? mapKey,
+    id: adrId,
     title,
     status,
     date,
@@ -1274,6 +1595,7 @@ function parseOverlayDocument(
   if (!isPlainRecord(raw)) return undefined;
   checkSchemaVersionField(raw['schemaVersion'], filePath, diagnostics);
   const id = readString(raw, 'id') ?? stem;
+  warnUnknownKeys(raw, ALLOWED_OVERLAY_FILE_KEYS, filePath, `环境叠加层 "${id}"`, diagnostics, id);
   const name = readString(raw, 'name') ?? id;
   const entityOverrides: Record<string, EntityOverlayPatch> = {};
   if (isPlainRecord(raw['entityOverrides'])) {
@@ -1412,16 +1734,48 @@ function parseViewDocument(
   if (!isPlainRecord(raw)) return undefined;
   const id = readString(raw, 'id') ?? fileStem;
   checkSchemaVersionField(raw['schemaVersion'], filePath, diagnostics, id);
+  warnUnknownKeys(raw, ALLOWED_VIEW_KEYS, filePath, `视图 "${id}"`, diagnostics, id);
 
   const name = readString(raw, 'name') ?? id;
+  const rawKind = raw['kind'];
   const kindRaw = readString(raw, 'kind');
+  if (rawKind !== undefined && (kindRaw === undefined || !isViewKind(kindRaw))) {
+    pushInvalidEnum(
+      filePath,
+      `视图 "${id}"`,
+      'kind',
+      rawKind,
+      ['architecture', 'er', 'flow', 'deployment'],
+      diagnostics,
+      id,
+    );
+  }
   const kind: ViewKind =
     kindRaw !== undefined && isViewKind(kindRaw) ? kindRaw : 'architecture';
 
   const nodes: Record<string, NodeProjection> = {};
-  if (isPlainRecord(raw['nodes'])) {
+  if (raw['nodes'] !== undefined && !isPlainRecord(raw['nodes'])) {
+    diagnostics.push({
+      code: 'E_NODES_SHAPE',
+      severity: 'error',
+      message: `视图 "${id}" 的 nodes 必须是映射对象（Record<entityId, NodeProjection>），禁止写成 YAML 列表或标量`,
+      filePath,
+      targetId: id,
+    });
+  } else if (isPlainRecord(raw['nodes'])) {
     for (const nodeId of sortedKeys(raw['nodes'])) {
-      const parsedNode = parseNodeProjection(raw['nodes'][nodeId]);
+      const nodeRaw = raw['nodes'][nodeId];
+      if (isPlainRecord(nodeRaw)) {
+        warnUnknownKeys(
+          nodeRaw,
+          ALLOWED_NODE_PROJECTION_KEYS,
+          filePath,
+          `视图 "${id}" 节点 "${nodeId}"`,
+          diagnostics,
+          nodeId,
+        );
+      }
+      const parsedNode = parseNodeProjection(nodeRaw);
       if (parsedNode !== undefined) {
         nodes[nodeId] = parsedNode;
       }
@@ -1448,10 +1802,29 @@ function parseViewDocument(
   const defaultFlowId = readString(raw, 'defaultFlowId');
   if (defaultFlowId !== undefined) view.defaultFlowId = defaultFlowId;
 
-  if (isPlainRecord(raw['edges'])) {
+  if (raw['edges'] !== undefined && !isPlainRecord(raw['edges'])) {
+    diagnostics.push({
+      code: 'E_EDGES_SHAPE',
+      severity: 'error',
+      message: `视图 "${id}" 的 edges 必须是映射对象（Record<relationId, EdgeProjection>），禁止写成 YAML 列表（若写成列表将被忽略）`,
+      filePath,
+      targetId: id,
+    });
+  } else if (isPlainRecord(raw['edges'])) {
     const edges: Record<string, EdgeProjection> = {};
     for (const edgeKey of sortedKeys(raw['edges'])) {
-      const parsedEdge = parseEdgeProjection(raw['edges'][edgeKey]);
+      const edgeRaw = raw['edges'][edgeKey];
+      if (isPlainRecord(edgeRaw)) {
+        warnUnknownKeys(
+          edgeRaw,
+          ALLOWED_EDGE_PROJECTION_KEYS,
+          filePath,
+          `视图 "${id}" 边投影 "${edgeKey}"`,
+          diagnostics,
+          edgeKey,
+        );
+      }
+      const parsedEdge = parseEdgeProjection(edgeRaw);
       if (parsedEdge !== undefined) {
         edges[edgeKey] = parsedEdge;
       }
@@ -1521,6 +1894,14 @@ export function deserializeWorkspaceWithDiagnostics(
         diagnostics,
         configId,
       );
+      warnUnknownKeys(
+        loadedConfig,
+        ALLOWED_WORKSPACE_KEYS,
+        WORKSPACE_FILE_PATHS.WORKSPACE,
+        'workspace.yaml',
+        diagnostics,
+        configId,
+      );
 
       const rawPrefs = isPlainRecord(loadedConfig['preferences'])
         ? loadedConfig['preferences']
@@ -1561,10 +1942,11 @@ export function deserializeWorkspaceWithDiagnostics(
     if (!isPlainRecord(loaded)) return;
 
     checkSchemaVersionField(loaded['schemaVersion'], filePath, diagnostics);
+    warnUnknownKeys(loaded, ALLOWED_ENTITY_FILE_KEYS, filePath, filePath, diagnostics);
 
     if (isPlainRecord(loaded['entities'])) {
       for (const key of sortedKeys(loaded['entities'])) {
-        const parsed = parseEntity(key, loaded['entities'][key]);
+        const parsed = parseEntity(key, loaded['entities'][key], filePath, diagnostics);
         if (parsed === undefined) continue;
 
         if (entities[key] !== undefined) {
@@ -1600,9 +1982,21 @@ export function deserializeWorkspaceWithDiagnostics(
         WORKSPACE_FILE_PATHS.RELATIONS,
         diagnostics,
       );
+      warnUnknownKeys(
+        loaded,
+        ALLOWED_RELATION_FILE_KEYS,
+        WORKSPACE_FILE_PATHS.RELATIONS,
+        WORKSPACE_FILE_PATHS.RELATIONS,
+        diagnostics,
+      );
       if (isPlainRecord(loaded['relations'])) {
         for (const key of sortedKeys(loaded['relations'])) {
-          const parsed = parseRelation(key, loaded['relations'][key]);
+          const parsed = parseRelation(
+            key,
+            loaded['relations'][key],
+            WORKSPACE_FILE_PATHS.RELATIONS,
+            diagnostics,
+          );
           if (parsed !== undefined) {
             relations[key] = parsed;
           }
@@ -1622,9 +2016,21 @@ export function deserializeWorkspaceWithDiagnostics(
         WORKSPACE_FILE_PATHS.FLOWS,
         diagnostics,
       );
+      warnUnknownKeys(
+        loaded,
+        ALLOWED_FLOW_FILE_KEYS,
+        WORKSPACE_FILE_PATHS.FLOWS,
+        WORKSPACE_FILE_PATHS.FLOWS,
+        diagnostics,
+      );
       if (isPlainRecord(loaded['flows'])) {
         for (const key of sortedKeys(loaded['flows'])) {
-          const parsed = parseFlow(key, loaded['flows'][key]);
+          const parsed = parseFlow(
+            key,
+            loaded['flows'][key],
+            WORKSPACE_FILE_PATHS.FLOWS,
+            diagnostics,
+          );
           if (parsed !== undefined) {
             flows[key] = parsed;
           }
@@ -1640,9 +2046,21 @@ export function deserializeWorkspaceWithDiagnostics(
     const loaded = safeLoadYaml(WORKSPACE_FILE_PATHS.ADRS, rawAdrsContent, diagnostics);
     if (isPlainRecord(loaded)) {
       checkSchemaVersionField(loaded['schemaVersion'], WORKSPACE_FILE_PATHS.ADRS, diagnostics);
+      warnUnknownKeys(
+        loaded,
+        ALLOWED_ADR_FILE_KEYS,
+        WORKSPACE_FILE_PATHS.ADRS,
+        WORKSPACE_FILE_PATHS.ADRS,
+        diagnostics,
+      );
       if (isPlainRecord(loaded['adrs'])) {
         for (const key of sortedKeys(loaded['adrs'])) {
-          const parsed = parseAdr(key, loaded['adrs'][key]);
+          const parsed = parseAdr(
+            key,
+            loaded['adrs'][key],
+            WORKSPACE_FILE_PATHS.ADRS,
+            diagnostics,
+          );
           if (parsed !== undefined) {
             adrs[key] = parsed;
           }

@@ -11,10 +11,21 @@ import type { EntityKind } from '../schema/types';
 
 export type K8sConfidence = 'high' | 'medium' | 'low';
 
+export type K8sResourceKind =
+  | 'Namespace'
+  | 'Deployment'
+  | 'StatefulSet'
+  | 'DaemonSet'
+  | 'CronJob'
+  | 'Service'
+  | 'Ingress'
+  | 'ConfigMap'
+  | 'ServiceAccount';
+
 export interface ParsedK8sWorkload {
   name: string;
   namespace: string;
-  k8sKind: 'Namespace' | 'Deployment' | 'StatefulSet' | 'DaemonSet' | 'CronJob' | 'Service' | 'Ingress';
+  k8sKind: K8sResourceKind;
   inferredKind: EntityKind;
   deployKind?: 'Stateless' | 'Worker' | 'CronJob' | 'Daemon';
   image?: string;
@@ -27,6 +38,7 @@ export interface ParsedK8sWorkload {
 export interface ParsedK8sDependency {
   sourceName: string;
   targetName: string;
+  targetK8sKind?: K8sResourceKind;
   protocol: string;
   label: string;
   confidence: K8sConfidence;
@@ -75,22 +87,91 @@ function inferEntityKindFromK8s(name: string, image?: string, k8sKind?: string):
   return 'service';
 }
 
-function extractContainers(doc: Record<string, unknown>): Record<string, unknown>[] {
+function extractPodSpec(doc: Record<string, unknown>): Record<string, unknown> | undefined {
   const spec = isPlainRecord(doc['spec']) ? doc['spec'] : undefined;
-  if (spec === undefined) return [];
+  if (spec === undefined) return undefined;
 
-  // CronJob: spec.jobTemplate.spec.template.spec.containers
+  // CronJob: spec.jobTemplate.spec.template.spec
   const jobTemplate = isPlainRecord(spec['jobTemplate']) ? spec['jobTemplate'] : undefined;
   const jobSpec = jobTemplate !== undefined && isPlainRecord(jobTemplate['spec']) ? jobTemplate['spec'] : undefined;
   const templateObj =
     (jobSpec !== undefined && isPlainRecord(jobSpec['template']) ? jobSpec['template'] : undefined) ??
     (isPlainRecord(spec['template']) ? spec['template'] : undefined);
 
-  const podSpec =
-    templateObj !== undefined && isPlainRecord(templateObj['spec']) ? templateObj['spec'] : undefined;
+  return templateObj !== undefined && isPlainRecord(templateObj['spec'])
+    ? templateObj['spec']
+    : undefined;
+}
+
+function extractContainers(doc: Record<string, unknown>): Record<string, unknown>[] {
+  const podSpec = extractPodSpec(doc);
   if (podSpec === undefined || !Array.isArray(podSpec['containers'])) return [];
 
   return podSpec['containers'].filter((c): c is Record<string, unknown> => isPlainRecord(c));
+}
+
+function extractConfigMapRefs(
+  doc: Record<string, unknown>,
+  containers: Record<string, unknown>[],
+): Array<{ configMapName: string; rule: string; label: string; snippet: string }> {
+  const refs: Array<{ configMapName: string; rule: string; label: string; snippet: string }> = [];
+  const seen = new Set<string>();
+  const addRef = (cmName: string, rule: string, label: string, snippet: string): void => {
+    const key = `${cmName}:${label}`;
+    if (seen.has(key)) return;
+    seen.add(key);
+    refs.push({ configMapName: cmName, rule, label, snippet });
+  };
+
+  for (const container of containers) {
+    // 1. envFrom[].configMapRef.name
+    if (Array.isArray(container['envFrom'])) {
+      for (const item of container['envFrom']) {
+        if (!isPlainRecord(item)) continue;
+        const cmRef = isPlainRecord(item['configMapRef']) ? item['configMapRef'] : undefined;
+        const cmName = readString(cmRef, 'name');
+        if (cmName !== undefined) {
+          addRef(cmName, 'k8s.envFrom.configMapRef', 'envFrom', `envFrom.configMapRef: ${cmName}`);
+        }
+      }
+    }
+    // 2. env[].valueFrom.configMapKeyRef.name
+    if (Array.isArray(container['env'])) {
+      for (const item of container['env']) {
+        if (!isPlainRecord(item)) continue;
+        const valFrom = isPlainRecord(item['valueFrom']) ? item['valueFrom'] : undefined;
+        const cmKeyRef = valFrom !== undefined && isPlainRecord(valFrom['configMapKeyRef'])
+          ? valFrom['configMapKeyRef']
+          : undefined;
+        const cmName = readString(cmKeyRef, 'name');
+        if (cmName !== undefined) {
+          const envName = readString(item, 'name') ?? 'ENV';
+          addRef(cmName, 'k8s.env.configMapKeyRef', 'configMapKeyRef', `${envName} <- ${cmName}`);
+        }
+      }
+    }
+  }
+
+  // 3. podSpec.volumes[].configMap.name
+  const podSpec = extractPodSpec(doc);
+  if (podSpec !== undefined && Array.isArray(podSpec['volumes'])) {
+    for (const vol of podSpec['volumes']) {
+      if (!isPlainRecord(vol)) continue;
+      const cm = isPlainRecord(vol['configMap']) ? vol['configMap'] : undefined;
+      const cmName = readString(cm, 'name');
+      if (cmName !== undefined) {
+        addRef(cmName, 'k8s.volume.configMap', 'mount', `volume.configMap: ${cmName}`);
+      }
+    }
+  }
+
+  return refs;
+}
+
+function extractServiceAccountName(doc: Record<string, unknown>): string | undefined {
+  const podSpec = extractPodSpec(doc);
+  if (podSpec === undefined) return undefined;
+  return readString(podSpec, 'serviceAccountName') ?? readString(podSpec, 'serviceAccount');
 }
 
 function extractEnvPairs(containers: Record<string, unknown>[]): Array<{ name: string; value: string }> {
@@ -228,6 +309,61 @@ export function parseK8sManifests(rawYaml: string): ParsedK8sManifest {
 
       workloadMap.set(name, entry);
       envByWorkload.set(name, extractEnvPairs(containers));
+
+      // 提取 ConfigMap 引用（envFrom / configMapKeyRef / volumes）
+      for (const cmRef of extractConfigMapRefs(rawDoc, containers)) {
+        dependencies.push({
+          sourceName: name,
+          targetName: cmRef.configMapName,
+          targetK8sKind: 'ConfigMap',
+          protocol: 'ConfigMap',
+          label: cmRef.label,
+          confidence: 'high',
+          rule: cmRef.rule,
+          evidenceSnippet: cmRef.snippet,
+        });
+      }
+
+      // 提取 ServiceAccount 绑定
+      const saName = extractServiceAccountName(rawDoc);
+      if (saName !== undefined && saName !== 'default') {
+        dependencies.push({
+          sourceName: name,
+          targetName: saName,
+          targetK8sKind: 'ServiceAccount',
+          protocol: 'RBAC',
+          label: 'serviceAccount',
+          confidence: 'high',
+          rule: 'k8s.pod.serviceAccountName',
+          evidenceSnippet: `serviceAccountName: ${saName}`,
+        });
+      }
+      continue;
+    }
+
+    if (kind === 'ConfigMap') {
+      workloadMap.set(`cm:${name}`, {
+        name,
+        namespace,
+        k8sKind: 'ConfigMap',
+        inferredKind: 'component',
+        ports: [],
+        confidence: 'high',
+        rule: 'k8s.ConfigMap',
+      });
+      continue;
+    }
+
+    if (kind === 'ServiceAccount') {
+      workloadMap.set(`sa:${name}`, {
+        name,
+        namespace,
+        k8sKind: 'ServiceAccount',
+        inferredKind: 'component',
+        ports: [],
+        confidence: 'high',
+        rule: 'k8s.ServiceAccount',
+      });
       continue;
     }
 
@@ -307,7 +443,9 @@ export function parseK8sManifests(rawYaml: string): ParsedK8sManifest {
   // 解析 Deployment/StatefulSet 环境变量中指向其他 K8s Service / Workload 的依赖关系
   const knownTargets = new Map<string, { canonical: string; kind: EntityKind }>();
   for (const w of workloadMap.values()) {
-    if (w.k8sKind === 'Namespace') continue;
+    if (w.k8sKind === 'Namespace' || w.k8sKind === 'ConfigMap' || w.k8sKind === 'ServiceAccount') {
+      continue;
+    }
     knownTargets.set(w.name.toLowerCase(), { canonical: w.name, kind: w.inferredKind });
   }
   for (const [svcName, targetW] of serviceToWorkload.entries()) {

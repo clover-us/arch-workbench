@@ -34,7 +34,7 @@ import { NodeMcpWorkspaceHost, resolveArchWorkspace } from '../mcp/nodeHost';
 import { loadArchFilesFromDir, loadArchFilesFromGitRef } from './gitLoader';
 import { rasterizeSvgToPng } from './svgRasterizer';
 
-const CLI_VERSION = '0.8.1';
+const CLI_VERSION = '0.8.2';
 
 interface ParsedFlags {
   positionals: string[];
@@ -73,6 +73,7 @@ function parseArgs(argv: string[]): ParsedFlags {
             'apply-high',
             'fail-on-drift',
             'to-staging',
+            'force',
           ].includes(key)
         ) {
           flags[key] = next;
@@ -125,6 +126,7 @@ function printHelp(): void {
       '  arch <command> [dir] [options]',
       '',
       'Commands:',
+      '  init     [dir]      初始化标准 .arch/ 最小合法骨架（零 Error / 零 Warning，可直接 arch scan）',
       '  validate [dir]      校验 .arch/ 契约与语义一致性（CI 门禁，Hard Error 返回退出码 1）',
       '  summary  [dir]      输出工作区拓扑、视图、链路与健康摘要',
       '  diff     [dir]      计算架构语义级 Diff（默认对比 Git HEAD，支持 Markdown 贴 PR）',
@@ -141,6 +143,9 @@ function printHelp(): void {
       '  -v, --version           显示版本号',
       '',
       'Command Options:',
+      '  init:      --name <name>                 工作区显示名称（默认取目录名）',
+      '             --id <id>                     工作区标识符（snake_case，默认自动推导）',
+      '             --force                       覆盖已有 .arch/ 目录中的基础骨架文件',
       '  validate:  --strict                      将 Soft Warning (W_*) 也视为失败（退出码 1）',
       '  diff:      --base <git-ref>              Git 基准引用（默认 HEAD）',
       '             --base-dir <dir>              直接对比另一本地 .arch/ 目录（无需 Git）',
@@ -717,6 +722,86 @@ function cmdMcp(parsed: ParsedFlags): void {
   });
 }
 
+async function cmdInit(parsed: ParsedFlags): Promise<number> {
+  const targetDir = path.resolve(
+    getStringFlag(parsed.flags, 'workspace', 'w') ?? parsed.positionals[0] ?? process.cwd(),
+  );
+  const archDir = path.basename(targetDir) === '.arch' ? targetDir : path.join(targetDir, '.arch');
+  const repoRoot = path.basename(targetDir) === '.arch' ? path.dirname(targetDir) : targetDir;
+  const force = getBoolFlag(parsed.flags, 'force');
+  const asJson = getBoolFlag(parsed.flags, 'json');
+
+  const workspaceYamlPath = path.join(archDir, WORKSPACE_FILE_PATHS.WORKSPACE);
+  if (fs.existsSync(workspaceYamlPath) && !force) {
+    throw new Error(
+      `目标目录已存在 .arch/workspace.yaml（${workspaceYamlPath}）；如需重新初始化请追加 --force。`,
+    );
+  }
+
+  const rawName = getStringFlag(parsed.flags, 'name') ?? (path.basename(repoRoot) || 'Arch Workspace');
+  const rawSlug = (getStringFlag(parsed.flags, 'id') ?? rawName)
+    .toLowerCase()
+    .replace(/[^a-z0-9_]+/g, '_')
+    .replace(/^_+|_+$/g, '');
+  const wsId =
+    rawSlug !== '' && /^[a-z]/.test(rawSlug)
+      ? `ws_${rawSlug}`.slice(0, 60)
+      : 'ws_workspace';
+
+  const initialWorkspace: WorkspaceState = {
+    config: {
+      schemaVersion: '0.2',
+      id: wsId,
+      name: rawName,
+      defaultViewId: 'view_l1_system',
+      preferences: {
+        theme: 'dark',
+        styleMode: 'engineering',
+        gridSize: 20,
+      },
+    },
+    model: {
+      schemaVersion: '0.2',
+      entities: {},
+      relations: {},
+      flows: {},
+    },
+    views: {
+      view_l1_system: {
+        schemaVersion: '0.2',
+        id: 'view_l1_system',
+        name: 'L1 System Topology',
+        kind: 'architecture',
+        autoRollupEdges: true,
+        consolidateEdges: true,
+        nodes: {},
+      },
+    },
+  };
+
+  const files = serializeWorkspace(initialWorkspace);
+  const writtenFiles: string[] = [];
+  for (const [relPath, content] of Object.entries(files).sort(([a], [b]) => (a < b ? -1 : a > b ? 1 : 0))) {
+    const outPath = path.join(archDir, relPath);
+    fs.mkdirSync(path.dirname(outPath), { recursive: true });
+    fs.writeFileSync(outPath, content, 'utf8');
+    writtenFiles.push(relPath);
+  }
+
+  if (asJson) {
+    process.stdout.write(
+      `${JSON.stringify({ ok: true, archDir, workspaceId: wsId, name: rawName, writtenFiles }, null, 2)}\n`,
+    );
+  } else {
+    process.stdout.write(
+      `[INIT] 已初始化标准 .arch/ 骨架: ${archDir}\n` +
+        `       workspaceId: ${wsId} | name: ${rawName} | files: ${writtenFiles.length}\n` +
+        `       下一步可运行: arch scan "${repoRoot}"\n`,
+    );
+  }
+  return 0;
+}
+
 async function main(): Promise<void> {
   const argv = process.argv.slice(2);
   if (argv.length === 0 || argv[0] === '--help' || argv[0] === '-h' || argv[0] === 'help') {
@@ -737,6 +822,11 @@ async function main(): Promise<void> {
 
   try {
     switch (command) {
+      case 'init': {
+        const code = await cmdInit(parsed);
+        process.exit(code);
+        break;
+      }
       case 'validate': {
         const code = await cmdValidate(parsed);
         process.exit(code);
