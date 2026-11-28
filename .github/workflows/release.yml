@@ -132,6 +132,19 @@ jobs:
           prerelease: false
           args: ${{ matrix.args }}
 
+      - name: Build & upload custom modern Windows Setup installer
+        if: matrix.platform == 'windows-latest'
+        shell: pwsh
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: |
+          $tag = "${{ needs.verify-and-build-mcp.outputs.release_tag }}"
+          $ver = $tag.TrimStart('v')
+          cargo build --release --features custom-protocol --manifest-path src-installer/Cargo.toml
+          $outExe = "src-installer/target/release/Arch Workbench_${ver}_x64-setup.exe"
+          Copy-Item "src-installer/target/release/arch-workbench-setup.exe" $outExe -Force
+          gh release upload "$tag" "$outExe" --repo "${{ github.repository }}" --clobber
+
   attach-mcp-release-asset:
     name: Attach Standalone MCP Server to Release
     needs: [verify-and-build-mcp, build-desktop-installers]

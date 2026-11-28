@@ -1,0 +1,454 @@
+#![cfg_attr(not(debug_assertions), windows_subsystem = "windows")]
+
+use flate2::read::GzDecoder;
+use serde::{Deserialize, Serialize};
+use std::env;
+use std::fs::{self, File};
+use std::io::{Read, Write};
+use std::path::{Path, PathBuf};
+use std::process::Command;
+use tauri::{AppHandle, Emitter, Manager};
+
+#[cfg(target_os = "windows")]
+use std::os::windows::process::CommandExt;
+
+#[cfg(target_os = "windows")]
+const CREATE_NO_WINDOW: u32 = 0x0800_0000;
+
+const APP_DISPLAY_NAME: &str = "Arch Workbench";
+const APP_EXE_NAME: &str = "Arch Workbench.exe";
+const UNINSTALLER_EXE_NAME: &str = "Uninstall Arch Workbench.exe";
+const APP_VERSION: &str = env!("CARGO_PKG_VERSION");
+const PAYLOAD_GZ: &[u8] = include_bytes!(concat!(env!("OUT_DIR"), "/app_payload.gz"));
+
+#[derive(Debug, Clone, Serialize)]
+#[serde(rename_all = "camelCase")]
+struct InstallerBootstrap {
+    mode: String, // "install" | "uninstall"
+    version: String,
+    default_install_dir: String,
+    existing_install_dir: Option<String>,
+    payload_size_mb: String,
+}
+
+#[derive(Debug, Clone, Deserialize)]
+#[serde(rename_all = "camelCase")]
+struct InstallOptions {
+    install_dir: String,
+    create_desktop_shortcut: bool,
+    create_start_menu_shortcut: bool,
+}
+
+#[derive(Debug, Clone, Serialize)]
+#[serde(rename_all = "camelCase")]
+struct ProgressEvent {
+    percent: u8,
+    stage: String,
+}
+
+#[derive(Debug, Clone, Serialize)]
+#[serde(rename_all = "camelCase")]
+struct InstallResult {
+    install_dir: String,
+    exe_path: String,
+}
+
+fn default_install_dir() -> PathBuf {
+    if let Ok(local_app_data) = env::var("LOCALAPPDATA") {
+        if !local_app_data.trim().is_empty() {
+            return PathBuf::from(local_app_data).join(APP_DISPLAY_NAME);
+        }
+    }
+    env::temp_dir().join(APP_DISPLAY_NAME)
+}
+
+fn detect_is_uninstall_mode() -> bool {
+    env::args().any(|a| a == "--uninstall" || a == "/uninstall")
+}
+
+fn detect_existing_install_dir() -> Option<String> {
+    if detect_is_uninstall_mode() {
+        if let Ok(curr) = env::current_exe() {
+            if let Some(parent) = curr.parent() {
+                if parent.join(APP_EXE_NAME).exists() {
+                    return Some(parent.to_string_lossy().to_string());
+                }
+            }
+        }
+    }
+    let def = default_install_dir();
+    if def.join(APP_EXE_NAME).exists() {
+        return Some(def.to_string_lossy().to_string());
+    }
+    None
+}
+
+fn emit_progress(app: &AppHandle, percent: u8, stage: &str) {
+    let _ = app.emit(
+        "installer:progress",
+        ProgressEvent {
+            percent,
+            stage: stage.to_string(),
+        },
+    );
+}
+
+#[cfg(target_os = "windows")]
+fn run_powershell_hidden(script: &str) -> Result<(), String> {
+    let output = Command::new("powershell")
+        .args([
+            "-NoProfile",
+            "-NonInteractive",
+            "-ExecutionPolicy",
+            "Bypass",
+            "-Command",
+            script,
+        ])
+        .creation_flags(CREATE_NO_WINDOW)
+        .output()
+        .map_err(|e| format!("无法调用 PowerShell: {e}"))?;
+
+    if !output.status.success() {
+        let stderr = String::from_utf8_lossy(&output.stderr);
+        return Err(format!("PowerShell 执行失败: {}", stderr.trim()));
+    }
+    Ok(())
+}
+
+#[cfg(not(target_os = "windows"))]
+fn run_powershell_hidden(_script: &str) -> Result<(), String> {
+    Ok(())
+}
+
+fn escape_ps_single_quoted(input: &str) -> String {
+    input.replace('\'', "''")
+}
+
+fn create_windows_shortcut(lnk_path: &Path, target_exe: &Path, work_dir: &Path) -> Result<(), String> {
+    if let Some(parent) = lnk_path.parent() {
+        fs::create_dir_all(parent).map_err(|e| format!("创建快捷方式目录失败: {e}"))?;
+    }
+    let lnk = escape_ps_single_quoted(&lnk_path.to_string_lossy());
+    let target = escape_ps_single_quoted(&target_exe.to_string_lossy());
+    let cwd = escape_ps_single_quoted(&work_dir.to_string_lossy());
+    let script = format!(
+        "$ws = New-Object -ComObject WScript.Shell; \
+         $s = $ws.CreateShortcut('{lnk}'); \
+         $s.TargetPath = '{target}'; \
+         $s.WorkingDirectory = '{cwd}'; \
+         $s.IconLocation = '{target},0'; \
+         $s.Description = 'Arch Workbench - Local-First Architecture & ER IDE'; \
+         $s.Save()"
+    );
+    run_powershell_hidden(&script)
+}
+
+fn desktop_shortcut_path() -> Option<PathBuf> {
+    env::var("USERPROFILE")
+        .ok()
+        .map(|u| PathBuf::from(u).join("Desktop").join(format!("{APP_DISPLAY_NAME}.lnk")))
+}
+
+fn start_menu_shortcut_path() -> Option<PathBuf> {
+    env::var("APPDATA").ok().map(|a| {
+        PathBuf::from(a)
+            .join("Microsoft")
+            .join("Windows")
+            .join("Start Menu")
+            .join("Programs")
+            .join(APP_DISPLAY_NAME)
+            .join(format!("{APP_DISPLAY_NAME}.lnk"))
+    })
+}
+
+fn register_windows_uninstall(
+    install_dir: &Path,
+    exe_path: &Path,
+    uninstaller_path: &Path,
+    estimated_kb: u64,
+) -> Result<(), String> {
+    let dir_esc = escape_ps_single_quoted(&install_dir.to_string_lossy());
+    let exe_esc = escape_ps_single_quoted(&exe_path.to_string_lossy());
+    let uninst_esc = escape_ps_single_quoted(&uninstaller_path.to_string_lossy());
+    let ver_esc = escape_ps_single_quoted(APP_VERSION);
+
+    let script = format!(
+        "$key = 'HKCU:\\Software\\Microsoft\\Windows\\CurrentVersion\\Uninstall\\Arch Workbench'; \
+         New-Item -Path $key -Force | Out-Null; \
+         Set-ItemProperty -Path $key -Name 'DisplayName' -Value 'Arch Workbench · 研构'; \
+         Set-ItemProperty -Path $key -Name 'DisplayVersion' -Value '{ver_esc}'; \
+         Set-ItemProperty -Path $key -Name 'Publisher' -Value 'Arch Workbench'; \
+         Set-ItemProperty -Path $key -Name 'DisplayIcon' -Value '\"{exe_esc}\",0'; \
+         Set-ItemProperty -Path $key -Name 'InstallLocation' -Value '{dir_esc}'; \
+         Set-ItemProperty -Path $key -Name 'UninstallString' -Value '\"{uninst_esc}\" --uninstall'; \
+         Set-ItemProperty -Path $key -Name 'QuietUninstallString' -Value '\"{uninst_esc}\" --uninstall'; \
+         Set-ItemProperty -Path $key -Name 'NoModify' -Type DWord -Value 1; \
+         Set-ItemProperty -Path $key -Name 'NoRepair' -Type DWord -Value 1; \
+         Set-ItemProperty -Path $key -Name 'EstimatedSize' -Type DWord -Value {estimated_kb}"
+    );
+    run_powershell_hidden(&script)
+}
+
+fn remove_windows_uninstall_reg() -> Result<(), String> {
+    let script = "$key = 'HKCU:\\Software\\Microsoft\\Windows\\CurrentVersion\\Uninstall\\Arch Workbench'; \
+                  if (Test-Path $key) { Remove-Item -Path $key -Recurse -Force }";
+    run_powershell_hidden(script)
+}
+
+fn terminate_running_app() {
+    #[cfg(target_os = "windows")]
+    {
+        let _ = Command::new("taskkill")
+            .args(["/F", "/IM", APP_EXE_NAME])
+            .creation_flags(CREATE_NO_WINDOW)
+            .output();
+    }
+}
+
+#[tauri::command]
+fn installer_get_bootstrap() -> InstallerBootstrap {
+    let raw_bytes: u64 = option_env!("ARCH_PAYLOAD_RAW_BYTES")
+        .and_then(|s| s.parse().ok())
+        .unwrap_or(10_000_000);
+    let mb = format!("{:.1}", (raw_bytes as f64) / (1024.0 * 1024.0));
+    InstallerBootstrap {
+        mode: if detect_is_uninstall_mode() {
+            "uninstall".to_string()
+        } else {
+            "install".to_string()
+        },
+        version: APP_VERSION.to_string(),
+        default_install_dir: default_install_dir().to_string_lossy().to_string(),
+        existing_install_dir: detect_existing_install_dir(),
+        payload_size_mb: mb,
+    }
+}
+
+#[tauri::command]
+async fn installer_pick_directory(current: Option<String>) -> Option<String> {
+    tauri::async_runtime::spawn_blocking(move || {
+        let mut dialog = rfd::FileDialog::new().set_title("选择 Arch Workbench 安装目录");
+        if let Some(dir) = current {
+            let p = PathBuf::from(&dir);
+            if p.exists() {
+                dialog = dialog.set_directory(p);
+            }
+        }
+        dialog.pick_folder().map(|p| {
+            let folder_name = p
+                .file_name()
+                .map(|n| n.to_string_lossy().to_lowercase())
+                .unwrap_or_default();
+            if folder_name.contains("arch") {
+                p.to_string_lossy().to_string()
+            } else {
+                p.join(APP_DISPLAY_NAME).to_string_lossy().to_string()
+            }
+        })
+    })
+    .await
+    .ok()
+    .flatten()
+}
+
+#[tauri::command]
+async fn installer_run_install(
+    app: AppHandle,
+    options: InstallOptions,
+) -> Result<InstallResult, String> {
+    let app_clone = app.clone();
+    tauri::async_runtime::spawn_blocking(move || {
+        let trimmed = options.install_dir.trim();
+        if trimmed.is_empty() {
+            return Err("安装路径不能为空".to_string());
+        }
+        let install_dir = PathBuf::from(trimmed);
+
+        emit_progress(&app_clone, 10, "正在检查环境并准备安装目录…");
+        terminate_running_app();
+        fs::create_dir_all(&install_dir)
+            .map_err(|e| format!("无法创建安装目录 {}: {e}", install_dir.display()))?;
+
+        // 解压核心主程序到目标目录（采用临时文件 + 原子替换）
+        emit_progress(&app_clone, 28, "正在解压 Arch Workbench 核心程序…");
+        let target_exe = install_dir.join(APP_EXE_NAME);
+        let tmp_exe = install_dir.join("Arch Workbench.exe.tmp");
+
+        let mut decoder = GzDecoder::new(PAYLOAD_GZ);
+        let mut out_file =
+            File::create(&tmp_exe).map_err(|e| format!("无法写入目标程序文件: {e}"))?;
+        let raw_total: u64 = option_env!("ARCH_PAYLOAD_RAW_BYTES")
+            .and_then(|s| s.parse().ok())
+            .unwrap_or(10_000_000)
+            .max(1);
+
+        let mut buf = [0u8; 64 * 1024];
+        let mut written: u64 = 0;
+        let mut last_pct: u8 = 28;
+        loop {
+            let n = decoder
+                .read(&mut buf)
+                .map_err(|e| format!("解压安装包内容失败: {e}"))?;
+            if n == 0 {
+                break;
+            }
+            out_file
+                .write_all(&buf[..n])
+                .map_err(|e| format!("写入磁盘失败: {e}"))?;
+            written += n as u64;
+            let pct = 28 + (((written.min(raw_total) * 44) / raw_total) as u8);
+            if pct > last_pct {
+                last_pct = pct;
+                emit_progress(&app_clone, pct, "正在解压 Arch Workbench 核心程序…");
+            }
+        }
+        out_file.sync_all().map_err(|e| format!("同步磁盘失败: {e}"))?;
+        drop(out_file);
+
+        if target_exe.exists() {
+            let _ = fs::remove_file(&target_exe);
+        }
+        fs::rename(&tmp_exe, &target_exe).map_err(|e| format!("替换主程序文件失败: {e}"))?;
+
+        // 复制自身为卸载程序（支持系统应用列表一键卸载）
+        emit_progress(&app_clone, 76, "正在配置卸载程序与快捷方式…");
+        let uninstaller_exe = install_dir.join(UNINSTALLER_EXE_NAME);
+        if let Ok(curr_exe) = env::current_exe() {
+            if curr_exe != uninstaller_exe {
+                let _ = fs::copy(&curr_exe, &uninstaller_exe);
+            }
+        }
+
+        if options.create_desktop_shortcut {
+            if let Some(desktop_lnk) = desktop_shortcut_path() {
+                create_windows_shortcut(&desktop_lnk, &target_exe, &install_dir)?;
+            }
+        }
+        if options.create_start_menu_shortcut {
+            if let Some(start_lnk) = start_menu_shortcut_path() {
+                create_windows_shortcut(&start_lnk, &target_exe, &install_dir)?;
+            }
+        }
+
+        emit_progress(&app_clone, 90, "正在注册 Windows 应用信息…");
+        let estimated_kb = (written / 1024).max(1024);
+        register_windows_uninstall(&install_dir, &target_exe, &uninstaller_exe, estimated_kb)?;
+
+        emit_progress(&app_clone, 100, "安装完成");
+        Ok(InstallResult {
+            install_dir: install_dir.to_string_lossy().to_string(),
+            exe_path: target_exe.to_string_lossy().to_string(),
+        })
+    })
+    .await
+    .map_err(|e| format!("安装任务异常中止: {e}"))?
+}
+
+#[tauri::command]
+async fn installer_run_uninstall(app: AppHandle, install_dir: String) -> Result<(), String> {
+    let app_clone = app.clone();
+    tauri::async_runtime::spawn_blocking(move || {
+        let dir = PathBuf::from(install_dir.trim());
+        emit_progress(&app_clone, 25, "正在关闭运行中的 Arch Workbench…");
+        terminate_running_app();
+
+        emit_progress(&app_clone, 55, "正在清理桌面与开始菜单快捷方式…");
+        if let Some(desktop_lnk) = desktop_shortcut_path() {
+            let _ = fs::remove_file(desktop_lnk);
+        }
+        if let Some(start_lnk) = start_menu_shortcut_path() {
+            let _ = fs::remove_file(&start_lnk);
+            if let Some(parent) = start_lnk.parent() {
+                let _ = fs::remove_dir(parent);
+            }
+        }
+
+        emit_progress(&app_clone, 80, "正在移除程序文件与注册表项…");
+        let main_exe = dir.join(APP_EXE_NAME);
+        if main_exe.exists() {
+            let _ = fs::remove_file(&main_exe);
+        }
+        remove_windows_uninstall_reg()?;
+
+        // 延迟清理卸载程序自身所在目录（仅删除空目录/卸载程序，绝不碰用户 .arch/ 项目目录）
+        #[cfg(target_os = "windows")]
+        {
+            let dir_str = dir.to_string_lossy().to_string();
+            let _ = Command::new("cmd")
+                .args([
+                    "/C",
+                    &format!("ping 127.0.0.1 -n 3 > nul & rd /s /q \"{}\"", dir_str),
+                ])
+                .creation_flags(CREATE_NO_WINDOW)
+                .spawn();
+        }
+
+        emit_progress(&app_clone, 100, "卸载完成");
+        Ok(())
+    })
+    .await
+    .map_err(|e| format!("卸载任务异常: {e}"))?
+}
+
+#[tauri::command]
+fn installer_launch_and_exit(app: AppHandle, exe_path: String) -> Result<(), String> {
+    let path = PathBuf::from(&exe_path);
+    if !path.exists() {
+        return Err(format!("未找到主程序：{}", path.display()));
+    }
+    let mut cmd = Command::new(&path);
+    if let Some(parent) = path.parent() {
+        cmd.current_dir(parent);
+    }
+    cmd.spawn().map_err(|e| format!("启动主程序失败: {e}"))?;
+    app.exit(0);
+    Ok(())
+}
+
+#[tauri::command]
+fn installer_minimize(app: AppHandle) {
+    if let Some(win) = app.get_webview_window("main") {
+        let _ = win.minimize();
+    }
+}
+
+#[tauri::command]
+fn installer_close(app: AppHandle) {
+    app.exit(0);
+}
+
+#[tauri::command]
+fn installer_start_drag(app: AppHandle) {
+    if let Some(win) = app.get_webview_window("main") {
+        let _ = win.start_dragging();
+    }
+}
+
+fn main() {
+    tauri::Builder::default()
+        .setup(|app| {
+            if let Some(window) = app.get_webview_window("main") {
+                if let Ok(icon) =
+                    tauri::image::Image::from_bytes(include_bytes!("../../src-tauri/icons/icon.png"))
+                {
+                    let _ = window.set_icon(icon);
+                }
+                let _ = window.center();
+                let _ = window.show();
+                let _ = window.set_focus();
+            }
+            Ok(())
+        })
+        .invoke_handler(tauri::generate_handler![
+            installer_get_bootstrap,
+            installer_pick_directory,
+            installer_run_install,
+            installer_run_uninstall,
+            installer_launch_and_exit,
+            installer_minimize,
+            installer_close,
+            installer_start_drag,
+        ])
+        .run(tauri::generate_context!())
+        .expect("error while running Arch Workbench Setup");
+}

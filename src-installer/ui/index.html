@@ -1,0 +1,749 @@
+<!doctype html>
+<html lang="zh-CN">
+  <head>
+    <meta charset="UTF-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+    <title>Arch Workbench · 研构 安装程序</title>
+    <style>
+      :root {
+        color-scheme: dark;
+      }
+
+      * {
+        box-sizing: border-box;
+        margin: 0;
+        padding: 0;
+        user-select: none;
+        -webkit-user-select: none;
+      }
+
+      html,
+      body {
+        width: 100%;
+        height: 100%;
+        overflow: hidden;
+        background-color: #0a0a12;
+        color: #f1f5f9;
+        font-family: 'Segoe UI', 'Microsoft YaHei UI', 'Microsoft YaHei', sans-serif;
+        -webkit-font-smoothing: antialiased;
+      }
+
+      .shell {
+        position: relative;
+        width: 100%;
+        height: 100%;
+        display: flex;
+        flex-direction: column;
+        border: 1px solid rgba(255, 255, 255, 0.09);
+        background-color: #0a0a12;
+        background-image:
+          radial-gradient(
+            ellipse 76% 62% at 74% -6%,
+            rgba(124, 92, 230, 0.30) 0%,
+            rgba(98, 70, 196, 0.14) 30%,
+            rgba(10, 10, 18, 0) 74%
+          ),
+          radial-gradient(
+            ellipse 50% 42% at 48% 24%,
+            rgba(56, 189, 248, 0.13) 0%,
+            rgba(10, 10, 18, 0) 68%
+          ),
+          radial-gradient(
+            ellipse 65% 55% at 18% 108%,
+            rgba(79, 70, 229, 0.22) 0%,
+            rgba(10, 10, 18, 0) 70%
+          );
+      }
+
+      .dot-grid {
+        position: absolute;
+        inset: 0;
+        pointer-events: none;
+        opacity: 0.55;
+        background-image: radial-gradient(rgba(255, 255, 255, 0.09) 1px, transparent 1px);
+        background-size: 24px 24px;
+        -webkit-mask-image: radial-gradient(
+          ellipse 72% 62% at 50% 34%,
+          rgba(0, 0, 0, 0.9) 0%,
+          rgba(0, 0, 0, 0.2) 60%,
+          transparent 100%
+        );
+        mask-image: radial-gradient(
+          ellipse 72% 62% at 50% 34%,
+          rgba(0, 0, 0, 0.9) 0%,
+          rgba(0, 0, 0, 0.2) 60%,
+          transparent 100%
+        );
+      }
+
+      /* 顶部可拖拽标题栏 */
+      .titlebar {
+        position: relative;
+        z-index: 10;
+        height: 38px;
+        padding: 0 10px 0 16px;
+        display: flex;
+        align-items: center;
+        justify-content: space-between;
+        flex-shrink: 0;
+      }
+
+      .titlebar-left {
+        display: inline-flex;
+        align-items: center;
+        gap: 8px;
+        font-size: 11px;
+        color: #94a3b8;
+        letter-spacing: 0.02em;
+      }
+
+      .status-dot {
+        width: 6px;
+        height: 6px;
+        border-radius: 999px;
+        background: #34d399;
+        box-shadow: 0 0 8px rgba(52, 211, 153, 0.8);
+      }
+
+      .win-controls {
+        display: inline-flex;
+        align-items: center;
+        gap: 4px;
+      }
+
+      .win-btn {
+        width: 28px;
+        height: 24px;
+        border: none;
+        border-radius: 7px;
+        background: transparent;
+        color: #94a3b8;
+        display: inline-flex;
+        align-items: center;
+        justify-content: center;
+        cursor: pointer;
+        transition: background 0.15s ease, color 0.15s ease;
+      }
+
+      .win-btn:hover {
+        background: rgba(255, 255, 255, 0.08);
+        color: #f8fafc;
+      }
+
+      .win-btn.close:hover {
+        background: rgba(244, 63, 94, 0.85);
+        color: #ffffff;
+      }
+
+      /* 中央主体 */
+      .main {
+        position: relative;
+        z-index: 5;
+        flex: 1;
+        padding: 8px 36px 24px;
+        display: flex;
+        flex-direction: column;
+        align-items: center;
+        justify-content: space-between;
+      }
+
+      .hero {
+        display: flex;
+        flex-direction: column;
+        align-items: center;
+        text-align: center;
+        margin-top: 6px;
+      }
+
+      .icon-wrap {
+        width: 66px;
+        height: 66px;
+        border-radius: 18px;
+        padding: 4px;
+        background: rgba(255, 255, 255, 0.045);
+        border: 1px solid rgba(255, 255, 255, 0.11);
+        box-shadow:
+          0 12px 32px rgba(0, 0, 0, 0.45),
+          0 0 36px rgba(56, 189, 248, 0.26);
+        display: flex;
+        align-items: center;
+        justify-content: center;
+        transition: transform 0.25s ease;
+      }
+
+      .icon-wrap img {
+        width: 100%;
+        height: 100%;
+        border-radius: 14px;
+        object-fit: cover;
+      }
+
+      .brand-row {
+        margin-top: 14px;
+        display: inline-flex;
+        align-items: center;
+        gap: 9px;
+      }
+
+      .brand-en {
+        font-size: 22px;
+        font-weight: 700;
+        letter-spacing: -0.02em;
+        background: linear-gradient(90deg, #7dd3fc 0%, #38bdf8 45%, #818cf8 100%);
+        -webkit-background-clip: text;
+        background-clip: text;
+        color: transparent;
+      }
+
+      .brand-sep {
+        color: rgba(148, 163, 184, 0.45);
+        font-size: 16px;
+      }
+
+      .brand-zh {
+        font-size: 21px;
+        font-weight: 700;
+        color: #f8fafc;
+      }
+
+      .tagline {
+        margin-top: 5px;
+        font-size: 12px;
+        color: #94a3b8;
+        letter-spacing: 0.02em;
+      }
+
+      /* 交互动作区 */
+      .stage-panel {
+        width: 100%;
+        display: flex;
+        flex-direction: column;
+        align-items: center;
+        gap: 12px;
+      }
+
+      .primary-btn {
+        width: 240px;
+        height: 42px;
+        border: none;
+        border-radius: 12px;
+        background: linear-gradient(95deg, #6d28d9 0%, #4f46e5 48%, #0ea5e9 100%);
+        color: #ffffff;
+        font-size: 14px;
+        font-weight: 600;
+        letter-spacing: 0.04em;
+        cursor: pointer;
+        box-shadow:
+          0 8px 24px rgba(79, 70, 229, 0.42),
+          inset 0 1px 0 rgba(255, 255, 255, 0.22);
+        transition: transform 0.14s ease, filter 0.14s ease, box-shadow 0.14s ease;
+      }
+
+      .primary-btn:hover {
+        filter: brightness(1.08);
+        transform: translateY(-1px);
+        box-shadow:
+          0 12px 28px rgba(56, 189, 248, 0.35),
+          inset 0 1px 0 rgba(255, 255, 255, 0.28);
+      }
+
+      .primary-btn:active {
+        transform: translateY(0);
+      }
+
+      .primary-btn.danger {
+        background: linear-gradient(95deg, #be123c 0%, #e11d48 100%);
+        box-shadow: 0 8px 22px rgba(225, 29, 72, 0.35);
+      }
+
+      .secondary-btn {
+        height: 40px;
+        padding: 0 22px;
+        border-radius: 11px;
+        border: 1px solid rgba(255, 255, 255, 0.12);
+        background: rgba(255, 255, 255, 0.04);
+        color: #cbd5e1;
+        font-size: 13px;
+        font-weight: 500;
+        cursor: pointer;
+        transition: background 0.15s ease, color 0.15s ease;
+      }
+
+      .secondary-btn:hover {
+        background: rgba(255, 255, 255, 0.09);
+        color: #ffffff;
+      }
+
+      .btn-row {
+        display: flex;
+        align-items: center;
+        justify-content: center;
+        gap: 10px;
+      }
+
+      .meta-hint {
+        font-size: 11px;
+        color: #64748b;
+        display: inline-flex;
+        align-items: center;
+        gap: 10px;
+      }
+
+      .toggle-custom {
+        background: transparent;
+        border: none;
+        color: #94a3b8;
+        font-size: 11.5px;
+        cursor: pointer;
+        display: inline-flex;
+        align-items: center;
+        gap: 4px;
+        padding: 4px 8px;
+        border-radius: 7px;
+        transition: color 0.15s ease, background 0.15s ease;
+      }
+
+      .toggle-custom:hover {
+        color: #e2e8f0;
+        background: rgba(255, 255, 255, 0.05);
+      }
+
+      /* 展开式自定义选项卡片 */
+      .custom-box {
+        width: 100%;
+        padding: 12px 14px;
+        border-radius: 13px;
+        border: 1px solid rgba(255, 255, 255, 0.08);
+        background: rgba(255, 255, 255, 0.028);
+        display: none;
+        flex-direction: column;
+        gap: 10px;
+      }
+
+      .custom-box.open {
+        display: flex;
+      }
+
+      .path-row {
+        display: flex;
+        align-items: center;
+        gap: 8px;
+      }
+
+      .path-input {
+        flex: 1;
+        height: 31px;
+        padding: 0 10px;
+        border-radius: 8px;
+        border: 1px solid rgba(255, 255, 255, 0.1);
+        background: rgba(9, 9, 16, 0.75);
+        color: #e2e8f0;
+        font-family: 'Cascadia Code', 'Consolas', monospace;
+        font-size: 11px;
+        outline: none;
+        user-select: text;
+        -webkit-user-select: text;
+      }
+
+      .path-input:focus {
+        border-color: rgba(56, 189, 248, 0.55);
+      }
+
+      .browse-btn {
+        height: 31px;
+        padding: 0 12px;
+        border-radius: 8px;
+        border: 1px solid rgba(255, 255, 255, 0.12);
+        background: rgba(255, 255, 255, 0.05);
+        color: #e2e8f0;
+        font-size: 11.5px;
+        cursor: pointer;
+        flex-shrink: 0;
+        transition: background 0.15s ease;
+      }
+
+      .browse-btn:hover {
+        background: rgba(255, 255, 255, 0.11);
+      }
+
+      .checks-row {
+        display: flex;
+        align-items: center;
+        gap: 18px;
+        font-size: 11.5px;
+        color: #cbd5e1;
+      }
+
+      .check-item {
+        display: inline-flex;
+        align-items: center;
+        gap: 6px;
+        cursor: pointer;
+      }
+
+      .check-item input {
+        accent-color: #6366f1;
+        cursor: pointer;
+      }
+
+      /* 进度条状态 */
+      .progress-wrap {
+        width: 100%;
+        max-width: 420px;
+        display: flex;
+        flex-direction: column;
+        gap: 8px;
+      }
+
+      .progress-header {
+        display: flex;
+        align-items: center;
+        justify-content: space-between;
+        font-size: 12px;
+      }
+
+      .progress-stage {
+        color: #cbd5e1;
+      }
+
+      .progress-pct {
+        font-family: 'Cascadia Code', 'Consolas', monospace;
+        color: #38bdf8;
+        font-weight: 600;
+      }
+
+      .progress-track {
+        width: 100%;
+        height: 7px;
+        border-radius: 999px;
+        background: rgba(255, 255, 255, 0.08);
+        overflow: hidden;
+      }
+
+      .progress-fill {
+        height: 100%;
+        width: 0%;
+        border-radius: 999px;
+        background: linear-gradient(90deg, #7c3aed 0%, #38bdf8 100%);
+        box-shadow: 0 0 14px rgba(56, 189, 248, 0.65);
+        transition: width 0.22s ease;
+      }
+
+      /* 完成徽章 */
+      .done-badge {
+        display: inline-flex;
+        align-items: center;
+        gap: 8px;
+        padding: 6px 14px;
+        border-radius: 999px;
+        border: 1px solid rgba(52, 211, 153, 0.35);
+        background: rgba(16, 185, 129, 0.12);
+        color: #34d399;
+        font-size: 12.5px;
+        font-weight: 600;
+      }
+
+      .error-box {
+        width: 100%;
+        max-width: 440px;
+        padding: 9px 12px;
+        border-radius: 10px;
+        border: 1px solid rgba(244, 63, 94, 0.38);
+        background: rgba(244, 63, 94, 0.12);
+        color: #fda4af;
+        font-size: 11.5px;
+        line-height: 1.5;
+        text-align: center;
+        display: none;
+      }
+
+      .hidden {
+        display: none !important;
+      }
+    </style>
+  </head>
+  <body>
+    <div class="shell">
+      <div class="dot-grid"></div>
+
+      <!-- 自定义无边框可拖拽顶栏 -->
+      <header class="titlebar" id="titlebar">
+        <div class="titlebar-left">
+          <span class="status-dot"></span>
+          <span id="titlebar-label">Arch Workbench 安装向导 · v0.7.0</span>
+        </div>
+        <div class="win-controls">
+          <button class="win-btn" id="btn-min" title="最小化" aria-label="最小化">
+            <svg width="11" height="11" viewBox="0 0 12 12">
+              <path d="M2 6h8" stroke="currentColor" stroke-width="1.4" stroke-linecap="round" />
+            </svg>
+          </button>
+          <button class="win-btn close" id="btn-close" title="关闭" aria-label="关闭">
+            <svg width="11" height="11" viewBox="0 0 12 12">
+              <path d="M2.5 2.5l7 7M9.5 2.5l-7 7" stroke="currentColor" stroke-width="1.4" stroke-linecap="round" />
+            </svg>
+          </button>
+        </div>
+      </header>
+
+      <main class="main">
+        <!-- 品牌 Hero -->
+        <section class="hero">
+          <div class="icon-wrap">
+            <img src="./icon.png" alt="Arch Workbench" />
+          </div>
+          <div class="brand-row">
+            <span class="brand-en">Arch Workbench</span>
+            <span class="brand-sep">·</span>
+            <span class="brand-zh">研构</span>
+          </div>
+          <p class="tagline" id="hero-tagline">研思成构，让复杂系统清晰可见。</p>
+        </section>
+
+        <!-- 错误提示 -->
+        <div class="error-box" id="error-box"></div>
+
+        <!-- 状态 1：一键安装就绪 -->
+        <section class="stage-panel" id="view-install-ready">
+          <button class="primary-btn" id="btn-install-now">立即安装</button>
+
+          <div class="meta-hint">
+            <button class="toggle-custom" id="btn-toggle-custom">
+              <span id="toggle-custom-text">自定义安装选项</span>
+              <span id="toggle-custom-arrow">▾</span>
+            </button>
+            <span id="size-hint">所需空间 ~10 MB</span>
+          </div>
+
+          <div class="custom-box" id="custom-box">
+            <div class="path-row">
+              <input class="path-input" id="install-dir-input" type="text" spellcheck="false" />
+              <button class="browse-btn" id="btn-browse">更改目录…</button>
+            </div>
+            <div class="checks-row">
+              <label class="check-item">
+                <input type="checkbox" id="chk-desktop" checked />
+                <span>创建桌面快捷方式</span>
+              </label>
+              <label class="check-item">
+                <input type="checkbox" id="chk-startmenu" checked />
+                <span>添加到开始菜单</span>
+              </label>
+            </div>
+          </div>
+        </section>
+
+        <!-- 状态 2：安装 / 卸载进行中 -->
+        <section class="stage-panel hidden" id="view-progress">
+          <div class="progress-wrap">
+            <div class="progress-header">
+              <span class="progress-stage" id="progress-stage">正在准备…</span>
+              <span class="progress-pct" id="progress-pct">0%</span>
+            </div>
+            <div class="progress-track">
+              <div class="progress-fill" id="progress-fill"></div>
+            </div>
+          </div>
+        </section>
+
+        <!-- 状态 3：安装完成 -->
+        <section class="stage-panel hidden" id="view-install-done">
+          <div class="done-badge">
+            <svg width="14" height="14" viewBox="0 0 16 16" fill="none">
+              <path d="M3.5 8.5L6.5 11.5L12.5 4.5" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" />
+            </svg>
+            <span>安装完成，随时开始架构建模</span>
+          </div>
+          <div class="btn-row">
+            <button class="primary-btn" style="width: 196px" id="btn-launch">立即启动 研构</button>
+            <button class="secondary-btn" id="btn-finish">完成</button>
+          </div>
+        </section>
+
+        <!-- 状态 4：卸载模式 -->
+        <section class="stage-panel hidden" id="view-uninstall-ready">
+          <div class="meta-hint" style="color: #94a3b8; text-align: center">
+            将移除应用程序与快捷方式，绝不会删除你的本地 .arch/ 架构目录
+          </div>
+          <div class="btn-row">
+            <button class="primary-btn danger" style="width: 170px" id="btn-uninstall-now">确认卸载</button>
+            <button class="secondary-btn" id="btn-uninstall-cancel">取消</button>
+          </div>
+        </section>
+
+        <!-- 状态 5：卸载完成 -->
+        <section class="stage-panel hidden" id="view-uninstall-done">
+          <div class="done-badge">
+            <span>已从当前计算机卸载 Arch Workbench</span>
+          </div>
+          <button class="secondary-btn" id="btn-uninstall-close">关闭</button>
+        </section>
+      </main>
+    </div>
+
+    <script>
+      const invoke = (cmd, args = {}) => window.__TAURI_INTERNALS__.invoke(cmd, args);
+      const listenEvent = (name, handler) =>
+        window.__TAURI__?.event?.listen?.(name, (e) => handler(e.payload));
+
+      const els = {
+        titlebar: document.getElementById('titlebar'),
+        titlebarLabel: document.getElementById('titlebar-label'),
+        heroTagline: document.getElementById('hero-tagline'),
+        errorBox: document.getElementById('error-box'),
+        viewInstallReady: document.getElementById('view-install-ready'),
+        viewProgress: document.getElementById('view-progress'),
+        viewInstallDone: document.getElementById('view-install-done'),
+        viewUninstallReady: document.getElementById('view-uninstall-ready'),
+        viewUninstallDone: document.getElementById('view-uninstall-done'),
+        btnMin: document.getElementById('btn-min'),
+        btnClose: document.getElementById('btn-close'),
+        btnInstallNow: document.getElementById('btn-install-now'),
+        btnToggleCustom: document.getElementById('btn-toggle-custom'),
+        toggleArrow: document.getElementById('toggle-custom-arrow'),
+        customBox: document.getElementById('custom-box'),
+        installDirInput: document.getElementById('install-dir-input'),
+        btnBrowse: document.getElementById('btn-browse'),
+        chkDesktop: document.getElementById('chk-desktop'),
+        chkStartMenu: document.getElementById('chk-startmenu'),
+        sizeHint: document.getElementById('size-hint'),
+        progressStage: document.getElementById('progress-stage'),
+        progressPct: document.getElementById('progress-pct'),
+        progressFill: document.getElementById('progress-fill'),
+        btnLaunch: document.getElementById('btn-launch'),
+        btnFinish: document.getElementById('btn-finish'),
+        btnUninstallNow: document.getElementById('btn-uninstall-now'),
+        btnUninstallCancel: document.getElementById('btn-uninstall-cancel'),
+        btnUninstallClose: document.getElementById('btn-uninstall-close'),
+      };
+
+      let installedExePath = '';
+      let uninstallTargetDir = '';
+
+      function showView(activeEl) {
+        for (const v of [
+          els.viewInstallReady,
+          els.viewProgress,
+          els.viewInstallDone,
+          els.viewUninstallReady,
+          els.viewUninstallDone,
+        ]) {
+          v.classList.toggle('hidden', v !== activeEl);
+        }
+      }
+
+      function showError(msg) {
+        if (!msg) {
+          els.errorBox.style.display = 'none';
+          els.errorBox.textContent = '';
+          return;
+        }
+        els.errorBox.style.display = 'block';
+        els.errorBox.textContent = msg;
+      }
+
+      function setProgress(percent, stage) {
+        els.progressFill.style.width = `${percent}%`;
+        els.progressPct.textContent = `${percent}%`;
+        els.progressStage.textContent = stage;
+      }
+
+      // 顶栏拖拽与窗口按钮
+      els.titlebar.addEventListener('mousedown', (e) => {
+        if (e.button === 0 && !e.target.closest('button')) {
+          void invoke('installer_start_drag');
+        }
+      });
+      els.btnMin.addEventListener('click', () => void invoke('installer_minimize'));
+      els.btnClose.addEventListener('click', () => void invoke('installer_close'));
+      els.btnFinish.addEventListener('click', () => void invoke('installer_close'));
+      els.btnUninstallCancel.addEventListener('click', () => void invoke('installer_close'));
+      els.btnUninstallClose.addEventListener('click', () => void invoke('installer_close'));
+
+      // 折叠/展开自定义选项
+      els.btnToggleCustom.addEventListener('click', () => {
+        const opened = els.customBox.classList.toggle('open');
+        els.toggleArrow.textContent = opened ? '▴' : '▾';
+      });
+
+      els.btnBrowse.addEventListener('click', async () => {
+        const picked = await invoke('installer_pick_directory', {
+          current: els.installDirInput.value || null,
+        });
+        if (picked) {
+          els.installDirInput.value = picked;
+        }
+      });
+
+      els.btnInstallNow.addEventListener('click', async () => {
+        showError('');
+        showView(els.viewProgress);
+        setProgress(8, '正在启动安装引擎…');
+        try {
+          const res = await invoke('installer_run_install', {
+            options: {
+              installDir: els.installDirInput.value,
+              createDesktopShortcut: els.chkDesktop.checked,
+              createStartMenuShortcut: els.chkStartMenu.checked,
+            },
+          });
+          installedExePath = res.exePath;
+          setProgress(100, '安装完成');
+          setTimeout(() => showView(els.viewInstallDone), 220);
+        } catch (err) {
+          showView(els.viewInstallReady);
+          showError(typeof err === 'string' ? err : String(err));
+        }
+      });
+
+      els.btnLaunch.addEventListener('click', async () => {
+        try {
+          await invoke('installer_launch_and_exit', { exePath: installedExePath });
+        } catch (err) {
+          showError(typeof err === 'string' ? err : String(err));
+        }
+      });
+
+      els.btnUninstallNow.addEventListener('click', async () => {
+        showError('');
+        showView(els.viewProgress);
+        setProgress(15, '正在准备卸载…');
+        try {
+          await invoke('installer_run_uninstall', { installDir: uninstallTargetDir });
+          setProgress(100, '卸载完成');
+          setTimeout(() => showView(els.viewUninstallDone), 220);
+        } catch (err) {
+          showView(els.viewUninstallReady);
+          showError(typeof err === 'string' ? err : String(err));
+        }
+      });
+
+      async function bootstrap() {
+        listenEvent('installer:progress', (evt) => {
+          if (evt && typeof evt.percent === 'number') {
+            setProgress(evt.percent, evt.stage || '');
+          }
+        });
+
+        const info = await invoke('installer_get_bootstrap');
+        els.installDirInput.value = info.existingInstallDir || info.defaultInstallDir;
+        els.sizeHint.textContent = `所需空间 ~${info.payloadSizeMb} MB`;
+
+        if (info.mode === 'uninstall') {
+          uninstallTargetDir = info.existingInstallDir || info.defaultInstallDir;
+          els.titlebarLabel.textContent = `Arch Workbench 卸载向导 · v${info.version}`;
+          els.heroTagline.textContent = '确认要从当前计算机卸载 Arch Workbench 吗？';
+          showView(els.viewUninstallReady);
+        } else {
+          els.titlebarLabel.textContent = `Arch Workbench 安装向导 · v${info.version}`;
+          if (info.existingInstallDir) {
+            els.btnInstallNow.textContent = `立即升级至 v${info.version}`;
+          }
+          showView(els.viewInstallReady);
+        }
+      }
+
+      void bootstrap();
+    </script>
+  </body>
+</html>
