@@ -270,7 +270,8 @@ async fn arch_download_and_run_installer(
 
         tauri::async_runtime::spawn_blocking(move || {
             let script = format!(
-                "$ProgressPreference = 'SilentlyContinue'; \
+                "[Net.ServicePointManager]::SecurityProtocol = [Net.SecurityProtocolType]::Tls12; \
+                 $ProgressPreference = 'SilentlyContinue'; \
                  Invoke-WebRequest -Uri '{url_esc}' -OutFile '{dst_esc}' -UseBasicParsing"
             );
             let output = Command::new("powershell")
@@ -286,12 +287,27 @@ async fn arch_download_and_run_installer(
                 .output()
                 .map_err(|e| format!("下载更新失败: {e}"))?;
 
-            if !output.status.success() {
-                let err = String::from_utf8_lossy(&output.stderr);
-                return Err(format!("下载更新失败: {}", err.trim()));
-            }
-            if !target_path.exists() {
-                return Err("下载完成但未找到安装包文件".to_string());
+            if !output.status.success() || !target_path.exists() {
+                // 兜底：使用 Windows 内置 curl.exe 重试下载（规避部分环境 PowerShell 代理/TLS 异常）
+                let curl_out = Command::new("curl.exe")
+                    .args(["-fsSL", "--retry", "2", "-o", &target_str, &url])
+                    .creation_flags(CREATE_NO_WINDOW)
+                    .output();
+                let curl_ok = curl_out
+                    .as_ref()
+                    .map(|o| o.status.success())
+                    .unwrap_or(false);
+                if !curl_ok || !target_path.exists() {
+                    let ps_err = String::from_utf8_lossy(&output.stderr);
+                    let curl_err = curl_out
+                        .map(|o| String::from_utf8_lossy(&o.stderr).to_string())
+                        .unwrap_or_default();
+                    return Err(format!(
+                        "下载更新失败：{} {}",
+                        ps_err.trim(),
+                        curl_err.trim()
+                    ));
+                }
             }
 
             Command::new(&target_path)

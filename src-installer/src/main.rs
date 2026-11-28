@@ -72,6 +72,34 @@ fn detect_is_uninstall_mode() -> bool {
     env::args().any(|a| a == "--uninstall" || a == "/uninstall")
 }
 
+fn detect_registry_install_dir() -> Option<String> {
+    #[cfg(target_os = "windows")]
+    {
+        let script = "[Console]::OutputEncoding = [System.Text.Encoding]::UTF8; \
+                      $p = Get-ItemProperty -Path 'HKCU:\\Software\\Microsoft\\Windows\\CurrentVersion\\Uninstall\\Arch Workbench' -ErrorAction SilentlyContinue; \
+                      if ($p -and $p.InstallLocation) { $p.InstallLocation }";
+        let output = Command::new("powershell")
+            .args([
+                "-NoProfile",
+                "-NonInteractive",
+                "-ExecutionPolicy",
+                "Bypass",
+                "-Command",
+                script,
+            ])
+            .creation_flags(CREATE_NO_WINDOW)
+            .output()
+            .ok()?;
+        if output.status.success() {
+            let loc = String::from_utf8_lossy(&output.stdout).trim().to_string();
+            if !loc.is_empty() && PathBuf::from(&loc).is_dir() {
+                return Some(loc);
+            }
+        }
+    }
+    None
+}
+
 fn detect_existing_install_dir() -> Option<String> {
     if detect_is_uninstall_mode() {
         if let Ok(curr) = env::current_exe() {
@@ -81,6 +109,9 @@ fn detect_existing_install_dir() -> Option<String> {
                 }
             }
         }
+    }
+    if let Some(reg_dir) = detect_registry_install_dir() {
+        return Some(reg_dir);
     }
     let def = default_install_dir();
     if def.join(APP_EXE_NAME).exists() {
@@ -248,11 +279,37 @@ fn remove_windows_uninstall_reg() -> Result<(), String> {
 fn terminate_running_app() {
     #[cfg(target_os = "windows")]
     {
-        let _ = Command::new("taskkill")
-            .args(["/F", "/IM", APP_EXE_NAME])
-            .creation_flags(CREATE_NO_WINDOW)
-            .output();
+        for image_name in [APP_EXE_NAME, "arch-workbench-desktop.exe"] {
+            let _ = Command::new("taskkill")
+                .args(["/F", "/IM", image_name])
+                .creation_flags(CREATE_NO_WINDOW)
+                .output();
+        }
+        // 给 Windows 内核与 Defender 留出短暂窗口释放可执行文件句柄
+        std::thread::sleep(std::time::Duration::from_millis(350));
     }
+}
+
+fn replace_file_with_retry(tmp_path: &Path, target_path: &Path, label: &str) -> Result<(), String> {
+    let mut last_err: Option<std::io::Error> = None;
+    for attempt in 0..10 {
+        if target_path.exists() {
+            let _ = fs::remove_file(target_path);
+        }
+        match fs::rename(tmp_path, target_path) {
+            Ok(()) => return Ok(()),
+            Err(e) => {
+                last_err = Some(e);
+                if attempt < 9 {
+                    std::thread::sleep(std::time::Duration::from_millis(160));
+                }
+            }
+        }
+    }
+    let err = last_err
+        .map(|e| e.to_string())
+        .unwrap_or_else(|| "unknown error".to_string());
+    Err(format!("{label}: {err}"))
 }
 
 #[tauri::command]
@@ -358,10 +415,13 @@ async fn installer_run_install(
         out_file.sync_all().map_err(|e| format!("同步磁盘失败: {e}"))?;
         drop(out_file);
 
-        if target_exe.exists() {
-            let _ = fs::remove_file(&target_exe);
+        replace_file_with_retry(&tmp_exe, &target_exe, "替换主程序文件失败")?;
+
+        // 清理可能由旧版 NSIS 包遗留的同名目录二进制，避免目录内并存两套 exe
+        let legacy_nsis_exe = install_dir.join("arch-workbench-desktop.exe");
+        if legacy_nsis_exe.exists() {
+            let _ = fs::remove_file(&legacy_nsis_exe);
         }
-        fs::rename(&tmp_exe, &target_exe).map_err(|e| format!("替换主程序文件失败: {e}"))?;
 
         // 释放内置本地 MCP Server 单文件到 <installDir>/mcp/arch-mcp-server.mjs
         emit_progress(&app_clone, 74, "正在安装内置本地 MCP Server…");
@@ -377,11 +437,7 @@ async fn installer_run_install(
             .map_err(|e| format!("解压内置 MCP Server 失败: {e}"))?;
         mcp_out.sync_all().map_err(|e| format!("同步 MCP 文件失败: {e}"))?;
         drop(mcp_out);
-        if target_mcp.exists() {
-            let _ = fs::remove_file(&target_mcp);
-        }
-        fs::rename(&tmp_mcp, &target_mcp)
-            .map_err(|e| format!("替换内置 MCP Server 文件失败: {e}"))?;
+        replace_file_with_retry(&tmp_mcp, &target_mcp, "替换内置 MCP Server 文件失败")?;
 
         // 释放内置独立 CLI 到 <installDir>/cli/arch-cli.mjs 与 arch.cmd 快捷启动脚本
         emit_progress(&app_clone, 77, "正在安装内置 Arch CLI 工具…");
@@ -397,11 +453,7 @@ async fn installer_run_install(
             .map_err(|e| format!("解压内置 CLI 失败: {e}"))?;
         cli_out.sync_all().map_err(|e| format!("同步 CLI 文件失败: {e}"))?;
         drop(cli_out);
-        if target_cli.exists() {
-            let _ = fs::remove_file(&target_cli);
-        }
-        fs::rename(&tmp_cli, &target_cli)
-            .map_err(|e| format!("替换内置 CLI 文件失败: {e}"))?;
+        replace_file_with_retry(&tmp_cli, &target_cli, "替换内置 CLI 文件失败")?;
         let _ = fs::write(
             cli_dir.join("arch.cmd"),
             "@echo off\r\nnode \"%~dp0arch-cli.mjs\" %*\r\n",

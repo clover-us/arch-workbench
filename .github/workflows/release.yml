@@ -50,6 +50,19 @@ jobs:
           npm run build:cli
           npm test
 
+      - name: Ensure Draft Release exists before parallel matrix uploads
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: |
+          TAG="${{ steps.tag.outputs.tag }}"
+          if ! gh release view "$TAG" --repo "${{ github.repository }}" >/dev/null 2>&1; then
+            gh release create "$TAG" \
+              --draft \
+              --title "Arch Workbench · 研构 $TAG" \
+              --notes "<!-- auto-created draft; will be published once all platform installers and CLI/MCP bundles finish -->" \
+              --repo "${{ github.repository }}"
+          fi
+
       - name: Upload standalone MCP Server & CLI artifacts
         uses: actions/upload-artifact@v4
         with:
@@ -69,7 +82,7 @@ jobs:
         include:
           - label: Windows x64
             platform: windows-latest
-            args: ''
+            args: '--bundles msi'
           - label: macOS Apple Silicon (aarch64)
             platform: macos-latest
             args: '--target aarch64-apple-darwin'
@@ -132,7 +145,7 @@ jobs:
             > 研思成构，让复杂系统清晰可见。
 
             下载对应平台的桌面端安装包，或下载零依赖单文件 `arch-mcp-server.mjs` 将本地 `.arch/` 工作区接入 Claude Code / Cursor / Antigravity。
-          releaseDraft: false
+          releaseDraft: true
           prerelease: false
           args: ${{ matrix.args }}
 
@@ -145,12 +158,12 @@ jobs:
           $tag = "${{ needs.verify-and-build-mcp.outputs.release_tag }}"
           $ver = $tag.TrimStart('v')
           cargo build --release --features custom-protocol --manifest-path src-installer/Cargo.toml
-          $outExe = "src-installer/target/release/Arch Workbench_${ver}_x64-setup.exe"
+          $outExe = "src-installer/target/release/Arch.Workbench_${ver}_x64-setup.exe"
           Copy-Item "src-installer/target/release/arch-workbench-setup.exe" $outExe -Force
           gh release upload "$tag" "$outExe" --repo "${{ github.repository }}" --clobber
 
   attach-mcp-release-asset:
-    name: Attach Standalone MCP Server & CLI to Release
+    name: Attach Standalone MCP/CLI & Publish Release
     needs: [verify-and-build-mcp, build-desktop-installers]
     runs-on: ubuntu-latest
     steps:
@@ -160,12 +173,14 @@ jobs:
           name: arch-mcp-and-cli
           path: ./cli-release
 
-      - name: Upload arch-mcp-server.mjs & arch-cli.mjs to GitHub Release
+      - name: Upload arch-mcp-server.mjs & arch-cli.mjs and atomically publish Release
         env:
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
         run: |
-          gh release upload "${{ needs.verify-and-build-mcp.outputs.release_tag }}" \
+          TAG="${{ needs.verify-and-build-mcp.outputs.release_tag }}"
+          gh release upload "$TAG" \
             ./cli-release/dist-mcp/arch-mcp-server.mjs \
             ./cli-release/dist-cli/arch-cli.mjs \
             --repo "${{ github.repository }}" \
             --clobber
+          gh release edit "$TAG" --draft=false --latest --repo "${{ github.repository }}"
