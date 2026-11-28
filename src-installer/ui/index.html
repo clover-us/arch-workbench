@@ -93,6 +93,7 @@
         align-items: center;
         gap: 8px;
         font-size: 11px;
+        line-height: 1;
         color: #94a3b8;
         letter-spacing: 0.02em;
       }
@@ -103,6 +104,7 @@
         border-radius: 999px;
         background: #34d399;
         box-shadow: 0 0 8px rgba(52, 211, 153, 0.8);
+        flex-shrink: 0;
       }
 
       .win-controls {
@@ -216,10 +218,26 @@
       /* 交互动作区 */
       .stage-panel {
         width: 100%;
+        flex: 1;
         display: flex;
         flex-direction: column;
         align-items: center;
+        justify-content: flex-end;
         gap: 12px;
+      }
+
+      .stage-panel.centered-stage {
+        justify-content: space-between;
+      }
+
+      .stage-body {
+        width: 100%;
+        flex: 1;
+        display: flex;
+        flex-direction: column;
+        align-items: center;
+        justify-content: center;
+        gap: 10px;
       }
 
       .primary-btn {
@@ -293,19 +311,34 @@
         background: transparent;
         border: none;
         color: #94a3b8;
-        font-size: 11.5px;
+        font-size: 12px;
+        line-height: 1;
         cursor: pointer;
         display: inline-flex;
         align-items: center;
-        gap: 4px;
-        padding: 4px 8px;
-        border-radius: 7px;
+        justify-content: center;
+        gap: 5px;
+        height: 28px;
+        padding: 0 12px;
+        border-radius: 8px;
         transition: color 0.15s ease, background 0.15s ease;
       }
 
       .toggle-custom:hover {
         color: #e2e8f0;
         background: rgba(255, 255, 255, 0.05);
+      }
+
+      .toggle-chevron {
+        width: 12px;
+        height: 12px;
+        flex-shrink: 0;
+        display: block;
+        transition: transform 0.2s ease;
+      }
+
+      .toggle-custom.open .toggle-chevron {
+        transform: rotate(180deg);
       }
 
       /* 展开式自定义选项卡片 */
@@ -369,15 +402,32 @@
       .checks-row {
         display: flex;
         align-items: center;
-        gap: 18px;
+        justify-content: space-between;
+        gap: 12px;
         font-size: 11.5px;
+        line-height: 1;
         color: #cbd5e1;
+      }
+
+      .checks-group {
+        display: inline-flex;
+        align-items: center;
+        gap: 16px;
+      }
+
+      .size-meta {
+        font-family: 'Cascadia Code', 'Consolas', monospace;
+        font-size: 10.5px;
+        line-height: 1;
+        color: #64748b;
+        white-space: nowrap;
       }
 
       .check-item {
         display: inline-flex;
         align-items: center;
         gap: 6px;
+        line-height: 1;
         cursor: pointer;
       }
 
@@ -429,18 +479,53 @@
         transition: width 0.22s ease;
       }
 
-      /* 完成徽章 */
-      .done-badge {
+      /* 完成状态极简提示（去掉厚重荧光绿胶囊） */
+      .done-status {
         display: inline-flex;
         align-items: center;
-        gap: 8px;
-        padding: 6px 14px;
-        border-radius: 999px;
-        border: 1px solid rgba(52, 211, 153, 0.35);
-        background: rgba(16, 185, 129, 0.12);
-        color: #34d399;
-        font-size: 12.5px;
+        gap: 9px;
+        color: #f1f5f9;
+        font-size: 13.5px;
         font-weight: 600;
+        line-height: 1;
+        letter-spacing: 0.01em;
+      }
+
+      .done-icon {
+        width: 20px;
+        height: 20px;
+        border-radius: 999px;
+        background: rgba(52, 211, 153, 0.14);
+        border: 1px solid rgba(52, 211, 153, 0.35);
+        color: #34d399;
+        display: inline-flex;
+        align-items: center;
+        justify-content: center;
+        flex-shrink: 0;
+      }
+
+      .done-sub {
+        font-size: 11.5px;
+        color: #94a3b8;
+        line-height: 1.4;
+      }
+
+      .done-footer {
+        width: 100%;
+        display: flex;
+        flex-direction: column;
+        align-items: center;
+        gap: 12px;
+      }
+
+      .done-checks {
+        display: flex;
+        flex-direction: column;
+        align-items: flex-start;
+        gap: 8px;
+        margin: 0 auto;
+        font-size: 12px;
+        color: #cbd5e1;
       }
 
       .error-box {
@@ -507,76 +592,106 @@
         <section class="stage-panel" id="view-install-ready">
           <button class="primary-btn" id="btn-install-now">立即安装</button>
 
-          <div class="meta-hint">
-            <button class="toggle-custom" id="btn-toggle-custom">
-              <span id="toggle-custom-text">自定义安装选项</span>
-              <span id="toggle-custom-arrow">▾</span>
-            </button>
-            <span id="size-hint">所需空间 ~10 MB</span>
-          </div>
+          <button class="toggle-custom" id="btn-toggle-custom" type="button">
+            <span>自定义安装选项</span>
+            <svg class="toggle-chevron" viewBox="0 0 12 12" fill="none" aria-hidden="true">
+              <path
+                d="M2.75 4.5L6 7.75L9.25 4.5"
+                stroke="currentColor"
+                stroke-width="1.5"
+                stroke-linecap="round"
+                stroke-linejoin="round"
+              />
+            </svg>
+          </button>
 
           <div class="custom-box" id="custom-box">
             <div class="path-row">
               <input class="path-input" id="install-dir-input" type="text" spellcheck="false" />
-              <button class="browse-btn" id="btn-browse">更改目录…</button>
+              <button class="browse-btn" id="btn-browse" type="button">更改目录…</button>
             </div>
             <div class="checks-row">
-              <label class="check-item">
-                <input type="checkbox" id="chk-desktop" checked />
-                <span>创建桌面快捷方式</span>
-              </label>
-              <label class="check-item">
-                <input type="checkbox" id="chk-startmenu" checked />
-                <span>添加到开始菜单</span>
-              </label>
+              <div class="checks-group">
+                <label class="check-item">
+                  <input type="checkbox" id="chk-desktop" checked />
+                  <span>创建桌面快捷方式</span>
+                </label>
+                <label class="check-item">
+                  <input type="checkbox" id="chk-startmenu" checked />
+                  <span>添加到开始菜单</span>
+                </label>
+              </div>
+              <span class="size-meta" id="size-hint">~10 MB</span>
             </div>
           </div>
         </section>
 
         <!-- 状态 2：安装 / 卸载进行中 -->
-        <section class="stage-panel hidden" id="view-progress">
-          <div class="progress-wrap">
-            <div class="progress-header">
-              <span class="progress-stage" id="progress-stage">正在准备…</span>
-              <span class="progress-pct" id="progress-pct">0%</span>
-            </div>
-            <div class="progress-track">
-              <div class="progress-fill" id="progress-fill"></div>
+        <section class="stage-panel centered-stage hidden" id="view-progress">
+          <div class="stage-body">
+            <div class="progress-wrap">
+              <div class="progress-header">
+                <span class="progress-stage" id="progress-stage">正在准备…</span>
+                <span class="progress-pct" id="progress-pct">0%</span>
+              </div>
+              <div class="progress-track">
+                <div class="progress-fill" id="progress-fill"></div>
+              </div>
             </div>
           </div>
         </section>
 
         <!-- 状态 3：安装完成 -->
-        <section class="stage-panel hidden" id="view-install-done">
-          <div class="done-badge">
-            <svg width="14" height="14" viewBox="0 0 16 16" fill="none">
-              <path d="M3.5 8.5L6.5 11.5L12.5 4.5" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" />
-            </svg>
-            <span>安装完成，随时开始架构建模</span>
+        <section class="stage-panel centered-stage hidden" id="view-install-done">
+          <div class="stage-body">
+            <div class="done-status">
+              <span class="done-icon">
+                <svg width="11" height="11" viewBox="0 0 16 16" fill="none">
+                  <path d="M3.2 8.4L6.4 11.6L12.8 4.4" stroke="currentColor" stroke-width="2.1" stroke-linecap="round" stroke-linejoin="round" />
+                </svg>
+              </span>
+              <span>安装完成</span>
+            </div>
           </div>
-          <div class="btn-row">
-            <button class="primary-btn" style="width: 196px" id="btn-launch">立即启动 研构</button>
-            <button class="secondary-btn" id="btn-finish">完成</button>
+
+          <div class="done-footer">
+            <label class="check-item" style="font-size: 12px; color: #cbd5e1">
+              <input type="checkbox" id="chk-done-launch" checked />
+              <span>立即运行 Arch Workbench</span>
+            </label>
+            <button class="primary-btn" id="btn-finish">完成</button>
           </div>
         </section>
 
         <!-- 状态 4：卸载模式 -->
         <section class="stage-panel hidden" id="view-uninstall-ready">
-          <div class="meta-hint" style="color: #94a3b8; text-align: center">
-            将移除应用程序与快捷方式，绝不会删除你的本地 .arch/ 架构目录
-          </div>
-          <div class="btn-row">
-            <button class="primary-btn danger" style="width: 170px" id="btn-uninstall-now">确认卸载</button>
-            <button class="secondary-btn" id="btn-uninstall-cancel">取消</button>
+          <div class="done-footer">
+            <div class="done-sub" style="text-align: center">
+              将移除应用程序与快捷方式，绝不会删除你的本地 .arch/ 架构目录
+            </div>
+            <div class="btn-row">
+              <button class="primary-btn danger" style="width: 170px" id="btn-uninstall-now">确认卸载</button>
+              <button class="secondary-btn" id="btn-uninstall-cancel">取消</button>
+            </div>
           </div>
         </section>
 
         <!-- 状态 5：卸载完成 -->
-        <section class="stage-panel hidden" id="view-uninstall-done">
-          <div class="done-badge">
-            <span>已从当前计算机卸载 Arch Workbench</span>
+        <section class="stage-panel centered-stage hidden" id="view-uninstall-done">
+          <div class="stage-body">
+            <div class="done-status">
+              <span class="done-icon">
+                <svg width="11" height="11" viewBox="0 0 16 16" fill="none">
+                  <path d="M3.2 8.4L6.4 11.6L12.8 4.4" stroke="currentColor" stroke-width="2.1" stroke-linecap="round" stroke-linejoin="round" />
+                </svg>
+              </span>
+              <span>卸载完成</span>
+            </div>
           </div>
-          <button class="secondary-btn" id="btn-uninstall-close">关闭</button>
+          <div class="done-footer">
+            <div class="done-sub">Arch Workbench 已从当前计算机安全移除</div>
+            <button class="secondary-btn" id="btn-uninstall-close">关闭</button>
+          </div>
         </section>
       </main>
     </div>
@@ -600,7 +715,6 @@
         btnClose: document.getElementById('btn-close'),
         btnInstallNow: document.getElementById('btn-install-now'),
         btnToggleCustom: document.getElementById('btn-toggle-custom'),
-        toggleArrow: document.getElementById('toggle-custom-arrow'),
         customBox: document.getElementById('custom-box'),
         installDirInput: document.getElementById('install-dir-input'),
         btnBrowse: document.getElementById('btn-browse'),
@@ -610,7 +724,7 @@
         progressStage: document.getElementById('progress-stage'),
         progressPct: document.getElementById('progress-pct'),
         progressFill: document.getElementById('progress-fill'),
-        btnLaunch: document.getElementById('btn-launch'),
+        chkDoneLaunch: document.getElementById('chk-done-launch'),
         btnFinish: document.getElementById('btn-finish'),
         btnUninstallNow: document.getElementById('btn-uninstall-now'),
         btnUninstallCancel: document.getElementById('btn-uninstall-cancel'),
@@ -656,14 +770,13 @@
       });
       els.btnMin.addEventListener('click', () => void invoke('installer_minimize'));
       els.btnClose.addEventListener('click', () => void invoke('installer_close'));
-      els.btnFinish.addEventListener('click', () => void invoke('installer_close'));
       els.btnUninstallCancel.addEventListener('click', () => void invoke('installer_close'));
       els.btnUninstallClose.addEventListener('click', () => void invoke('installer_close'));
 
       // 折叠/展开自定义选项
       els.btnToggleCustom.addEventListener('click', () => {
         const opened = els.customBox.classList.toggle('open');
-        els.toggleArrow.textContent = opened ? '▴' : '▾';
+        els.btnToggleCustom.classList.toggle('open', opened);
       });
 
       els.btnBrowse.addEventListener('click', async () => {
@@ -688,6 +801,7 @@
             },
           });
           installedExePath = res.exePath;
+          els.chkDoneLaunch.checked = true;
           setProgress(100, '安装完成');
           setTimeout(() => showView(els.viewInstallDone), 220);
         } catch (err) {
@@ -696,9 +810,13 @@
         }
       });
 
-      els.btnLaunch.addEventListener('click', async () => {
+      els.btnFinish.addEventListener('click', async () => {
+        showError('');
         try {
-          await invoke('installer_launch_and_exit', { exePath: installedExePath });
+          await invoke('installer_finish', {
+            exePath: installedExePath,
+            launchNow: els.chkDoneLaunch.checked,
+          });
         } catch (err) {
           showError(typeof err === 'string' ? err : String(err));
         }
@@ -711,6 +829,7 @@
         try {
           await invoke('installer_run_uninstall', { installDir: uninstallTargetDir });
           setProgress(100, '卸载完成');
+          els.heroTagline.textContent = '感谢使用 Arch Workbench，期待下次再会。';
           setTimeout(() => showView(els.viewUninstallDone), 220);
         } catch (err) {
           showView(els.viewUninstallReady);
@@ -741,6 +860,13 @@
           }
           showView(els.viewInstallReady);
         }
+
+        // 首帧绘制完成后显现无边框窗口，彻底避免启动闪白
+        requestAnimationFrame(() => {
+          requestAnimationFrame(() => {
+            void invoke('installer_show_window');
+          });
+        });
       }
 
       void bootstrap();

@@ -19,7 +19,9 @@
         "height": 900,
         "minWidth": 1024,
         "minHeight": 640,
-        "resizable": true
+        "resizable": true,
+        "visible": false,
+        "backgroundColor": "#0A0A11"
       }
     ],
     "security": {

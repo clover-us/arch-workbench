@@ -85,6 +85,15 @@ fn arch_git_baseline(
     engine.get_git_baseline(&path)
 }
 
+#[tauri::command]
+fn arch_show_main_window(app: AppHandle) {
+    if let Some(window) = app.get_webview_window("main") {
+        let _ = window.show();
+        let _ = window.unminimize();
+        let _ = window.set_focus();
+    }
+}
+
 fn main() {
     tauri::Builder::default()
         .manage(FsEngine::new())
@@ -94,9 +103,18 @@ fn main() {
                     let _ = window.set_icon(icon);
                 }
                 let _ = window.center();
-                let _ = window.show();
-                let _ = window.unminimize();
-                let _ = window.set_focus();
+
+                // 兜底显现：若前端首帧信号异常延迟，800ms 后自动显现窗口防隐身卡死
+                let app_handle = app.handle().clone();
+                std::thread::spawn(move || {
+                    std::thread::sleep(std::time::Duration::from_millis(800));
+                    if let Some(win) = app_handle.get_webview_window("main") {
+                        if !win.is_visible().unwrap_or(true) {
+                            let _ = win.show();
+                            let _ = win.set_focus();
+                        }
+                    }
+                });
             }
             Ok(())
         })
@@ -111,6 +129,7 @@ fn main() {
             arch_delete_file,
             arch_git_status,
             arch_git_baseline,
+            arch_show_main_window,
         ])
         .run(tauri::generate_context!())
         .expect("error while running Arch Workbench Tauri application");

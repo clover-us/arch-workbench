@@ -66,3 +66,13 @@
 4. 节点拖拽仅脏标当前 `views/*.view.yaml`，`model/*.yaml` 为 `Clean`。
 5. 平移与缩放画布不触发任何文件脏写。
 6. 浏览器控制台 0 `Error`、0 React 警告。
+
+---
+
+## 6. Git 提交与发布协作规范
+
+1. **提交信息格式（MUST）：** 所有 Git commit message **MUST** 采用「英文类型(可选作用域): 中文描述」的 Conventional Commits 规范，例如：
+   - `feat(installer): 新增无边框深黑曜石极光现代安装程序`
+   - `fix(ui): 修复底部状态栏图标与文字对齐`
+   - `chore(release): 更新 v0.7.0 更新清单`
+2. **禁止私自自动提交/推送/发布（NEVER）：** 所有代码与打包改动默认仅保留在本地工作区供用户测试与微调。未收到用户明确指令前，**NEVER** 自动执行 `git commit`、`git push`、`git tag` 或 `gh release`。

@@ -143,13 +143,57 @@ fn create_windows_shortcut(lnk_path: &Path, target_exe: &Path, work_dir: &Path) 
     run_powershell_hidden(&script)
 }
 
+#[cfg(target_os = "windows")]
+fn resolve_windows_known_folder(folder_name: &str) -> Option<PathBuf> {
+    let script = format!(
+        "[Console]::OutputEncoding = [System.Text.Encoding]::UTF8; [Environment]::GetFolderPath('{folder_name}')"
+    );
+    let output = Command::new("powershell")
+        .args([
+            "-NoProfile",
+            "-NonInteractive",
+            "-ExecutionPolicy",
+            "Bypass",
+            "-Command",
+            &script,
+        ])
+        .creation_flags(CREATE_NO_WINDOW)
+        .output()
+        .ok()?;
+
+    if !output.status.success() {
+        return None;
+    }
+    let resolved = String::from_utf8_lossy(&output.stdout).trim().to_string();
+    if resolved.is_empty() {
+        None
+    } else {
+        Some(PathBuf::from(resolved))
+    }
+}
+
+#[cfg(not(target_os = "windows"))]
+fn resolve_windows_known_folder(_folder_name: &str) -> Option<PathBuf> {
+    None
+}
+
 fn desktop_shortcut_path() -> Option<PathBuf> {
+    if let Some(real_desktop) = resolve_windows_known_folder("Desktop") {
+        return Some(real_desktop.join(format!("{APP_DISPLAY_NAME}.lnk")));
+    }
     env::var("USERPROFILE")
         .ok()
         .map(|u| PathBuf::from(u).join("Desktop").join(format!("{APP_DISPLAY_NAME}.lnk")))
 }
 
 fn start_menu_shortcut_path() -> Option<PathBuf> {
+    if let Some(real_programs) = resolve_windows_known_folder("Programs") {
+        return Some(
+            real_programs
+                .join(APP_DISPLAY_NAME)
+                .join(format!("{APP_DISPLAY_NAME}.lnk")),
+        );
+    }
     env::var("APPDATA").ok().map(|a| {
         PathBuf::from(a)
             .join("Microsoft")
@@ -391,6 +435,29 @@ async fn installer_run_uninstall(app: AppHandle, install_dir: String) -> Result<
 }
 
 #[tauri::command]
+fn installer_finish(
+    app: AppHandle,
+    exe_path: String,
+    launch_now: bool,
+) -> Result<(), String> {
+    let target_exe = PathBuf::from(exe_path.trim());
+
+    if launch_now {
+        if !target_exe.exists() {
+            return Err(format!("未找到主程序：{}", target_exe.display()));
+        }
+        let mut cmd = Command::new(&target_exe);
+        if let Some(parent) = target_exe.parent() {
+            cmd.current_dir(parent);
+        }
+        cmd.spawn().map_err(|e| format!("启动主程序失败: {e}"))?;
+    }
+
+    app.exit(0);
+    Ok(())
+}
+
+#[tauri::command]
 fn installer_launch_and_exit(app: AppHandle, exe_path: String) -> Result<(), String> {
     let path = PathBuf::from(&exe_path);
     if !path.exists() {
@@ -424,6 +491,14 @@ fn installer_start_drag(app: AppHandle) {
     }
 }
 
+#[tauri::command]
+fn installer_show_window(app: AppHandle) {
+    if let Some(win) = app.get_webview_window("main") {
+        let _ = win.show();
+        let _ = win.set_focus();
+    }
+}
+
 fn main() {
     tauri::Builder::default()
         .setup(|app| {
@@ -434,8 +509,18 @@ fn main() {
                     let _ = window.set_icon(icon);
                 }
                 let _ = window.center();
-                let _ = window.show();
-                let _ = window.set_focus();
+
+                // 兜底显现：防止极端环境下首帧信号未触发导致窗口隐身
+                let app_handle = app.handle().clone();
+                std::thread::spawn(move || {
+                    std::thread::sleep(std::time::Duration::from_millis(800));
+                    if let Some(win) = app_handle.get_webview_window("main") {
+                        if !win.is_visible().unwrap_or(true) {
+                            let _ = win.show();
+                            let _ = win.set_focus();
+                        }
+                    }
+                });
             }
             Ok(())
         })
@@ -444,10 +529,12 @@ fn main() {
             installer_pick_directory,
             installer_run_install,
             installer_run_uninstall,
+            installer_finish,
             installer_launch_and_exit,
             installer_minimize,
             installer_close,
             installer_start_drag,
+            installer_show_window,
         ])
         .run(tauri::generate_context!())
         .expect("error while running Arch Workbench Setup");
