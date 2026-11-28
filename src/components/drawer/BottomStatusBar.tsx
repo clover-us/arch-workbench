@@ -1,4 +1,5 @@
-import { AlertCircle, AlertTriangle, CheckCircle2, Code2, Container, Database, FileCode2, GitBranch, ShieldCheck } from 'lucide-react';
+import { useState } from 'react';
+import { AlertCircle, AlertTriangle, Check, CheckCircle2, Code2, Container, Database, FileCode2, FolderOpen, GitBranch, ShieldCheck } from 'lucide-react';
 import { useWorkspaceStore, type DrawerTab } from '../../store/useWorkspaceStore';
 import type { ArchCanvasStats } from '../canvas/ArchCanvas';
 
@@ -10,6 +11,7 @@ export function BottomStatusBar({ stats }: BottomStatusBarProps) {
   const workspace = useWorkspaceStore((s) => s.workspace);
   const activeViewId = useWorkspaceStore((s) => s.activeViewId);
   const storageMode = useWorkspaceStore((s) => s.storageMode);
+  const nativeRootDir = useWorkspaceStore((s) => s.nativeRootDir);
   const gitBranch = useWorkspaceStore((s) => s.gitBranch);
   const fileStatuses = useWorkspaceStore((s) => s.fileStatuses);
   const validationReport = useWorkspaceStore((s) => s.validationReport);
@@ -18,6 +20,7 @@ export function BottomStatusBar({ stats }: BottomStatusBarProps) {
   const drawerTab = useWorkspaceStore((s) => s.drawerTab);
   const theme = useWorkspaceStore((s) => s.theme);
   const toggleDrawerTab = useWorkspaceStore((s) => s.toggleDrawerTab);
+  const [copiedPath, setCopiedPath] = useState(false);
 
   const activeView = workspace.views[activeViewId];
   const dirtyCount = fileStatuses.filter((f) => f.dirty).length;
@@ -67,9 +70,34 @@ export function BottomStatusBar({ stats }: BottomStatusBarProps) {
       {/* 左侧：Native Disk + Git 分支 + 视图摘要 + 降噪率 + Lint 实时状态 */}
       <div className="flex min-w-0 items-center gap-2.5">
         {storageMode === 'native' && (
-          <span className="inline-flex items-center rounded bg-emerald-500/15 px-1.5 py-0.5 font-mono text-[10px] font-semibold leading-none text-emerald-400">
+          <span className="inline-flex shrink-0 items-center rounded bg-emerald-500/15 px-1.5 py-0.5 font-mono text-[10px] font-semibold leading-none text-emerald-400">
             LOCAL DISK
           </span>
+        )}
+        {storageMode === 'native' && nativeRootDir !== null && (
+          <button
+            type="button"
+            onClick={() => {
+              if (typeof navigator !== 'undefined' && navigator.clipboard !== undefined) {
+                void navigator.clipboard.writeText(nativeRootDir);
+                setCopiedPath(true);
+                window.setTimeout(() => setCopiedPath(false), 1500);
+              }
+            }}
+            className={`hidden max-w-[260px] items-center gap-1 rounded px-1.5 py-0.5 font-mono text-[10px] leading-none transition lg:inline-flex ${
+              isDark
+                ? 'bg-slate-800/70 text-slate-300 hover:bg-slate-700/80'
+                : 'bg-slate-200/80 text-slate-700 hover:bg-slate-300/80'
+            }`}
+            title={`当前挂载工作区路径（点击复制）：${nativeRootDir}`}
+          >
+            {copiedPath ? (
+              <Check className="h-3 w-3 shrink-0 text-emerald-400" />
+            ) : (
+              <FolderOpen className="h-3 w-3 shrink-0 opacity-65" />
+            )}
+            <span className="truncate">{copiedPath ? '已复制路径' : nativeRootDir}</span>
+          </button>
         )}
         {gitBranch !== null && (
           <span className="inline-flex items-center gap-1 rounded bg-sky-500/15 px-1.5 py-0.5 font-mono text-[10px] leading-none text-sky-400">

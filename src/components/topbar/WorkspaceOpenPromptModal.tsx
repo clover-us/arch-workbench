@@ -1,5 +1,5 @@
 import { useEffect, useState } from 'react';
-import { AlertTriangle, FolderPlus, ShieldAlert, X } from 'lucide-react';
+import { AlertTriangle, ChevronRight, FolderGit2, FolderPlus, ShieldAlert, X } from 'lucide-react';
 import { useWorkspaceStore } from '../../store/useWorkspaceStore';
 
 export function WorkspaceOpenPromptModal() {
@@ -7,6 +7,7 @@ export function WorkspaceOpenPromptModal() {
   const theme = useWorkspaceStore((s) => s.theme);
   const dismissWorkspaceOpenPrompt = useWorkspaceStore((s) => s.dismissWorkspaceOpenPrompt);
   const confirmInitPendingWorkspace = useWorkspaceStore((s) => s.confirmInitPendingWorkspace);
+  const openDiscoveredWorkspace = useWorkspaceStore((s) => s.openDiscoveredWorkspace);
   const [initializing, setInitializing] = useState(false);
 
   useEffect(() => {
@@ -99,11 +100,56 @@ export function WorkspaceOpenPromptModal() {
           </div>
 
           {isMissing ? (
-            <p className={`leading-relaxed ${mutedText}`}>
-              该目录下尚未包含 <code className="font-mono text-sky-400">.arch/</code> 目录。
-              如果你打算打开已有的架构模型，请取消并选择包含 <code className="font-mono">.arch/</code> 的仓库根目录（或直接选中 <code className="font-mono">.arch</code> 目录本身）；
-              如果是首次为该仓库建立架构工作区，可点击下方按钮初始化标准 v0.2 骨架。
-            </p>
+            <div className="space-y-3">
+              {prompt.discoveredWorkspaces !== undefined &&
+              prompt.discoveredWorkspaces.length > 0 ? (
+                <div className="space-y-2">
+                  <div className="flex items-center justify-between">
+                    <span className="text-[11px] font-semibold text-sky-400">
+                      在子目录中发现 {prompt.discoveredWorkspaces.length} 个架构工作区（点击直接打开）
+                    </span>
+                  </div>
+                  <div className="max-h-56 space-y-1.5 overflow-y-auto pr-0.5">
+                    {prompt.discoveredWorkspaces.map((ws) => (
+                      <button
+                        key={ws.archDir}
+                        type="button"
+                        disabled={initializing}
+                        onClick={() => {
+                          setInitializing(true);
+                          void openDiscoveredWorkspace(ws.repoRoot).finally(() =>
+                            setInitializing(false),
+                          );
+                        }}
+                        className={`group flex w-full items-center justify-between gap-2 rounded-xl border px-3 py-2 text-left transition ${borderClass} ${
+                          isDark
+                            ? 'bg-white/[0.03] hover:border-sky-500/40 hover:bg-sky-500/10'
+                            : 'bg-slate-50 hover:border-sky-400 hover:bg-sky-50'
+                        }`}
+                      >
+                        <div className="flex min-w-0 items-center gap-2.5">
+                          <FolderGit2 className="h-4 w-4 shrink-0 text-sky-400" />
+                          <div className="min-w-0">
+                            <div className="truncate text-xs font-semibold">{ws.name}</div>
+                            <div className={`truncate font-mono text-[10px] ${mutedText}`}>
+                              {ws.relativePath}/.arch
+                            </div>
+                          </div>
+                        </div>
+                        <ChevronRight className="h-4 w-4 shrink-0 opacity-40 transition group-hover:translate-x-0.5 group-hover:opacity-100" />
+                      </button>
+                    ))}
+                  </div>
+                </div>
+              ) : null}
+              <p className={`leading-relaxed ${mutedText}`}>
+                所选根目录本身尚未包含 <code className="font-mono text-sky-400">.arch/</code> 目录。
+                {prompt.discoveredWorkspaces !== undefined &&
+                prompt.discoveredWorkspaces.length > 0
+                  ? '你可以直接点击上方已发现的子工作区打开，或点击下方按钮在根目录新建工作区。'
+                  : '如果你打算打开已有的架构模型，请取消并选择包含 .arch/ 的仓库根目录（或直接选中 .arch 目录本身）；如果是首次为该仓库建立架构工作区，可点击下方按钮初始化标准 v0.2 骨架。'}
+              </p>
+            </div>
           ) : (
             <div className="rounded-xl border border-rose-500/30 bg-rose-500/10 px-3 py-2.5 font-mono text-[11px] leading-relaxed text-rose-300">
               {prompt.detail}

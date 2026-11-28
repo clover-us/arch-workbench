@@ -31,6 +31,13 @@ export interface BundledMcpInfo {
   nodeVersion: string | null;
 }
 
+export interface DiscoveredWorkspaceInfo {
+  archDir: string;
+  repoRoot: string;
+  relativePath: string;
+  name: string;
+}
+
 export function isTauriDesktopRuntime(): boolean {
   return typeof window !== 'undefined' && window.__TAURI_INTERNALS__ !== undefined;
 }
@@ -48,6 +55,10 @@ export class TauriNativeFsTransport implements NativeFsTransport {
 
   public async getDefaultWorkspaceDir(): Promise<string | null> {
     return this.getInternals().invoke('arch_default_workspace_dir');
+  }
+
+  public async discoverWorkspaces(rootDir: string): Promise<DiscoveredWorkspaceInfo[]> {
+    return this.getInternals().invoke('arch_discover_workspaces', { rootDir });
   }
 
   public async pickDirectory(): Promise<string | null> {

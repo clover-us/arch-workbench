@@ -9,11 +9,96 @@ export interface ResolvedArchWorkspace {
   repoRoot: string;
 }
 
+export interface DiscoveredArchWorkspace {
+  archDir: string;
+  repoRoot: string;
+  relativePath: string;
+  name: string;
+}
+
+const DISCOVERY_SKIP_DIRS = new Set([
+  '.git',
+  'node_modules',
+  'target',
+  'dist',
+  'dist-mcp',
+  'dist-cli',
+  'build',
+  '.vite',
+  '.next',
+  'vendor',
+  '__pycache__',
+]);
+
+function readWorkspaceNameQuick(archDir: string, fallback: string): string {
+  const wsFile = path.join(archDir, 'workspace.yaml');
+  if (!fs.existsSync(wsFile)) return fallback;
+  try {
+    const text = fs.readFileSync(wsFile, 'utf8');
+    const match = /^name:\s*(.+)$/m.exec(text);
+    if (match?.[1] !== undefined) {
+      return match[1].trim().replace(/^["']|["']$/g, '') || fallback;
+    }
+  } catch {
+    // 忽略读取异常
+  }
+  return fallback;
+}
+
+/**
+ * 向下扫描指定目录内包含的所有 `.arch/` 工作区（最多 4 层，自动跳过构建与依赖目录）
+ */
+export function discoverArchWorkspaces(
+  searchRoot: string,
+  maxDepth = 4,
+): DiscoveredArchWorkspace[] {
+  const absRoot = path.resolve(searchRoot);
+  const results: DiscoveredArchWorkspace[] = [];
+  const seen = new Set<string>();
+
+  const walk = (dir: string, depth: number): void => {
+    if (depth > maxDepth || results.length >= 64) return;
+    let entries;
+    try {
+      entries = fs.readdirSync(dir, { withFileTypes: true });
+    } catch {
+      return;
+    }
+    for (const entry of entries) {
+      if (!entry.isDirectory()) continue;
+      if (entry.name === '.arch') {
+        const archDir = path.join(dir, '.arch');
+        const key = archDir.toLowerCase();
+        if (!seen.has(key)) {
+          seen.add(key);
+          const rel = path.relative(absRoot, dir).replace(/\\/g, '/') || '.';
+          const fallbackName = path.basename(dir) || 'Arch Workspace';
+          results.push({
+            archDir,
+            repoRoot: dir,
+            relativePath: rel,
+            name: readWorkspaceNameQuick(archDir, fallbackName),
+          });
+        }
+        continue;
+      }
+      if (entry.name.startsWith('.') || DISCOVERY_SKIP_DIRS.has(entry.name.toLowerCase())) {
+        continue;
+      }
+      walk(path.join(dir, entry.name), depth + 1);
+    }
+  };
+
+  walk(absRoot, 0);
+  return results.sort((a, b) => (a.relativePath < b.relativePath ? -1 : a.relativePath > b.relativePath ? 1 : 0));
+}
+
 /**
  * 解析目标工作区目录：
- * - 若指向 `.arch` 目录本身，则直接挂载，`repoRoot` 取其父目录；
- * - 若指向代码仓库根目录且存在 `<dir>/.arch`，则挂载 `<dir>/.arch`；
- * - 否则抛出清晰诊断错误。
+ * 1. 若指向 `.arch` 目录本身，则直接挂载，`repoRoot` 取其父目录；
+ * 2. 若指向代码仓库根目录且存在 `<dir>/.arch`，则挂载 `<dir>/.arch`；
+ * 3. 若未直接命中，向上查找父目录是否存在 `.arch/`（如在子目录运行 CLI）；
+ * 4. 若仍未命中，向下扫描子目录中的多工作区，在报错中完整列出所有候选路径供选择。
  */
 export function resolveArchWorkspace(inputDir: string): ResolvedArchWorkspace {
   const resolved = path.resolve(inputDir);
@@ -30,8 +115,43 @@ export function resolveArchWorkspace(inputDir: string): ResolvedArchWorkspace {
       repoRoot: resolved,
     };
   }
+
+  // 向下探测是否存在多个子工作区（优先提示，避免误挂载不相关的祖先目录）
+  const discovered = discoverArchWorkspaces(resolved, 3);
+  if (discovered.length === 1 && discovered[0] !== undefined) {
+    return {
+      archDir: discovered[0].archDir,
+      repoRoot: discovered[0].repoRoot,
+    };
+  }
+  if (discovered.length > 1) {
+    const listStr = discovered
+      .map((w) => `  - ${w.relativePath} (${w.name}) -> --workspace "${w.repoRoot}"`)
+      .join('\n');
+    throw new Error(
+      `目录 "${resolved}" 根目录无 .arch/，但在子目录中发现 ${discovered.length} 个架构工作区：\n${listStr}\n请使用 --workspace 指定目标子工作区，或运行 \`arch workspaces "${resolved}"\` 查看全部工作区。`,
+    );
+  }
+
+  // 向上查找父级仓库的 .arch/（方便在 src/ 等子目录直接运行 arch 命令）
+  let parent = path.dirname(resolved);
+  let hops = 0;
+  while (parent !== resolved && hops < 6) {
+    const upArch = path.join(parent, '.arch');
+    if (fs.existsSync(upArch)) {
+      return {
+        archDir: upArch,
+        repoRoot: parent,
+      };
+    }
+    const nextParent = path.dirname(parent);
+    if (nextParent === parent) break;
+    parent = nextParent;
+    hops += 1;
+  }
+
   throw new Error(
-    `未在目录 "${resolved}" 下找到 .arch/ 工作区，请通过 --workspace 指定包含 .arch/ 的代码仓库路径。`,
+    `未在目录 "${resolved}" 下找到 .arch/ 工作区；请通过 --workspace 指定包含 .arch/ 的仓库路径，或运行 \`arch init "${resolved}"\` 初始化新工作区。`,
   );
 }
 

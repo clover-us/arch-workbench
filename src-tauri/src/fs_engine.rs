@@ -28,12 +28,62 @@ fn git_command(repo_root: &Path) -> Command {
 
 const DEBOUNCE_MS: u64 = 150;
 
+/// 规范化 Windows `\\?\` 长路径前缀，避免 canonicalize 与 notify 回调路径前缀不一致导致热重载被丢弃
+pub fn strip_verbatim_prefix(path: &Path) -> PathBuf {
+    #[cfg(target_os = "windows")]
+    {
+        let raw = path.to_string_lossy();
+        if let Some(stripped) = raw.strip_prefix(r"\\?\UNC\") {
+            return PathBuf::from(format!(r"\\{stripped}"));
+        }
+        if let Some(stripped) = raw.strip_prefix(r"\\?\") {
+            return PathBuf::from(stripped);
+        }
+    }
+    path.to_path_buf()
+}
+
+fn strip_arch_prefix(full_path: &Path, arch_root: &Path) -> Option<String> {
+    let norm_full = strip_verbatim_prefix(full_path);
+    let norm_root = strip_verbatim_prefix(arch_root);
+    if let Ok(rel) = norm_full.strip_prefix(&norm_root) {
+        return Some(rel.to_string_lossy().replace('\\', "/"));
+    }
+    #[cfg(target_os = "windows")]
+    {
+        let full_s = norm_full.to_string_lossy().replace('\\', "/");
+        let root_s = norm_root.to_string_lossy().replace('\\', "/");
+        let root_with_slash = if root_s.ends_with('/') {
+            root_s
+        } else {
+            format!("{root_s}/")
+        };
+        if full_s
+            .to_lowercase()
+            .starts_with(&root_with_slash.to_lowercase())
+        {
+            return Some(full_s[root_with_slash.len()..].to_string());
+        }
+    }
+    None
+}
+
+#[derive(Debug, Clone, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct DiscoveredWorkspace {
+    pub arch_dir: String,
+    pub repo_root: String,
+    pub relative_path: String,
+    pub name: String,
+}
+
 #[derive(Debug, Clone, Serialize)]
 #[serde(rename_all = "camelCase")]
 pub struct ExternalChangeEvent {
     pub path: String,
     pub content: String,
     pub sha256: String,
+    pub deleted: bool,
 }
 
 #[derive(Debug, Clone, Serialize)]
@@ -141,6 +191,18 @@ impl FsEngine {
         None
     }
 
+    /// 向下扫描指定目录内包含的所有 `.arch/` 子工作区（最多 4 层，自动跳过构建与依赖目录）
+    pub fn discover_workspaces(search_root: &str) -> Vec<DiscoveredWorkspace> {
+        let input = PathBuf::from(search_root);
+        let abs_root = fs::canonicalize(&input)
+            .map(|p| strip_verbatim_prefix(&p))
+            .unwrap_or(input);
+        let mut results = Vec::new();
+        discover_workspaces_recursive(&abs_root, &abs_root, 0, &mut results);
+        results.sort_by(|a, b| a.relative_path.cmp(&b.relative_path));
+        results
+    }
+
     pub fn open_workspace<F>(
         &self,
         root_dir: &str,
@@ -151,6 +213,7 @@ impl FsEngine {
     {
         let input_path = PathBuf::from(root_dir);
         let abs_root = fs::canonicalize(&input_path)
+            .map(|p| strip_verbatim_prefix(&p))
             .map_err(|e| format!("无法访问工作区路径 {root_dir}: {e}"))?;
 
         let (arch_dir, repo_root) = if abs_root
@@ -178,6 +241,20 @@ impl FsEngine {
         let mut files = HashMap::new();
         collect_yaml_files(&arch_dir, &arch_dir, &mut files)?;
 
+        // 预登记打开瞬间的各文件 SHA-256，消除 macOS FSEvents 延迟送达历史写入事件引起的误触发
+        {
+            let mut guard = self
+                .inner
+                .lock()
+                .map_err(|_| "engine state lock poisoned".to_string())?;
+            guard.last_written_hash.clear();
+            for (rel, content) in &files {
+                guard
+                    .last_written_hash
+                    .insert(rel.clone(), compute_sha256_hex(content.as_bytes()));
+            }
+        }
+
         let watcher_handle = start_debounced_watcher(
             arch_dir.clone(),
             Arc::clone(&self.inner),
@@ -191,7 +268,6 @@ impl FsEngine {
                 .map_err(|_| "engine state lock poisoned".to_string())?;
             guard.arch_dir = Some(arch_dir.clone());
             guard.repo_root = Some(repo_root);
-            guard.last_written_hash.clear();
             guard.watcher = Some(watcher_handle);
         }
 
@@ -566,11 +642,93 @@ fn collect_yaml_files(
     Ok(())
 }
 
+fn read_workspace_display_name(arch_dir: &Path, fallback: &str) -> String {
+    let ws_yaml = arch_dir.join("workspace.yaml");
+    if let Ok(content) = fs::read_to_string(ws_yaml) {
+        for line in content.lines() {
+            let trimmed = line.trim();
+            if let Some(rest) = trimmed.strip_prefix("name:") {
+                let cleaned = rest.trim().trim_matches('"').trim_matches('\'').trim();
+                if !cleaned.is_empty() {
+                    return cleaned.to_string();
+                }
+            }
+        }
+    }
+    fallback.to_string()
+}
+
+fn discover_workspaces_recursive(
+    root: &Path,
+    current: &Path,
+    depth: usize,
+    out: &mut Vec<DiscoveredWorkspace>,
+) {
+    if depth > 4 || out.len() >= 64 {
+        return;
+    }
+    let Ok(entries) = fs::read_dir(current) else {
+        return;
+    };
+    const SKIP_DIRS: &[&str] = &[
+        ".git",
+        "node_modules",
+        "target",
+        "dist",
+        "dist-mcp",
+        "dist-cli",
+        "build",
+        ".vite",
+        ".next",
+        "vendor",
+        "__pycache__",
+    ];
+    for entry in entries.flatten() {
+        if out.len() >= 64 {
+            break;
+        }
+        let path = entry.path();
+        if !path.is_dir() {
+            continue;
+        }
+        let Some(name) = path.file_name().and_then(|n| n.to_str()) else {
+            continue;
+        };
+        if name == ".arch" {
+            let repo_root = strip_verbatim_prefix(current);
+            let arch_dir = strip_verbatim_prefix(&path);
+            let rel = repo_root
+                .strip_prefix(root)
+                .ok()
+                .map(|r| r.to_string_lossy().replace('\\', "/"))
+                .filter(|s| !s.is_empty())
+                .unwrap_or_else(|| ".".to_string());
+            let fallback = repo_root
+                .file_name()
+                .and_then(|n| n.to_str())
+                .unwrap_or("Arch Workspace");
+            out.push(DiscoveredWorkspace {
+                name: read_workspace_display_name(&arch_dir, fallback),
+                arch_dir: arch_dir.to_string_lossy().to_string(),
+                repo_root: repo_root.to_string_lossy().to_string(),
+                relative_path: rel,
+            });
+            continue;
+        }
+        let lower = name.to_lowercase();
+        if name.starts_with('.') || SKIP_DIRS.contains(&lower.as_str()) {
+            continue;
+        }
+        discover_workspaces_recursive(root, &path, depth + 1, out);
+    }
+}
+
 fn start_debounced_watcher(
     arch_dir: PathBuf,
     state: Arc<Mutex<InnerState>>,
     on_external_change: Arc<dyn Fn(ExternalChangeEvent) + Send + Sync>,
 ) -> Result<WatcherHandle, String> {
+    let arch_dir = strip_verbatim_prefix(&arch_dir);
     let pending: Arc<Mutex<HashMap<String, (PathBuf, Instant)>>> =
         Arc::new(Mutex::new(HashMap::new()));
     let stop_flag = Arc::new(AtomicBool::new(false));
@@ -584,7 +742,7 @@ fn start_debounced_watcher(
         };
         let relevant = matches!(
             event.kind,
-            EventKind::Modify(_) | EventKind::Create(_) | EventKind::Any
+            EventKind::Modify(_) | EventKind::Create(_) | EventKind::Remove(_) | EventKind::Any
         );
         if !relevant {
             return;
@@ -596,15 +754,14 @@ fn start_debounced_watcher(
             if !file_name.ends_with(".yaml") || file_name.starts_with(".arch-tmp-") {
                 continue;
             }
-            let Ok(rel) = path.strip_prefix(&arch_for_cb) else {
+            let Some(rel_str) = strip_arch_prefix(&path, &arch_for_cb) else {
                 continue;
             };
-            let rel_str = rel.to_string_lossy().replace('\\', "/");
             let Ok(norm) = normalize_rel_path(&rel_str) else {
                 continue;
             };
             if let Ok(mut map) = pending_for_cb.lock() {
-                map.insert(norm, (path, Instant::now()));
+                map.insert(norm, (strip_verbatim_prefix(&path), Instant::now()));
             }
         }
     })
@@ -614,7 +771,7 @@ fn start_debounced_watcher(
         .watch(&arch_dir, RecursiveMode::Recursive)
         .map_err(|e| format!("监听目录失败 {}: {e}", arch_dir.display()))?;
 
-    // 150ms 防抖分发线程 + SHA-256 去回声过滤
+    // 150ms 防抖分发线程 + SHA-256 去回声过滤（同时覆盖新增、改写与外部删除）
     let stop_clone = Arc::clone(&stop_flag);
     std::thread::spawn(move || {
         let debounce = Duration::from_millis(DEBOUNCE_MS);
@@ -634,6 +791,18 @@ fn start_debounced_watcher(
             }
 
             for (norm_rel, full_path) in ready {
+                if !full_path.exists() {
+                    if let Ok(mut g) = state.lock() {
+                        g.last_written_hash.remove(&norm_rel);
+                    }
+                    on_external_change(ExternalChangeEvent {
+                        path: norm_rel,
+                        content: String::new(),
+                        sha256: String::new(),
+                        deleted: true,
+                    });
+                    continue;
+                }
                 let Ok(bytes) = fs::read(&full_path) else {
                     continue;
                 };
@@ -654,6 +823,7 @@ fn start_debounced_watcher(
                         path: norm_rel,
                         content,
                         sha256: hash,
+                        deleted: false,
                     });
                 }
             }
@@ -778,6 +948,55 @@ mod tests {
             .unwrap_err();
         assert!(err.starts_with("ERR_NO_ARCH_WORKSPACE:"));
         assert!(!tmp_root.join(".arch").exists());
+
+        let _ = fs::remove_dir_all(&tmp_root);
+    }
+
+    #[test]
+    fn discover_workspaces_finds_nested_arch_dirs_and_watcher_sees_new_view() {
+        let nonce = SystemTime::now()
+            .duration_since(UNIX_EPOCH)
+            .unwrap()
+            .as_nanos();
+        let tmp_root = std::env::temp_dir().join(format!("arch-rust-disc-{nonce}"));
+        let boa = tmp_root.join("examples").join("bank-of-anthos").join(".arch");
+        let ob = tmp_root.join("examples").join("online-boutique").join(".arch");
+        fs::create_dir_all(boa.join("views")).unwrap();
+        fs::create_dir_all(ob.join("views")).unwrap();
+        fs::write(boa.join("workspace.yaml"), "schemaVersion: \"0.2\"\nname: Bank of Anthos\n").unwrap();
+        fs::write(ob.join("workspace.yaml"), "schemaVersion: \"0.2\"\nname: Online Boutique\n").unwrap();
+
+        let found = FsEngine::discover_workspaces(tmp_root.to_str().unwrap());
+        assert_eq!(found.len(), 2);
+        assert_eq!(found[0].relative_path, "examples/bank-of-anthos");
+        assert_eq!(found[0].name, "Bank of Anthos");
+        assert_eq!(found[1].relative_path, "examples/online-boutique");
+
+        // 验证外部新增 views/view_ext_overlays.view.yaml 可被热重载监听捕获（且无 \\?\ 前缀丢失）
+        let engine = FsEngine::new();
+        let seen_paths: Arc<Mutex<Vec<String>>> = Arc::new(Mutex::new(Vec::new()));
+        let seen_clone = Arc::clone(&seen_paths);
+        let opened = engine
+            .open_workspace(boa.parent().unwrap().to_str().unwrap(), move |evt| {
+                if let Ok(mut list) = seen_clone.lock() {
+                    list.push(evt.path);
+                }
+            })
+            .unwrap();
+        assert!(!opened.root_dir.starts_with(r"\\?\"));
+
+        fs::write(
+            boa.join("views").join("view_ext_overlays.view.yaml"),
+            "schemaVersion: \"0.2\"\nid: view_ext_overlays\nname: Overlays\nkind: architecture\nnodes: {}\n",
+        )
+        .unwrap();
+        std::thread::sleep(Duration::from_millis(450));
+        let paths = seen_paths.lock().unwrap();
+        assert!(
+            paths.iter().any(|p| p == "views/view_ext_overlays.view.yaml"),
+            "expected new view change event, got {:?}",
+            *paths
+        );
 
         let _ = fs::remove_dir_all(&tmp_root);
     }

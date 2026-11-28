@@ -55,6 +55,7 @@ export function CommandPalette({ onFitView }: CommandPaletteProps) {
   const openSettings = useWorkspaceStore((s) => s.openSettings);
   const goHome = useWorkspaceStore((s) => s.goHome);
   const resetAllManualRoutes = useWorkspaceStore((s) => s.resetAllManualRoutes);
+  const autoLayoutActiveView = useWorkspaceStore((s) => s.autoLayoutActiveView);
   const pickAndOpenLocalWorkspace = useWorkspaceStore((s) => s.pickAndOpenLocalWorkspace);
   const routerOptions = useWorkspaceStore((s) => s.routerOptions);
 
@@ -174,6 +175,14 @@ export function CommandPalette({ onFitView }: CommandPaletteProps) {
         case 'reset_all_routes':
           resetAllManualRoutes();
           break;
+        case 'auto_layout_lr':
+          autoLayoutActiveView('LR');
+          requestAnimationFrame(() => onFitView());
+          break;
+        case 'auto_layout_tb':
+          autoLayoutActiveView('TB');
+          requestAnimationFrame(() => onFitView());
+          break;
         case 'open_local_workspace':
           void pickAndOpenLocalWorkspace();
           break;
@@ -192,6 +201,7 @@ export function CommandPalette({ onFitView }: CommandPaletteProps) {
     },
     [
       activeViewId,
+      autoLayoutActiveView,
       closeCommandPalette,
       focusEntityInWorkspace,
       goHome,

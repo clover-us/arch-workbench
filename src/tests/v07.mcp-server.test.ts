@@ -99,10 +99,12 @@ describe('v0.7 · 本地 MCP Server（JSON-RPC 2.0 协议、语义读写隔离�
       method: 'tools/list',
     });
     const toolsList = (toolsResp?.result as { tools: Array<{ name: string }> }).tools;
-    expect(toolsList.length).toBe(13);
+    expect(toolsList.length).toBe(15);
     expect(toolsList.some((t) => t.name === 'arch_get_entity_context')).toBe(true);
     expect(toolsList.some((t) => t.name === 'arch_upsert_entity')).toBe(true);
     expect(toolsList.some((t) => t.name === 'arch_apply_batch')).toBe(true);
+    expect(toolsList.some((t) => t.name === 'arch_lint_canvas')).toBe(true);
+    expect(toolsList.some((t) => t.name === 'arch_auto_layout')).toBe(true);
     expect(toolsList.some((t) => t.name === 'arch_scan_repo')).toBe(true);
     expect(toolsList.some((t) => t.name === 'arch_review_candidates')).toBe(true);
 
@@ -259,9 +261,9 @@ describe('v0.7 · 本地 MCP Server（JSON-RPC 2.0 协议、语义读写隔离�
     expect(badRelPayload.isError).toBe(true);
     expect(host.writtenPaths).toEqual(['model/entities.yaml']);
 
-    // 4. --readonly 模式隐藏写工具并拒绝写调用
+    // 4. --readonly 模式隐藏写工具并拒绝写调用（只读工具含 arch_lint_canvas 共 7 个）
     const roServer = new ArchMcpServer(host, { readOnly: true });
-    expect(roServer.getTools().length).toBe(6);
+    expect(roServer.getTools().length).toBe(7);
     const roWriteResp = await roServer.handleRequest({
       jsonrpc: '2.0',
       id: 23,

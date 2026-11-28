@@ -27,6 +27,8 @@ export interface CommandPaletteItem {
     | 'export_dual_svg'
     | 'export_dual_png'
     | 'reset_all_routes'
+    | 'auto_layout_lr'
+    | 'auto_layout_tb'
     | 'open_local_workspace'
     | 'open_mcp_config'
     | 'open_settings'
@@ -117,6 +119,24 @@ export function buildCommandPaletteItems(
       keywords: 'fit view zoom center 自适应 居中 缩放 0',
       badge: '0',
       actionId: 'fit_view',
+    },
+    {
+      id: 'action:auto_layout_lr',
+      category: 'action',
+      title: '自动分层排版当前视图 (左→右 LR)',
+      subtitle: '纯内核按真实卡片宽高防碰撞排布，仅更新视图坐标，支持 Cmd/Ctrl+Z 撤销',
+      keywords: 'auto layout arrange lr 自动 排版 布局 分层 整理 避让',
+      badge: 'LAYOUT',
+      actionId: 'auto_layout_lr',
+    },
+    {
+      id: 'action:auto_layout_tb',
+      category: 'action',
+      title: '自动垂直排版当前视图 (上→下 TB)',
+      subtitle: '自顶向下分层排布当前视图节点，仅更新 views/*.view.yaml',
+      keywords: 'auto layout arrange tb vertical 自动 排版 布局 垂直 整理',
+      badge: 'LAYOUT',
+      actionId: 'auto_layout_tb',
     },
     {
       id: 'action:toggle_theme',

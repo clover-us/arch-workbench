@@ -1,4 +1,4 @@
-# Arch Workbench · 研构 (v0.8.2)
+# Arch Workbench · 研构 (v0.9.0)
 
 [![CI](https://github.com/clover-us/arch-workbench/actions/workflows/ci.yml/badge.svg)](https://github.com/clover-us/arch-workbench/actions/workflows/ci.yml)
 [![Release](https://github.com/clover-us/arch-workbench/actions/workflows/release.yml/badge.svg)](https://github.com/clover-us/arch-workbench/actions/workflows/release.yml)
@@ -36,8 +36,8 @@
 - **100+ 节点大图可读性：** 正交通道级边捆绑、一键 Domain 域级摘要折叠、以及按需唤出的迷你概览导航（`M`）。
 
 ### 5. 独立 `arch` CLI + 安装包内置本地 MCP Server（CI & AI 原生）
-- **单文件 `arch` CLI（`dist-cli/arch-cli.mjs`）：** 零额外依赖，支持 `validate`（CI 门禁）、`summary`、`diff`（语义级 Markdown Diff 贴 PR）、`export`（Headless 确定性 SVG / PNG 与 `--env` 环境叠加导出）、`scan`、`drift`、`review` 与 `mcp`，内置 PR 门禁模板 [arch-pr-gate.yml](docs/ci-examples/arch-pr-gate.yml)。
-- **内置本地 MCP Server（`dist-mcp/arch-mcp-server.mjs`）：** 随桌面安装包自动释放至 `<安装目录>/mcp/` 与 `<安装目录>/cli/`，暴露 **6 个 `arch://` 资源**与 **12 个工具**（支持 `--readonly`、`dryRun` 与 Hard Error 写盘硬阻断）。
+- **单文件 `arch` CLI（`dist-cli/arch-cli.mjs`）：** 零额外依赖，支持 `init`、`workspaces`（多子工作区发现）、`validate`（CI 门禁 + `--canvas-lint` 渲染前画布可读性诊断）、`layout`（纯 TS 确定性自动分层排版）、`summary`、`diff`（语义级 Markdown Diff 贴 PR）、`export`（Headless 确定性 SVG / PNG 与 `--env` 环境叠加导出）、`scan`、`drift`、`review` 与 `mcp`，内置 PR 门禁模板 [arch-pr-gate.yml](docs/ci-examples/arch-pr-gate.yml)。
+- **内置本地 MCP Server（`dist-mcp/arch-mcp-server.mjs`）：** 随桌面安装包自动释放至 `<安装目录>/mcp/` 与 `<安装目录>/cli/`，暴露 **7 个 `arch://` 资源**与 **15 个工具**（含 `arch_apply_batch` 原子批量事务、`arch_lint_canvas` 画布诊断、`arch_auto_layout` 自动排版，严格运行期参数白名单与 Hard Error 写盘硬阻断）。
 
 ---
 
@@ -45,8 +45,8 @@
 
 ### 安装桌面端（Windows）
 直接前往 [GitHub Releases](https://github.com/clover-us/arch-workbench/releases) 下载：
-- `Arch.Workbench_0.8.2_x64-setup.exe`（无边框深黑曜石极光现代安装程序，内置 `mcp/arch-mcp-server.mjs` 与 `cli/arch-cli.mjs`）
-- `Arch.Workbench_0.8.2_x64_en-US.msi`（Windows Installer）
+- `Arch.Workbench_0.9.0_x64-setup.exe`（无边框深黑曜石极光现代安装程序，内置 `mcp/arch-mcp-server.mjs` 与 `cli/arch-cli.mjs`）
+- `Arch.Workbench_0.9.0_x64_en-US.msi`（Windows Installer）
 - `arch-cli.mjs` / `arch-mcp-server.mjs`（零依赖单文件 CLI 与 MCP Server）
 
 ### 本地开发与测试

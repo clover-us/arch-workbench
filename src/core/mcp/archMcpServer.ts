@@ -11,6 +11,8 @@ import {
   type ApiContractFormat,
   type DriftCheckInput,
 } from '../engine/assetImport';
+import { computeAutoLayout, type LayoutDirection } from '../engine/autoLayout';
+import { lintWorkspaceCanvas } from '../engine/canvasLint';
 import {
   applyCandidateDecisions,
   collectRepoAssets,
@@ -1229,6 +1231,26 @@ function buildToolDefinitions(readOnly: boolean): McpToolDefinition[] {
         additionalProperties: false,
       },
     },
+    {
+      name: 'arch_lint_canvas',
+      description:
+        'Run pre-render canvas readability lint across one or all views: detects overlapping cards (W_CANVAS_NODE_OVERLAP), edges penetrating third-party cards (W_CANVAS_EDGE_CROSSES_CARD), colliding edge labels (W_CANVAS_LABEL_OVERLAP), and coordinate outliers (W_CANVAS_NODE_OUTLIER) without needing to inspect rendered PNGs.',
+      inputSchema: {
+        type: 'object',
+        properties: {
+          viewId: {
+            type: 'string',
+            description: 'Optional single View.id to check (omit to check all views).',
+          },
+          lod: {
+            type: 'string',
+            enum: ['macro', 'standard', 'detail'],
+            description: 'Optional target LOD level (defaults to standard for architecture, detail for ER).',
+          },
+        },
+        additionalProperties: false,
+      },
+    },
   ];
 
   if (readOnly) {
@@ -1521,6 +1543,47 @@ function buildToolDefinitions(readOnly: boolean): McpToolDefinition[] {
           dryRun: {
             type: 'boolean',
             description: 'If true, preview changes without writing to disk.',
+          },
+        },
+        additionalProperties: false,
+      },
+    },
+    {
+      name: 'arch_auto_layout',
+      description:
+        'Deterministically auto-layout one or all views using exact measureCardBounds() sizes and layered crossing minimization. Strictly preserves Model/View isolation (ONLY modifies views/*.view.yaml, NEVER touches model/*.yaml) and returns before/after canvas readability metrics.',
+      inputSchema: {
+        type: 'object',
+        properties: {
+          viewId: {
+            type: 'string',
+            description: 'Optional View.id to layout (omit or pass "all" to layout all views).',
+          },
+          direction: {
+            type: 'string',
+            enum: ['LR', 'TB'],
+            description: 'Primary flow direction: LR (left-to-right, default) or TB (top-to-bottom).',
+          },
+          lod: {
+            type: 'string',
+            enum: ['macro', 'standard', 'detail'],
+            description: 'Card size LOD used for collision avoidance.',
+          },
+          populateMissing: {
+            type: 'boolean',
+            description: 'If true, add eligible model entities not yet present in the view before laying out (default: false).',
+          },
+          keepPinned: {
+            type: 'boolean',
+            description: 'If true, preserve coordinates of pinned: true nodes (default: false).',
+          },
+          resetWaypoints: {
+            type: 'boolean',
+            description: 'If true (default), clear stale manual edge waypoints so A* routes cleanly on the new layout.',
+          },
+          dryRun: {
+            type: 'boolean',
+            description: 'If true, preview diff and readability metrics without writing to disk (default: false).',
           },
         },
         additionalProperties: false,
@@ -1844,6 +1907,8 @@ export class ArchMcpServer {
         return this.toolGetFlowTrace(args);
       case 'arch_validate_and_drift':
         return this.toolValidateAndDrift(args);
+      case 'arch_lint_canvas':
+        return this.toolLintCanvas(args);
       case 'arch_upsert_entity':
         return this.toolUpsertEntity(args);
       case 'arch_upsert_relation':
@@ -1858,6 +1923,8 @@ export class ArchMcpServer {
         return this.toolScanRepo(args);
       case 'arch_review_candidates':
         return this.toolReviewCandidates(args);
+      case 'arch_auto_layout':
+        return this.toolAutoLayout(args);
       default:
         return makeToolJsonResult(
           { error: `Unknown tool: ${toolName}` },
@@ -2219,6 +2286,158 @@ export class ArchMcpServer {
     });
   }
 
+  private async toolLintCanvas(args: Record<string, unknown>): Promise<McpToolCallResult> {
+    const ctx = await this.loadContext();
+    const viewId = readOptionalString(args, 'viewId')?.trim();
+    const lodRaw = readOptionalString(args, 'lod')?.trim();
+
+    if (viewId !== undefined && viewId !== '' && ctx.workspace.views[viewId] === undefined) {
+      return makeToolJsonResult(
+        {
+          error: `Unknown viewId "${viewId}". Available: ${Object.keys(ctx.workspace.views).sort(compareAscii).join(', ')}`,
+        },
+        true,
+      );
+    }
+
+    if (lodRaw !== undefined && lodRaw !== 'macro' && lodRaw !== 'standard' && lodRaw !== 'detail') {
+      return makeToolJsonResult(
+        { error: `Invalid lod "${lodRaw}"; expected macro | standard | detail` },
+        true,
+      );
+    }
+
+    const opts: { viewId?: string; lod?: 'macro' | 'standard' | 'detail' } = {};
+    if (viewId !== undefined && viewId !== '') opts.viewId = viewId;
+    if (lodRaw === 'macro' || lodRaw === 'standard' || lodRaw === 'detail') opts.lod = lodRaw;
+
+    const result = lintWorkspaceCanvas(ctx.workspace, opts);
+    return makeToolJsonResult(result);
+  }
+
+  private async toolAutoLayout(args: Record<string, unknown>): Promise<McpToolCallResult> {
+    if (this.readOnly) {
+      return makeToolJsonResult(
+        { error: 'MCP server is running in --readonly mode; write tools are disabled.' },
+        true,
+      );
+    }
+
+    const viewIdRaw = readOptionalString(args, 'viewId')?.trim();
+    const dirRaw = readOptionalString(args, 'direction')?.trim();
+    const lodRaw = readOptionalString(args, 'lod')?.trim();
+    const populateMissing = readOptionalBoolean(args, 'populateMissing') ?? false;
+    const keepPinned = readOptionalBoolean(args, 'keepPinned') ?? false;
+    const resetWaypoints = readOptionalBoolean(args, 'resetWaypoints') ?? true;
+    const dryRun = readOptionalBoolean(args, 'dryRun') ?? false;
+
+    if (dirRaw !== undefined && dirRaw !== 'LR' && dirRaw !== 'TB') {
+      return makeToolJsonResult({ error: `Invalid direction "${dirRaw}"; expected LR | TB` }, true);
+    }
+    if (lodRaw !== undefined && lodRaw !== 'macro' && lodRaw !== 'standard' && lodRaw !== 'detail') {
+      return makeToolJsonResult(
+        { error: `Invalid lod "${lodRaw}"; expected macro | standard | detail` },
+        true,
+      );
+    }
+
+    const ctx = await this.loadContext();
+    const targetViewIds =
+      viewIdRaw !== undefined && viewIdRaw !== '' && viewIdRaw !== 'all'
+        ? [viewIdRaw]
+        : Object.keys(ctx.workspace.views).sort(compareAscii);
+
+    for (const vid of targetViewIds) {
+      if (ctx.workspace.views[vid] === undefined) {
+        return makeToolJsonResult(
+          {
+            error: `Unknown viewId "${vid}". Available: ${Object.keys(ctx.workspace.views).sort(compareAscii).join(', ')}`,
+          },
+          true,
+        );
+      }
+    }
+
+    const direction: LayoutDirection = dirRaw === 'TB' ? 'TB' : 'LR';
+    const nextWorkspace = structuredClone(ctx.workspace);
+    const summaries: Array<{
+      viewId: string;
+      movedCount: number;
+      addedCount: number;
+      layerCount: number;
+      beforeWarnings: number;
+      afterWarnings: number;
+      beforeOverlaps: number;
+      afterOverlaps: number;
+      beforePenetrations: number;
+      afterPenetrations: number;
+    }> = [];
+
+    for (const vid of targetViewIds) {
+      const prevView = nextWorkspace.views[vid];
+      if (prevView === undefined) continue;
+      const effectiveLod =
+        lodRaw === 'macro' || lodRaw === 'standard' || lodRaw === 'detail'
+          ? lodRaw
+          : prevView.kind === 'er'
+            ? 'detail'
+            : 'standard';
+
+      const beforeLint = lintWorkspaceCanvas(nextWorkspace, { viewId: vid, lod: effectiveLod });
+      const laidOut = computeAutoLayout(nextWorkspace.model, prevView, {
+        direction,
+        lod: effectiveLod,
+        gridSize: nextWorkspace.config.preferences.gridSize,
+        populateMissing,
+        keepPinned,
+        resetWaypoints,
+      });
+      nextWorkspace.views[vid] = laidOut.view;
+      const afterLint = lintWorkspaceCanvas(nextWorkspace, { viewId: vid, lod: effectiveLod });
+
+      const bView = beforeLint.views[0];
+      const aView = afterLint.views[0];
+      summaries.push({
+        viewId: vid,
+        movedCount: laidOut.movedCount,
+        addedCount: laidOut.addedCount,
+        layerCount: laidOut.layerCount,
+        beforeWarnings: beforeLint.totalWarnings,
+        afterWarnings: afterLint.totalWarnings,
+        beforeOverlaps: bView?.overlapCount ?? 0,
+        afterOverlaps: aView?.overlapCount ?? 0,
+        beforePenetrations: bView?.cardPenetrationCount ?? 0,
+        afterPenetrations: aView?.cardPenetrationCount ?? 0,
+      });
+    }
+
+    // 严格 Model/View 物理隔离：自动排版只允许写入 views/*.view.yaml
+    const commit = await this.commitWorkspaceMutation(ctx, nextWorkspace, {
+      dryRun,
+      modelOnly: false,
+      viewsOnly: true,
+    });
+
+    if (!commit.ok) {
+      return makeToolJsonResult(
+        {
+          error: 'Layout write blocked by Hard Validation Errors (zero files modified)',
+          lint: commit.lint,
+        },
+        true,
+      );
+    }
+
+    return makeToolJsonResult({
+      ok: true,
+      dryRun: commit.dryRun,
+      direction,
+      views: summaries,
+      writtenFiles: commit.writtenFiles,
+      diffs: commit.diffs,
+    });
+  }
+
   /**
    * 受控写盘核心：
    * 1. 先执行全量契约校验，存在任意 E_* Hard Error 立即硬阻断写盘。
@@ -2231,6 +2450,7 @@ export class ArchMcpServer {
     options: {
       dryRun: boolean;
       modelOnly: boolean;
+      viewsOnly?: boolean;
     },
   ): Promise<{
     ok: boolean;
@@ -2268,6 +2488,9 @@ export class ArchMcpServer {
 
     for (const relPath of Object.keys(nextCanonical).sort(compareAscii)) {
       if (options.modelOnly && !relPath.startsWith('model/')) {
+        continue;
+      }
+      if (options.viewsOnly === true && !relPath.startsWith('views/')) {
         continue;
       }
       const nextContent = nextCanonical[relPath];

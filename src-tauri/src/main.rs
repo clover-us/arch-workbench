@@ -2,7 +2,9 @@
 
 mod fs_engine;
 
-use fs_engine::{FsEngine, GitStatusInfo, OpenWorkspaceResponse, WriteFileResponse};
+use fs_engine::{
+    DiscoveredWorkspace, FsEngine, GitStatusInfo, OpenWorkspaceResponse, WriteFileResponse,
+};
 use serde::Serialize;
 use std::path::PathBuf;
 use std::process::Command;
@@ -17,6 +19,11 @@ const CREATE_NO_WINDOW: u32 = 0x0800_0000;
 #[tauri::command]
 fn arch_default_workspace_dir() -> Option<String> {
     FsEngine::find_default_workspace_dir()
+}
+
+#[tauri::command]
+fn arch_discover_workspaces(root_dir: String) -> Vec<DiscoveredWorkspace> {
+    FsEngine::discover_workspaces(&root_dir)
 }
 
 #[tauri::command]
@@ -343,6 +350,7 @@ fn main() {
         })
         .invoke_handler(tauri::generate_handler![
             arch_default_workspace_dir,
+            arch_discover_workspaces,
             arch_pick_directory,
             arch_init_workspace,
             arch_open_workspace,

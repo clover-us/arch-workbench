@@ -2,6 +2,8 @@
 import fs from 'node:fs';
 import path from 'node:path';
 import { createInterface } from 'node:readline';
+import { computeAutoLayout, type LayoutDirection } from '../core/engine/autoLayout';
+import { lintWorkspaceCanvas } from '../core/engine/canvasLint';
 import { applyEnvironmentOverlayToWorkspace } from '../core/engine/overlays';
 import {
   computeSemanticDiff,
@@ -30,11 +32,15 @@ import {
   parseJsonRpcLine,
 } from '../core/mcp/protocol';
 import type { LodLevel, WorkspaceState } from '../core/schema/types';
-import { NodeMcpWorkspaceHost, resolveArchWorkspace } from '../mcp/nodeHost';
+import {
+  NodeMcpWorkspaceHost,
+  discoverArchWorkspaces,
+  resolveArchWorkspace,
+} from '../mcp/nodeHost';
 import { loadArchFilesFromDir, loadArchFilesFromGitRef } from './gitLoader';
 import { rasterizeSvgToPng } from './svgRasterizer';
 
-const CLI_VERSION = '0.8.2';
+const CLI_VERSION = '0.9.0';
 
 interface ParsedFlags {
   positionals: string[];
@@ -74,6 +80,10 @@ function parseArgs(argv: string[]): ParsedFlags {
             'fail-on-drift',
             'to-staging',
             'force',
+            'canvas-lint',
+            'populate',
+            'keep-pinned',
+            'keep-waypoints',
           ].includes(key)
         ) {
           flags[key] = next;
@@ -126,9 +136,11 @@ function printHelp(): void {
       '  arch <command> [dir] [options]',
       '',
       'Commands:',
-      '  init     [dir]      初始化标准 .arch/ 最小合法骨架（零 Error / 零 Warning，可直接 arch scan）',
-      '  validate [dir]      校验 .arch/ 契约与语义一致性（CI 门禁，Hard Error 返回退出码 1）',
-      '  summary  [dir]      输出工作区拓扑、视图、链路与健康摘要',
+      '  init       [dir]    初始化标准 .arch/ 最小合法骨架（零 Error / 零 Warning，可直接 arch scan）',
+      '  workspaces [dir]    扫描并列出目录下所有 .arch/ 架构工作区（支持多项目大仓）',
+      '  validate   [dir]    校验 .arch/ 契约、语义一致性及可选画布可读性（CI 门禁）',
+      '  layout     [dir]    纯 TS 确定性自动分层排版（按真实卡片宽高避障，仅更新 views/*.view.yaml）',
+      '  summary    [dir]    输出工作区拓扑、视图、链路与健康摘要',
       '  diff     [dir]      计算架构语义级 Diff（默认对比 Git HEAD，支持 Markdown 贴 PR）',
       '  export   [dir]      Headless 确定性导出视图为 SVG 或 PNG',
       '  scan     [dir]      整仓扫描 K8s/Compose/OpenAPI/Proto/DDL 并产出待审候选层',
@@ -147,6 +159,14 @@ function printHelp(): void {
       '             --id <id>                     工作区标识符（snake_case，默认自动推导）',
       '             --force                       覆盖已有 .arch/ 目录中的基础骨架文件',
       '  validate:  --strict                      将 Soft Warning (W_*) 也视为失败（退出码 1）',
+      '             --canvas-lint                 附加渲染前画布可读性检查（节点重叠/边穿卡/标签遮挡/离群）',
+      '  layout:    --view <viewId|all>           排版指定视图或全部视图（默认 all）',
+      '             --direction <LR|TB>           主流向（默认 LR）',
+      '             --lod <macro|standard|detail> 卡片尺寸基准粒度（默认 architecture=standard / er=detail）',
+      '             --populate                    将 model 中尚未入图的合适实体补入视图后一起排版',
+      '             --keep-pinned                 保留 pinned: true 节点坐标不移动',
+      '             --keep-waypoints              保留既有手工 waypoints（默认清理失效拐点以便 A* 重算）',
+      '             --dry-run                     仅预览重排结果与可读性改善，不写盘',
       '  diff:      --base <git-ref>              Git 基准引用（默认 HEAD）',
       '             --base-dir <dir>              直接对比另一本地 .arch/ 目录（无需 Git）',
       '             --format <text|markdown|json> 输出格式（默认 text）',
@@ -197,10 +217,13 @@ async function loadValidatedWorkspace(targetDir: string) {
 async function cmdValidate(parsed: ParsedFlags): Promise<number> {
   const targetDir = resolveTargetDir(parsed);
   const strict = getBoolFlag(parsed.flags, 'strict');
+  const canvasLint = getBoolFlag(parsed.flags, 'canvas-lint');
   const asJson = getBoolFlag(parsed.flags, 'json');
 
   const { host, workspace, report } = await loadValidatedWorkspace(targetDir);
-  const failed = report.errors.length > 0 || (strict && report.warnings.length > 0);
+  const canvasResult = canvasLint ? lintWorkspaceCanvas(workspace) : null;
+  const allWarnings = canvasResult !== null ? [...report.warnings, ...canvasResult.warnings] : report.warnings;
+  const failed = report.errors.length > 0 || (strict && allWarnings.length > 0);
 
   if (asJson) {
     process.stdout.write(
@@ -208,12 +231,14 @@ async function cmdValidate(parsed: ParsedFlags): Promise<number> {
         {
           ok: !failed,
           strict,
+          canvasLint,
           workspaceName: workspace.config.name,
           archDir: host.getArchDir(),
           errorCount: report.errors.length,
-          warningCount: report.warnings.length,
+          warningCount: allWarnings.length,
           errors: report.errors,
-          warnings: report.warnings,
+          warnings: allWarnings,
+          ...(canvasResult !== null ? { canvasViews: canvasResult.views } : {}),
         },
         null,
         2,
@@ -223,17 +248,160 @@ async function cmdValidate(parsed: ParsedFlags): Promise<number> {
     const status = failed ? 'FAIL' : 'PASS';
     process.stdout.write(
       `[${status}] ${workspace.config.name} (${host.getArchDir()})\n` +
-        `  Errors: ${report.errors.length} | Warnings: ${report.warnings.length}${strict ? ' (strict mode)' : ''}\n`,
+        `  Errors: ${report.errors.length} | Warnings: ${allWarnings.length}${strict ? ' (strict mode)' : ''}${canvasLint ? ' (+canvas-lint)' : ''}\n`,
     );
     for (const err of report.errors) {
       process.stdout.write(`  [ERROR ${err.code}] ${err.message} (${err.filePath ?? '-'})\n`);
     }
-    for (const warn of report.warnings) {
+    for (const warn of allWarnings) {
       process.stdout.write(`  [WARN  ${warn.code}] ${warn.message} (${warn.filePath ?? '-'})\n`);
     }
   }
 
   return failed ? 1 : 0;
+}
+
+async function cmdWorkspaces(parsed: ParsedFlags): Promise<number> {
+  const searchDir = path.resolve(
+    getStringFlag(parsed.flags, 'workspace', 'w') ?? parsed.positionals[0] ?? process.cwd(),
+  );
+  const asJson = getBoolFlag(parsed.flags, 'json');
+  const discovered = discoverArchWorkspaces(searchDir, 4);
+
+  if (asJson) {
+    process.stdout.write(
+      `${JSON.stringify({ searchDir, count: discovered.length, workspaces: discovered }, null, 2)}\n`,
+    );
+    return 0;
+  }
+
+  process.stdout.write(`=== Discovered .arch/ Workspaces under ${searchDir} (${discovered.length}) ===\n`);
+  if (discovered.length === 0) {
+    process.stdout.write('  (未发现任何 .arch/ 工作区；可运行 `arch init <dir>` 创建)\n');
+    return 0;
+  }
+  for (const ws of discovered) {
+    process.stdout.write(`  - ${ws.relativePath} | ${ws.name}\n    ${ws.archDir}\n`);
+  }
+  return 0;
+}
+
+async function cmdLayout(parsed: ParsedFlags): Promise<number> {
+  const targetDir = resolveTargetDir(parsed);
+  const viewSelector = getStringFlag(parsed.flags, 'view') ?? 'all';
+  const dirRaw = (getStringFlag(parsed.flags, 'direction') ?? 'LR').toUpperCase();
+  const lodRaw = getStringFlag(parsed.flags, 'lod');
+  const populateMissing = getBoolFlag(parsed.flags, 'populate');
+  const keepPinned = getBoolFlag(parsed.flags, 'keep-pinned');
+  const resetWaypoints = !getBoolFlag(parsed.flags, 'keep-waypoints');
+  const dryRun = getBoolFlag(parsed.flags, 'dry-run');
+  const asJson = getBoolFlag(parsed.flags, 'json');
+
+  if (dirRaw !== 'LR' && dirRaw !== 'TB') {
+    throw new Error(`不支持的排版方向 "${dirRaw}"，仅支持 LR 或 TB`);
+  }
+  if (lodRaw !== undefined && lodRaw !== 'macro' && lodRaw !== 'standard' && lodRaw !== 'detail') {
+    throw new Error(`不支持的 LOD "${lodRaw}"，仅支持 macro / standard / detail`);
+  }
+
+  const direction: LayoutDirection = dirRaw;
+  const { host, workspace } = await loadValidatedWorkspace(targetDir);
+  const viewIds =
+    viewSelector === 'all'
+      ? Object.keys(workspace.views).sort((a, b) => (a < b ? -1 : a > b ? 1 : 0))
+      : [viewSelector];
+
+  for (const vid of viewIds) {
+    if (workspace.views[vid] === undefined) {
+      throw new Error(
+        `未找到视图 "${vid}"，可选视图：${Object.keys(workspace.views).sort().join(', ')}`,
+      );
+    }
+  }
+
+  const nextWorkspace = structuredClone(workspace);
+  const results: Array<{
+    viewId: string;
+    movedCount: number;
+    addedCount: number;
+    layerCount: number;
+    beforeOverlaps: number;
+    afterOverlaps: number;
+    beforePenetrations: number;
+    afterPenetrations: number;
+    beforeWarnings: number;
+    afterWarnings: number;
+  }> = [];
+
+  for (const vid of viewIds) {
+    const view = nextWorkspace.views[vid];
+    if (view === undefined) continue;
+    const effectiveLod: LodLevel =
+      lodRaw === 'macro' || lodRaw === 'standard' || lodRaw === 'detail'
+        ? lodRaw
+        : view.kind === 'er'
+          ? 'detail'
+          : 'standard';
+
+    const beforeLint = lintWorkspaceCanvas(nextWorkspace, { viewId: vid, lod: effectiveLod });
+    const laidOut = computeAutoLayout(nextWorkspace.model, view, {
+      direction,
+      lod: effectiveLod,
+      gridSize: nextWorkspace.config.preferences.gridSize,
+      populateMissing,
+      keepPinned,
+      resetWaypoints,
+    });
+    nextWorkspace.views[vid] = laidOut.view;
+    const afterLint = lintWorkspaceCanvas(nextWorkspace, { viewId: vid, lod: effectiveLod });
+
+    results.push({
+      viewId: vid,
+      movedCount: laidOut.movedCount,
+      addedCount: laidOut.addedCount,
+      layerCount: laidOut.layerCount,
+      beforeOverlaps: beforeLint.views[0]?.overlapCount ?? 0,
+      afterOverlaps: afterLint.views[0]?.overlapCount ?? 0,
+      beforePenetrations: beforeLint.views[0]?.cardPenetrationCount ?? 0,
+      afterPenetrations: afterLint.views[0]?.cardPenetrationCount ?? 0,
+      beforeWarnings: beforeLint.totalWarnings,
+      afterWarnings: afterLint.totalWarnings,
+    });
+  }
+
+  // 严格 Model/View 物理隔离：arch layout 仅写入 views/*.view.yaml，绝不碰 model/*.yaml
+  const prevFiles = serializeWorkspace(workspace);
+  const nextFiles = serializeWorkspace(nextWorkspace);
+  const writtenFiles: string[] = [];
+
+  for (const relPath of Object.keys(nextFiles).sort()) {
+    if (!relPath.startsWith('views/')) continue;
+    const nextContent = nextFiles[relPath];
+    if (nextContent === undefined || nextContent === prevFiles[relPath]) continue;
+    writtenFiles.push(relPath);
+    if (!dryRun) {
+      await host.writeWorkspaceFileAtomic(relPath, nextContent);
+    }
+  }
+
+  if (asJson) {
+    process.stdout.write(
+      `${JSON.stringify({ ok: true, dryRun, direction, archDir: host.getArchDir(), views: results, writtenFiles }, null, 2)}\n`,
+    );
+  } else {
+    process.stdout.write(
+      `[LAYOUT${dryRun ? ' DRY-RUN' : ''}] ${workspace.config.name} (${direction}) · 仅更新视图文件 (${writtenFiles.length})\n`,
+    );
+    for (const r of results) {
+      process.stdout.write(
+        `  - ${r.viewId}: ${r.layerCount} 层, 移动 ${r.movedCount} 节点` +
+          `${r.addedCount > 0 ? `, 补入 ${r.addedCount} 节点` : ''}` +
+          ` | 重叠 ${r.beforeOverlaps}→${r.afterOverlaps}, 穿卡 ${r.beforePenetrations}→${r.afterPenetrations}, 告警 ${r.beforeWarnings}→${r.afterWarnings}\n`,
+      );
+    }
+  }
+
+  return 0;
 }
 
 async function cmdSummary(parsed: ParsedFlags): Promise<number> {
@@ -827,8 +995,18 @@ async function main(): Promise<void> {
         process.exit(code);
         break;
       }
+      case 'workspaces': {
+        const code = await cmdWorkspaces(parsed);
+        process.exit(code);
+        break;
+      }
       case 'validate': {
         const code = await cmdValidate(parsed);
+        process.exit(code);
+        break;
+      }
+      case 'layout': {
+        const code = await cmdLayout(parsed);
         process.exit(code);
         break;
       }

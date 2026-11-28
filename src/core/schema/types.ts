@@ -347,7 +347,11 @@ export type DiagnosticCode =
   | 'W_DANGLING_VIEW_NODE'
   | 'W_DANGLING_VIEW_EDGE'
   | 'W_PARTITION_MISMATCH'
-  | 'W_UNKNOWN_FIELD';
+  | 'W_UNKNOWN_FIELD'
+  | 'W_CANVAS_NODE_OVERLAP'
+  | 'W_CANVAS_EDGE_CROSSES_CARD'
+  | 'W_CANVAS_LABEL_OVERLAP'
+  | 'W_CANVAS_NODE_OUTLIER';
 
 export interface DiagnosticItem {
   code: DiagnosticCode;

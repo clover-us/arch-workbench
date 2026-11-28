@@ -27,6 +27,7 @@ export interface ExternalFileChangeEvent {
   path: string;
   content: string;
   sha256?: string;
+  deleted?: boolean;
 }
 
 /**
@@ -168,6 +169,16 @@ export class NativeFsAdapter implements WorkspaceStorageAdapter {
     try {
       normPath = normalizeArchRelativePath(event.path);
     } catch {
+      return;
+    }
+
+    if (event.deleted === true) {
+      this.lastWrittenHash.delete(normPath);
+      this.currentFiles.delete(normPath);
+      this.canonicalFiles.delete(normPath);
+      for (const handler of this.externalHandlers) {
+        handler(normPath, '');
+      }
       return;
     }
 

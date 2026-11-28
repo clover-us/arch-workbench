@@ -73,6 +73,10 @@ import {
   type StagingDocument,
 } from '../core/engine/staging';
 import {
+  computeAutoLayout,
+  type LayoutDirection,
+} from '../core/engine/autoLayout';
+import {
   detectArchitectureDrift,
   importApiContractToEntity,
   importDockerComposeToWorkspace,
@@ -126,6 +130,12 @@ export type WorkspaceOpenPromptState =
       kind: 'missing_arch';
       rootDir: string;
       detail: string;
+      discoveredWorkspaces?: Array<{
+        archDir: string;
+        repoRoot: string;
+        relativePath: string;
+        name: string;
+      }>;
     }
   | {
       kind: 'open_error';
@@ -269,6 +279,7 @@ export interface WorkspaceStoreState {
   setEdgeWaypoints: (edgeId: string, waypoints: Point[]) => void;
   resetEdgeToAutoRoute: (edgeId: string) => void;
   resetAllManualRoutes: () => void;
+  autoLayoutActiveView: (direction?: LayoutDirection) => { movedCount: number; layerCount: number };
   createEntityAtPosition: (kind: EntityKind, worldX: number, worldY: number) => string | null;
   spawnDownstreamEntity: (sourceEntityId: string) => string | null;
   groupSelectedEntities: (mode: 'visual_group' | 'domain') => boolean;
@@ -360,6 +371,7 @@ export interface WorkspaceStoreState {
   resetVfsBaseline: () => Promise<void>;
   mountNativeWorkspace: (rootDir: string, transport: NativeFsTransport) => Promise<void>;
   pickAndOpenLocalWorkspace: () => Promise<{ ok: boolean; message: string }>;
+  openDiscoveredWorkspace: (repoRoot: string) => Promise<{ ok: boolean; message: string }>;
   dismissWorkspaceOpenPrompt: () => void;
   confirmInitPendingWorkspace: () => Promise<{ ok: boolean; message: string }>;
   goHome: () => void;
@@ -1258,6 +1270,31 @@ export const useWorkspaceStore = create<WorkspaceStoreState>((set, get) => {
           nextView,
         ),
       );
+    },
+
+    autoLayoutActiveView: (direction = 'LR') => {
+      const state = get();
+      const view = state.workspace.views[state.activeViewId];
+      if (view === undefined) return { movedCount: 0, layerCount: 0 };
+      const lod = view.kind === 'er' ? 'detail' : 'standard';
+      const result = computeAutoLayout(state.workspace.model, view, {
+        direction,
+        lod,
+        gridSize: state.workspace.config.preferences.gridSize,
+        resetWaypoints: true,
+      });
+      if (result.movedCount > 0 || result.addedCount > 0) {
+        // 仅派发 ViewCommand：严格保证只脏标当前 views/*.view.yaml，model/*.yaml 保持 Clean，且支持 Cmd/Ctrl+Z 撤销
+        get().dispatchCommand(
+          createViewMutationCommand(
+            view.id,
+            `自动分层排版（${direction}）`,
+            view,
+            result.view,
+          ),
+        );
+      }
+      return { movedCount: result.movedCount, layerCount: result.layerCount };
     },
 
     createEntityAtPosition: (kind, worldX, worldY) => {
@@ -2434,8 +2471,16 @@ export const useWorkspaceStore = create<WorkspaceStoreState>((set, get) => {
           });
           const nextStatuses = await adapter.getFileStatuses();
           const stagingRaw = files[WORKSPACE_FILE_PATHS.STAGING_CANDIDATES];
+          const curActiveViewId = get().activeViewId;
+          const nextActiveViewId =
+            parsed.workspace.views[curActiveViewId] !== undefined
+              ? curActiveViewId
+              : parsed.workspace.views[parsed.workspace.config.defaultViewId] !== undefined
+                ? parsed.workspace.config.defaultViewId
+                : (Object.keys(parsed.workspace.views)[0] ?? curActiveViewId);
           set({
             workspace: parsed.workspace,
+            activeViewId: nextActiveViewId,
             rawEntityFileSource: parsed.rawEntityFileSource,
             validationReport: report,
             stagingDoc: stagingRaw !== undefined ? parseStagingDocument(stagingRaw) : null,
@@ -2536,16 +2581,31 @@ export const useWorkspaceStore = create<WorkspaceStoreState>((set, get) => {
       } catch (err) {
         const detail = err instanceof Error ? err.message : String(err);
         if (detail.includes('ERR_NO_ARCH_WORKSPACE')) {
+          let discoveredWorkspaces: Array<{
+            archDir: string;
+            repoRoot: string;
+            relativePath: string;
+            name: string;
+          }> = [];
+          try {
+            discoveredWorkspaces = await transport.discoverWorkspaces(pickedDir);
+          } catch {
+            discoveredWorkspaces = [];
+          }
           set({
             workspaceOpenPrompt: {
               kind: 'missing_arch',
               rootDir: pickedDir,
               detail: detail.replace(/^ERR_NO_ARCH_WORKSPACE:\s*/, ''),
+              ...(discoveredWorkspaces.length > 0 ? { discoveredWorkspaces } : {}),
             },
           });
           return {
             ok: false,
-            message: `未在所选目录找到 .arch/ 工作区：${pickedDir}`,
+            message:
+              discoveredWorkspaces.length > 0
+                ? `根目录无 .arch/，在子目录中发现了 ${discoveredWorkspaces.length} 个工作区，请选择目标子工作区`
+                : `未在所选目录找到 .arch/ 工作区：${pickedDir}`,
           };
         }
         set({
@@ -2565,6 +2625,33 @@ export const useWorkspaceStore = create<WorkspaceStoreState>((set, get) => {
       }
       set({ appRoute: 'workspace', workspaceOpenPrompt: null });
       return { ok: true, message: `已挂载本地工作区：${pickedDir}` };
+    },
+
+    openDiscoveredWorkspace: async (repoRoot) => {
+      if (!isTauriDesktopRuntime()) {
+        return { ok: false, message: '仅桌面端支持打开本地工作区' };
+      }
+      const transport = new TauriNativeFsTransport();
+      try {
+        await get().mountNativeWorkspace(repoRoot, transport);
+      } catch (err) {
+        const detail = err instanceof Error ? err.message : String(err);
+        set({
+          workspaceOpenPrompt: {
+            kind: 'open_error',
+            rootDir: repoRoot,
+            detail,
+          },
+        });
+        return { ok: false, message: `打开子工作区失败：${detail}` };
+      }
+      try {
+        localStorage.setItem('arch_workbench_last_dir', repoRoot);
+      } catch {
+        // ignore storage quota errors
+      }
+      set({ appRoute: 'workspace', workspaceOpenPrompt: null });
+      return { ok: true, message: `已挂载子工作区：${repoRoot}` };
     },
 
     dismissWorkspaceOpenPrompt: () => {
