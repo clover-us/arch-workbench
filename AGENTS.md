@@ -25,7 +25,7 @@
    - 修改实体属性时，**MUST NOT** 脏标任何 `views/*.view.yaml`；拖拽节点/调拐点时，**MUST NOT** 脏标任何 `model/*.yaml`。
 2. **严禁视口操作触发写盘：** 日常画布平移（Pan）与滚轮缩放（Zoom）属于瞬态浏览行为，**NEVER** 写入 `views/*.view.yaml` 或触发 Git Diff。
 3. **严禁破坏全屏纯净画布：**
-   - **NEVER** 添加常驻左侧资源树或常驻右侧固定宽侧栏挤压画布。画布默认可视面积必须占视口 95% 以上。
+   - **NEVER** 添加默认展开的常驻宽资源树或常驻右侧固定宽侧栏挤压画布。允许在画布左侧提供一列极窄（`44px`）常驻图标导航栏（Activity Rail），其展开面板必须默认收起、点击后以浮层叠加展开（绝不挤压画布坐标布局），且在 Zen 模式（`Z`）下连同左列一并隐藏。画布默认可视面积必须占视口 95% 以上。
    - **NEVER** 将 `Routing X-Ray`（膨胀框、稀疏网格、Clearance / Bend Penalty 调参）放入底部“源码与同步”抽屉或顶部常驻工具栏；它只能通过 `Cmd/Ctrl + K` 或 `Shift + X` 显隐。
    - 底部状态条收起态高度严格锁定为 `28px`，默认收起。
 4. **严禁在 `pointermove` 中执行重计算：** 拖拽期间 **NEVER** 逐帧入栈 `ViewCommand`、序列化 YAML、算 Diff 或写盘；仅在 `pointerup` 时合并派发单条 `ViewCommand`。

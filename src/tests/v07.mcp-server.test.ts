@@ -99,9 +99,12 @@ describe('v0.7 · 本地 MCP Server（JSON-RPC 2.0 协议、语义读写隔离�
       method: 'tools/list',
     });
     const toolsList = (toolsResp?.result as { tools: Array<{ name: string }> }).tools;
-    expect(toolsList.length).toBe(15);
+    expect(toolsList.length).toBe(18);
     expect(toolsList.some((t) => t.name === 'arch_get_entity_context')).toBe(true);
     expect(toolsList.some((t) => t.name === 'arch_upsert_entity')).toBe(true);
+    expect(toolsList.some((t) => t.name === 'arch_upsert_flow')).toBe(true);
+    expect(toolsList.some((t) => t.name === 'arch_upsert_adr')).toBe(true);
+    expect(toolsList.some((t) => t.name === 'arch_manage_view')).toBe(true);
     expect(toolsList.some((t) => t.name === 'arch_apply_batch')).toBe(true);
     expect(toolsList.some((t) => t.name === 'arch_lint_canvas')).toBe(true);
     expect(toolsList.some((t) => t.name === 'arch_auto_layout')).toBe(true);

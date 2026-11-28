@@ -1,5 +1,7 @@
-import { useState } from 'react';
+import { useMemo, useState } from 'react';
 import { AlertCircle, AlertTriangle, Check, CheckCircle2, Code2, Container, Database, FileCode2, FolderOpen, GitBranch, ShieldCheck } from 'lucide-react';
+import { lintViewCanvas } from '../../core/engine/canvasLint';
+import { applyEnvironmentOverlayToModel } from '../../core/engine/overlays';
 import { useWorkspaceStore, type DrawerTab } from '../../store/useWorkspaceStore';
 import type { ArchCanvasStats } from '../canvas/ArchCanvas';
 
@@ -10,6 +12,7 @@ interface BottomStatusBarProps {
 export function BottomStatusBar({ stats }: BottomStatusBarProps) {
   const workspace = useWorkspaceStore((s) => s.workspace);
   const activeViewId = useWorkspaceStore((s) => s.activeViewId);
+  const activeEnvOverlayId = useWorkspaceStore((s) => s.activeEnvOverlayId);
   const storageMode = useWorkspaceStore((s) => s.storageMode);
   const nativeRootDir = useWorkspaceStore((s) => s.nativeRootDir);
   const gitBranch = useWorkspaceStore((s) => s.gitBranch);
@@ -23,9 +26,19 @@ export function BottomStatusBar({ stats }: BottomStatusBarProps) {
   const [copiedPath, setCopiedPath] = useState(false);
 
   const activeView = workspace.views[activeViewId];
+  const effectiveModel = useMemo(
+    () => applyEnvironmentOverlayToModel(workspace.model, activeEnvOverlayId),
+    [workspace.model, activeEnvOverlayId],
+  );
+  const canvasLintCount = useMemo(() => {
+    if (activeView === undefined) return 0;
+    return lintViewCanvas(effectiveModel, activeView).warnings.length;
+  }, [effectiveModel, activeView]);
+
   const dirtyCount = fileStatuses.filter((f) => f.dirty).length;
   const errorCount = validationReport.errors.length;
   const warningCount = validationReport.warnings.length;
+  const totalLintCount = errorCount + warningCount + canvasLintCount;
 
   const noiseReductionPct =
     stats.rawEdgeCount > 0
@@ -131,7 +144,16 @@ export function BottomStatusBar({ stats }: BottomStatusBarProps) {
           ) : warningCount > 0 ? (
             <>
               <AlertTriangle className="h-3.5 w-3.5 shrink-0 text-amber-400" />
-              <span className="tabular-nums leading-none text-amber-400">{warningCount} 警告</span>
+              <span className="tabular-nums leading-none text-amber-400">
+                {warningCount} 警告{canvasLintCount > 0 ? ` · ${canvasLintCount} 排版` : ''}
+              </span>
+            </>
+          ) : canvasLintCount > 0 ? (
+            <>
+              <AlertTriangle className="h-3.5 w-3.5 shrink-0 text-sky-400" />
+              <span className="tabular-nums leading-none text-sky-400">
+                {canvasLintCount} 排版建议
+              </span>
             </>
           ) : (
             <>
@@ -167,7 +189,7 @@ export function BottomStatusBar({ stats }: BottomStatusBarProps) {
           ) : (
             <ShieldCheck className="h-3.5 w-3.5" />
           ),
-          errorCount + warningCount > 0 ? String(errorCount + warningCount) : undefined,
+          totalLintCount > 0 ? String(totalLintCount) : undefined,
         )}
       </div>
     </div>

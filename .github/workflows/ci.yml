@@ -29,8 +29,10 @@ jobs:
       - name: Install dependencies
         run: npm ci
 
-      - name: Strict TypeScript typecheck
-        run: npm run typecheck
+      - name: Strict TypeScript typecheck & version consistency check
+        run: |
+          npm run typecheck
+          npm run version:check
 
       - name: Build standalone MCP Server & CLI bundles
         run: |

@@ -29,8 +29,10 @@ import {
   type SerializedWorkspaceFiles,
 } from '../engine/serializer';
 import { validateWorkspace } from '../engine/validator';
-import { ID_PATTERN, WORKSPACE_FILE_PATHS } from '../schema/constants';
+import { ID_PATTERN, SUPPORTED_SCHEMA_VERSION, WORKSPACE_FILE_PATHS } from '../schema/constants';
 import type {
+  AdrStatus,
+  ArchitectureDecisionRecord,
   CacheSpec,
   Cardinality,
   ColumnConstraint,
@@ -48,12 +50,15 @@ import type {
   FlowStepLoop,
   GatewaySpec,
   MemberKind,
+  NodeProjection,
   QueueSpec,
   Relation,
   RelationKind,
   ServiceSpec,
   TableSpec,
   ValidationReport,
+  ViewDocument,
+  ViewKind,
   WorkspaceState,
 } from '../schema/types';
 import {
@@ -1055,6 +1060,417 @@ function applyFlowUpsertToWorkspace(
   return { action, flowId: id };
 }
 
+function readStringArray(raw: unknown): string[] | undefined {
+  if (!Array.isArray(raw)) return undefined;
+  const out: string[] = [];
+  for (const item of raw) {
+    if (typeof item !== 'string') return undefined;
+    const trimmed = item.trim();
+    if (trimmed !== '') out.push(trimmed);
+  }
+  return out;
+}
+
+const VALID_ADR_STATUSES: ReadonlySet<string> = new Set([
+  'proposed',
+  'accepted',
+  'deprecated',
+  'superseded',
+]);
+
+const ADR_ALLOWED_KEYS: ReadonlySet<string> = new Set([
+  'id',
+  'title',
+  'status',
+  'date',
+  'deciders',
+  'context',
+  'decision',
+  'consequences',
+  'entityIds',
+  'relationIds',
+  'supersededBy',
+  'delete',
+  'dryRun',
+]);
+
+function applyAdrUpsertToWorkspace(
+  workspace: WorkspaceState,
+  args: Record<string, unknown>,
+): { action: 'created' | 'updated' | 'deleted'; adrId: string; error?: string } {
+  const unknownKeys = findUnknownKeys(args, ADR_ALLOWED_KEYS);
+  if (unknownKeys.length > 0) {
+    return {
+      action: 'created',
+      adrId: '',
+      error: `ADR payload has unknown field(s): ${unknownKeys.join(', ')}`,
+    };
+  }
+  const id = readOptionalString(args, 'id')?.trim() ?? '';
+  if (!ID_PATTERN.test(id)) {
+    return {
+      action: 'created',
+      adrId: id,
+      error: `Invalid ADR id "${id}" (must match ${ID_PATTERN.source})`,
+    };
+  }
+
+  const shouldDelete = readOptionalBoolean(args, 'delete') === true;
+  if (shouldDelete) {
+    if (workspace.model.adrs === undefined || workspace.model.adrs[id] === undefined) {
+      return { action: 'deleted', adrId: id, error: `ADR not found: ${id}` };
+    }
+    delete workspace.model.adrs[id];
+    if (Object.keys(workspace.model.adrs).length === 0) {
+      delete workspace.model.adrs;
+    }
+    return { action: 'deleted', adrId: id };
+  }
+
+  const existing = workspace.model.adrs?.[id];
+  const action: 'created' | 'updated' = existing !== undefined ? 'updated' : 'created';
+  const title = readOptionalString(args, 'title')?.trim() ?? existing?.title ?? '';
+  const decision = readOptionalString(args, 'decision')?.trim() ?? existing?.decision ?? '';
+  const statusRaw = readOptionalString(args, 'status')?.trim() ?? existing?.status ?? 'proposed';
+  if (title === '') {
+    return { action, adrId: id, error: `ADR "${id}" requires non-empty "title"` };
+  }
+  if (decision === '') {
+    return { action, adrId: id, error: `ADR "${id}" requires non-empty "decision"` };
+  }
+  if (!VALID_ADR_STATUSES.has(statusRaw)) {
+    return {
+      action,
+      adrId: id,
+      error: `ADR "${id}" has invalid status "${statusRaw}"; expected proposed | accepted | deprecated | superseded`,
+    };
+  }
+
+  const date =
+    readOptionalString(args, 'date')?.trim() ??
+    existing?.date ??
+    new Date().toISOString().slice(0, 10);
+  const context = readOptionalString(args, 'context')?.trim() ?? existing?.context ?? '';
+
+  const adr: ArchitectureDecisionRecord = {
+    id,
+    title,
+    status: statusRaw as AdrStatus,
+    date,
+    context,
+    decision,
+  };
+
+  if (args['consequences'] !== undefined) {
+    const c = readOptionalString(args, 'consequences')?.trim();
+    if (c !== undefined && c !== '') adr.consequences = c;
+  } else if (existing?.consequences !== undefined) {
+    adr.consequences = existing.consequences;
+  }
+
+  if (args['supersededBy'] !== undefined) {
+    const s = readOptionalString(args, 'supersededBy')?.trim();
+    if (s !== undefined && s !== '') adr.supersededBy = s;
+  } else if (existing?.supersededBy !== undefined) {
+    adr.supersededBy = existing.supersededBy;
+  }
+
+  if (args['deciders'] !== undefined) {
+    const dec = readStringArray(args['deciders']);
+    if (dec === undefined) {
+      return { action, adrId: id, error: `ADR "${id}".deciders must be a string array` };
+    }
+    if (dec.length > 0) adr.deciders = Array.from(new Set(dec));
+  } else if (existing?.deciders !== undefined && existing.deciders.length > 0) {
+    adr.deciders = [...existing.deciders];
+  }
+
+  if (args['entityIds'] !== undefined) {
+    const eids = readStringArray(args['entityIds']);
+    if (eids === undefined) {
+      return { action, adrId: id, error: `ADR "${id}".entityIds must be a string array` };
+    }
+    for (const eid of eids) {
+      if (workspace.model.entities[eid] === undefined) {
+        return {
+          action,
+          adrId: id,
+          error: `ADR "${id}" references unknown entityId "${eid}"`,
+        };
+      }
+    }
+    if (eids.length > 0) adr.entityIds = Array.from(new Set(eids)).sort(compareAscii);
+  } else if (existing?.entityIds !== undefined && existing.entityIds.length > 0) {
+    adr.entityIds = [...existing.entityIds];
+  }
+
+  if (args['relationIds'] !== undefined) {
+    const rids = readStringArray(args['relationIds']);
+    if (rids === undefined) {
+      return { action, adrId: id, error: `ADR "${id}".relationIds must be a string array` };
+    }
+    for (const rid of rids) {
+      if (workspace.model.relations[rid] === undefined) {
+        return {
+          action,
+          adrId: id,
+          error: `ADR "${id}" references unknown relationId "${rid}"`,
+        };
+      }
+    }
+    if (rids.length > 0) adr.relationIds = Array.from(new Set(rids)).sort(compareAscii);
+  } else if (existing?.relationIds !== undefined && existing.relationIds.length > 0) {
+    adr.relationIds = [...existing.relationIds];
+  }
+
+  if (workspace.model.adrs === undefined) {
+    workspace.model.adrs = {};
+  }
+  workspace.model.adrs[id] = adr;
+  return { action, adrId: id };
+}
+
+const VALID_VIEW_KINDS: ReadonlySet<string> = new Set(['architecture', 'er', 'flow']);
+
+const MANAGE_VIEW_ALLOWED_KEYS: ReadonlySet<string> = new Set([
+  'viewId',
+  'name',
+  'kind',
+  'rootEntityId',
+  'autoRollupEdges',
+  'consolidateEdges',
+  'addNodeIds',
+  'removeNodeIds',
+  'nodePositions',
+  'dryRun',
+]);
+
+function applyManageViewToWorkspace(
+  workspace: WorkspaceState,
+  args: Record<string, unknown>,
+): {
+  action: 'created' | 'updated';
+  viewId: string;
+  addedNodes: string[];
+  removedNodes: string[];
+  movedNodes: string[];
+  error?: string;
+} {
+  const unknownKeys = findUnknownKeys(args, MANAGE_VIEW_ALLOWED_KEYS);
+  if (unknownKeys.length > 0) {
+    return {
+      action: 'created',
+      viewId: '',
+      addedNodes: [],
+      removedNodes: [],
+      movedNodes: [],
+      error: `arch_manage_view has unknown field(s): ${unknownKeys.join(', ')}`,
+    };
+  }
+  const viewId = readOptionalString(args, 'viewId')?.trim() ?? '';
+  if (!ID_PATTERN.test(viewId)) {
+    return {
+      action: 'created',
+      viewId,
+      addedNodes: [],
+      removedNodes: [],
+      movedNodes: [],
+      error: `Invalid viewId "${viewId}" (must match ${ID_PATTERN.source})`,
+    };
+  }
+
+  const existing = workspace.views[viewId];
+  const action: 'created' | 'updated' = existing !== undefined ? 'updated' : 'created';
+
+  const nameRaw = readOptionalString(args, 'name')?.trim();
+  const kindRaw = readOptionalString(args, 'kind')?.trim();
+  if (kindRaw !== undefined && !VALID_VIEW_KINDS.has(kindRaw)) {
+    return {
+      action,
+      viewId,
+      addedNodes: [],
+      removedNodes: [],
+      movedNodes: [],
+      error: `Invalid view kind "${kindRaw}"; expected architecture | er | flow`,
+    };
+  }
+
+  if (existing === undefined && (nameRaw === undefined || nameRaw === '')) {
+    return {
+      action,
+      viewId,
+      addedNodes: [],
+      removedNodes: [],
+      movedNodes: [],
+      error: `Creating new view "${viewId}" requires non-empty "name"`,
+    };
+  }
+
+  const view: ViewDocument =
+    existing !== undefined
+      ? structuredClone(existing)
+      : {
+          schemaVersion: SUPPORTED_SCHEMA_VERSION,
+          id: viewId,
+          name: nameRaw ?? viewId,
+          kind: (kindRaw as ViewKind | undefined) ?? 'architecture',
+          autoRollupEdges: kindRaw !== 'er',
+          consolidateEdges: kindRaw !== 'er',
+          nodes: {},
+        };
+
+  if (nameRaw !== undefined && nameRaw !== '') view.name = nameRaw;
+  if (kindRaw !== undefined) view.kind = kindRaw as ViewKind;
+
+  if (args['rootEntityId'] !== undefined) {
+    const rootId = readOptionalString(args, 'rootEntityId')?.trim() ?? '';
+    if (rootId === '') {
+      delete view.rootEntityId;
+    } else {
+      if (workspace.model.entities[rootId] === undefined) {
+        return {
+          action,
+          viewId,
+          addedNodes: [],
+          removedNodes: [],
+          movedNodes: [],
+          error: `Unknown rootEntityId "${rootId}"`,
+        };
+      }
+      view.rootEntityId = rootId;
+    }
+  }
+
+  const autoRollup = readOptionalBoolean(args, 'autoRollupEdges');
+  if (autoRollup !== undefined) view.autoRollupEdges = autoRollup;
+  const consolidate = readOptionalBoolean(args, 'consolidateEdges');
+  if (consolidate !== undefined) view.consolidateEdges = consolidate;
+
+  const addedNodes: string[] = [];
+  const removedNodes: string[] = [];
+  const movedNodes: string[] = [];
+
+  if (args['removeNodeIds'] !== undefined) {
+    const rids = readStringArray(args['removeNodeIds']);
+    if (rids === undefined) {
+      return {
+        action,
+        viewId,
+        addedNodes,
+        removedNodes,
+        movedNodes,
+        error: 'removeNodeIds must be a string array',
+      };
+    }
+    for (const rid of rids) {
+      if (view.nodes[rid] !== undefined) {
+        delete view.nodes[rid];
+        removedNodes.push(rid);
+      }
+    }
+  }
+
+  if (args['addNodeIds'] !== undefined) {
+    const aids = readStringArray(args['addNodeIds']);
+    if (aids === undefined) {
+      return {
+        action,
+        viewId,
+        addedNodes,
+        removedNodes,
+        movedNodes,
+        error: 'addNodeIds must be a string array',
+      };
+    }
+    let slotIdx = Object.keys(view.nodes).length;
+    for (const aid of aids) {
+      if (workspace.model.entities[aid] === undefined) {
+        return {
+          action,
+          viewId,
+          addedNodes,
+          removedNodes,
+          movedNodes,
+          error: `Cannot add unknown entityId "${aid}" to view "${viewId}"`,
+        };
+      }
+      if (view.nodes[aid] === undefined) {
+        const col = slotIdx % 4;
+        const row = Math.floor(slotIdx / 4);
+        view.nodes[aid] = {
+          x: 120 + col * 320,
+          y: 120 + row * 200,
+        };
+        slotIdx += 1;
+        addedNodes.push(aid);
+      }
+    }
+  }
+
+  if (args['nodePositions'] !== undefined) {
+    if (!isPlainObject(args['nodePositions'])) {
+      return {
+        action,
+        viewId,
+        addedNodes,
+        removedNodes,
+        movedNodes,
+        error: 'nodePositions must be an object mapping entityId -> { x, y, pinned?, collapsed? }',
+      };
+    }
+    for (const [eid, rawPos] of Object.entries(args['nodePositions'])) {
+      if (workspace.model.entities[eid] === undefined) {
+        return {
+          action,
+          viewId,
+          addedNodes,
+          removedNodes,
+          movedNodes,
+          error: `nodePositions references unknown entityId "${eid}"`,
+        };
+      }
+      if (!isPlainObject(rawPos)) {
+        return {
+          action,
+          viewId,
+          addedNodes,
+          removedNodes,
+          movedNodes,
+          error: `nodePositions["${eid}"] must be an object`,
+        };
+      }
+      const x = readOptionalNumber(rawPos, 'x');
+      const y = readOptionalNumber(rawPos, 'y');
+      if (x === undefined || y === undefined) {
+        return {
+          action,
+          viewId,
+          addedNodes,
+          removedNodes,
+          movedNodes,
+          error: `nodePositions["${eid}"] requires numeric x and y`,
+        };
+      }
+      const prevNode = view.nodes[eid];
+      const nextNode: NodeProjection = {
+        ...(prevNode ?? {}),
+        x: Math.round(x),
+        y: Math.round(y),
+      };
+      const pinned = readOptionalBoolean(rawPos, 'pinned');
+      if (pinned !== undefined) nextNode.pinned = pinned;
+      const collapsed = readOptionalBoolean(rawPos, 'collapsed');
+      if (collapsed !== undefined) nextNode.collapsed = collapsed;
+      if (prevNode === undefined) addedNodes.push(eid);
+      else movedNodes.push(eid);
+      view.nodes[eid] = nextNode;
+    }
+  }
+
+  workspace.views[viewId] = view;
+  return { action, viewId, addedNodes, removedNodes, movedNodes };
+}
+
 /**
  * 沿 parentId 向上收集祖先链（严格维护 visited 防环保护）
  */
@@ -1444,11 +1860,114 @@ function buildToolDefinitions(readOnly: boolean): McpToolDefinition[] {
             items: { type: 'object' },
             description: 'Array of flow upsert payloads ({ id, name, category?, criticality?, trigger?, description?, steps: [{ order, relationId, memberId?, branch?: main|fallback|async, loop?, condition?, payloadSummary?, note? }] }).',
           },
+          adrs: {
+            type: 'array',
+            items: { type: 'object' },
+            description: 'Array of ADR upsert/delete payloads (same schema as arch_upsert_adr).',
+          },
           dryRun: {
             type: 'boolean',
             description: 'If true, validate the entire batch and return YAML diff preview without writing to disk (default: false).',
           },
         },
+        additionalProperties: false,
+      },
+    },
+    {
+      name: 'arch_upsert_flow',
+      description:
+        'Create, update, or delete a semantic business flow in .arch/model/flows.yaml without touching any views/*.view.yaml. Validates step order, relationId, branch enum, and loop structure strictly before writing.',
+      inputSchema: {
+        type: 'object',
+        properties: {
+          id: { type: 'string', description: 'Canonical flow ID (e.g. flow_place_order).' },
+          name: { type: 'string', description: 'Display name of the business flow.' },
+          category: { type: 'string', description: 'Optional flow category grouping.' },
+          criticality: { type: 'string', enum: ['P0', 'P1', 'P2'] },
+          trigger: { type: 'string', description: 'Optional trigger entry point (e.g. POST /v1/orders).' },
+          description: { type: 'string' },
+          steps: {
+            type: 'array',
+            items: { type: 'object' },
+            description: 'Ordered list of FlowStep items ({ order, relationId, memberId?, branch?, loop?, condition?, payloadSummary?, note? }).',
+          },
+          delete: {
+            type: 'boolean',
+            description: 'If true, delete the flow identified by id from model/flows.yaml.',
+          },
+          dryRun: {
+            type: 'boolean',
+            description: 'If true, return YAML diff preview without writing to disk (default: false).',
+          },
+        },
+        required: ['id'],
+        additionalProperties: false,
+      },
+    },
+    {
+      name: 'arch_upsert_adr',
+      description:
+        'Create, update, or delete an Architecture Decision Record (ADR) in .arch/model/adrs.yaml without touching any views/*.view.yaml. Validates status enum and linked entityIds/relationIds.',
+      inputSchema: {
+        type: 'object',
+        properties: {
+          id: { type: 'string', description: 'Canonical ADR ID (e.g. adr_001).' },
+          title: { type: 'string', description: 'Decision title.' },
+          status: { type: 'string', enum: ['proposed', 'accepted', 'deprecated', 'superseded'] },
+          date: { type: 'string', description: 'Decision date (YYYY-MM-DD).' },
+          deciders: { type: 'array', items: { type: 'string' } },
+          context: { type: 'string', description: 'Architectural background and constraints.' },
+          decision: { type: 'string', description: 'Chosen decision and rules.' },
+          consequences: { type: 'string', description: 'Trade-offs and downstream impact.' },
+          entityIds: { type: 'array', items: { type: 'string' } },
+          relationIds: { type: 'array', items: { type: 'string' } },
+          supersededBy: { type: 'string' },
+          delete: { type: 'boolean', description: 'If true, delete this ADR from model/adrs.yaml.' },
+          dryRun: {
+            type: 'boolean',
+            description: 'If true, return YAML diff preview without writing to disk (default: false).',
+          },
+        },
+        required: ['id'],
+        additionalProperties: false,
+      },
+    },
+    {
+      name: 'arch_manage_view',
+      description:
+        'Create or update a canvas view document (.arch/views/<viewId>.view.yaml): manage metadata, rootEntityId drill-down binding, and add/remove/position node projections. Strictly writes ONLY views/*.view.yaml and NEVER touches model/*.yaml.',
+      inputSchema: {
+        type: 'object',
+        properties: {
+          viewId: { type: 'string', description: 'Canonical view ID (e.g. view_l1_system).' },
+          name: { type: 'string', description: 'View display name (required when creating a new view).' },
+          kind: { type: 'string', enum: ['architecture', 'er', 'flow'] },
+          rootEntityId: {
+            type: 'string',
+            description: 'Optional drill-down root entity ID (pass empty string to clear).',
+          },
+          autoRollupEdges: { type: 'boolean' },
+          consolidateEdges: { type: 'boolean' },
+          addNodeIds: {
+            type: 'array',
+            items: { type: 'string' },
+            description: 'Entity IDs to project into this view at safe non-overlapping slots.',
+          },
+          removeNodeIds: {
+            type: 'array',
+            items: { type: 'string' },
+            description: 'Entity IDs to remove from this view projection (model entities remain intact).',
+          },
+          nodePositions: {
+            type: 'object',
+            description: 'Optional map of entityId -> { x, y, pinned?, collapsed? } to place or move nodes.',
+          },
+          dryRun: {
+            type: 'boolean',
+            description: 'If true, preview YAML diff without writing to disk (default: false).',
+          },
+        },
+        required: ['viewId'],
         additionalProperties: false,
       },
     },
@@ -1913,6 +2432,12 @@ export class ArchMcpServer {
         return this.toolUpsertEntity(args);
       case 'arch_upsert_relation':
         return this.toolUpsertRelation(args);
+      case 'arch_upsert_flow':
+        return this.toolUpsertFlow(args);
+      case 'arch_upsert_adr':
+        return this.toolUpsertAdr(args);
+      case 'arch_manage_view':
+        return this.toolManageView(args);
       case 'arch_apply_batch':
         return this.toolApplyBatch(args);
       case 'arch_import_docker_compose':
@@ -2605,6 +3130,165 @@ export class ArchMcpServer {
     });
   }
 
+  private async toolUpsertFlow(args: Record<string, unknown>): Promise<McpToolCallResult> {
+    if (this.readOnly) {
+      return makeToolJsonResult(
+        { error: 'MCP server is running in --readonly mode; write tools are disabled.' },
+        true,
+      );
+    }
+
+    const dryRun = readOptionalBoolean(args, 'dryRun') ?? false;
+    const shouldDelete = readOptionalBoolean(args, 'delete') === true;
+    const ctx = await this.loadContext();
+    const nextWorkspace = structuredClone(ctx.workspace);
+
+    let action: 'created' | 'updated' | 'deleted';
+    let flowId: string;
+
+    if (shouldDelete) {
+      flowId = readOptionalString(args, 'id')?.trim() ?? '';
+      if (!ID_PATTERN.test(flowId) || nextWorkspace.model.flows[flowId] === undefined) {
+        return makeToolJsonResult({ error: `Flow not found: ${flowId}` }, true);
+      }
+      delete nextWorkspace.model.flows[flowId];
+      action = 'deleted';
+    } else {
+      const payload: Record<string, unknown> = { ...args };
+      delete payload['dryRun'];
+      delete payload['delete'];
+      const applied = applyFlowUpsertToWorkspace(nextWorkspace, payload);
+      if (applied.error !== undefined) {
+        return makeToolJsonResult({ error: applied.error }, true);
+      }
+      // 严格校验所有步骤引用的 relationId 均存在于模型中
+      const savedFlow = nextWorkspace.model.flows[applied.flowId];
+      if (savedFlow !== undefined) {
+        for (let i = 0; i < savedFlow.steps.length; i += 1) {
+          const st = savedFlow.steps[i];
+          if (st !== undefined && nextWorkspace.model.relations[st.relationId] === undefined) {
+            return makeToolJsonResult(
+              {
+                error: `Flow "${applied.flowId}" steps[${i}] references unknown relationId "${st.relationId}"`,
+              },
+              true,
+            );
+          }
+        }
+      }
+      action = applied.action;
+      flowId = applied.flowId;
+    }
+
+    const commit = await this.commitWorkspaceMutation(ctx, nextWorkspace, {
+      dryRun,
+      modelOnly: true,
+    });
+    if (!commit.ok) {
+      return makeToolJsonResult(
+        {
+          error: 'Write blocked by Hard Validation Errors (zero files modified)',
+          lint: commit.lint,
+        },
+        true,
+      );
+    }
+
+    return makeToolJsonResult({
+      action,
+      flowId,
+      dryRun: commit.dryRun,
+      writtenFiles: commit.writtenFiles,
+      diffs: commit.diffs,
+      lint: commit.lint,
+    });
+  }
+
+  private async toolUpsertAdr(args: Record<string, unknown>): Promise<McpToolCallResult> {
+    if (this.readOnly) {
+      return makeToolJsonResult(
+        { error: 'MCP server is running in --readonly mode; write tools are disabled.' },
+        true,
+      );
+    }
+
+    const dryRun = readOptionalBoolean(args, 'dryRun') ?? false;
+    const ctx = await this.loadContext();
+    const nextWorkspace = structuredClone(ctx.workspace);
+    const applied = applyAdrUpsertToWorkspace(nextWorkspace, args);
+    if (applied.error !== undefined) {
+      return makeToolJsonResult({ error: applied.error }, true);
+    }
+
+    const commit = await this.commitWorkspaceMutation(ctx, nextWorkspace, {
+      dryRun,
+      modelOnly: true,
+    });
+    if (!commit.ok) {
+      return makeToolJsonResult(
+        {
+          error: 'Write blocked by Hard Validation Errors (zero files modified)',
+          lint: commit.lint,
+        },
+        true,
+      );
+    }
+
+    return makeToolJsonResult({
+      action: applied.action,
+      adrId: applied.adrId,
+      dryRun: commit.dryRun,
+      writtenFiles: commit.writtenFiles,
+      diffs: commit.diffs,
+      lint: commit.lint,
+    });
+  }
+
+  private async toolManageView(args: Record<string, unknown>): Promise<McpToolCallResult> {
+    if (this.readOnly) {
+      return makeToolJsonResult(
+        { error: 'MCP server is running in --readonly mode; write tools are disabled.' },
+        true,
+      );
+    }
+
+    const dryRun = readOptionalBoolean(args, 'dryRun') ?? false;
+    const ctx = await this.loadContext();
+    const nextWorkspace = structuredClone(ctx.workspace);
+    const applied = applyManageViewToWorkspace(nextWorkspace, args);
+    if (applied.error !== undefined) {
+      return makeToolJsonResult({ error: applied.error }, true);
+    }
+
+    // 严格 Model/View 物理隔离：仅写入 views/*.view.yaml，绝不触碰 model/*.yaml
+    const commit = await this.commitWorkspaceMutation(ctx, nextWorkspace, {
+      dryRun,
+      modelOnly: false,
+      viewsOnly: true,
+    });
+    if (!commit.ok) {
+      return makeToolJsonResult(
+        {
+          error: 'View write blocked by Hard Validation Errors (zero files modified)',
+          lint: commit.lint,
+        },
+        true,
+      );
+    }
+
+    return makeToolJsonResult({
+      action: applied.action,
+      viewId: applied.viewId,
+      addedNodes: applied.addedNodes,
+      removedNodes: applied.removedNodes,
+      movedNodes: applied.movedNodes,
+      dryRun: commit.dryRun,
+      writtenFiles: commit.writtenFiles,
+      diffs: commit.diffs,
+      lint: commit.lint,
+    });
+  }
+
   private async toolApplyBatch(args: Record<string, unknown>): Promise<McpToolCallResult> {
     if (this.readOnly) {
       return makeToolJsonResult(
@@ -2617,6 +3301,7 @@ export class ArchMcpServer {
     const rawEntities = args['entities'];
     const rawRelations = args['relations'];
     const rawFlows = args['flows'];
+    const rawAdrs = args['adrs'];
 
     if (rawEntities !== undefined && !Array.isArray(rawEntities)) {
       return makeToolJsonResult({ error: 'Argument "entities" must be an array' }, true);
@@ -2627,13 +3312,22 @@ export class ArchMcpServer {
     if (rawFlows !== undefined && !Array.isArray(rawFlows)) {
       return makeToolJsonResult({ error: 'Argument "flows" must be an array' }, true);
     }
+    if (rawAdrs !== undefined && !Array.isArray(rawAdrs)) {
+      return makeToolJsonResult({ error: 'Argument "adrs" must be an array' }, true);
+    }
 
     const entityItems = rawEntities ?? [];
     const relationItems = rawRelations ?? [];
     const flowItems = rawFlows ?? [];
-    if (entityItems.length === 0 && relationItems.length === 0 && flowItems.length === 0) {
+    const adrItems = rawAdrs ?? [];
+    if (
+      entityItems.length === 0 &&
+      relationItems.length === 0 &&
+      flowItems.length === 0 &&
+      adrItems.length === 0
+    ) {
       return makeToolJsonResult(
-        { error: 'Batch is empty: provide at least one item in entities, relations, or flows' },
+        { error: 'Batch is empty: provide at least one item in entities, relations, flows, or adrs' },
         true,
       );
     }
@@ -2643,6 +3337,7 @@ export class ArchMcpServer {
     const appliedEntities: Array<{ id: string; action: 'created' | 'updated' }> = [];
     const appliedRelations: Array<{ id: string; action: 'created' | 'updated' }> = [];
     const appliedFlows: Array<{ id: string; action: 'created' | 'updated' }> = [];
+    const appliedAdrs: Array<{ id: string; action: 'created' | 'updated' | 'deleted' }> = [];
 
     for (let i = 0; i < entityItems.length; i += 1) {
       const item = entityItems[i];
@@ -2698,6 +3393,24 @@ export class ArchMcpServer {
       appliedFlows.push({ id: res.flowId, action: res.action });
     }
 
+    for (let i = 0; i < adrItems.length; i += 1) {
+      const item = adrItems[i];
+      if (!isPlainObject(item)) {
+        return makeToolJsonResult(
+          { error: `Batch aborted (zero files modified): adrs[${i}] must be an object` },
+          true,
+        );
+      }
+      const res = applyAdrUpsertToWorkspace(nextWorkspace, item);
+      if (res.error !== undefined) {
+        return makeToolJsonResult(
+          { error: `Batch aborted (zero files modified): adrs[${i}] -> ${res.error}` },
+          true,
+        );
+      }
+      appliedAdrs.push({ id: res.adrId, action: res.action });
+    }
+
     const commit = await this.commitWorkspaceMutation(ctx, nextWorkspace, {
       dryRun,
       modelOnly: true,
@@ -2719,6 +3432,7 @@ export class ArchMcpServer {
         entities: appliedEntities,
         relations: appliedRelations,
         flows: appliedFlows,
+        adrs: appliedAdrs,
       },
       writtenFiles: commit.writtenFiles,
       diffs: commit.diffs,

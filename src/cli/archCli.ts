@@ -40,7 +40,7 @@ import {
 import { loadArchFilesFromDir, loadArchFilesFromGitRef } from './gitLoader';
 import { rasterizeSvgToPng } from './svgRasterizer';
 
-const CLI_VERSION = '0.9.2';
+const CLI_VERSION = '0.10.0';
 
 interface ParsedFlags {
   positionals: string[];

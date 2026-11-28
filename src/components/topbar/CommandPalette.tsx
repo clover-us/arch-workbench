@@ -53,6 +53,8 @@ export function CommandPalette({ onFitView }: CommandPaletteProps) {
   const openDrawer = useWorkspaceStore((s) => s.openDrawer);
   const openMcpConfig = useWorkspaceStore((s) => s.openMcpConfig);
   const openSettings = useWorkspaceStore((s) => s.openSettings);
+  const toggleLeftNav = useWorkspaceStore((s) => s.toggleLeftNav);
+  const selectLeftNavTab = useWorkspaceStore((s) => s.selectLeftNavTab);
   const goHome = useWorkspaceStore((s) => s.goHome);
   const resetAllManualRoutes = useWorkspaceStore((s) => s.resetAllManualRoutes);
   const autoLayoutActiveView = useWorkspaceStore((s) => s.autoLayoutActiveView);
@@ -175,6 +177,10 @@ export function CommandPalette({ onFitView }: CommandPaletteProps) {
         case 'reset_all_routes':
           resetAllManualRoutes();
           break;
+        case 'auto_layout_smart':
+          autoLayoutActiveView('auto');
+          requestAnimationFrame(() => onFitView());
+          break;
         case 'auto_layout_lr':
           autoLayoutActiveView('LR');
           requestAnimationFrame(() => onFitView());
@@ -191,6 +197,12 @@ export function CommandPalette({ onFitView }: CommandPaletteProps) {
           break;
         case 'open_settings':
           openSettings();
+          break;
+        case 'toggle_left_nav':
+          toggleLeftNav();
+          break;
+        case 'open_adr_manager':
+          selectLeftNavTab('adrs');
           break;
         case 'go_home':
           goHome();
@@ -212,8 +224,10 @@ export function CommandPalette({ onFitView }: CommandPaletteProps) {
       pickAndOpenLocalWorkspace,
       resetAllManualRoutes,
       routerOptions,
+      selectLeftNavTab,
       setActiveFlow,
       setActiveView,
+      toggleLeftNav,
       toggleRoutingXRay,
       toggleStyleMode,
       toggleTheme,

@@ -14,10 +14,12 @@ import type {
   SemanticModel,
   ViewDocument,
 } from '../schema/types';
+import { lintViewCanvas } from './canvasLint';
 import { projectView } from './projection';
 import { measureCardBounds } from './router';
 
 export type LayoutDirection = 'LR' | 'TB';
+export type SmartLayoutDirection = LayoutDirection | 'auto';
 
 export interface AutoLayoutOptions {
   /** 主流向：LR（左→右，默认架构图）或 TB（上→下） */
@@ -547,7 +549,65 @@ export function computeAutoLayout(
     }
   }
 
-  // 7. 清理重排后失效的手工边拐点（保留 hidden / sourceAnchor / targetAnchor / labelRatio）
+  // 7. 若视图存在 VisualGroup，按重排前归属该分组框的节点自动贴合调整分组外框，避免框与卡片脱节
+  let nextVisualGroups = view.visualGroups;
+  if (view.visualGroups !== undefined && view.visualGroups.length > 0) {
+    const padX = 32;
+    const padTop = 38;
+    const padBottom = 30;
+    nextVisualGroups = view.visualGroups.map((group) => {
+      const memberIds: string[] = [];
+      for (const [nid, origNode] of Object.entries(view.nodes)) {
+        const ent = model.entities[nid];
+        const b =
+          ent !== undefined
+            ? measureCardBounds(ent, origNode.x, origNode.y, lod, origNode.collapsed === true)
+            : { x: origNode.x, y: origNode.y, width: origNode.width ?? 230, height: origNode.height ?? 100 };
+        const cx = origNode.x + (origNode.width ?? b.width) / 2;
+        const cy = origNode.y + (origNode.height ?? b.height) / 2;
+        if (
+          cx >= group.x &&
+          cx <= group.x + group.width &&
+          cy >= group.y &&
+          cy <= group.y + group.height
+        ) {
+          memberIds.push(nid);
+        }
+      }
+      if (memberIds.length === 0) return structuredClone(group);
+
+      let minX = Number.POSITIVE_INFINITY;
+      let minY = Number.POSITIVE_INFINITY;
+      let maxX = Number.NEGATIVE_INFINITY;
+      let maxY = Number.NEGATIVE_INFINITY;
+      for (const mid of memberIds) {
+        const np = nextNodes[mid];
+        if (np === undefined) continue;
+        const ent = model.entities[mid];
+        const b =
+          ent !== undefined
+            ? measureCardBounds(ent, np.x, np.y, lod, np.collapsed === true)
+            : { x: np.x, y: np.y, width: np.width ?? 230, height: np.height ?? 100 };
+        const w = np.width ?? b.width;
+        const h = np.height ?? b.height;
+        if (np.x < minX) minX = np.x;
+        if (np.y < minY) minY = np.y;
+        if (np.x + w > maxX) maxX = np.x + w;
+        if (np.y + h > maxY) maxY = np.y + h;
+      }
+      if (!Number.isFinite(minX)) return structuredClone(group);
+
+      return {
+        ...structuredClone(group),
+        x: Math.round(minX - padX),
+        y: Math.round(minY - padTop),
+        width: Math.max(160, Math.round(maxX - minX + padX * 2)),
+        height: Math.max(110, Math.round(maxY - minY + padTop + padBottom)),
+      };
+    });
+  }
+
+  // 8. 清理重排后失效的手工边拐点（保留 hidden / sourceAnchor / targetAnchor / labelRatio）
   let nextEdges = view.edges;
   if (resetWaypoints && view.edges !== undefined) {
     const cleaned: NonNullable<ViewDocument['edges']> = {};
@@ -565,6 +625,9 @@ export function computeAutoLayout(
     ...view,
     nodes: nextNodes,
   };
+  if (nextVisualGroups !== undefined) {
+    nextView.visualGroups = nextVisualGroups;
+  }
   if (nextEdges !== undefined) {
     nextView.edges = nextEdges;
   } else {
@@ -579,4 +642,69 @@ export function computeAutoLayout(
     direction,
     lod,
   };
+}
+
+function scoreLayoutCandidate(
+  model: SemanticModel,
+  candidate: AutoLayoutResult,
+): number {
+  const lint = lintViewCanvas(model, candidate.view, { lod: candidate.lod });
+  let minX = Number.POSITIVE_INFINITY;
+  let minY = Number.POSITIVE_INFINITY;
+  let maxX = Number.NEGATIVE_INFINITY;
+  let maxY = Number.NEGATIVE_INFINITY;
+
+  for (const [nid, np] of Object.entries(candidate.view.nodes)) {
+    const ent = model.entities[nid];
+    const b =
+      ent !== undefined
+        ? measureCardBounds(ent, np.x, np.y, candidate.lod, np.collapsed === true)
+        : { x: np.x, y: np.y, width: np.width ?? 230, height: np.height ?? 100 };
+    const w = np.width ?? b.width;
+    const h = np.height ?? b.height;
+    if (np.x < minX) minX = np.x;
+    if (np.y < minY) minY = np.y;
+    if (np.x + w > maxX) maxX = np.x + w;
+    if (np.y + h > maxY) maxY = np.y + h;
+  }
+
+  const spanW = Number.isFinite(minX) ? Math.max(1, maxX - minX) : 1;
+  const spanH = Number.isFinite(minY) ? Math.max(1, maxY - minY) : 1;
+  const aspectRatio = spanW / spanH;
+  const idealAspect = candidate.view.kind === 'er' ? 1.45 : 1.6;
+  const aspectPenalty = Math.abs(Math.log(aspectRatio / idealAspect)) * 110;
+  const areaPenalty = (spanW * spanH) / 120000;
+
+  return (
+    lint.overlapCount * 10000 +
+    lint.cardPenetrationCount * 2000 +
+    lint.labelCollisionCount * 400 +
+    lint.crossingCount * 120 +
+    aspectPenalty +
+    areaPenalty
+  );
+}
+
+/**
+ * 智能最佳布局引擎：
+ * 确定性评估 LR（左→右）与 TB（上→下）两套候选排版的可读性代价（零重叠、零穿卡、
+ * 最少交叉线、最少标签压卡 + 黄金宽屏长宽比贴合度），自动挑选最优布局返回。
+ */
+export function computeSmartAutoLayout(
+  model: SemanticModel,
+  view: ViewDocument,
+  options: Omit<AutoLayoutOptions, 'direction'> & { direction?: SmartLayoutDirection } = {},
+): AutoLayoutResult {
+  if (options.direction === 'LR' || options.direction === 'TB') {
+    return computeAutoLayout(model, view, { ...options, direction: options.direction });
+  }
+
+  const lr = computeAutoLayout(model, view, { ...options, direction: 'LR' });
+  const tb = computeAutoLayout(model, view, { ...options, direction: 'TB' });
+
+  const lrScore = scoreLayoutCandidate(model, lr);
+  const tbScore = scoreLayoutCandidate(model, tb);
+
+  // 得分严格更优者胜出；相近时优先宽屏阅读友好的 LR
+  return tbScore + 15 < lrScore ? tb : lr;
 }

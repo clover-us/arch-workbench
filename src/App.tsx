@@ -1,8 +1,10 @@
 import { useCallback, useEffect, useRef, useState } from 'react';
 import { ArchCanvas, type ArchCanvasStats } from './components/canvas/ArchCanvas';
+import { LeftNavRail } from './components/canvas/LeftNavRail';
 import { SourceSyncDrawer } from './components/drawer/SourceSyncDrawer';
 import { ProjectsHome } from './components/home/ProjectsHome';
 import { FloatingInspector } from './components/inspector/FloatingInspector';
+import { FlowEditorPanel } from './components/inspector/FlowEditorPanel';
 import { CommandPalette } from './components/topbar/CommandPalette';
 import { McpConfigModal } from './components/topbar/McpConfigModal';
 import { SettingsModal } from './components/topbar/SettingsModal';
@@ -94,8 +96,10 @@ export default function App() {
   return (
     <main className="relative h-screen w-screen overflow-hidden">
       <ArchCanvas onFitViewRef={fitViewRef} onStatsChange={setStats} />
+      <LeftNavRail />
       <TopFloatingBar stats={stats} onFitView={handleFitView} />
       <FloatingInspector />
+      <FlowEditorPanel />
       <SourceSyncDrawer stats={stats} />
       <CommandPalette onFitView={handleFitView} />
       <McpConfigModal />

@@ -1,7 +1,10 @@
 import type {
+  ArchitectureDecisionRecord,
   Entity,
+  EnvironmentOverlay,
   Flow,
   Relation,
+  SemanticModel,
   ViewDocument,
   WorkspaceConfig,
   WorkspaceState,
@@ -10,10 +13,17 @@ import type {
 export type CommandTrack = 'model' | 'view';
 
 export interface PatchOp {
-  target: 'workspace' | 'entity' | 'relation' | 'flow' | 'view';
+  target: 'workspace' | 'entity' | 'relation' | 'flow' | 'adr' | 'overlay' | 'view';
   action: 'upsert' | 'delete';
   id: string;
-  value?: WorkspaceConfig | Entity | Relation | Flow | ViewDocument;
+  value?:
+    | WorkspaceConfig
+    | Entity
+    | Relation
+    | Flow
+    | ArchitectureDecisionRecord
+    | EnvironmentOverlay
+    | ViewDocument;
 }
 
 export interface CommandEnvelope {
@@ -59,12 +69,21 @@ function isFlow(value: PatchOp['value']): value is Flow {
   return value !== undefined && 'steps' in value && Array.isArray(value.steps);
 }
 
+function isAdr(value: PatchOp['value']): value is ArchitectureDecisionRecord {
+  return value !== undefined && 'title' in value && 'decision' in value && 'status' in value;
+}
+
+function isOverlay(value: PatchOp['value']): value is EnvironmentOverlay {
+  return value !== undefined && 'entityOverrides' in value;
+}
+
 function isViewDocument(value: PatchOp['value']): value is ViewDocument {
   return value !== undefined && 'nodes' in value;
 }
 
 /**
  * 不可变地将一组 PatchOp 应用到 WorkspaceState
+ * 完整保留 model.adrs 与 model.overlays，严禁在普通模型编辑时静默丢失。
  */
 export function applyPatchOps(
   workspace: WorkspaceState,
@@ -76,11 +95,15 @@ export function applyPatchOps(
   let nextEntities = workspace.model.entities;
   let nextRelations = workspace.model.relations;
   let nextFlows = workspace.model.flows;
+  let nextAdrs = workspace.model.adrs;
+  let nextOverlays = workspace.model.overlays;
   let nextViews = workspace.views;
 
   let entitiesCloned = false;
   let relationsCloned = false;
   let flowsCloned = false;
+  let adrsCloned = false;
+  let overlaysCloned = false;
   let viewsCloned = false;
 
   for (const op of ops) {
@@ -127,6 +150,30 @@ export function applyPatchOps(
         }
         break;
       }
+      case 'adr': {
+        if (!adrsCloned) {
+          nextAdrs = { ...(nextAdrs ?? {}) };
+          adrsCloned = true;
+        }
+        if (op.action === 'upsert' && isAdr(op.value)) {
+          nextAdrs![op.id] = structuredClone(op.value);
+        } else if (op.action === 'delete' && nextAdrs !== undefined) {
+          delete nextAdrs[op.id];
+        }
+        break;
+      }
+      case 'overlay': {
+        if (!overlaysCloned) {
+          nextOverlays = { ...(nextOverlays ?? {}) };
+          overlaysCloned = true;
+        }
+        if (op.action === 'upsert' && isOverlay(op.value)) {
+          nextOverlays![op.id] = structuredClone(op.value);
+        } else if (op.action === 'delete' && nextOverlays !== undefined) {
+          delete nextOverlays[op.id];
+        }
+        break;
+      }
       case 'view': {
         if (!viewsCloned) {
           nextViews = { ...nextViews };
@@ -142,17 +189,27 @@ export function applyPatchOps(
     }
   }
 
-  const modelChanged = entitiesCloned || relationsCloned || flowsCloned;
+  const modelChanged =
+    entitiesCloned || relationsCloned || flowsCloned || adrsCloned || overlaysCloned;
+  let nextModel: SemanticModel = workspace.model;
+  if (modelChanged) {
+    nextModel = {
+      schemaVersion: workspace.model.schemaVersion,
+      entities: nextEntities,
+      relations: nextRelations,
+      flows: nextFlows,
+    };
+    if (nextAdrs !== undefined && Object.keys(nextAdrs).length > 0) {
+      nextModel.adrs = nextAdrs;
+    }
+    if (nextOverlays !== undefined && Object.keys(nextOverlays).length > 0) {
+      nextModel.overlays = nextOverlays;
+    }
+  }
+
   return {
     config: nextConfig,
-    model: modelChanged
-      ? {
-          schemaVersion: workspace.model.schemaVersion,
-          entities: nextEntities,
-          relations: nextRelations,
-          flows: nextFlows,
-        }
-      : workspace.model,
+    model: nextModel,
     views: nextViews,
   };
 }

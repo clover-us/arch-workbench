@@ -9,7 +9,10 @@ import type {
   SegmentCrossing,
   SemanticModel,
 } from '../../core/schema/types';
-import type { ThemeMode } from '../../store/useWorkspaceStore';
+import type { StyleMode, ThemeMode } from '../../store/useWorkspaceStore';
+
+const SKETCH_FONT_STACK =
+  "'Segoe Print', 'Bradley Hand', 'Comic Sans MS', 'KaiTi', 'STKaiti', cursive, sans-serif";
 
 export interface EdgeDragPreview {
   edgeId: string;
@@ -22,6 +25,7 @@ interface EdgeLayerProps {
   routing: RoutingResult;
   lod: LodLevel;
   theme: ThemeMode;
+  styleMode?: StyleMode;
   crossingStyle: CrossingStyle;
   selectedEdgeId: string | null;
   flowLensActive: boolean;
@@ -232,6 +236,7 @@ export const EdgeLayer = React.memo(function EdgeLayer({
   routing,
   lod,
   theme,
+  styleMode = 'engineering',
   crossingStyle,
   selectedEdgeId,
   flowLensActive,
@@ -242,8 +247,21 @@ export const EdgeLayer = React.memo(function EdgeLayer({
   onEdgeContextMenu,
 }: EdgeLayerProps) {
   const isDark = theme === 'dark';
-  const haloBg = isDark ? '#0B0F17' : '#F8FAFC';
-  const haloBorder = isDark ? '#1E293B' : '#CBD5E1';
+  const isSketch = styleMode === 'sketch';
+  const haloBg = isSketch
+    ? isDark
+      ? '#1B1D26'
+      : '#FFFEFA'
+    : isDark
+      ? '#0B0F17'
+      : '#F8FAFC';
+  const haloBorder = isSketch
+    ? isDark
+      ? '#64748B'
+      : '#64748B'
+    : isDark
+      ? '#1E293B'
+      : '#CBD5E1';
   const badgeTextColor = isDark ? '#CBD5E1' : '#334155';
   const highlightAccent = isDark ? '#38BDF8' : '#0284C7';
 
@@ -333,17 +351,35 @@ export const EdgeLayer = React.memo(function EdgeLayer({
               );
             })}
 
-            {/* 主干正交线 */}
+            {/* 主干正交线（草图风启用手绘笔触扰动与双笔复描） */}
             <path
               d={d}
               fill="none"
               stroke={strokeColor}
-              strokeWidth={isSelected ? 2.4 : isHighlighted ? 2.1 : 1.5}
+              strokeWidth={
+                (isSelected ? 2.4 : isHighlighted ? 2.1 : 1.5) + (isSketch ? 0.55 : 0)
+              }
               strokeDasharray={dashArray}
               strokeLinecap="round"
               strokeLinejoin="round"
+              filter={isSketch ? 'url(#arch-sketch-stroke)' : undefined}
               pointerEvents="none"
             />
+            {isSketch && (
+              <path
+                d={d}
+                fill="none"
+                stroke={strokeColor}
+                strokeWidth={1.1}
+                strokeOpacity={0.35}
+                strokeDasharray={dashArray}
+                strokeLinecap="round"
+                strokeLinejoin="round"
+                transform="translate(1, 0.8)"
+                filter="url(#arch-sketch-stroke)"
+                pointerEvents="none"
+              />
+            )}
 
             {/* 手动拐点微圆点标记（仅选中或拖拽时显示，保持纯净画布克制感） */}
             {isSelected &&
@@ -376,14 +412,26 @@ export const EdgeLayer = React.memo(function EdgeLayer({
 
             {/* 终点箭头 */}
             {arrowD !== '' && (
-              <path d={arrowD} fill={strokeColor} pointerEvents="none" />
+              <path
+                d={arrowD}
+                fill={strokeColor}
+                filter={isSketch ? 'url(#arch-sketch-stroke)' : undefined}
+                pointerEvents="none"
+              />
             )}
 
             {/* 带画布同色 Halo 底衬的协议与计数徽章 */}
             {showLabel && (
               <g
-                transform={`translate(${labelPoint.x}, ${labelPoint.y})`}
-                style={{ cursor: 'pointer' }}
+                transform={
+                  isSketch
+                    ? `translate(${labelPoint.x}, ${labelPoint.y}) rotate(-1.4)`
+                    : `translate(${labelPoint.x}, ${labelPoint.y})`
+                }
+                style={{
+                  cursor: 'pointer',
+                  fontFamily: isSketch ? SKETCH_FONT_STACK : undefined,
+                }}
                 onClick={(e) => {
                   e.stopPropagation();
                   onSelectEdge(edge.id);
@@ -394,19 +442,20 @@ export const EdgeLayer = React.memo(function EdgeLayer({
                   y={-10}
                   width={pillWidth}
                   height={20}
-                  rx={5}
+                  rx={isSketch ? 8 : 5}
                   fill={haloBg}
                   stroke={isSelected || isHighlighted ? highlightAccent : haloBorder}
-                  strokeWidth={isSelected || isHighlighted ? 1.2 : 0.9}
+                  strokeWidth={isSketch ? 1.3 : isSelected || isHighlighted ? 1.2 : 0.9}
+                  filter={isSketch ? 'url(#arch-sketch-stroke)' : undefined}
                 />
                 <text
                   x={0}
                   y={3.5}
                   textAnchor="middle"
                   fill={isSelected || isHighlighted ? highlightAccent : badgeTextColor}
-                  fontSize={9.5}
+                  fontSize={isSketch ? 10 : 9.5}
                   fontWeight={edge.isConsolidated || edge.isRolledUp ? 600 : 500}
-                  className="font-mono"
+                  className={isSketch ? undefined : 'font-mono'}
                 >
                   {labelText}
                 </text>

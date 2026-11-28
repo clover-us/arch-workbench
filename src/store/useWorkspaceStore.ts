@@ -31,6 +31,7 @@ import {
   type ProjectEntry,
 } from '../utils/projectRegistry';
 import type {
+  ArchitectureDecisionRecord,
   BaseEntity,
   EdgeProjection,
   Entity,
@@ -49,7 +50,7 @@ import type {
   VisualGroup,
   WorkspaceState,
 } from '../core/schema/types';
-import { SUPPORTED_SCHEMA_VERSION } from '../core/schema/constants';
+import { ID_PATTERN, SUPPORTED_SCHEMA_VERSION } from '../core/schema/constants';
 import {
   APP_VERSION,
   GITHUB_RELEASES_URL,
@@ -73,8 +74,9 @@ import {
   type StagingDocument,
 } from '../core/engine/staging';
 import {
-  computeAutoLayout,
+  computeSmartAutoLayout,
   type LayoutDirection,
+  type SmartLayoutDirection,
 } from '../core/engine/autoLayout';
 import {
   detectArchitectureDrift,
@@ -115,6 +117,16 @@ import {
 export type ThemeMode = 'dark' | 'light';
 export type StyleMode = 'engineering' | 'sketch';
 export type DrawerTab = 'yaml' | 'sql' | 'assets' | 'lint';
+export type LeftNavTab = 'views' | 'palette' | 'entities' | 'flows' | 'adrs';
+export type AlignMode =
+  | 'left'
+  | 'center_x'
+  | 'right'
+  | 'top'
+  | 'center_y'
+  | 'bottom'
+  | 'distribute_h'
+  | 'distribute_v';
 export type AppRoute = 'home' | 'workspace';
 export type SettingsTabId = 'appearance' | 'canvas' | 'workspace' | 'mcp' | 'shortcuts' | 'about';
 export type UpdateCheckStatus =
@@ -221,6 +233,17 @@ export interface WorkspaceStoreState {
   drawerTab: DrawerTab;
   drawerHeight: number;
 
+  // 左侧常驻极窄导航栏（44px）对应的侧滑面板（默认收起，绝不写盘）
+  leftNavOpen: boolean;
+  leftNavTab: LeftNavTab;
+  editingAdrId: string | null;
+  pendingAdrLinkEntityId: string | null;
+  activeAdrHighlightId: string | null;
+
+  // Flow 业务链路编排悬浮面板与画布录制态（瞬态 UI，绝不写盘）
+  flowEditorOpen: boolean;
+  flowRecordingMode: boolean;
+
   // 视觉外观与模式
   theme: ThemeMode;
   styleMode: StyleMode;
@@ -245,6 +268,8 @@ export interface WorkspaceStoreState {
   setActiveView: (viewId: string) => void;
   drillDownEntity: (entityId: string) => boolean;
   focusEntityInWorkspace: (entityId: string, zoomToDetail?: boolean) => boolean;
+  focusCanvasTarget: (targetId: string) => boolean;
+  addEntityToActiveView: (entityId: string, position?: { x: number; y: number }) => boolean;
   setViewport: (viewId: string, viewport: ViewportState) => void;
   setDragTransient: (drag: DragTransientState | null) => void;
   commitNodeMove: (entityId: string, nextX: number, nextY: number) => void;
@@ -267,8 +292,25 @@ export interface WorkspaceStoreState {
     trigger?: string;
   }) => string;
   deleteFlow: (flowId: string) => void;
+  updateFlowMeta: (
+    flowId: string,
+    patch: Partial<Pick<Flow, 'name' | 'category' | 'criticality' | 'trigger' | 'description'>>,
+  ) => void;
   addStepToFlow: (flowId: string, step: FlowStep) => void;
+  updateFlowStep: (flowId: string, stepIndex: number, updater: (prev: FlowStep) => FlowStep) => void;
+  removeFlowStepAt: (flowId: string, stepIndex: number) => void;
+  reorderFlowSteps: (flowId: string, fromIndex: number, toIndex: number) => void;
   removeStepFromFlow: (flowId: string, relationId: string, order?: number) => void;
+  setFlowEditorOpen: (open: boolean) => void;
+  setFlowRecordingMode: (recording: boolean) => void;
+  upsertAdr: (adr: ArchitectureDecisionRecord) => { ok: boolean; error?: string };
+  deleteAdr: (adrId: string) => void;
+  unlinkAdrFromEntity: (adrId: string, entityId: string) => void;
+  toggleLeftNav: () => void;
+  selectLeftNavTab: (tab: LeftNavTab) => void;
+  closeLeftNav: () => void;
+  setActiveAdrHighlight: (adrId: string | null) => void;
+  openAdrEditor: (adrId: string | '__new__' | null, linkEntityId?: string | null) => void;
   createView: (input: {
     name: string;
     kind: ViewKind;
@@ -279,8 +321,30 @@ export interface WorkspaceStoreState {
   setEdgeWaypoints: (edgeId: string, waypoints: Point[]) => void;
   resetEdgeToAutoRoute: (edgeId: string) => void;
   resetAllManualRoutes: () => void;
-  autoLayoutActiveView: (direction?: LayoutDirection) => { movedCount: number; layerCount: number };
+  autoLayoutActiveView: (
+    direction?: SmartLayoutDirection,
+  ) => { movedCount: number; layerCount: number; direction: LayoutDirection };
   createEntityAtPosition: (kind: EntityKind, worldX: number, worldY: number) => string | null;
+  createEntityAndConnectFrom: (
+    sourceEntityId: string,
+    kind: EntityKind,
+    worldX: number,
+    worldY: number,
+  ) => string | null;
+  duplicateEntities: (entityIds: string[]) => string[];
+  alignSelectedEntities: (mode: AlignMode) => number;
+  updateVisualGroup: (
+    groupId: string,
+    updater: (prev: VisualGroup) => VisualGroup,
+    label?: string,
+  ) => void;
+  moveVisualGroup: (
+    groupId: string,
+    nextX: number,
+    nextY: number,
+    moveContainedNodes?: boolean,
+  ) => void;
+  deleteVisualGroup: (groupId: string) => void;
   spawnDownstreamEntity: (sourceEntityId: string) => string | null;
   groupSelectedEntities: (mode: 'visual_group' | 'domain') => boolean;
   dispatchCommand: (envelope: CommandEnvelope) => void;
@@ -489,6 +553,15 @@ export const useWorkspaceStore = create<WorkspaceStoreState>((set, get) => {
     drawerTab: 'yaml',
     drawerHeight: 280,
 
+    leftNavOpen: false,
+    leftNavTab: 'palette',
+    editingAdrId: null,
+    pendingAdrLinkEntityId: null,
+    activeAdrHighlightId: null,
+
+    flowEditorOpen: false,
+    flowRecordingMode: false,
+
     theme: initialEffectiveTheme,
     styleMode: initialAppPrefs.styleMode,
     zenMode: false,
@@ -583,6 +656,151 @@ export const useWorkspaceStore = create<WorkspaceStoreState>((set, get) => {
         zoom: nextZoom,
       });
       get().selectEntity(entityId);
+      return true;
+    },
+
+    focusCanvasTarget: (targetId) => {
+      const state = get();
+      // 1. 若命中实体 ID，直接聚焦并选中实体
+      if (state.workspace.model.entities[targetId] !== undefined) {
+        return state.focusEntityInWorkspace(targetId, false);
+      }
+
+      const activeView = state.workspace.views[state.activeViewId];
+      if (activeView === undefined) return false;
+
+      // 2. 若命中直接关系 ID，或 rollup:/consolidated: 合成边 ID，定位两端节点中点并选中边
+      let srcId: string | null = null;
+      let tgtId: string | null = null;
+      const directRel = state.workspace.model.relations[targetId];
+      if (directRel !== undefined) {
+        srcId = directRel.source.entityId;
+        tgtId = directRel.target.entityId;
+      } else {
+        const match = /^(?:rollup|consolidated):([^->]+)->([^:]+):/.exec(targetId);
+        if (match !== null) {
+          srcId = match[1] ?? null;
+          tgtId = match[2] ?? null;
+        }
+      }
+
+      if (srcId !== null && tgtId !== null) {
+        const srcNode = activeView.nodes[srcId];
+        const tgtNode = activeView.nodes[tgtId];
+        if (srcNode !== undefined && tgtNode !== undefined) {
+          const vw = typeof window !== 'undefined' ? window.innerWidth : 1280;
+          const vh = typeof window !== 'undefined' ? window.innerHeight : 800;
+          const midX = (srcNode.x + (srcNode.width ?? 230) / 2 + tgtNode.x + (tgtNode.width ?? 230) / 2) / 2;
+          const midY = (srcNode.y + (srcNode.height ?? 100) / 2 + tgtNode.y + (tgtNode.height ?? 100) / 2) / 2;
+          const nextZoom = 1;
+          get().setViewport(activeView.id, {
+            x: Math.round(vw / 2 - midX * nextZoom),
+            y: Math.round(vh / 2 - midY * nextZoom),
+            zoom: nextZoom,
+          });
+          get().selectEdge(targetId);
+          return true;
+        }
+        if (srcNode !== undefined) return state.focusEntityInWorkspace(srcId, false);
+        if (tgtNode !== undefined) return state.focusEntityInWorkspace(tgtId, false);
+      }
+
+      return false;
+    },
+
+    addEntityToActiveView: (entityId, position) => {
+      const state = get();
+      const entity = state.workspace.model.entities[entityId];
+      const view = state.workspace.views[state.activeViewId];
+      if (entity === undefined || view === undefined) return false;
+      if (view.nodes[entityId] !== undefined) {
+        if (position !== undefined) {
+          const grid = Math.max(10, state.workspace.config.preferences.gridSize || 20);
+          get().commitNodeMove(
+            entityId,
+            Math.round(position.x / grid) * grid,
+            Math.round(position.y / grid) * grid,
+          );
+          get().selectEntity(entityId);
+          return true;
+        }
+        return state.focusEntityInWorkspace(entityId, false);
+      }
+
+      const grid = Math.max(10, state.workspace.config.preferences.gridSize || 20);
+      const snap = (v: number): number => Math.round(v / grid) * grid;
+
+      let placedX: number;
+      let placedY: number;
+
+      if (position !== undefined) {
+        placedX = snap(position.x);
+        placedY = snap(position.y);
+      } else {
+        const existingRects = Object.entries(view.nodes).map(([nid, proj]) => {
+          const ent = state.workspace.model.entities[nid];
+          const lod = view.kind === 'er' ? 'detail' : 'standard';
+          const bounds =
+            ent !== undefined
+              ? measureCardBounds(ent, proj.x, proj.y, lod, proj.collapsed === true)
+              : { x: proj.x, y: proj.y, width: proj.width ?? 230, height: proj.height ?? 100 };
+          return {
+            x: proj.x,
+            y: proj.y,
+            width: proj.width ?? bounds.width,
+            height: proj.height ?? bounds.height,
+          };
+        });
+
+        const lod = view.kind === 'er' ? 'detail' : 'standard';
+        const newBounds = measureCardBounds(entity, 0, 0, lod, false);
+        let baseX = 120;
+        let baseY = 120;
+        if (existingRects.length > 0) {
+          baseX = Math.min(...existingRects.map((r) => r.x));
+          baseY = Math.min(...existingRects.map((r) => r.y));
+        }
+
+        const overlapsAny = (x: number, y: number): boolean =>
+          existingRects.some(
+            (r) =>
+              x < r.x + r.width + 32 &&
+              x + newBounds.width + 32 > r.x &&
+              y < r.y + r.height + 28 &&
+              y + newBounds.height + 28 > r.y,
+          );
+
+        placedX = snap(baseX);
+        placedY = snap(baseY);
+        let found = false;
+        for (let row = 0; row < 20 && !found; row += 1) {
+          for (let col = 0; col < 8 && !found; col += 1) {
+            const cx = snap(baseX + col * (newBounds.width + 60));
+            const cy = snap(baseY + row * (newBounds.height + 50));
+            if (!overlapsAny(cx, cy)) {
+              placedX = cx;
+              placedY = cy;
+              found = true;
+            }
+          }
+        }
+      }
+
+      const nextView = structuredClone(view);
+      nextView.nodes[entityId] = { x: placedX, y: placedY, pinned: true };
+      get().dispatchCommand(
+        createViewMutationCommand(
+          view.id,
+          `将 ${entity.name} 放入当前视图`,
+          view,
+          nextView,
+        ),
+      );
+      if (position !== undefined) {
+        get().selectEntity(entityId);
+      } else {
+        get().focusEntityInWorkspace(entityId, false);
+      }
       return true;
     },
 
@@ -939,8 +1157,50 @@ export const useWorkspaceStore = create<WorkspaceStoreState>((set, get) => {
         undoOps: [{ target: 'flow', action: 'upsert', id: flowId, value: structuredClone(prev) }],
       });
       if (state.activeFlowId === flowId) {
-        set({ activeFlowId: null, activeFlowStepOrder: null });
+        set({
+          activeFlowId: null,
+          activeFlowStepOrder: null,
+          flowEditorOpen: false,
+          flowRecordingMode: false,
+        });
       }
+    },
+
+    updateFlowMeta: (flowId, patch) => {
+      const state = get();
+      const prev = state.workspace.model.flows[flowId];
+      if (prev === undefined) return;
+      const next = structuredClone(prev);
+      if (patch.name !== undefined) {
+        const trimmed = patch.name.trim();
+        if (trimmed !== '') next.name = trimmed;
+      }
+      if (patch.category !== undefined) {
+        const trimmed = patch.category.trim();
+        if (trimmed === '') delete next.category;
+        else next.category = trimmed;
+      }
+      if (patch.criticality !== undefined) {
+        next.criticality = patch.criticality;
+      }
+      if (patch.trigger !== undefined) {
+        const trimmed = patch.trigger.trim();
+        if (trimmed === '') delete next.trigger;
+        else next.trigger = trimmed;
+      }
+      if (patch.description !== undefined) {
+        const trimmed = patch.description.trim();
+        if (trimmed === '') delete next.description;
+        else next.description = trimmed;
+      }
+      get().dispatchCommand({
+        commandId: nextCommandId('model'),
+        timestamp: Date.now(),
+        track: 'model',
+        label: `更新链路信息 ${next.name}`,
+        doOps: [{ target: 'flow', action: 'upsert', id: flowId, value: next }],
+        undoOps: [{ target: 'flow', action: 'upsert', id: flowId, value: structuredClone(prev) }],
+      });
     },
 
     addStepToFlow: (flowId, step) => {
@@ -954,6 +1214,71 @@ export const useWorkspaceStore = create<WorkspaceStoreState>((set, get) => {
         timestamp: Date.now(),
         track: 'model',
         label: `追加链路步骤 ${prev.name}`,
+        doOps: [{ target: 'flow', action: 'upsert', id: flowId, value: next }],
+        undoOps: [{ target: 'flow', action: 'upsert', id: flowId, value: structuredClone(prev) }],
+      });
+    },
+
+    updateFlowStep: (flowId, stepIndex, updater) => {
+      const state = get();
+      const prev = state.workspace.model.flows[flowId];
+      if (prev === undefined) return;
+      const targetStep = prev.steps[stepIndex];
+      if (targetStep === undefined) return;
+      const next = structuredClone(prev);
+      const updated = updater(structuredClone(targetStep));
+      next.steps[stepIndex] = updated;
+      next.steps.sort((a, b) => a.order - b.order);
+      get().dispatchCommand({
+        commandId: nextCommandId('model'),
+        timestamp: Date.now(),
+        track: 'model',
+        label: `编辑链路步骤 ${prev.name}`,
+        doOps: [{ target: 'flow', action: 'upsert', id: flowId, value: next }],
+        undoOps: [{ target: 'flow', action: 'upsert', id: flowId, value: structuredClone(prev) }],
+      });
+    },
+
+    removeFlowStepAt: (flowId, stepIndex) => {
+      const state = get();
+      const prev = state.workspace.model.flows[flowId];
+      if (prev === undefined || stepIndex < 0 || stepIndex >= prev.steps.length) return;
+      const next = structuredClone(prev);
+      next.steps.splice(stepIndex, 1);
+      get().dispatchCommand({
+        commandId: nextCommandId('model'),
+        timestamp: Date.now(),
+        track: 'model',
+        label: `删除链路步骤 ${prev.name}`,
+        doOps: [{ target: 'flow', action: 'upsert', id: flowId, value: next }],
+        undoOps: [{ target: 'flow', action: 'upsert', id: flowId, value: structuredClone(prev) }],
+      });
+    },
+
+    reorderFlowSteps: (flowId, fromIndex, toIndex) => {
+      const state = get();
+      const prev = state.workspace.model.flows[flowId];
+      if (
+        prev === undefined ||
+        fromIndex === toIndex ||
+        fromIndex < 0 ||
+        toIndex < 0 ||
+        fromIndex >= prev.steps.length ||
+        toIndex >= prev.steps.length
+      ) {
+        return;
+      }
+      const next = structuredClone(prev);
+      const [moved] = next.steps.splice(fromIndex, 1);
+      if (moved === undefined) return;
+      next.steps.splice(toIndex, 0, moved);
+      // 重排后保持清晰顺序号（1..N）
+      next.steps = next.steps.map((s, idx) => ({ ...s, order: idx + 1 }));
+      get().dispatchCommand({
+        commandId: nextCommandId('model'),
+        timestamp: Date.now(),
+        track: 'model',
+        label: `调整链路步骤顺序 ${prev.name}`,
         doOps: [{ target: 'flow', action: 'upsert', id: flowId, value: next }],
         undoOps: [{ target: 'flow', action: 'upsert', id: flowId, value: structuredClone(prev) }],
       });
@@ -980,6 +1305,183 @@ export const useWorkspaceStore = create<WorkspaceStoreState>((set, get) => {
         label: `移除链路步骤 ${prev.name}`,
         doOps: [{ target: 'flow', action: 'upsert', id: flowId, value: next }],
         undoOps: [{ target: 'flow', action: 'upsert', id: flowId, value: structuredClone(prev) }],
+      });
+    },
+
+    setFlowEditorOpen: (open) => {
+      set((state) => ({
+        flowEditorOpen: open && state.activeFlowId !== null,
+        flowRecordingMode: open ? state.flowRecordingMode : false,
+        // 打开 Flow 编排面板时关闭实体/边检查器，避免右侧浮卡叠加
+        selectedEntityId: open ? null : state.selectedEntityId,
+        selectedEntityIds: open ? [] : state.selectedEntityIds,
+        selectedEdgeId: open ? null : state.selectedEdgeId,
+      }));
+    },
+
+    setFlowRecordingMode: (recording) => {
+      set((state) => ({
+        flowRecordingMode: recording && state.activeFlowId !== null,
+        flowEditorOpen: recording ? true : state.flowEditorOpen,
+      }));
+    },
+
+    upsertAdr: (rawAdr) => {
+      const id = rawAdr.id.trim();
+      if (!ID_PATTERN.test(id)) {
+        return { ok: false, error: `非法 ADR ID "${id}"（须符合 ${ID_PATTERN.source}）` };
+      }
+      const title = rawAdr.title.trim();
+      const decision = rawAdr.decision.trim();
+      if (title === '') {
+        return { ok: false, error: 'ADR 标题不能为空' };
+      }
+      if (decision === '') {
+        return { ok: false, error: 'ADR 决策结论不能为空' };
+      }
+      const validStatuses: ReadonlySet<string> = new Set([
+        'proposed',
+        'accepted',
+        'deprecated',
+        'superseded',
+      ]);
+      if (!validStatuses.has(rawAdr.status)) {
+        return { ok: false, error: `非法 ADR 状态 "${rawAdr.status}"` };
+      }
+
+      const normalized: ArchitectureDecisionRecord = {
+        id,
+        title,
+        status: rawAdr.status,
+        date: rawAdr.date.trim() || new Date().toISOString().slice(0, 10),
+        context: rawAdr.context.trim(),
+        decision,
+      };
+      if (rawAdr.consequences !== undefined && rawAdr.consequences.trim() !== '') {
+        normalized.consequences = rawAdr.consequences.trim();
+      }
+      if (rawAdr.deciders !== undefined) {
+        const cleaned = Array.from(
+          new Set(rawAdr.deciders.map((d) => d.trim()).filter((d) => d !== '')),
+        );
+        if (cleaned.length > 0) normalized.deciders = cleaned;
+      }
+      if (rawAdr.entityIds !== undefined) {
+        const cleaned = Array.from(new Set(rawAdr.entityIds.filter((e) => e.trim() !== ''))).sort();
+        if (cleaned.length > 0) normalized.entityIds = cleaned;
+      }
+      if (rawAdr.relationIds !== undefined) {
+        const cleaned = Array.from(new Set(rawAdr.relationIds.filter((r) => r.trim() !== ''))).sort();
+        if (cleaned.length > 0) normalized.relationIds = cleaned;
+      }
+      if (rawAdr.supersededBy !== undefined && rawAdr.supersededBy.trim() !== '') {
+        normalized.supersededBy = rawAdr.supersededBy.trim();
+      }
+
+      const state = get();
+      const prev = state.workspace.model.adrs?.[id];
+      get().dispatchCommand({
+        commandId: nextCommandId('model'),
+        timestamp: Date.now(),
+        track: 'model',
+        label: prev !== undefined ? `更新 ADR ${id}` : `新建 ADR ${id}`,
+        doOps: [{ target: 'adr', action: 'upsert', id, value: structuredClone(normalized) }],
+        undoOps:
+          prev !== undefined
+            ? [{ target: 'adr', action: 'upsert', id, value: structuredClone(prev) }]
+            : [{ target: 'adr', action: 'delete', id }],
+      });
+      return { ok: true };
+    },
+
+    deleteAdr: (adrId) => {
+      const state = get();
+      const prev = state.workspace.model.adrs?.[adrId];
+      if (prev === undefined) return;
+      get().dispatchCommand({
+        commandId: nextCommandId('model'),
+        timestamp: Date.now(),
+        track: 'model',
+        label: `删除 ADR ${adrId}`,
+        doOps: [{ target: 'adr', action: 'delete', id: adrId }],
+        undoOps: [{ target: 'adr', action: 'upsert', id: adrId, value: structuredClone(prev) }],
+      });
+      if (state.editingAdrId === adrId) {
+        set({ editingAdrId: null });
+      }
+      if (state.activeAdrHighlightId === adrId) {
+        set({ activeAdrHighlightId: null });
+      }
+    },
+
+    unlinkAdrFromEntity: (adrId, entityId) => {
+      const state = get();
+      const prev = state.workspace.model.adrs?.[adrId];
+      if (prev === undefined || prev.entityIds === undefined) return;
+      const next = structuredClone(prev);
+      const filtered = (next.entityIds ?? []).filter((id) => id !== entityId);
+      if (filtered.length > 0) {
+        next.entityIds = filtered;
+      } else {
+        delete next.entityIds;
+      }
+      get().dispatchCommand({
+        commandId: nextCommandId('model'),
+        timestamp: Date.now(),
+        track: 'model',
+        label: `解除 ADR ${adrId} 与 ${entityId} 关联`,
+        doOps: [{ target: 'adr', action: 'upsert', id: adrId, value: next }],
+        undoOps: [{ target: 'adr', action: 'upsert', id: adrId, value: structuredClone(prev) }],
+      });
+    },
+
+    toggleLeftNav: () => {
+      set((state) => ({
+        leftNavOpen: !state.leftNavOpen,
+        editingAdrId: state.leftNavOpen ? null : state.editingAdrId,
+        pendingAdrLinkEntityId: state.leftNavOpen ? null : state.pendingAdrLinkEntityId,
+      }));
+    },
+
+    selectLeftNavTab: (tab) => {
+      set((state) => {
+        if (state.leftNavOpen && state.leftNavTab === tab) {
+          return {
+            leftNavOpen: false,
+            editingAdrId: null,
+            pendingAdrLinkEntityId: null,
+          };
+        }
+        return {
+          leftNavOpen: true,
+          leftNavTab: tab,
+          editingAdrId: tab === 'adrs' ? state.editingAdrId : null,
+        };
+      });
+    },
+
+    closeLeftNav: () => {
+      set({
+        leftNavOpen: false,
+        editingAdrId: null,
+        pendingAdrLinkEntityId: null,
+      });
+    },
+
+    setActiveAdrHighlight: (adrId) => {
+      set({ activeAdrHighlightId: adrId });
+    },
+
+    openAdrEditor: (adrId, linkEntityId = null) => {
+      if (adrId === null) {
+        set({ editingAdrId: null, pendingAdrLinkEntityId: null });
+        return;
+      }
+      set({
+        leftNavOpen: true,
+        leftNavTab: 'adrs',
+        editingAdrId: adrId,
+        pendingAdrLinkEntityId: linkEntityId,
       });
     },
 
@@ -1272,12 +1774,12 @@ export const useWorkspaceStore = create<WorkspaceStoreState>((set, get) => {
       );
     },
 
-    autoLayoutActiveView: (direction = 'LR') => {
+    autoLayoutActiveView: (direction = 'auto') => {
       const state = get();
       const view = state.workspace.views[state.activeViewId];
-      if (view === undefined) return { movedCount: 0, layerCount: 0 };
+      if (view === undefined) return { movedCount: 0, layerCount: 0, direction: 'LR' };
       const lod = view.kind === 'er' ? 'detail' : 'standard';
-      const result = computeAutoLayout(state.workspace.model, view, {
+      const result = computeSmartAutoLayout(state.workspace.model, view, {
         direction,
         lod,
         gridSize: state.workspace.config.preferences.gridSize,
@@ -1288,13 +1790,17 @@ export const useWorkspaceStore = create<WorkspaceStoreState>((set, get) => {
         get().dispatchCommand(
           createViewMutationCommand(
             view.id,
-            `自动分层排版（${direction}）`,
+            `自动合理布局（${result.direction}）`,
             view,
             result.view,
           ),
         );
       }
-      return { movedCount: result.movedCount, layerCount: result.layerCount };
+      return {
+        movedCount: result.movedCount,
+        layerCount: result.layerCount,
+        direction: result.direction,
+      };
     },
 
     createEntityAtPosition: (kind, worldX, worldY) => {
@@ -1446,6 +1952,312 @@ export const useWorkspaceStore = create<WorkspaceStoreState>((set, get) => {
         selectedEdgeId: null,
       });
       return newId;
+    },
+
+    createEntityAndConnectFrom: (sourceEntityId, kind, worldX, worldY) => {
+      const state = get();
+      const sourceEnt = state.workspace.model.entities[sourceEntityId];
+      if (sourceEnt === undefined) return null;
+      const newId = get().createEntityAtPosition(kind, worldX, worldY);
+      if (newId === null) return null;
+      get().createRelationBetween(sourceEntityId, newId);
+      set({
+        selectedEntityId: newId,
+        selectedEntityIds: [newId],
+        selectedEdgeId: null,
+      });
+      return newId;
+    },
+
+    duplicateEntities: (entityIds) => {
+      const state = get();
+      const view = state.workspace.views[state.activeViewId];
+      if (view === undefined || entityIds.length === 0) return [];
+
+      const usedIds = new Set<string>([
+        state.workspace.config.id,
+        ...Object.keys(state.workspace.model.entities),
+        ...Object.keys(state.workspace.model.relations),
+        ...Object.keys(state.workspace.model.flows),
+        ...Object.keys(state.workspace.views),
+      ]);
+      const grid = Math.max(10, state.workspace.config.preferences.gridSize || 20);
+      const snap = (v: number): number => Math.round(v / grid) * grid;
+
+      const doOps: PatchOp[] = [];
+      const undoOps: PatchOp[] = [];
+      const nextView = structuredClone(view);
+      const createdIds: string[] = [];
+
+      for (const srcId of entityIds) {
+        const srcEnt = state.workspace.model.entities[srcId];
+        const srcNode = view.nodes[srcId];
+        if (srcEnt === undefined || srcNode === undefined) continue;
+
+        const baseSlug = srcEnt.id.replace(/_\d+$/, '');
+        let seq = 2;
+        let nextId = `${baseSlug}_${seq}`;
+        while (usedIds.has(nextId)) {
+          seq += 1;
+          nextId = `${baseSlug}_${seq}`;
+        }
+        usedIds.add(nextId);
+
+        const cloned = structuredClone(srcEnt);
+        cloned.id = nextId;
+        cloned.name = `${srcEnt.name} Copy`;
+        // 避免表字段/成员 ID 与原实体完全冲突（仍保持表内唯一且合法）
+        if (cloned.members !== undefined) {
+          cloned.members = cloned.members.map((m, idx) => ({
+            ...m,
+            id: `${m.id}_c${seq}_${idx + 1}`.slice(0, 60),
+          }));
+        }
+
+        doOps.push({ target: 'entity', action: 'upsert', id: nextId, value: cloned });
+        undoOps.push({ target: 'entity', action: 'delete', id: nextId });
+
+        nextView.nodes[nextId] = {
+          ...structuredClone(srcNode),
+          x: snap(srcNode.x + 40),
+          y: snap(srcNode.y + 40),
+        };
+        createdIds.push(nextId);
+      }
+
+      if (createdIds.length === 0) return [];
+
+      doOps.push({ target: 'view', action: 'upsert', id: view.id, value: nextView });
+      undoOps.unshift({ target: 'view', action: 'upsert', id: view.id, value: structuredClone(view) });
+
+      get().dispatchCommand({
+        commandId: nextCommandId('model'),
+        timestamp: Date.now(),
+        track: 'model',
+        viewId: view.id,
+        label: `复制 ${createdIds.length} 个节点`,
+        doOps,
+        undoOps,
+      });
+
+      set({
+        selectedEntityIds: createdIds,
+        selectedEntityId: createdIds.length === 1 ? (createdIds[0] ?? null) : null,
+        selectedEdgeId: null,
+      });
+      return createdIds;
+    },
+
+    alignSelectedEntities: (mode) => {
+      const state = get();
+      const view = state.workspace.views[state.activeViewId];
+      if (view === undefined) return 0;
+
+      const ids = state.selectedEntityIds.filter(
+        (id) => view.nodes[id] !== undefined && state.workspace.model.entities[id] !== undefined,
+      );
+      if (ids.length < 2) return 0;
+
+      const lod: LodLevel = view.kind === 'er' ? 'detail' : 'standard';
+      const grid = Math.max(10, state.workspace.config.preferences.gridSize || 20);
+      const snap = (v: number): number => Math.round(v / grid) * grid;
+
+      const boxes = ids.map((id) => {
+        const node = view.nodes[id]!;
+        const ent = state.workspace.model.entities[id]!;
+        const measured = measureCardBounds(ent, node.x, node.y, lod, node.collapsed === true);
+        const w = node.width ?? measured.width;
+        const h = node.height ?? measured.height;
+        return { id, x: node.x, y: node.y, width: w, height: h };
+      });
+
+      const nextView = structuredClone(view);
+      let moved = 0;
+
+      if (mode === 'left') {
+        const minX = snap(Math.min(...boxes.map((b) => b.x)));
+        for (const b of boxes) {
+          if (b.x !== minX) {
+            nextView.nodes[b.id]!.x = minX;
+            moved += 1;
+          }
+        }
+      } else if (mode === 'right') {
+        const maxR = Math.max(...boxes.map((b) => b.x + b.width));
+        for (const b of boxes) {
+          const nx = snap(maxR - b.width);
+          if (b.x !== nx) {
+            nextView.nodes[b.id]!.x = nx;
+            moved += 1;
+          }
+        }
+      } else if (mode === 'center_x') {
+        const minX = Math.min(...boxes.map((b) => b.x));
+        const maxR = Math.max(...boxes.map((b) => b.x + b.width));
+        const cx = (minX + maxR) / 2;
+        for (const b of boxes) {
+          const nx = snap(cx - b.width / 2);
+          if (b.x !== nx) {
+            nextView.nodes[b.id]!.x = nx;
+            moved += 1;
+          }
+        }
+      } else if (mode === 'top') {
+        const minY = snap(Math.min(...boxes.map((b) => b.y)));
+        for (const b of boxes) {
+          if (b.y !== minY) {
+            nextView.nodes[b.id]!.y = minY;
+            moved += 1;
+          }
+        }
+      } else if (mode === 'bottom') {
+        const maxB = Math.max(...boxes.map((b) => b.y + b.height));
+        for (const b of boxes) {
+          const ny = snap(maxB - b.height);
+          if (b.y !== ny) {
+            nextView.nodes[b.id]!.y = ny;
+            moved += 1;
+          }
+        }
+      } else if (mode === 'center_y') {
+        const minY = Math.min(...boxes.map((b) => b.y));
+        const maxB = Math.max(...boxes.map((b) => b.y + b.height));
+        const cy = (minY + maxB) / 2;
+        for (const b of boxes) {
+          const ny = snap(cy - b.height / 2);
+          if (b.y !== ny) {
+            nextView.nodes[b.id]!.y = ny;
+            moved += 1;
+          }
+        }
+      } else if (mode === 'distribute_h' && boxes.length >= 3) {
+        const sorted = [...boxes].sort((a, b) => a.x - b.x);
+        const first = sorted[0]!;
+        const last = sorted[sorted.length - 1]!;
+        const totalWidth = sorted.reduce((acc, b) => acc + b.width, 0);
+        const span = last.x + last.width - first.x;
+        const gap = Math.max(24, (span - totalWidth) / (sorted.length - 1));
+        let cursor = first.x;
+        for (const b of sorted) {
+          const nx = snap(cursor);
+          if (b.x !== nx) {
+            nextView.nodes[b.id]!.x = nx;
+            moved += 1;
+          }
+          cursor += b.width + gap;
+        }
+      } else if (mode === 'distribute_v' && boxes.length >= 3) {
+        const sorted = [...boxes].sort((a, b) => a.y - b.y);
+        const first = sorted[0]!;
+        const last = sorted[sorted.length - 1]!;
+        const totalHeight = sorted.reduce((acc, b) => acc + b.height, 0);
+        const span = last.y + last.height - first.y;
+        const gap = Math.max(24, (span - totalHeight) / (sorted.length - 1));
+        let cursor = first.y;
+        for (const b of sorted) {
+          const ny = snap(cursor);
+          if (b.y !== ny) {
+            nextView.nodes[b.id]!.y = ny;
+            moved += 1;
+          }
+          cursor += b.height + gap;
+        }
+      }
+
+      if (moved === 0) return 0;
+
+      // 严格仅派发 ViewCommand：绝不脏标 model/*.yaml
+      get().dispatchCommand(
+        createViewMutationCommand(view.id, `对齐节点 (${mode})`, view, nextView),
+      );
+      return moved;
+    },
+
+    updateVisualGroup: (groupId, updater, label) => {
+      const state = get();
+      const view = state.workspace.views[state.activeViewId];
+      if (view === undefined || view.visualGroups === undefined) return;
+      const idx = view.visualGroups.findIndex((g) => g.id === groupId);
+      if (idx === -1) return;
+      const prevGroup = view.visualGroups[idx]!;
+      const nextGroup = updater(structuredClone(prevGroup));
+      const nextView = structuredClone(view);
+      nextView.visualGroups![idx] = {
+        ...nextGroup,
+        x: Math.round(nextGroup.x),
+        y: Math.round(nextGroup.y),
+        width: Math.max(140, Math.round(nextGroup.width)),
+        height: Math.max(100, Math.round(nextGroup.height)),
+      };
+      get().dispatchCommand(
+        createViewMutationCommand(
+          view.id,
+          label ?? `更新视觉分组 ${nextGroup.title}`,
+          view,
+          nextView,
+        ),
+      );
+    },
+
+    moveVisualGroup: (groupId, nextX, nextY, moveContainedNodes = true) => {
+      const state = get();
+      const view = state.workspace.views[state.activeViewId];
+      if (view === undefined || view.visualGroups === undefined) return;
+      const idx = view.visualGroups.findIndex((g) => g.id === groupId);
+      if (idx === -1) return;
+      const prevGroup = view.visualGroups[idx]!;
+      const grid = Math.max(10, state.workspace.config.preferences.gridSize || 20);
+      const dx = Math.round((nextX - prevGroup.x) / grid) * grid;
+      const dy = Math.round((nextY - prevGroup.y) / grid) * grid;
+      if (dx === 0 && dy === 0) return;
+
+      const nextView = structuredClone(view);
+      nextView.visualGroups![idx]!.x = Math.round(prevGroup.x + dx);
+      nextView.visualGroups![idx]!.y = Math.round(prevGroup.y + dy);
+
+      if (moveContainedNodes) {
+        const lod: LodLevel = view.kind === 'er' ? 'detail' : 'standard';
+        for (const [nid, node] of Object.entries(view.nodes)) {
+          const ent = state.workspace.model.entities[nid];
+          const bounds =
+            ent !== undefined
+              ? measureCardBounds(ent, node.x, node.y, lod, node.collapsed === true)
+              : { x: node.x, y: node.y, width: node.width ?? 230, height: node.height ?? 100 };
+          const cx = node.x + (node.width ?? bounds.width) / 2;
+          const cy = node.y + (node.height ?? bounds.height) / 2;
+          if (
+            cx >= prevGroup.x &&
+            cx <= prevGroup.x + prevGroup.width &&
+            cy >= prevGroup.y &&
+            cy <= prevGroup.y + prevGroup.height
+          ) {
+            nextView.nodes[nid]!.x = Math.round(node.x + dx);
+            nextView.nodes[nid]!.y = Math.round(node.y + dy);
+          }
+        }
+      }
+
+      get().dispatchCommand(
+        createViewMutationCommand(view.id, `移动分组 ${prevGroup.title}`, view, nextView),
+      );
+    },
+
+    deleteVisualGroup: (groupId) => {
+      const state = get();
+      const view = state.workspace.views[state.activeViewId];
+      if (view === undefined || view.visualGroups === undefined) return;
+      const target = view.visualGroups.find((g) => g.id === groupId);
+      if (target === undefined) return;
+      const nextView = structuredClone(view);
+      const remaining = (nextView.visualGroups ?? []).filter((g) => g.id !== groupId);
+      if (remaining.length > 0) {
+        nextView.visualGroups = remaining;
+      } else {
+        delete nextView.visualGroups;
+      }
+      get().dispatchCommand(
+        createViewMutationCommand(view.id, `删除分组 ${target.title}`, view, nextView),
+      );
     },
 
     spawnDownstreamEntity: (sourceEntityId) => {
@@ -1764,11 +2576,13 @@ export const useWorkspaceStore = create<WorkspaceStoreState>((set, get) => {
     },
 
     selectEntity: (entityId) => {
-      set({
+      set((state) => ({
         selectedEntityId: entityId,
         selectedEntityIds: entityId !== null ? [entityId] : [],
         selectedEdgeId: null,
-      });
+        flowEditorOpen: entityId !== null ? false : state.flowEditorOpen,
+        flowRecordingMode: entityId !== null ? false : state.flowRecordingMode,
+      }));
     },
 
     toggleEntitySelection: (entityId) => {
@@ -1794,11 +2608,13 @@ export const useWorkspaceStore = create<WorkspaceStoreState>((set, get) => {
     },
 
     selectEdge: (edgeId) => {
-      set({
+      set((state) => ({
         selectedEdgeId: edgeId,
         selectedEntityId: null,
         selectedEntityIds: [],
-      });
+        flowEditorOpen: edgeId !== null ? false : state.flowEditorOpen,
+        flowRecordingMode: edgeId !== null ? false : state.flowRecordingMode,
+      }));
     },
 
     clearSelection: () => {
@@ -1829,11 +2645,13 @@ export const useWorkspaceStore = create<WorkspaceStoreState>((set, get) => {
     },
 
     setActiveFlow: (flowId) => {
-      set({
+      set((state) => ({
         activeFlowId: flowId,
         activeFlowStepOrder: null,
-        egoFocus: flowId !== null ? null : get().egoFocus,
-      });
+        egoFocus: flowId !== null ? null : state.egoFocus,
+        flowEditorOpen: flowId === null ? false : state.flowEditorOpen,
+        flowRecordingMode: flowId === null ? false : state.flowRecordingMode,
+      }));
     },
 
     setActiveEnvOverlay: (envId) => {

@@ -5,6 +5,7 @@ import {
   Eye,
   EyeOff,
   Lock,
+  Pencil,
   Plus,
   Route,
   Trash2,
@@ -1292,46 +1293,80 @@ export function FloatingInspector() {
           const linkedAdrs = Object.values(workspace.model.adrs ?? {}).filter(
             (adr) => adr.entityIds?.includes(selectedEntity.id) ?? false,
           );
-          if (linkedAdrs.length === 0) return null;
+          const openAdrEditor = useWorkspaceStore.getState().openAdrEditor;
+          const unlinkAdrFromEntity = useWorkspaceStore.getState().unlinkAdrFromEntity;
           return (
             <div className={`space-y-2 border-t pt-3 ${sectionBorder}`}>
-              <div className={`font-mono text-[10px] uppercase tracking-wider ${mutedText}`}>
-                关联架构决策 ADR ({linkedAdrs.length})
+              <div className="flex items-center justify-between">
+                <span className={`font-mono text-[10px] uppercase tracking-wider ${mutedText}`}>
+                  关联架构决策 ADR ({linkedAdrs.length})
+                </span>
+                <button
+                  type="button"
+                  onClick={() => openAdrEditor('__new__', selectedEntity.id)}
+                  className="inline-flex items-center gap-0.5 rounded border border-sky-500/40 bg-sky-500/15 px-1.5 py-0.5 font-mono text-[9.5px] text-sky-400 hover:bg-sky-500/25"
+                  title="新建并关联到当前实体的 ADR"
+                >
+                  <Plus className="h-2.5 w-2.5" />
+                  <span>新建 ADR</span>
+                </button>
               </div>
-              <div className="space-y-1.5">
-                {linkedAdrs.map((adr) => (
-                  <div
-                    key={adr.id}
-                    className={`rounded-lg border p-2 ${sectionBorder} ${
-                      isDark ? 'bg-white/[0.025]' : 'bg-slate-50/70'
-                    }`}
-                  >
-                    <div className="flex items-center justify-between gap-1.5">
-                      <span className="truncate font-mono text-[10.5px] font-semibold text-sky-400">
-                        {adr.id}
-                      </span>
-                      <span
-                        className={`shrink-0 rounded px-1.5 py-0.5 font-mono text-[9px] uppercase ${
-                          adr.status === 'accepted'
-                            ? 'bg-emerald-500/15 text-emerald-400'
-                            : adr.status === 'proposed'
-                              ? 'bg-amber-500/15 text-amber-400'
-                              : 'bg-slate-500/15 text-slate-400'
-                        }`}
-                      >
-                        {adr.status}
-                      </span>
+              {linkedAdrs.length === 0 ? (
+                <div className={`text-[11px] ${mutedText}`}>暂无关联的架构决策记录</div>
+              ) : (
+                <div className="space-y-1.5">
+                  {linkedAdrs.map((adr) => (
+                    <div
+                      key={adr.id}
+                      className={`rounded-lg border p-2 ${sectionBorder} ${
+                        isDark ? 'bg-white/[0.025]' : 'bg-slate-50/70'
+                      }`}
+                    >
+                      <div className="flex items-center justify-between gap-1.5">
+                        <span className="truncate font-mono text-[10.5px] font-semibold text-sky-400">
+                          {adr.id}
+                        </span>
+                        <div className="flex shrink-0 items-center gap-1">
+                          <span
+                            className={`rounded px-1.5 py-0.5 font-mono text-[9px] uppercase ${
+                              adr.status === 'accepted'
+                                ? 'bg-emerald-500/15 text-emerald-400'
+                                : adr.status === 'proposed'
+                                  ? 'bg-amber-500/15 text-amber-400'
+                                  : 'bg-slate-500/15 text-slate-400'
+                            }`}
+                          >
+                            {adr.status}
+                          </span>
+                          <button
+                            type="button"
+                            onClick={() => openAdrEditor(adr.id)}
+                            className="rounded p-0.5 opacity-65 hover:bg-sky-500/20 hover:text-sky-400 hover:opacity-100"
+                            title="在左侧导航栏编辑该 ADR"
+                          >
+                            <Pencil className="h-3 w-3" />
+                          </button>
+                          <button
+                            type="button"
+                            onClick={() => unlinkAdrFromEntity(adr.id, selectedEntity.id)}
+                            className="rounded p-0.5 opacity-65 hover:bg-rose-500/15 hover:text-rose-400 hover:opacity-100"
+                            title="解除与当前实体的关联"
+                          >
+                            <X className="h-3 w-3" />
+                          </button>
+                        </div>
+                      </div>
+                      <div className="mt-1 text-[11px] font-medium leading-snug">{adr.title}</div>
+                      <div className={`mt-1 text-[10.5px] leading-snug ${mutedText}`}>
+                        {adr.decision}
+                      </div>
+                      <div className={`mt-1 font-mono text-[9.5px] opacity-60 ${mutedText}`}>
+                        {adr.date}
+                      </div>
                     </div>
-                    <div className="mt-1 text-[11px] font-medium leading-snug">{adr.title}</div>
-                    <div className={`mt-1 text-[10.5px] leading-snug ${mutedText}`}>
-                      {adr.decision}
-                    </div>
-                    <div className={`mt-1 font-mono text-[9.5px] opacity-60 ${mutedText}`}>
-                      {adr.date}
-                    </div>
-                  </div>
-                ))}
-              </div>
+                  ))}
+                </div>
+              )}
             </div>
           );
         })()}

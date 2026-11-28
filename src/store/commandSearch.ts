@@ -27,11 +27,14 @@ export interface CommandPaletteItem {
     | 'export_dual_svg'
     | 'export_dual_png'
     | 'reset_all_routes'
+    | 'auto_layout_smart'
     | 'auto_layout_lr'
     | 'auto_layout_tb'
     | 'open_local_workspace'
     | 'open_mcp_config'
     | 'open_settings'
+    | 'toggle_left_nav'
+    | 'open_adr_manager'
     | 'go_home';
 }
 
@@ -121,22 +124,13 @@ export function buildCommandPaletteItems(
       actionId: 'fit_view',
     },
     {
-      id: 'action:auto_layout_lr',
+      id: 'action:auto_layout_smart',
       category: 'action',
-      title: '自动分层排版当前视图 (左→右 LR)',
-      subtitle: '纯内核按真实卡片宽高防碰撞排布，仅更新视图坐标，支持 Cmd/Ctrl+Z 撤销',
-      keywords: 'auto layout arrange lr 自动 排版 布局 分层 整理 避让',
-      badge: 'LAYOUT',
-      actionId: 'auto_layout_lr',
-    },
-    {
-      id: 'action:auto_layout_tb',
-      category: 'action',
-      title: '自动垂直排版当前视图 (上→下 TB)',
-      subtitle: '自顶向下分层排布当前视图节点，仅更新 views/*.view.yaml',
-      keywords: 'auto layout arrange tb vertical 自动 排版 布局 垂直 整理',
-      badge: 'LAYOUT',
-      actionId: 'auto_layout_tb',
+      title: '自动合理布局当前视图 (智能选优)',
+      subtitle: '综合评估零重叠、最少交叉线与宽屏画幅比例自动选出最优布局，仅更新视图坐标',
+      keywords: 'auto layout smart arrange best lr tb 自动 排版 布局 合理 整理 避让',
+      badge: 'AUTO',
+      actionId: 'auto_layout_smart',
     },
     {
       id: 'action:toggle_theme',
@@ -153,6 +147,24 @@ export function buildCommandPaletteItems(
       subtitle: 'SVG 滤镜无损切换渲染风格，不改动坐标',
       keywords: 'style engineering sketch 工程 草图 手绘 风格',
       actionId: 'toggle_style',
+    },
+    {
+      id: 'action:toggle_left_nav',
+      category: 'action',
+      title: '展开 / 收起左侧导航面板 (视图 · 实体 · 链路 · ADR)',
+      subtitle: '浏览层级视图树、全模型实体池、业务链路与架构决策记录',
+      keywords: 'left nav sidebar explorer views entities flows adr 左侧 导航 栏 面板 视图 实体 [',
+      badge: '[',
+      actionId: 'toggle_left_nav',
+    },
+    {
+      id: 'action:open_adr_manager',
+      category: 'action',
+      title: '管理架构决策记录 (ADR)',
+      subtitle: '查看、新建或编辑 .arch/model/adrs.yaml 中的架构决策',
+      keywords: 'adr decision record 架构 决策 记录 新建 编辑',
+      badge: 'ADR',
+      actionId: 'open_adr_manager',
     },
     {
       id: 'action:toggle_zen',

@@ -500,19 +500,44 @@ impl FsEngine {
         }
     }
 
-    pub fn get_git_status(&self) -> GitStatusInfo {
-        let repo_root = {
+    /// 解析当前挂载的 `.arch` 目录所属 Git 仓库根路径及相对路径（兼容 Monorepo 子目录 `.arch`）
+    fn resolve_git_arch_location(&self) -> Option<(PathBuf, String)> {
+        let (arch_dir, fallback_root) = {
             let Ok(guard) = self.inner.lock() else {
-                return GitStatusInfo {
-                    is_git_repo: false,
-                    branch: None,
-                    dirty_files: HashMap::new(),
-                };
+                return None;
             };
-            guard.repo_root.clone()
+            (guard.arch_dir.clone()?, guard.repo_root.clone()?)
         };
 
-        let Some(repo_root) = repo_root else {
+        let top_out = git_command(&fallback_root)
+            .args(["rev-parse", "--show-toplevel"])
+            .output()
+            .ok()?;
+        if !top_out.status.success() {
+            return None;
+        }
+        let git_top_raw = String::from_utf8_lossy(&top_out.stdout).trim().to_string();
+        if git_top_raw.is_empty() {
+            return None;
+        }
+        let git_top_path = PathBuf::from(&git_top_raw);
+        let canon_top = fs::canonicalize(&git_top_path)
+            .map(|p| strip_verbatim_prefix(&p))
+            .unwrap_or_else(|_| strip_verbatim_prefix(&git_top_path));
+        let canon_arch = fs::canonicalize(&arch_dir)
+            .map(|p| strip_verbatim_prefix(&p))
+            .unwrap_or_else(|_| strip_verbatim_prefix(&arch_dir));
+
+        let rel = strip_arch_prefix(&canon_arch, &canon_top)?;
+        let rel_trimmed = rel.trim_matches('/').to_string();
+        if rel_trimmed.is_empty() {
+            return None;
+        }
+        Some((canon_top, rel_trimmed))
+    }
+
+    pub fn get_git_status(&self) -> GitStatusInfo {
+        let Some((git_root, arch_rel)) = self.resolve_git_arch_location() else {
             return GitStatusInfo {
                 is_git_repo: false,
                 branch: None,
@@ -520,7 +545,7 @@ impl FsEngine {
             };
         };
 
-        let branch_out = git_command(&repo_root)
+        let branch_out = git_command(&git_root)
             .args(["rev-parse", "--abbrev-ref", "HEAD"])
             .output();
 
@@ -544,9 +569,10 @@ impl FsEngine {
             .trim()
             .to_string();
 
+        let arch_prefix = format!("{arch_rel}/");
         let mut dirty_files = HashMap::new();
-        if let Ok(status_out) = git_command(&repo_root)
-            .args(["status", "--porcelain", "--", ".arch"])
+        if let Ok(status_out) = git_command(&git_root)
+            .args(["status", "--porcelain", "--", &arch_rel])
             .output()
         {
             if status_out.status.success() {
@@ -556,8 +582,11 @@ impl FsEngine {
                         continue;
                     }
                     let xy = &line[..2];
-                    let raw = line[3..].trim().trim_start_matches(".arch/");
-                    if let Ok(norm) = normalize_rel_path(raw) {
+                    let raw_entry = line[3..].trim().trim_matches('"');
+                    let raw_rel = raw_entry
+                        .strip_prefix(&arch_prefix)
+                        .unwrap_or(raw_entry);
+                    if let Ok(norm) = normalize_rel_path(raw_rel) {
                         let kind = if xy == "??" {
                             "untracked"
                         } else if xy.contains('D') {
@@ -582,19 +611,12 @@ impl FsEngine {
 
     pub fn get_git_baseline(&self, rel_path: &str) -> Result<Option<String>, String> {
         let norm = normalize_rel_path(rel_path)?;
-        let repo_root = {
-            let guard = self
-                .inner
-                .lock()
-                .map_err(|_| "engine state lock poisoned".to_string())?;
-            guard.repo_root.clone()
-        };
-        let Some(repo_root) = repo_root else {
+        let Some((git_root, arch_rel)) = self.resolve_git_arch_location() else {
             return Ok(None);
         };
 
-        let spec = format!("HEAD:.arch/{norm}");
-        let output = git_command(&repo_root)
+        let spec = format!("HEAD:{arch_rel}/{norm}");
+        let output = git_command(&git_root)
             .args(["show", &spec])
             .output();
 
@@ -999,5 +1021,66 @@ mod tests {
         );
 
         let _ = fs::remove_dir_all(&tmp_root);
+    }
+
+    #[test]
+    fn monorepo_subworkspace_git_status_and_baseline_resolve_relative_path() {
+        let nonce = SystemTime::now()
+            .duration_since(UNIX_EPOCH)
+            .unwrap()
+            .as_nanos();
+        let tmp_repo = std::env::temp_dir().join(format!("arch-rust-monorepo-git-{nonce}"));
+        let sub_arch = tmp_repo.join("services").join("billing").join(".arch");
+        fs::create_dir_all(sub_arch.join("model")).unwrap();
+        fs::create_dir_all(sub_arch.join("views")).unwrap();
+
+        let init = git_command(&tmp_repo).args(["init"]).output();
+        let Ok(init_out) = init else {
+            let _ = fs::remove_dir_all(&tmp_repo);
+            return;
+        };
+        if !init_out.status.success() {
+            let _ = fs::remove_dir_all(&tmp_repo);
+            return;
+        }
+        let _ = git_command(&tmp_repo)
+            .args(["config", "user.email", "test@arch.local"])
+            .output();
+        let _ = git_command(&tmp_repo)
+            .args(["config", "user.name", "Arch Test"])
+            .output();
+
+        let base_yaml = "schemaVersion: \"0.2\"\nentities:\n  svc_bill:\n    kind: service\n    name: Billing\n";
+        fs::write(sub_arch.join("workspace.yaml"), "schemaVersion: \"0.2\"\nname: Billing\n").unwrap();
+        fs::write(sub_arch.join("model").join("entities.yaml"), base_yaml).unwrap();
+
+        let _ = git_command(&tmp_repo).args(["add", "."]).output();
+        let commit_out = git_command(&tmp_repo)
+            .args(["commit", "-m", "init subworkspace"])
+            .output()
+            .unwrap();
+        assert!(commit_out.status.success(), "git commit failed");
+
+        // 修改子工作区文件，验证 git status 与 HEAD baseline 均能精准定位 services/billing/.arch
+        let updated_yaml = "schemaVersion: \"0.2\"\nentities:\n  svc_bill:\n    kind: service\n    name: Billing V2\n";
+        fs::write(sub_arch.join("model").join("entities.yaml"), updated_yaml).unwrap();
+
+        let engine = FsEngine::new();
+        engine
+            .open_workspace(sub_arch.parent().unwrap().to_str().unwrap(), |_| {})
+            .unwrap();
+
+        let status = engine.get_git_status();
+        assert!(status.is_git_repo);
+        assert!(status.branch.is_some());
+        assert_eq!(
+            status.dirty_files.get("model/entities.yaml").map(String::as_str),
+            Some("modified")
+        );
+
+        let baseline = engine.get_git_baseline("model/entities.yaml").unwrap();
+        assert_eq!(baseline.as_deref(), Some(base_yaml));
+
+        let _ = fs::remove_dir_all(&tmp_repo);
     }
 }

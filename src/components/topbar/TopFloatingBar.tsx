@@ -7,12 +7,12 @@ import {
   Download,
   FolderOpen,
   GitBranch,
-  Home,
   Layers,
   Map as MapIcon,
   Maximize2,
   Minimize2,
   Moon,
+  Pencil,
   PenTool,
   Plus,
   Redo2,
@@ -52,6 +52,10 @@ export function TopFloatingBar({ stats, onFitView }: TopFloatingBarProps) {
   const consolidateEdgesOverride = useWorkspaceStore((s) => s.consolidateEdgesOverride);
   const activeFlowId = useWorkspaceStore((s) => s.activeFlowId);
   const activeFlowStepOrder = useWorkspaceStore((s) => s.activeFlowStepOrder);
+  const flowEditorOpen = useWorkspaceStore((s) => s.flowEditorOpen);
+  const flowRecordingMode = useWorkspaceStore((s) => s.flowRecordingMode);
+  const leftNavOpen = useWorkspaceStore((s) => s.leftNavOpen);
+  const setFlowEditorOpen = useWorkspaceStore((s) => s.setFlowEditorOpen);
   const activeEnvOverlayId = useWorkspaceStore((s) => s.activeEnvOverlayId);
   const domainSummaryMode = useWorkspaceStore((s) => s.domainSummaryMode);
   const minimapOpen = useWorkspaceStore((s) => s.minimapOpen);
@@ -83,7 +87,6 @@ export function TopFloatingBar({ stats, onFitView }: TopFloatingBarProps) {
   const toggleStyleMode = useWorkspaceStore((s) => s.toggleStyleMode);
   const toggleZenMode = useWorkspaceStore((s) => s.toggleZenMode);
   const openCommandPalette = useWorkspaceStore((s) => s.openCommandPalette);
-  const goHome = useWorkspaceStore((s) => s.goHome);
   const undo = useWorkspaceStore((s) => s.undo);
   const redo = useWorkspaceStore((s) => s.redo);
 
@@ -237,25 +240,17 @@ export function TopFloatingBar({ stats, onFitView }: TopFloatingBarProps) {
 
   return (
     <>
-      {/* 顶部 40px 极简悬浮胶囊 */}
+      {/* 顶部 40px 极简悬浮胶囊（自动避让左侧 44px 常驻导航栏及 264px 展开面板） */}
       <div
         ref={menuContainerRef}
-        className="pointer-events-none fixed inset-x-0 top-3 z-30 flex flex-col items-center gap-2 px-3"
+        style={{ paddingLeft: `${leftNavOpen ? 320 : 56}px` }}
+        className="pointer-events-none fixed inset-x-0 top-3 z-30 flex flex-col items-center gap-2 pr-3"
       >
         <div className="flex w-full items-center justify-between gap-2">
-          {/* 左上：返回项目主页 + 工作区名 + 面包屑 + 视图切换 */}
+          {/* 左上：工作区名 + 面包屑 + 视图切换（返回主页已收拢至左侧常驻导航栏顶部） */}
           <div
-            className={`pointer-events-auto relative flex h-10 items-center gap-1.5 rounded-full border pl-1.5 pr-3 backdrop-blur-md ${capsuleClass}`}
+            className={`pointer-events-auto relative flex h-10 items-center gap-1.5 rounded-full border px-3 backdrop-blur-md ${capsuleClass}`}
           >
-            <button
-              type="button"
-              onClick={goHome}
-              className={`flex h-7 w-7 shrink-0 items-center justify-center rounded-full transition ${subtleBtnClass}`}
-              title="返回项目主页 (Projects Hub)"
-            >
-              <Home className="h-3.5 w-3.5" />
-            </button>
-            <span className={`h-3.5 w-px ${dividerClass}`} />
             <Layers className="h-3.5 w-3.5 shrink-0 text-sky-400" />
             <span className="hidden text-xs font-semibold tracking-tight sm:inline">
               {workspace.config.name}
@@ -683,11 +678,7 @@ export function TopFloatingBar({ stats, onFitView }: TopFloatingBarProps) {
             <button
               type="button"
               onClick={toggleStyleMode}
-              className={`flex h-7 w-7 items-center justify-center rounded-full transition ${
-                styleMode === 'sketch'
-                  ? 'bg-amber-500/15 text-amber-400'
-                  : subtleBtnClass
-              }`}
+              className={`flex h-7 w-7 items-center justify-center rounded-full transition ${subtleBtnClass}`}
               title={
                 styleMode === 'engineering'
                   ? '当前：精密工程风（点击切换手绘草图风）'
@@ -841,14 +832,34 @@ export function TopFloatingBar({ stats, onFitView }: TopFloatingBarProps) {
                 </span>
               </>
             )}
+
+            <span className={`mx-1 h-3.5 w-px ${dividerClass}`} />
+            <button
+              type="button"
+              onClick={() => setFlowEditorOpen(!flowEditorOpen)}
+              className={`inline-flex h-6 items-center gap-1 rounded-full px-2 font-mono text-[10.5px] transition ${
+                flowRecordingMode
+                  ? 'bg-rose-500/20 text-rose-400 font-semibold'
+                  : flowEditorOpen
+                    ? 'bg-sky-500/20 text-sky-400 font-semibold'
+                    : subtleBtnClass
+              }`}
+              title="打开或收起业务链路步骤编排面板"
+            >
+              <Pencil className="h-3 w-3" />
+              <span>{flowRecordingMode ? '录制中' : '编排'}</span>
+            </button>
           </div>
         )}
       </div>
 
-      {/* 左下悬浮微件：缩放百分比 + 三档 LOD 快捷按钮 + 自适应画布 */}
+      {/* 左下悬浮微件：缩放百分比 + 三档 LOD 快捷按钮 + 自适应画布（自动避让左栏） */}
       <div
-        style={{ bottom: `${drawerOpen ? drawerHeight + 40 : 40}px` }}
-        className={`fixed left-4 z-30 flex h-9 items-center gap-1 rounded-full border px-2 font-sans text-[11px] leading-none backdrop-blur-md ${capsuleClass}`}
+        style={{
+          bottom: `${drawerOpen ? drawerHeight + 40 : 40}px`,
+          left: `${leftNavOpen ? 320 : 56}px`,
+        }}
+        className={`fixed z-30 flex h-9 items-center gap-1 rounded-full border px-2 font-sans text-[11px] leading-none backdrop-blur-md ${capsuleClass}`}
       >
         <span className="w-11 text-center font-mono font-semibold tabular-nums leading-none">
           {zoomPercent}%

@@ -69,3 +69,9 @@ html.dark *::-webkit-scrollbar-thumb:hover {
   stroke-dasharray: 8 10;
   animation: flowPulseDash 0.9s linear infinite;
 }
+
+/* 手绘草图风专属字体覆盖（仅在 sketch 模式下作用于画布 SVG 文本，绝不影响精密工程风） */
+svg[data-style-mode='sketch'] text {
+  font-family: 'Segoe Print', 'Bradley Hand', 'Comic Sans MS', 'KaiTi', 'STKaiti', cursive, sans-serif !important;
+  letter-spacing: 0.015em;
+}
