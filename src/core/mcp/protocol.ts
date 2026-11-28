@@ -6,7 +6,7 @@
 
 export const MCP_PROTOCOL_VERSION = '2024-11-05';
 export const MCP_SERVER_NAME = 'arch-workbench-mcp';
-export const MCP_SERVER_VERSION = '0.7.0';
+export const MCP_SERVER_VERSION = '0.8.0';
 
 export type JsonRpcId = string | number | null;
 
@@ -88,6 +88,8 @@ export interface McpWorkspaceHost {
   writeWorkspaceFileAtomic(relativePath: string, content: string): Promise<void>;
   /** 可选：读取同代码仓库内的工程资产文件（如 docker-compose.yml / schema.sql），严禁越界 */
   readRepoFile?(repoRelativePath: string): Promise<string | null>;
+  /** 可选：枚举同代码仓库内的候选工程资产相对路径（用于整仓自动扫描与持续漂移检测） */
+  listRepoFiles?(): Promise<string[]>;
 }
 
 export function isPlainObject(value: unknown): value is Record<string, unknown> {

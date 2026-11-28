@@ -4,12 +4,15 @@ import {
   WORKSPACE_FILE_PATHS,
 } from '../schema/constants';
 import type {
+  AdrStatus,
   AnchorSide,
+  ArchitectureDecisionRecord,
   BaseEntity,
   CacheSpec,
   Cardinality,
   ColumnConstraint,
   ComponentSpec,
+  ContractField,
   DatabaseSpec,
   DiagnosticItem,
   DomainSpec,
@@ -18,10 +21,14 @@ import type {
   Entity,
   EntityKind,
   EntityMember,
+  EntityOverlayPatch,
+  EnvironmentOverlay,
   ExternalLink,
   ExternalSpec,
   Flow,
+  FlowLoopKind,
   FlowStep,
+  FlowStepLoop,
   GatewaySpec,
   GroupTone,
   MemberKind,
@@ -114,6 +121,23 @@ function normalizeMeta(meta: Record<string, string> | undefined): Record<string,
   return Object.keys(out).length > 0 ? out : undefined;
 }
 
+function normalizeContractField(field: ContractField): Record<string, unknown> {
+  const out: Record<string, unknown> = {
+    name: field.name,
+    type: field.type,
+  };
+  if (field.required === true) {
+    out['required'] = true;
+  }
+  if (field.repeated === true) {
+    out['repeated'] = true;
+  }
+  if (field.description !== undefined && field.description !== '') {
+    out['description'] = field.description;
+  }
+  return out;
+}
+
 function normalizeMember(member: EntityMember): Record<string, unknown> {
   const out: Record<string, unknown> = {
     id: member.id,
@@ -140,6 +164,15 @@ function normalizeMember(member: EntityMember): Record<string, unknown> {
   }
   if (member.description !== undefined && member.description !== '') {
     out['description'] = member.description;
+  }
+  if (member.contractRef !== undefined && member.contractRef !== '') {
+    out['contractRef'] = member.contractRef;
+  }
+  if (member.requestFields !== undefined && member.requestFields.length > 0) {
+    out['requestFields'] = member.requestFields.map(normalizeContractField);
+  }
+  if (member.responseFields !== undefined && member.responseFields.length > 0) {
+    out['responseFields'] = member.responseFields.map(normalizeContractField);
   }
   return out;
 }
@@ -229,12 +262,94 @@ function normalizeFlowStep(step: FlowStep): Record<string, unknown> {
     order: roundInt(step.order),
     relationId: step.relationId,
   };
+  if (step.memberId !== undefined && step.memberId !== '') {
+    out['memberId'] = step.memberId;
+  }
   if (step.branch !== undefined) {
     out['branch'] = step.branch;
+  }
+  if (step.loop !== undefined) {
+    const loopObj: Record<string, unknown> = { kind: step.loop.kind };
+    if (step.loop.over !== undefined && step.loop.over !== '') {
+      loopObj['over'] = step.loop.over;
+    }
+    if (step.loop.maxAttempts !== undefined) {
+      loopObj['maxAttempts'] = roundInt(step.loop.maxAttempts);
+    }
+    out['loop'] = loopObj;
+  }
+  if (step.condition !== undefined && step.condition !== '') {
+    out['condition'] = step.condition;
+  }
+  if (step.payloadSummary !== undefined && step.payloadSummary !== '') {
+    out['payloadSummary'] = step.payloadSummary;
   }
   if (step.note !== undefined && step.note !== '') {
     out['note'] = step.note;
   }
+  return out;
+}
+
+function normalizeAdrBody(adr: ArchitectureDecisionRecord): Record<string, unknown> {
+  const out: Record<string, unknown> = {
+    title: adr.title,
+    status: adr.status,
+    date: adr.date,
+  };
+  if (adr.deciders !== undefined && adr.deciders.length > 0) {
+    out['deciders'] = [...adr.deciders];
+  }
+  out['context'] = adr.context;
+  out['decision'] = adr.decision;
+  if (adr.consequences !== undefined && adr.consequences !== '') {
+    out['consequences'] = adr.consequences;
+  }
+  if (adr.entityIds !== undefined && adr.entityIds.length > 0) {
+    out['entityIds'] = [...adr.entityIds].sort(compareAscii);
+  }
+  if (adr.relationIds !== undefined && adr.relationIds.length > 0) {
+    out['relationIds'] = [...adr.relationIds].sort(compareAscii);
+  }
+  if (adr.supersededBy !== undefined && adr.supersededBy !== '') {
+    out['supersededBy'] = adr.supersededBy;
+  }
+  return out;
+}
+
+function normalizeOverlayDocument(
+  overlay: EnvironmentOverlay,
+  schemaVersion: WorkspaceState['model']['schemaVersion'],
+): Record<string, unknown> {
+  const out: Record<string, unknown> = {
+    schemaVersion,
+    id: overlay.id,
+    name: overlay.name,
+  };
+  if (overlay.description !== undefined && overlay.description !== '') {
+    out['description'] = overlay.description;
+  }
+  const overrides: Record<string, Record<string, unknown>> = {};
+  for (const eid of sortedKeys(overlay.entityOverrides)) {
+    const patch = overlay.entityOverrides[eid];
+    if (patch === undefined) continue;
+    const pObj: Record<string, unknown> = {};
+    if (patch.summary !== undefined && patch.summary !== '') pObj['summary'] = patch.summary;
+    if (patch.tech !== undefined && patch.tech.length > 0) pObj['tech'] = [...patch.tech];
+    if (patch.replicas !== undefined) pObj['replicas'] = roundInt(patch.replicas);
+    if (patch.disabled === true) pObj['disabled'] = true;
+    if (patch.spec !== undefined) {
+      const specNorm: Record<string, string | number | boolean> = {};
+      for (const sk of sortedKeys(patch.spec)) {
+        const sv = patch.spec[sk];
+        if (sv !== undefined) specNorm[sk] = sv;
+      }
+      if (Object.keys(specNorm).length > 0) pObj['spec'] = specNorm;
+    }
+    if (Object.keys(pObj).length > 0) {
+      overrides[eid] = pObj;
+    }
+  }
+  out['entityOverrides'] = overrides;
   return out;
 }
 
@@ -462,6 +577,31 @@ export function serializeWorkspace(workspace: WorkspaceState): SerializedWorkspa
     flows: normalizedFlows,
   });
 
+  // 4.5. model/adrs.yaml（仅在存在 ADR 时输出，保持现存 v0.2 零冗余文件）
+  if (workspace.model.adrs !== undefined && Object.keys(workspace.model.adrs).length > 0) {
+    const normalizedAdrs: Record<string, Record<string, unknown>> = {};
+    for (const adrId of sortedKeys(workspace.model.adrs)) {
+      const adr = workspace.model.adrs[adrId];
+      if (adr === undefined) continue;
+      normalizedAdrs[adrId] = normalizeAdrBody(adr);
+    }
+    files[WORKSPACE_FILE_PATHS.ADRS] = dumpDeterministicYaml({
+      schemaVersion: workspace.model.schemaVersion,
+      adrs: normalizedAdrs,
+    });
+  }
+
+  // 4.6. model/overlays/<env>.yaml（仅在存在 Overlay 时输出）
+  if (workspace.model.overlays !== undefined && Object.keys(workspace.model.overlays).length > 0) {
+    for (const envId of sortedKeys(workspace.model.overlays)) {
+      const overlay = workspace.model.overlays[envId];
+      if (overlay === undefined) continue;
+      files[WORKSPACE_FILE_PATHS.overlayPath(overlay.id)] = dumpDeterministicYaml(
+        normalizeOverlayDocument(overlay, workspace.model.schemaVersion),
+      );
+    }
+  }
+
   // 5. views/<view-id>.view.yaml
   for (const viewId of sortedKeys(workspace.views)) {
     const view = workspace.views[viewId];
@@ -593,6 +733,26 @@ function checkSchemaVersionField(
   }
 }
 
+function parseContractFields(raw: unknown): ContractField[] | undefined {
+  if (!Array.isArray(raw)) return undefined;
+  const fields: ContractField[] = [];
+  for (const item of raw) {
+    if (!isPlainRecord(item)) continue;
+    const name = readString(item, 'name');
+    const type = readString(item, 'type');
+    if (name === undefined || type === undefined) continue;
+    const field: ContractField = { name, type };
+    const req = readBoolean(item, 'required');
+    if (req === true) field.required = true;
+    const rep = readBoolean(item, 'repeated');
+    if (rep === true) field.repeated = true;
+    const desc = readString(item, 'description');
+    if (desc !== undefined) field.description = desc;
+    fields.push(field);
+  }
+  return fields.length > 0 ? fields : undefined;
+}
+
 function parseMember(raw: unknown): EntityMember | undefined {
   if (!isPlainRecord(raw)) return undefined;
   const id = readString(raw, 'id');
@@ -630,6 +790,15 @@ function parseMember(raw: unknown): EntityMember | undefined {
 
   const description = readString(raw, 'description');
   if (description !== undefined) member.description = description;
+
+  const contractRef = readString(raw, 'contractRef');
+  if (contractRef !== undefined) member.contractRef = contractRef;
+
+  const requestFields = parseContractFields(raw['requestFields']);
+  if (requestFields !== undefined) member.requestFields = requestFields;
+
+  const responseFields = parseContractFields(raw['responseFields']);
+  if (responseFields !== undefined) member.responseFields = responseFields;
 
   return member;
 }
@@ -1002,10 +1171,27 @@ function parseFlow(mapKey: string, raw: unknown): Flow | undefined {
       const relationId = readString(item, 'relationId');
       if (order === undefined || relationId === undefined) continue;
       const step: FlowStep = { order, relationId };
+      const memberId = readString(item, 'memberId');
+      if (memberId !== undefined) step.memberId = memberId;
       const branch = readString(item, 'branch');
       if (branch === 'main' || branch === 'fallback' || branch === 'async') {
         step.branch = branch;
       }
+      if (isPlainRecord(item['loop'])) {
+        const lk = readString(item['loop'], 'kind');
+        if (lk === 'for_each' || lk === 'retry' || lk === 'while') {
+          const loop: FlowStepLoop = { kind: lk as FlowLoopKind };
+          const over = readString(item['loop'], 'over');
+          if (over !== undefined) loop.over = over;
+          const maxAttempts = readNumber(item['loop'], 'maxAttempts');
+          if (maxAttempts !== undefined) loop.maxAttempts = maxAttempts;
+          step.loop = loop;
+        }
+      }
+      const condition = readString(item, 'condition');
+      if (condition !== undefined) step.condition = condition;
+      const payloadSummary = readString(item, 'payloadSummary');
+      if (payloadSummary !== undefined) step.payloadSummary = payloadSummary;
       const note = readString(item, 'note');
       if (note !== undefined) step.note = note;
       steps.push(step);
@@ -1033,6 +1219,93 @@ function parseFlow(mapKey: string, raw: unknown): Flow | undefined {
   if (description !== undefined) flow.description = description;
 
   return flow;
+}
+
+function parseAdr(mapKey: string, raw: unknown): ArchitectureDecisionRecord | undefined {
+  if (!isPlainRecord(raw)) return undefined;
+  const title = readString(raw, 'title');
+  const statusRaw = readString(raw, 'status');
+  const date = readString(raw, 'date');
+  const context = readString(raw, 'context');
+  const decision = readString(raw, 'decision');
+  if (
+    title === undefined ||
+    date === undefined ||
+    context === undefined ||
+    decision === undefined
+  ) {
+    return undefined;
+  }
+  const status: AdrStatus =
+    statusRaw === 'proposed' ||
+    statusRaw === 'accepted' ||
+    statusRaw === 'deprecated' ||
+    statusRaw === 'superseded'
+      ? statusRaw
+      : 'proposed';
+
+  const adr: ArchitectureDecisionRecord = {
+    id: readString(raw, 'id') ?? mapKey,
+    title,
+    status,
+    date,
+    context,
+    decision,
+  };
+  const deciders = readStringArray(raw, 'deciders');
+  if (deciders !== undefined && deciders.length > 0) adr.deciders = deciders;
+  const consequences = readString(raw, 'consequences');
+  if (consequences !== undefined) adr.consequences = consequences;
+  const entityIds = readStringArray(raw, 'entityIds');
+  if (entityIds !== undefined && entityIds.length > 0) adr.entityIds = entityIds;
+  const relationIds = readStringArray(raw, 'relationIds');
+  if (relationIds !== undefined && relationIds.length > 0) adr.relationIds = relationIds;
+  const supersededBy = readString(raw, 'supersededBy');
+  if (supersededBy !== undefined) adr.supersededBy = supersededBy;
+  return adr;
+}
+
+function parseOverlayDocument(
+  stem: string,
+  filePath: string,
+  raw: unknown,
+  diagnostics: DiagnosticItem[],
+): EnvironmentOverlay | undefined {
+  if (!isPlainRecord(raw)) return undefined;
+  checkSchemaVersionField(raw['schemaVersion'], filePath, diagnostics);
+  const id = readString(raw, 'id') ?? stem;
+  const name = readString(raw, 'name') ?? id;
+  const entityOverrides: Record<string, EntityOverlayPatch> = {};
+  if (isPlainRecord(raw['entityOverrides'])) {
+    for (const eid of sortedKeys(raw['entityOverrides'])) {
+      const pRaw = raw['entityOverrides'][eid];
+      if (!isPlainRecord(pRaw)) continue;
+      const patch: EntityOverlayPatch = {};
+      const summary = readString(pRaw, 'summary');
+      if (summary !== undefined) patch.summary = summary;
+      const tech = readStringArray(pRaw, 'tech');
+      if (tech !== undefined && tech.length > 0) patch.tech = tech;
+      const replicas = readNumber(pRaw, 'replicas');
+      if (replicas !== undefined) patch.replicas = replicas;
+      const disabled = readBoolean(pRaw, 'disabled');
+      if (disabled === true) patch.disabled = true;
+      if (isPlainRecord(pRaw['spec'])) {
+        const specObj: Record<string, string | number | boolean> = {};
+        for (const sk of sortedKeys(pRaw['spec'])) {
+          const sv = pRaw['spec'][sk];
+          if (typeof sv === 'string' || typeof sv === 'number' || typeof sv === 'boolean') {
+            specObj[sk] = sv;
+          }
+        }
+        if (Object.keys(specObj).length > 0) patch.spec = specObj;
+      }
+      entityOverrides[eid] = patch;
+    }
+  }
+  const overlay: EnvironmentOverlay = { id, name, entityOverrides };
+  const desc = readString(raw, 'description');
+  if (desc !== undefined) overlay.description = desc;
+  return overlay;
 }
 
 function parseNodeProjection(raw: unknown): NodeProjection | undefined {
@@ -1360,6 +1633,39 @@ export function deserializeWorkspaceWithDiagnostics(
     }
   }
 
+  // 4.5. model/adrs.yaml（可选）
+  const adrs: Record<string, ArchitectureDecisionRecord> = {};
+  const rawAdrsContent = files[WORKSPACE_FILE_PATHS.ADRS];
+  if (rawAdrsContent !== undefined) {
+    const loaded = safeLoadYaml(WORKSPACE_FILE_PATHS.ADRS, rawAdrsContent, diagnostics);
+    if (isPlainRecord(loaded)) {
+      checkSchemaVersionField(loaded['schemaVersion'], WORKSPACE_FILE_PATHS.ADRS, diagnostics);
+      if (isPlainRecord(loaded['adrs'])) {
+        for (const key of sortedKeys(loaded['adrs'])) {
+          const parsed = parseAdr(key, loaded['adrs'][key]);
+          if (parsed !== undefined) {
+            adrs[key] = parsed;
+          }
+        }
+      }
+    }
+  }
+
+  // 4.6. model/overlays/*.yaml（可选）
+  const overlays: Record<string, EnvironmentOverlay> = {};
+  for (const path of sortedKeys(files)) {
+    if (!path.startsWith('model/overlays/') || !path.endsWith('.yaml')) continue;
+    const content = files[path];
+    if (content === undefined) continue;
+    const stem = path.slice('model/overlays/'.length, -'.yaml'.length);
+    const loaded = safeLoadYaml(path, content, diagnostics);
+    if (loaded === undefined) continue;
+    const parsedOverlay = parseOverlayDocument(stem, path, loaded, diagnostics);
+    if (parsedOverlay !== undefined) {
+      overlays[stem] = parsedOverlay;
+    }
+  }
+
   // 5. views/*.view.yaml
   const views: Record<string, ViewDocument> = {};
   for (const path of sortedKeys(files)) {
@@ -1375,15 +1681,23 @@ export function deserializeWorkspaceWithDiagnostics(
     }
   }
 
+  const model: WorkspaceState['model'] = {
+    schemaVersion: SUPPORTED_SCHEMA_VERSION,
+    entities,
+    relations,
+    flows,
+  };
+  if (Object.keys(adrs).length > 0) {
+    model.adrs = adrs;
+  }
+  if (Object.keys(overlays).length > 0) {
+    model.overlays = overlays;
+  }
+
   return {
     workspace: {
       config,
-      model: {
-        schemaVersion: SUPPORTED_SCHEMA_VERSION,
-        entities,
-        relations,
-        flows,
-      },
+      model,
       views,
     },
     rawEntityFileSource,

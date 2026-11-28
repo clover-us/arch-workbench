@@ -37,6 +37,7 @@ import {
   computeSnapGuides,
   type SnapGuideLine,
 } from '../../core/engine/hybridRouting';
+import { applyEnvironmentOverlayToModel } from '../../core/engine/overlays';
 import { projectView } from '../../core/engine/projection';
 import { measureCardBounds, routeViewEdges } from '../../core/engine/router';
 import type { EntityKind, Point, ProjectionFilterOptions, Rect, ViewportState } from '../../core/schema/types';
@@ -44,6 +45,7 @@ import { shouldSilenceGlobalShortcut } from '../../store/commandSearch';
 import { resolveLodFromZoom, useWorkspaceStore } from '../../store/useWorkspaceStore';
 import { getZoomFactorForSensitivity } from '../../utils/appPreferences';
 import { downloadDualThemeSvg } from '../../utils/exportDownload';
+import { CanvasMinimap } from './CanvasMinimap';
 import { EdgeLayer, type EdgeDragPreview } from './EdgeLayer';
 import { EntityCard } from './EntityCard';
 import { RoutingXRayLayer, RoutingXRayTunerCard } from './RoutingXRayLayer';
@@ -149,7 +151,14 @@ export function ArchCanvas({ onFitViewRef, onStatsChange }: ArchCanvasProps) {
   const consolidateEdgesOverride = useWorkspaceStore((s) => s.consolidateEdgesOverride);
   const activeFlowId = useWorkspaceStore((s) => s.activeFlowId);
   const activeFlowStepOrder = useWorkspaceStore((s) => s.activeFlowStepOrder);
+  const activeEnvOverlayId = useWorkspaceStore((s) => s.activeEnvOverlayId);
+  const domainSummaryMode = useWorkspaceStore((s) => s.domainSummaryMode);
+  const minimapOpen = useWorkspaceStore((s) => s.minimapOpen);
+  const drawerOpen = useWorkspaceStore((s) => s.drawerOpen);
+  const drawerHeight = useWorkspaceStore((s) => s.drawerHeight);
+  const zenMode = useWorkspaceStore((s) => s.zenMode);
   const egoFocus = useWorkspaceStore((s) => s.egoFocus);
+  const toggleMinimap = useWorkspaceStore((s) => s.toggleMinimap);
 
   const theme = useWorkspaceStore((s) => s.theme);
   const styleMode = useWorkspaceStore((s) => s.styleMode);
@@ -251,11 +260,20 @@ export function ArchCanvas({ onFitViewRef, onStatsChange }: ArchCanvasProps) {
         opts.activeFlowStepOrder = activeFlowStepOrder;
       }
     }
+    if (domainSummaryMode) {
+      opts.domainSummaryMode = true;
+    }
     if (egoFocus !== null) {
       opts.egoFocus = egoFocus;
     }
     return opts;
-  }, [enabledChannels, consolidateEdgesOverride, activeFlowId, activeFlowStepOrder, egoFocus]);
+  }, [enabledChannels, consolidateEdgesOverride, activeFlowId, activeFlowStepOrder, domainSummaryMode, egoFocus]);
+
+  // 环境叠加层非破坏性投影（仅瞬态预览，绝不脏标基础 model/*.yaml）
+  const effectiveModel = useMemo(
+    () => applyEnvironmentOverlayToModel(workspace.model, activeEnvOverlayId),
+    [workspace.model, activeEnvOverlayId],
+  );
 
   const projection = useMemo(() => {
     if (activeView === undefined) {
@@ -267,8 +285,8 @@ export function ArchCanvas({ onFitViewRef, onStatsChange }: ArchCanvasProps) {
         highlightedNodeIds: new Set<string>(),
       };
     }
-    return projectView(workspace.model, activeView, filterOptions);
-  }, [workspace.model, activeView, filterOptions]);
+    return projectView(effectiveModel, activeView, filterOptions);
+  }, [effectiveModel, activeView, filterOptions]);
 
   // 稀疏可见性网格 A* 路由（选中绝不重跑）
   const baseRouting = useMemo(() => {
@@ -505,6 +523,12 @@ export function ArchCanvas({ onFitViewRef, onStatsChange }: ArchCanvasProps) {
       if (e.key === '0' && !isMod) {
         e.preventDefault();
         fitToView();
+        return;
+      }
+
+      if ((e.key === 'm' || e.key === 'M') && !isMod && !e.shiftKey && !e.altKey) {
+        e.preventDefault();
+        toggleMinimap();
       }
     };
 
@@ -516,6 +540,7 @@ export function ArchCanvas({ onFitViewRef, onStatsChange }: ArchCanvasProps) {
     groupSelectedEntities,
     spawnDownstreamEntity,
     toggleRoutingXRay,
+    toggleMinimap,
     toggleZenMode,
     clearSelection,
     setZenMode,
@@ -1050,7 +1075,7 @@ export function ArchCanvas({ onFitViewRef, onStatsChange }: ArchCanvasProps) {
           {routingXRayEnabled && <RoutingXRayLayer routing={routing} />}
 
           <EdgeLayer
-            model={workspace.model}
+            model={effectiveModel}
             edges={projection.edges}
             routing={routing}
             lod={lod}
@@ -1067,7 +1092,7 @@ export function ArchCanvas({ onFitViewRef, onStatsChange }: ArchCanvasProps) {
 
           <g data-layer="entities">
             {projection.visibleNodeIds.map((entityId) => {
-              const entity = workspace.model.entities[entityId];
+              const entity = effectiveModel.entities[entityId];
               const node = activeView.nodes[entityId];
               if (entity === undefined || node === undefined) return null;
 
@@ -1654,6 +1679,20 @@ export function ArchCanvas({ onFitViewRef, onStatsChange }: ArchCanvasProps) {
           </div>
         );
       })()}
+
+      {/* 按需唤出的画布迷你概览图（默认隐藏，M 键或左下角按钮切换，零挤压画布） */}
+      {minimapOpen && !zenMode && activeView !== undefined && (
+        <CanvasMinimap
+          model={effectiveModel}
+          view={activeView}
+          visibleNodeIds={projection.visibleNodeIds}
+          viewport={viewport}
+          theme={theme}
+          bottomOffset={drawerOpen ? drawerHeight + 84 : 84}
+          onPanTo={(nextVp) => setViewport(activeViewId, nextVp)}
+          onClose={toggleMinimap}
+        />
+      )}
 
       {/* Routing X-Ray 开启时左下角浮现的实时调参微卡 */}
       <RoutingXRayTunerCard

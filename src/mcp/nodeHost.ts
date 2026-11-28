@@ -129,4 +129,52 @@ export class NodeMcpWorkspaceHost implements McpWorkspaceHost {
     }
     return fs.readFileSync(targetPath, 'utf8');
   }
+
+  public async listRepoFiles(): Promise<string[]> {
+    const IGNORED_DIRS = new Set([
+      '.git',
+      '.arch',
+      'node_modules',
+      'target',
+      'dist',
+      'dist-mcp',
+      'dist-cli',
+      'build',
+      '.vite',
+      '.next',
+      'vendor',
+      '__pycache__',
+    ]);
+    const ALLOWED_EXTS = ['.yaml', '.yml', '.json', '.proto', '.sql'];
+    const out: string[] = [];
+
+    const walk = (dir: string, depth: number): void => {
+      if (depth > 8 || out.length >= 2000) return;
+      let entries;
+      try {
+        entries = fs.readdirSync(dir, { withFileTypes: true });
+      } catch {
+        return;
+      }
+      for (const entry of entries) {
+        if (out.length >= 2000) break;
+        if (entry.isDirectory()) {
+          if (IGNORED_DIRS.has(entry.name) || entry.name.startsWith('.')) continue;
+          walk(path.join(dir, entry.name), depth + 1);
+          continue;
+        }
+        const lower = entry.name.toLowerCase();
+        if (!ALLOWED_EXTS.some((ext) => lower.endsWith(ext))) continue;
+        if (lower === 'package-lock.json' || lower === 'tsconfig.json' || lower === 'package.json') {
+          continue;
+        }
+        const full = path.join(dir, entry.name);
+        const rel = path.relative(this.repoRoot, full).replace(/\\/g, '/');
+        out.push(rel);
+      }
+    };
+
+    walk(this.repoRoot, 0);
+    return out.sort();
+  }
 }

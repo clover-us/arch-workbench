@@ -3,6 +3,8 @@
 mod fs_engine;
 
 use fs_engine::{FsEngine, GitStatusInfo, OpenWorkspaceResponse, WriteFileResponse};
+use serde::Serialize;
+use std::path::PathBuf;
 use std::process::Command;
 use tauri::{AppHandle, Emitter, Manager, State};
 
@@ -90,6 +92,101 @@ fn arch_git_baseline(
     path: String,
 ) -> Result<Option<String>, String> {
     engine.get_git_baseline(&path)
+}
+
+#[derive(Debug, Clone, Serialize)]
+#[serde(rename_all = "camelCase")]
+struct BundledMcpInfo {
+    script_path: Option<String>,
+    exists: bool,
+    source: String, // "installed" | "resource" | "dev" | "missing"
+    node_version: Option<String>,
+}
+
+fn detect_node_version() -> Option<String> {
+    let mut cmd = Command::new("node");
+    cmd.arg("--version");
+    #[cfg(target_os = "windows")]
+    {
+        cmd.creation_flags(CREATE_NO_WINDOW);
+    }
+    let output = cmd.output().ok()?;
+    if !output.status.success() {
+        return None;
+    }
+    let ver = String::from_utf8_lossy(&output.stdout).trim().to_string();
+    if ver.is_empty() {
+        None
+    } else {
+        Some(ver)
+    }
+}
+
+#[tauri::command]
+fn arch_get_bundled_mcp_info(app: AppHandle) -> BundledMcpInfo {
+    let node_version = detect_node_version();
+
+    // 1. 优先检查安装目录同级 mcp/arch-mcp-server.mjs（现代安装包落盘位置）
+    if let Ok(exe_path) = std::env::current_exe() {
+        if let Some(exe_dir) = exe_path.parent() {
+            let installed_candidate = exe_dir.join("mcp").join("arch-mcp-server.mjs");
+            if installed_candidate.is_file() {
+                return BundledMcpInfo {
+                    script_path: Some(installed_candidate.to_string_lossy().to_string()),
+                    exists: true,
+                    source: "installed".to_string(),
+                    node_version,
+                };
+            }
+        }
+    }
+
+    // 2. 检查 Tauri bundle.resources 目录（MSI / macOS .app / Linux .deb/.AppImage）
+    if let Ok(res_dir) = app.path().resource_dir() {
+        let resource_candidates = [
+            res_dir.join("mcp").join("arch-mcp-server.mjs"),
+            res_dir.join("arch-mcp-server.mjs"),
+        ];
+        for candidate in resource_candidates {
+            if candidate.is_file() {
+                return BundledMcpInfo {
+                    script_path: Some(candidate.to_string_lossy().to_string()),
+                    exists: true,
+                    source: "resource".to_string(),
+                    node_version,
+                };
+            }
+        }
+    }
+
+    // 3. 开发态兜底：检查工作目录或父目录 dist-mcp/arch-mcp-server.mjs
+    if let Ok(cwd) = std::env::current_dir() {
+        let dev_candidates: Vec<PathBuf> = [
+            Some(cwd.join("dist-mcp").join("arch-mcp-server.mjs")),
+            cwd.parent().map(|p| p.join("dist-mcp").join("arch-mcp-server.mjs")),
+        ]
+        .into_iter()
+        .flatten()
+        .collect();
+
+        for candidate in dev_candidates {
+            if candidate.is_file() {
+                return BundledMcpInfo {
+                    script_path: Some(candidate.to_string_lossy().to_string()),
+                    exists: true,
+                    source: "dev".to_string(),
+                    node_version,
+                };
+            }
+        }
+    }
+
+    BundledMcpInfo {
+        script_path: None,
+        exists: false,
+        source: "missing".to_string(),
+        node_version,
+    }
 }
 
 #[tauri::command]
@@ -245,6 +342,7 @@ fn main() {
             arch_git_status,
             arch_git_baseline,
             arch_show_main_window,
+            arch_get_bundled_mcp_info,
             arch_open_external_url,
             arch_download_and_run_installer,
         ])

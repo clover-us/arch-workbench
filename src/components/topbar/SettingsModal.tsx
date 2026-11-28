@@ -31,7 +31,11 @@ import type {
   ThemePreference,
   ZoomSensitivity,
 } from '../../utils/appPreferences';
-import { isTauriDesktopRuntime } from '../../utils/tauriBridge';
+import {
+  isTauriDesktopRuntime,
+  TauriNativeFsTransport,
+  type BundledMcpInfo,
+} from '../../utils/tauriBridge';
 import { APP_VERSION } from '../../utils/updateChecker';
 
 type SettingsTab = SettingsTabId;
@@ -141,6 +145,27 @@ export function SettingsModal() {
   const [mcpClientTab, setMcpClientTab] = useState<'json' | 'cli'>('json');
   const [mcpCopied, setMcpCopied] = useState(false);
   const [resetNotice, setResetNotice] = useState(false);
+  const [bundledMcp, setBundledMcp] = useState<BundledMcpInfo | null>(null);
+
+  useEffect(() => {
+    if (!open || !isTauriDesktopRuntime()) return;
+    let cancelled = false;
+    void (async () => {
+      try {
+        const info = await new TauriNativeFsTransport().getBundledMcpInfo();
+        if (!cancelled) {
+          setBundledMcp(info);
+        }
+      } catch {
+        if (!cancelled) {
+          setBundledMcp(null);
+        }
+      }
+    })();
+    return () => {
+      cancelled = true;
+    };
+  }, [open]);
 
   useEffect(() => {
     if (!open) {
@@ -166,8 +191,15 @@ export function SettingsModal() {
     return '<path-to-your-repo>';
   }, [nativeRootDir]);
 
+  const resolvedMcpScriptPath = useMemo(() => {
+    if (bundledMcp?.exists && bundledMcp.scriptPath !== null) {
+      return bundledMcp.scriptPath.replace(/\\/g, '/');
+    }
+    return '<path-to-arch-workbench>/mcp/arch-mcp-server.mjs';
+  }, [bundledMcp]);
+
   const mcpSnippet = useMemo(() => {
-    const scriptPath = '<path-to-arch-workbench>/dist-mcp/arch-mcp-server.mjs';
+    const scriptPath = resolvedMcpScriptPath;
     const args = [scriptPath, '--workspace', workspacePath];
     if (appPreferences.mcpDefaultReadOnly) args.push('--readonly');
     if (mcpClientTab === 'cli') {
@@ -186,7 +218,7 @@ export function SettingsModal() {
       null,
       2,
     );
-  }, [appPreferences.mcpDefaultReadOnly, mcpClientTab, workspacePath]);
+  }, [appPreferences.mcpDefaultReadOnly, mcpClientTab, resolvedMcpScriptPath, workspacePath]);
 
   if (!open) return null;
 
@@ -297,7 +329,7 @@ export function SettingsModal() {
               </div>
               <div className="min-w-0">
                 <div className="truncate text-xs font-semibold leading-tight">研构 · 设置</div>
-                <div className={`font-mono text-[10px] leading-tight ${mutedText}`}>v0.7.0</div>
+                <div className={`font-mono text-[10px] leading-tight ${mutedText}`}>v{APP_VERSION}</div>
               </div>
             </div>
 
@@ -800,6 +832,52 @@ export function SettingsModal() {
             {/* 4. AI 协作与 MCP */}
             {activeTab === 'mcp' && (
               <div className="space-y-4">
+                {/* 内置 MCP Server 与运行环境探测状态 */}
+                <div className={`rounded-2xl border p-4 ${cardBg}`}>
+                  <div className="flex flex-wrap items-center justify-between gap-2">
+                    <div className="flex items-center gap-2 font-semibold">
+                      <Cpu className="h-3.5 w-3.5 text-sky-400" />
+                      <span>内置本地 MCP Server 状态</span>
+                    </div>
+                    <div className="flex flex-wrap items-center gap-1.5 font-mono text-[10.5px]">
+                      {isDesktop ? (
+                        bundledMcp?.exists ? (
+                          <span className="inline-flex items-center gap-1 rounded-md bg-emerald-500/15 px-2 py-0.5 text-emerald-400">
+                            <CheckCircle2 className="h-3 w-3" />
+                            {bundledMcp.source === 'dev' ? '开发产物就绪' : '随安装包已内置'}
+                          </span>
+                        ) : (
+                          <span className="inline-flex items-center gap-1 rounded-md bg-amber-500/15 px-2 py-0.5 text-amber-400">
+                            <AlertCircle className="h-3 w-3" />
+                            未检测到脚本
+                          </span>
+                        )
+                      ) : (
+                        <span className="inline-flex items-center gap-1 rounded-md bg-slate-500/15 px-2 py-0.5 text-slate-400">
+                          Web 预览模式
+                        </span>
+                      )}
+                      {isDesktop &&
+                        (bundledMcp?.nodeVersion !== null && bundledMcp?.nodeVersion !== undefined ? (
+                          <span className="rounded-md bg-sky-500/15 px-2 py-0.5 text-sky-400">
+                            Node {bundledMcp.nodeVersion}
+                          </span>
+                        ) : (
+                          <span className="rounded-md bg-amber-500/15 px-2 py-0.5 text-amber-400">
+                            未检测到 Node.js
+                          </span>
+                        ))}
+                    </div>
+                  </div>
+                  <div
+                    className={`mt-2 break-all rounded-xl border px-3 py-2 font-mono text-[10.5px] ${borderClass} ${
+                      isDark ? 'bg-[#090910] text-slate-300' : 'bg-white text-slate-700'
+                    }`}
+                  >
+                    {resolvedMcpScriptPath}
+                  </div>
+                </div>
+
                 <div className={`flex items-center justify-between gap-4 rounded-2xl border p-4 ${cardBg}`}>
                   <div>
                     <div className="flex items-center gap-1.5 font-semibold">
@@ -871,10 +949,18 @@ export function SettingsModal() {
                     {mcpSnippet}
                   </pre>
 
-                  <p className={`mt-2.5 font-mono text-[10.5px] leading-relaxed ${mutedText}`}>
-                    首次使用请先在仓库执行 <span className="text-sky-400">npm run build:mcp</span> 生成单文件{' '}
-                    <span className="text-sky-400">dist-mcp/arch-mcp-server.mjs</span>；外部 AI 写入{' '}
-                    <span className="text-sky-400">model/*.yaml</span> 时桌面端会自动热重载画布。
+                  <p className={`mt-2.5 text-[11px] leading-relaxed ${mutedText}`}>
+                    {bundledMcp?.exists ? (
+                      <>
+                        已自动填入本机内置 <code className="font-mono text-sky-400">arch-mcp-server.mjs</code> 路径；复制配置到 AI 助手后即可直接读写{' '}
+                        <code className="font-mono text-sky-400">model/*.yaml</code>，桌面端会自动热重载画布。
+                      </>
+                    ) : (
+                      <>
+                        桌面安装包会内置 <code className="font-mono text-sky-400">mcp/arch-mcp-server.mjs</code>；源码开发态可先执行{' '}
+                        <code className="font-mono text-sky-400">npm run build:mcp</code> 生成单文件服务端。
+                      </>
+                    )}
                   </p>
                 </div>
               </div>

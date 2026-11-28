@@ -15,6 +15,7 @@ export const DEFAULT_ROUTER_OPTIONS: RouterOptions = {
   bendPenalty: 60,
   portSpacing: 16,
   crossingStyle: 'arc',
+  trunkBundling: true,
 };
 
 export const ENTITY_ACCENT_COLORS: Record<EntityKind, string> = {
@@ -35,5 +36,9 @@ export const WORKSPACE_FILE_PATHS = {
   SCHEMAS: 'model/schemas.yaml',
   RELATIONS: 'model/relations.yaml',
   FLOWS: 'model/flows.yaml',
+  ADRS: 'model/adrs.yaml',
+  SOURCES: 'sources.yaml',
+  STAGING_CANDIDATES: 'staging/candidates.yaml',
+  overlayPath: (envId: string): string => `model/overlays/${envId}.yaml`,
   viewPath: (viewId: string): string => `views/${viewId}.view.yaml`,
 } as const;

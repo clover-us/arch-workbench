@@ -10,6 +10,22 @@ use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
+#[cfg(target_os = "windows")]
+use std::os::windows::process::CommandExt;
+
+#[cfg(target_os = "windows")]
+const CREATE_NO_WINDOW: u32 = 0x0800_0000;
+
+fn git_command(repo_root: &Path) -> Command {
+    let mut cmd = Command::new("git");
+    cmd.arg("-C").arg(repo_root);
+    #[cfg(target_os = "windows")]
+    {
+        cmd.creation_flags(CREATE_NO_WINDOW);
+    }
+    cmd
+}
+
 const DEBOUNCE_MS: u64 = 150;
 
 #[derive(Debug, Clone, Serialize)]
@@ -153,7 +169,7 @@ impl FsEngine {
                 (candidate, abs_root)
             } else {
                 return Err(format!(
-                    "目录中未找到 .arch/ 工作区：{}",
+                    "ERR_NO_ARCH_WORKSPACE: 目录中未找到 .arch/ 工作区：{}",
                     abs_root.display()
                 ));
             }
@@ -428,9 +444,7 @@ impl FsEngine {
             };
         };
 
-        let branch_out = Command::new("git")
-            .arg("-C")
-            .arg(&repo_root)
+        let branch_out = git_command(&repo_root)
             .args(["rev-parse", "--abbrev-ref", "HEAD"])
             .output();
 
@@ -455,9 +469,7 @@ impl FsEngine {
             .to_string();
 
         let mut dirty_files = HashMap::new();
-        if let Ok(status_out) = Command::new("git")
-            .arg("-C")
-            .arg(&repo_root)
+        if let Ok(status_out) = git_command(&repo_root)
             .args(["status", "--porcelain", "--", ".arch"])
             .output()
         {
@@ -506,9 +518,7 @@ impl FsEngine {
         };
 
         let spec = format!("HEAD:.arch/{norm}");
-        let output = Command::new("git")
-            .arg("-C")
-            .arg(&repo_root)
+        let output = git_command(&repo_root)
             .args(["show", &spec])
             .output();
 
@@ -749,6 +759,25 @@ mod tests {
         assert!(res.files.contains_key("model/relations.yaml"));
         assert!(res.files.contains_key("model/flows.yaml"));
         assert!(res.files.contains_key("views/view_l1_system.view.yaml"));
+
+        let _ = fs::remove_dir_all(&tmp_root);
+    }
+
+    #[test]
+    fn open_workspace_returns_explicit_missing_error_without_creating_files() {
+        let nonce = SystemTime::now()
+            .duration_since(UNIX_EPOCH)
+            .unwrap()
+            .as_nanos();
+        let tmp_root = std::env::temp_dir().join(format!("arch-rust-missing-{nonce}"));
+        fs::create_dir_all(&tmp_root).unwrap();
+
+        let engine = FsEngine::new();
+        let err = engine
+            .open_workspace(tmp_root.to_str().unwrap(), |_| {})
+            .unwrap_err();
+        assert!(err.starts_with("ERR_NO_ARCH_WORKSPACE:"));
+        assert!(!tmp_root.join(".arch").exists());
 
         let _ = fs::remove_dir_all(&tmp_root);
     }

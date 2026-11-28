@@ -1,12 +1,16 @@
 import { useMemo, useState } from 'react';
 import {
   AlertTriangle,
+  Boxes,
+  Check,
   CheckCircle2,
   Container,
   Cpu,
   FileJson,
+  GitPullRequestDraft,
   Radar,
   Sparkles,
+  X,
   Zap,
 } from 'lucide-react';
 import {
@@ -14,19 +18,31 @@ import {
   SAMPLE_OPENAPI_CONTRACT,
   SAMPLE_PROTOBUF_CONTRACT,
 } from '../../core/engine/assetSamples';
+import { SAMPLE_K8S_MANIFEST } from '../../core/engine/k8sImport';
+import type { AssetSourceKind, CandidateConfidence } from '../../core/engine/staging';
 import { useWorkspaceStore } from '../../store/useWorkspaceStore';
 
-type AssetSubMode = 'compose' | 'api';
+type AssetSubMode = 'compose' | 'k8s' | 'api';
+type RightPaneTab = 'drift' | 'staging';
+
+const CONFIDENCE_STYLE: Record<CandidateConfidence, { label: string; badge: string }> = {
+  high: { label: '高置信', badge: 'bg-emerald-500/15 text-emerald-400 border-emerald-500/30' },
+  medium: { label: '中置信', badge: 'bg-amber-500/15 text-amber-400 border-amber-500/30' },
+  low: { label: '待核实', badge: 'bg-slate-500/15 text-slate-400 border-slate-500/30' },
+};
 
 export function AssetDriftTab() {
   const workspace = useWorkspaceStore((s) => s.workspace);
   const activeViewId = useWorkspaceStore((s) => s.activeViewId);
   const driftReport = useWorkspaceStore((s) => s.driftReport);
+  const stagingDoc = useWorkspaceStore((s) => s.stagingDoc);
   const theme = useWorkspaceStore((s) => s.theme);
 
   const applyComposeImport = useWorkspaceStore((s) => s.applyComposeImport);
   const applyApiContractImport = useWorkspaceStore((s) => s.applyApiContractImport);
   const runArchitectureDriftCheck = useWorkspaceStore((s) => s.runArchitectureDriftCheck);
+  const scanInlineAssetsToStaging = useWorkspaceStore((s) => s.scanInlineAssetsToStaging);
+  const reviewStagingCandidates = useWorkspaceStore((s) => s.reviewStagingCandidates);
   const focusEntityInWorkspace = useWorkspaceStore((s) => s.focusEntityInWorkspace);
   const openMcpConfig = useWorkspaceStore((s) => s.openMcpConfig);
 
@@ -43,6 +59,7 @@ export function AssetDriftTab() {
   );
 
   const [subMode, setSubMode] = useState<AssetSubMode>('compose');
+  const [rightTab, setRightTab] = useState<RightPaneTab>('drift');
   const [targetViewId, setTargetViewId] = useState<string>(
     archViews.find((v) => v.id === activeViewId)?.id ?? archViews[0]?.id ?? 'view_l1_system',
   );
@@ -50,21 +67,77 @@ export function AssetDriftTab() {
     apiEntities.find((e) => e.id === 'svc_order')?.id ?? apiEntities[0]?.id ?? 'svc_order',
   );
   const [composeText, setComposeText] = useState<string>(SAMPLE_DOCKER_COMPOSE);
+  const [k8sText, setK8sText] = useState<string>(SAMPLE_K8S_MANIFEST);
   const [apiText, setApiText] = useState<string>(SAMPLE_PROTOBUF_CONTRACT);
   const [banner, setBanner] = useState<{ type: 'ok' | 'err'; text: string } | null>(null);
+
+  const pendingCandidates = useMemo(
+    () => (stagingDoc?.candidates ?? []).filter((c) => c.status === 'pending'),
+    [stagingDoc],
+  );
+  const highPendingCount = useMemo(
+    () => pendingCandidates.filter((c) => c.confidence === 'high').length,
+    [pendingCandidates],
+  );
 
   const isDark = theme === 'dark';
   const borderClass = isDark ? 'border-[#1F2937]' : 'border-slate-200';
   const inputBg = isDark ? 'bg-[#0B0F17] text-slate-100' : 'bg-slate-50 text-slate-900';
   const mutedText = isDark ? 'text-slate-400' : 'text-slate-500';
 
+  const handleStageCandidates = async (): Promise<void> => {
+    try {
+      let kind: AssetSourceKind;
+      let filePath: string;
+      let content: string;
+      if (subMode === 'compose') {
+        kind = 'docker_compose';
+        filePath = 'docker-compose.yml';
+        content = composeText;
+      } else if (subMode === 'k8s') {
+        kind = 'kubernetes';
+        filePath = 'deploy/k8s/manifests.yaml';
+        content = k8sText;
+      } else {
+        const isProto = /\bservice\s+[A-Za-z0-9_]+\s*\{/.test(apiText);
+        kind = isProto ? 'protobuf' : 'openapi';
+        filePath = isProto ? 'proto/service.proto' : 'api/openapi.yaml';
+        content = apiText;
+      }
+
+      const res = await scanInlineAssetsToStaging([
+        {
+          filePath,
+          kind,
+          content,
+          ...(subMode === 'api' ? { targetEntityId } : {}),
+        },
+      ]);
+      setRightTab('staging');
+      setBanner({
+        type: 'ok',
+        text: `候选扫描完成（不修改正式 model/）：生成 ${res.summary.pendingCount} 条待审候选（高置信 ${res.summary.highConfidenceCount} · 中置信 ${res.summary.mediumConfidenceCount}）。`,
+      });
+    } catch (err) {
+      setBanner({
+        type: 'err',
+        text: err instanceof Error ? err.message : String(err),
+      });
+    }
+  };
+
   const handleRunDrift = (): void => {
     try {
+      if (subMode === 'k8s') {
+        void handleStageCandidates();
+        return;
+      }
       const report = runArchitectureDriftCheck(
         subMode === 'compose'
           ? { composeYaml: composeText }
           : { apiContract: { entityId: targetEntityId, content: apiText } },
       );
+      setRightTab('drift');
       setBanner({
         type: 'ok',
         text:
@@ -82,6 +155,10 @@ export function AssetDriftTab() {
 
   const handleImport = async (): Promise<void> => {
     try {
+      if (subMode === 'k8s') {
+        await handleStageCandidates();
+        return;
+      }
       if (subMode === 'compose') {
         const res = await applyComposeImport(targetViewId, composeText);
         runArchitectureDriftCheck({ composeYaml: composeText });
@@ -107,9 +184,44 @@ export function AssetDriftTab() {
     }
   };
 
+  const handleReviewOne = async (candidateId: string, decision: 'accept' | 'reject'): Promise<void> => {
+    const res = await reviewStagingCandidates([{ candidateId, decision }], targetViewId);
+    if (res !== null) {
+      setBanner({
+        type: 'ok',
+        text:
+          decision === 'accept'
+            ? `已采纳候选 ${candidateId} 并写入正式模型。`
+            : `已忽略候选 ${candidateId}（后续重复扫描不会再次提示）。`,
+      });
+    }
+  };
+
+  const handleAcceptAllHigh = async (): Promise<void> => {
+    const highList = pendingCandidates
+      .filter((c) => c.confidence === 'high')
+      .map((c) => ({ candidateId: c.id, decision: 'accept' as const }));
+    if (highList.length === 0) return;
+    const res = await reviewStagingCandidates(highList, targetViewId);
+    if (res !== null) {
+      setBanner({
+        type: 'ok',
+        text: `已批量采纳 ${res.acceptedCount} 条高置信候选到正式模型（实体 ${res.appliedEntityIds.length}，关系 ${res.appliedRelationIds.length}）。`,
+      });
+    }
+  };
+
+  const editorValue =
+    subMode === 'compose' ? composeText : subMode === 'k8s' ? k8sText : apiText;
+  const setEditorValue = (next: string): void => {
+    if (subMode === 'compose') setComposeText(next);
+    else if (subMode === 'k8s') setK8sText(next);
+    else setApiText(next);
+  };
+
   return (
     <div className="flex h-full w-full overflow-hidden">
-      {/* 左侧：工程资产编辑器 + 导入/检测操作 */}
+      {/* 左侧：工程资产编辑器 + 导入/检测/候选扫描操作 */}
       <div className={`flex min-w-0 flex-1 flex-col border-r ${borderClass}`}>
         <div
           className={`flex flex-wrap items-center justify-between gap-2 border-b px-3 py-1.5 font-mono text-[11px] ${borderClass}`}
@@ -125,7 +237,19 @@ export function AssetDriftTab() {
               }`}
             >
               <Container className="h-3 w-3" />
-              <span>Docker Compose</span>
+              <span>Compose</span>
+            </button>
+            <button
+              type="button"
+              onClick={() => setSubMode('k8s')}
+              className={`flex items-center gap-1 rounded px-2 py-0.5 text-[10.5px] transition ${
+                subMode === 'k8s'
+                  ? 'bg-sky-500/20 text-sky-400 font-semibold'
+                  : `${mutedText} hover:bg-slate-500/15`
+              }`}
+            >
+              <Boxes className="h-3 w-3" />
+              <span>Kubernetes</span>
             </button>
             <button
               type="button"
@@ -137,10 +261,10 @@ export function AssetDriftTab() {
               }`}
             >
               <FileJson className="h-3 w-3" />
-              <span>OpenAPI / Protobuf</span>
+              <span>OpenAPI / Proto</span>
             </button>
 
-            {subMode === 'compose' ? (
+            {subMode !== 'api' ? (
               <select
                 value={targetViewId}
                 onChange={(e) => setTargetViewId(e.target.value)}
@@ -179,6 +303,15 @@ export function AssetDriftTab() {
                 <Sparkles className="h-3 w-3 text-amber-400" />
                 <span>示例 Compose</span>
               </button>
+            ) : subMode === 'k8s' ? (
+              <button
+                type="button"
+                onClick={() => setK8sText(SAMPLE_K8S_MANIFEST)}
+                className={`flex items-center gap-1 rounded border px-2 py-0.5 text-[10px] ${borderClass} hover:bg-slate-500/15`}
+              >
+                <Sparkles className="h-3 w-3 text-amber-400" />
+                <span>示例 K8s</span>
+              </button>
             ) : (
               <>
                 <button
@@ -206,12 +339,24 @@ export function AssetDriftTab() {
 
             <button
               type="button"
-              onClick={handleRunDrift}
-              className="flex items-center gap-1 rounded border border-amber-500/50 bg-amber-500/15 px-2 py-0.5 text-[10.5px] font-medium text-amber-400 hover:bg-amber-500/25"
+              onClick={() => void handleStageCandidates()}
+              className="flex items-center gap-1 rounded border border-violet-500/50 bg-violet-500/15 px-2 py-0.5 text-[10.5px] font-medium text-violet-300 hover:bg-violet-500/25"
+              title="解析为带置信度的待确认候选层（不直接改动正式 model/*.yaml）"
             >
-              <Radar className="h-3 w-3" />
-              <span>检测架构漂移</span>
+              <GitPullRequestDraft className="h-3 w-3" />
+              <span>生成候选</span>
             </button>
+
+            {subMode !== 'k8s' && (
+              <button
+                type="button"
+                onClick={handleRunDrift}
+                className="flex items-center gap-1 rounded border border-amber-500/50 bg-amber-500/15 px-2 py-0.5 text-[10.5px] font-medium text-amber-400 hover:bg-amber-500/25"
+              >
+                <Radar className="h-3 w-3" />
+                <span>检测漂移</span>
+              </button>
+            )}
 
             <button
               type="button"
@@ -220,17 +365,19 @@ export function AssetDriftTab() {
               title="查看并复制本地 MCP Server 配置（Claude Code / Cursor / Antigravity）"
             >
               <Cpu className="h-3 w-3" />
-              <span>MCP 接入</span>
+              <span>MCP</span>
             </button>
 
-            <button
-              type="button"
-              onClick={() => void handleImport()}
-              className="flex items-center gap-1 rounded bg-sky-500 px-2.5 py-0.5 text-[10.5px] font-semibold text-slate-950 hover:bg-sky-400"
-            >
-              <Zap className="h-3 w-3" />
-              <span>增量导入至模型</span>
-            </button>
+            {subMode !== 'k8s' && (
+              <button
+                type="button"
+                onClick={() => void handleImport()}
+                className="flex items-center gap-1 rounded bg-sky-500 px-2.5 py-0.5 text-[10.5px] font-semibold text-slate-950 hover:bg-sky-400"
+              >
+                <Zap className="h-3 w-3" />
+                <span>直接导入</span>
+              </button>
+            )}
           </div>
         </div>
 
@@ -245,39 +392,128 @@ export function AssetDriftTab() {
         )}
 
         <textarea
-          value={subMode === 'compose' ? composeText : apiText}
-          onChange={(e) =>
-            subMode === 'compose'
-              ? setComposeText(e.target.value)
-              : setApiText(e.target.value)
-          }
+          value={editorValue}
+          onChange={(e) => setEditorValue(e.target.value)}
           spellCheck={false}
           className={`flex-1 resize-none p-3 font-mono text-[11px] leading-relaxed outline-none ${inputBg}`}
         />
       </div>
 
-      {/* 右侧：架构漂移检测报告（Drift Lint） */}
-      <div className="flex w-80 shrink-0 flex-col overflow-hidden">
+      {/* 右侧：架构漂移报告 / Staging 待确认候选审核 */}
+      <div className="flex w-96 shrink-0 flex-col overflow-hidden">
         <div
-          className={`flex items-center justify-between border-b px-3 py-1.5 font-mono text-[10.5px] ${borderClass}`}
+          className={`flex items-center justify-between gap-2 border-b px-2.5 py-1.5 font-mono text-[10.5px] ${borderClass}`}
         >
-          <span className="font-semibold">架构漂移报告 (Drift Lint)</span>
-          {driftReport !== null && (
-            <span
-              className={
-                driftReport.driftCount > 0 ? 'text-amber-400' : 'text-emerald-400'
-              }
+          <div className="flex items-center gap-1">
+            <button
+              type="button"
+              onClick={() => setRightTab('staging')}
+              className={`inline-flex items-center gap-1 rounded px-2 py-0.5 transition ${
+                rightTab === 'staging'
+                  ? 'bg-violet-500/20 font-semibold text-violet-300'
+                  : `${mutedText} hover:bg-slate-500/15`
+              }`}
             >
-              {driftReport.driftCount} 漂移 / {driftReport.inSyncCount} 对齐
-            </span>
+              <span>待审候选</span>
+              <span className="rounded bg-violet-500/20 px-1 text-[9.5px] tabular-nums">
+                {pendingCandidates.length}
+              </span>
+            </button>
+            <button
+              type="button"
+              onClick={() => setRightTab('drift')}
+              className={`inline-flex items-center gap-1 rounded px-2 py-0.5 transition ${
+                rightTab === 'drift'
+                  ? 'bg-amber-500/20 font-semibold text-amber-300'
+                  : `${mutedText} hover:bg-slate-500/15`
+              }`}
+            >
+              <span>漂移报告</span>
+              {driftReport !== null && (
+                <span className="rounded bg-amber-500/20 px-1 text-[9.5px] tabular-nums">
+                  {driftReport.driftCount}
+                </span>
+              )}
+            </button>
+          </div>
+
+          {rightTab === 'staging' && highPendingCount > 0 && (
+            <button
+              type="button"
+              onClick={() => void handleAcceptAllHigh()}
+              className="rounded border border-emerald-500/40 bg-emerald-500/15 px-1.5 py-0.5 text-[9.5px] font-semibold text-emerald-300 hover:bg-emerald-500/25"
+              title="一键采纳全部高置信度候选并写入正式模型"
+            >
+              采纳高置信 ({highPendingCount})
+            </button>
           )}
         </div>
 
         <div className="flex-1 overflow-y-auto p-2.5 font-mono text-[10.5px]">
-          {driftReport === null ? (
+          {rightTab === 'staging' ? (
+            pendingCandidates.length === 0 ? (
+              <div className={`p-2 leading-relaxed ${mutedText}`}>
+                当前没有待审候选。可点击左侧「生成候选」解析 K8s / Compose / OpenAPI / Proto，或在终端运行{' '}
+                <code className="text-sky-400">arch scan</code> 整仓扫描并自动写入{' '}
+                <code>.arch/staging/candidates.yaml</code>。
+              </div>
+            ) : (
+              <div className="space-y-2">
+                {pendingCandidates.map((cand) => {
+                  const conf = CONFIDENCE_STYLE[cand.confidence];
+                  return (
+                    <div
+                      key={cand.id}
+                      className={`rounded-lg border p-2 ${borderClass} ${
+                        isDark ? 'bg-white/[0.025]' : 'bg-slate-50/70'
+                      }`}
+                    >
+                      <div className="flex items-start justify-between gap-2">
+                        <div className="min-w-0">
+                          <div className="flex flex-wrap items-center gap-1.5">
+                            <span
+                              className={`rounded border px-1 py-0.2 text-[9px] font-semibold ${conf.badge}`}
+                            >
+                              {conf.label}
+                            </span>
+                            <span className="font-semibold">{cand.title}</span>
+                          </div>
+                          <div className={`mt-1 text-[10px] leading-snug ${mutedText}`}>
+                            {cand.summary}
+                          </div>
+                          <div className="mt-1 truncate text-[9.5px] text-sky-400/80">
+                            {cand.evidence.filePath} · {cand.evidence.rule}
+                          </div>
+                        </div>
+                        <div className="flex shrink-0 items-center gap-1">
+                          <button
+                            type="button"
+                            onClick={() => void handleReviewOne(cand.id, 'accept')}
+                            className="rounded border border-emerald-500/40 bg-emerald-500/15 p-1 text-emerald-400 hover:bg-emerald-500/25"
+                            title="采纳并写入正式模型"
+                          >
+                            <Check className="h-3 w-3" />
+                          </button>
+                          <button
+                            type="button"
+                            onClick={() => void handleReviewOne(cand.id, 'reject')}
+                            className="rounded border border-rose-500/35 bg-rose-500/10 p-1 text-rose-400 hover:bg-rose-500/20"
+                            title="忽略此候选"
+                          >
+                            <X className="h-3 w-3" />
+                          </button>
+                        </div>
+                      </div>
+                    </div>
+                  );
+                })}
+              </div>
+            )
+          ) : driftReport === null ? (
             <div className={`p-2 leading-relaxed ${mutedText}`}>
-              点击左侧「检测架构漂移」，即可将真实 Docker Compose / OpenAPI / Protobuf 资产与当前{' '}
-              <code>.arch/model/</code> 进行差异比对。
+              点击左侧「检测漂移」比对当前资产，或在终端运行{' '}
+              <code className="text-sky-400">arch drift --to-staging</code> 基于{' '}
+              <code>.arch/sources.yaml</code> 执行全仓持续漂移检测。
             </div>
           ) : driftReport.items.length === 0 ? (
             <div className="flex items-center gap-2 rounded-lg border border-emerald-500/30 bg-emerald-500/10 p-2.5 text-emerald-400">

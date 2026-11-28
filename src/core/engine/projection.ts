@@ -125,9 +125,48 @@ export function projectView(
   options?: ProjectionFilterOptions,
 ): ProjectionResult {
   // 1. 收集有效可见节点（软跳过悬空节点）
-  const visibleNodeIds = sortedKeys(view.nodes).filter(
+  const rawVisibleNodeIds = sortedKeys(view.nodes).filter(
     (nodeId) => model.entities[nodeId] !== undefined,
   );
+
+  // 1.5. 若开启 Domain 摘要模式：折叠所有位于可见 Domain 内的后代组件，仅保留域级摘要与自动上卷边
+  let visibleNodeIds = rawVisibleNodeIds;
+  const collapsedDomainCounts: Record<string, number> = {};
+  if (options?.domainSummaryMode === true) {
+    const visibleDomainIds = new Set<string>(
+      rawVisibleNodeIds.filter((id) => model.entities[id]?.kind === 'domain'),
+    );
+    if (visibleDomainIds.size > 0) {
+      const kept: string[] = [];
+      for (const nodeId of rawVisibleNodeIds) {
+        if (visibleDomainIds.has(nodeId)) {
+          kept.push(nodeId);
+          continue;
+        }
+        // 沿 parentId 向上查找最近可见 Domain 祖先（严格带 visited 防环保护）
+        const visited = new Set<string>([nodeId]);
+        let curr: string | undefined = model.entities[nodeId]?.parentId;
+        let collapsedInto: string | null = null;
+        while (curr !== undefined) {
+          if (visibleDomainIds.has(curr)) {
+            collapsedInto = curr;
+            break;
+          }
+          if (visited.has(curr)) break;
+          visited.add(curr);
+          curr = model.entities[curr]?.parentId;
+        }
+        if (collapsedInto !== null) {
+          collapsedDomainCounts[collapsedInto] =
+            (collapsedDomainCounts[collapsedInto] ?? 0) + 1;
+        } else {
+          kept.push(nodeId);
+        }
+      }
+      visibleNodeIds = kept;
+    }
+  }
+
   const visibleSet = new Set<string>(visibleNodeIds);
 
   const autoRollup = view.autoRollupEdges !== false;
@@ -492,11 +531,15 @@ export function projectView(
     }
   }
 
-  return {
+  const result: ProjectionResult = {
     visibleNodeIds,
     rawVisibleRelationCount,
     edges: renderedEdges,
     dimmedNodeIds,
     highlightedNodeIds,
   };
+  if (Object.keys(collapsedDomainCounts).length > 0) {
+    result.collapsedDomainCounts = collapsedDomainCounts;
+  }
+  return result;
 }

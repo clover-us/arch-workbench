@@ -1,4 +1,4 @@
-# Arch Workbench · 研构 (v0.7.0)
+# Arch Workbench · 研构 (v0.8.0)
 
 [![CI](https://github.com/clover-us/arch-workbench/actions/workflows/ci.yml/badge.svg)](https://github.com/clover-us/arch-workbench/actions/workflows/ci.yml)
 [![Release](https://github.com/clover-us/arch-workbench/actions/workflows/release.yml/badge.svg)](https://github.com/clover-us/arch-workbench/actions/workflows/release.yml)
@@ -28,15 +28,16 @@
 - Rust 侧实现 `notify` 150ms 防抖双向热重载 + **SHA-256 自写回声消除** + `tmp -> sync_all -> rename` 原子写盘 + Git 分支与 `HEAD` 行级 Diff。
 - **项目主页导航（Projects Hub）：** 支持本地仓库与多沙盒项目管理、置顶、归档、模板新建、独立资产导入弹窗、明暗双套孪生图标与 6 分区设置中心。
 
-### 4. 真实工程资产连接与架构漂移检测（Drift Lint）
+### 4. 真实工程资产摄取、候选模型 Staging 与持续漂移闭环
 - **PostgreSQL DDL 双向同步：** 正向增量解析 `CREATE TABLE` / 外键 / 索引（复用已有表 `Entity.id` 与视图坐标），反向按外键拓扑排序导出标准 SQL。
-- **Docker Compose / OpenAPI 3.x / Protobuf 导入：** 无损识别服务、中间件、依赖边与 API/RPC 端点。
-- **架构漂移检测（Drift Lint）：** 对比真实工程配置与 `.arch/model/`，标出未登记组件、隐性依赖、陈旧节点与接口漂移。
+- **Kubernetes / Docker Compose / OpenAPI 3.x / Protobuf 整仓摄取：** 通过 `.arch/sources.yaml` 或启发式整仓扫描自动发现服务、工作负载、依赖边与接口载荷字段（含 Protobuf `message` 字段级漂移检测）。
+- **候选模型与置信度审核层（`.arch/staging/candidates.yaml`）：** 自动推断结果携带置信度（`high` / `medium` / `low`）与证据来源，绝不直接写脏正式模型，经画布抽屉、CLI 或 MCP 审阅确认后再无损合入。
+- **Schema v0.3 表达力：** 支持 Flow 步骤精确调用点 `memberId` / 循环与条件分支、Member 请求/响应契约字段、一等公民 ADR（`.arch/model/adrs.yaml`）与环境/部署叠加层（`.arch/model/overlays/<env>.yaml`）。
+- **100+ 节点大图可读性：** 正交通道级边捆绑、一键 Domain 域级摘要折叠、以及按需唤出的迷你概览导航（`M`）。
 
-### 5. 本地 MCP Server（AI 原生架构协作）
-- 零额外依赖单文件服务端（`dist-mcp/arch-mcp-server.mjs`，260 KB），完整实现 MCP `2024-11-05` JSON-RPC 2.0 over `stdio`。
-- 暴露 **5 个 `arch://` 资源**与 **10 个工具**（6 只读查询/漂移检测 + 4 受控写入，支持 `--readonly` 只读模式、`dryRun` Diff 预览、Hard Error 写盘硬阻断）。
-- 外部 AI（Claude Code / Cursor / Antigravity）写入 `.arch/model/*.yaml` 后，桌面端通过 Rust 文件监听即时热重载画布。
+### 5. 独立 `arch` CLI + 安装包内置本地 MCP Server（CI & AI 原生）
+- **单文件 `arch` CLI（`dist-cli/arch-cli.mjs`）：** 零额外依赖，支持 `validate`（CI 门禁）、`summary`、`diff`（语义级 Markdown Diff 贴 PR）、`export`（Headless 确定性 SVG / PNG 与 `--env` 环境叠加导出）、`scan`、`drift`、`review` 与 `mcp`，内置 PR 门禁模板 [arch-pr-gate.yml](docs/ci-examples/arch-pr-gate.yml)。
+- **内置本地 MCP Server（`dist-mcp/arch-mcp-server.mjs`）：** 随桌面安装包自动释放至 `<安装目录>/mcp/` 与 `<安装目录>/cli/`，暴露 **6 个 `arch://` 资源**与 **12 个工具**（支持 `--readonly`、`dryRun` 与 Hard Error 写盘硬阻断）。
 
 ---
 
@@ -44,14 +45,17 @@
 
 ### 安装桌面端（Windows）
 直接前往 [GitHub Releases](https://github.com/clover-us/arch-workbench/releases) 下载：
-- `Arch Workbench_0.7.0_x64-setup.exe`（NSIS 简体中文安装向导，~2.76 MB）
-- `Arch Workbench_0.7.0_x64_en-US.msi`（Windows Installer，~4.22 MB）
+- `Arch.Workbench_0.8.0_x64-setup.exe`（无边框深黑曜石极光现代安装程序，内置 `mcp/arch-mcp-server.mjs` 与 `cli/arch-cli.mjs`）
+- `Arch.Workbench_0.8.0_x64_en-US.msi`（Windows Installer）
+- `arch-cli.mjs` / `arch-mcp-server.mjs`（零依赖单文件 CLI 与 MCP Server）
 
 ### 本地开发与测试
 ```bash
 npm install
 npm run typecheck   # TypeScript 严格模式检查
-npm test            # 运行全部 11 套测试（39 项用例，含真实磁盘与 MCP stdio E2E）
+npm run build:mcp   # 构建单文件 dist-mcp/arch-mcp-server.mjs
+npm run build:cli   # 构建单文件 dist-cli/arch-cli.mjs
+npm test            # 运行全部 15 套测试（51 项用例，含真实磁盘、CLI 与 MCP stdio E2E）
 npm run dev         # 启动前端开发服务器 (http://localhost:5173)
 ```
 

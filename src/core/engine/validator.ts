@@ -367,13 +367,106 @@ export function validateWorkspace(
     registerGlobalId(flow.id, WORKSPACE_FILE_PATHS.FLOWS, 'flow');
 
     for (const step of flow.steps) {
-      if (relations[step.relationId] === undefined) {
+      const rel = relations[step.relationId];
+      if (rel === undefined) {
         warnings.push({
           code: 'W_DANGLING_REL_REF',
           severity: 'warning',
           message: `链路 "${flow.id}" 的步骤 #${step.order} 引用了不存在的关系 "${step.relationId}"`,
           filePath: WORKSPACE_FILE_PATHS.FLOWS,
           targetId: flow.id,
+        });
+      } else if (step.memberId !== undefined && step.memberId !== '') {
+        const targetEnt = entities[rel.target.entityId];
+        const sourceEnt = entities[rel.source.entityId];
+        const foundInTarget = targetEnt?.members?.some((m) => m.id === step.memberId) ?? false;
+        const foundInSource = sourceEnt?.members?.some((m) => m.id === step.memberId) ?? false;
+        if (!foundInTarget && !foundInSource) {
+          warnings.push({
+            code: 'W_DANGLING_REL_REF',
+            severity: 'warning',
+            message: `链路 "${flow.id}" 的步骤 #${step.order} 引用的 memberId "${step.memberId}" 在关系两端实体中均不存在`,
+            filePath: WORKSPACE_FILE_PATHS.FLOWS,
+            targetId: flow.id,
+          });
+        }
+      }
+    }
+  }
+
+  // 7.5. ADRs 校验（ID & 关联实体/关系引用）
+  const adrs = workspace.model.adrs ?? {};
+  for (const key of sortedKeys(adrs)) {
+    const adr = adrs[key];
+    if (adr === undefined) continue;
+    checkIdFormat(adr.id, WORKSPACE_FILE_PATHS.ADRS, 'ADR.id');
+    if (key !== adr.id) {
+      errors.push({
+        code: 'E_INVALID_ID',
+        severity: 'error',
+        message: `ADR 键名 "${key}" 与内部 id "${adr.id}" 不一致`,
+        filePath: WORKSPACE_FILE_PATHS.ADRS,
+        targetId: key,
+      });
+    }
+    registerGlobalId(adr.id, WORKSPACE_FILE_PATHS.ADRS, 'adr');
+    for (const eid of adr.entityIds ?? []) {
+      if (entities[eid] === undefined) {
+        warnings.push({
+          code: 'W_DANGLING_REL_REF',
+          severity: 'warning',
+          message: `ADR "${adr.id}" 关联的实体 "${eid}" 不存在`,
+          filePath: WORKSPACE_FILE_PATHS.ADRS,
+          targetId: adr.id,
+        });
+      }
+    }
+    for (const rid of adr.relationIds ?? []) {
+      if (relations[rid] === undefined) {
+        warnings.push({
+          code: 'W_DANGLING_REL_REF',
+          severity: 'warning',
+          message: `ADR "${adr.id}" 关联的关系 "${rid}" 不存在`,
+          filePath: WORKSPACE_FILE_PATHS.ADRS,
+          targetId: adr.id,
+        });
+      }
+    }
+    if (adr.supersededBy !== undefined && adrs[adr.supersededBy] === undefined) {
+      warnings.push({
+        code: 'W_DANGLING_REL_REF',
+        severity: 'warning',
+        message: `ADR "${adr.id}" 的 supersededBy "${adr.supersededBy}" 指向不存在的 ADR`,
+        filePath: WORKSPACE_FILE_PATHS.ADRS,
+        targetId: adr.id,
+      });
+    }
+  }
+
+  // 7.6. Overlays 校验（ID & 覆写实体引用）
+  const overlays = workspace.model.overlays ?? {};
+  for (const key of sortedKeys(overlays)) {
+    const overlay = overlays[key];
+    if (overlay === undefined) continue;
+    const ovPath = WORKSPACE_FILE_PATHS.overlayPath(key);
+    checkIdFormat(overlay.id, ovPath, 'Overlay.id');
+    if (key !== overlay.id) {
+      errors.push({
+        code: 'E_INVALID_ID',
+        severity: 'error',
+        message: `Overlay 文件名 "${key}" 与内部 id "${overlay.id}" 不一致`,
+        filePath: ovPath,
+        targetId: key,
+      });
+    }
+    for (const eid of sortedKeys(overlay.entityOverrides)) {
+      if (entities[eid] === undefined) {
+        warnings.push({
+          code: 'W_DANGLING_REL_REF',
+          severity: 'warning',
+          message: `环境叠加层 "${overlay.id}" 覆写了不存在的实体 "${eid}"`,
+          filePath: ovPath,
+          targetId: eid,
         });
       }
     }

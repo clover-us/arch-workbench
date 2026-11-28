@@ -154,9 +154,9 @@ export function buildCommandPaletteItems(
     {
       id: 'action:open_sql',
       category: 'action',
-      title: '打开 PostgreSQL SQL 同步抽屉',
-      subtitle: '正向增量导入 DDL 或按外键拓扑排序反向生成 SQL',
-      keywords: 'sql ddl postgres er sync 同步 数据库 表结构',
+      title: '打开 PostgreSQL SQL DDL 同步抽屉',
+      subtitle: '从 PostgreSQL DDL 解析生成/更新 ER 表与外键，或按拓扑排序反向导出 SQL',
+      keywords: 'sql ddl postgres er sync 同步 数据库 表结构 生成',
       actionId: 'open_sql',
     },
     {

@@ -2,6 +2,7 @@ import { DEFAULT_ROUTER_OPTIONS } from '../schema/constants';
 import { buildManualOrthogonalPolyline } from './hybridRouting';
 import type {
   AnchorSide,
+  BundledTrunkSegment,
   Entity,
   EntityMember,
   LodLevel,
@@ -552,6 +553,12 @@ function createAStarScratch(totalStates: number): AStarScratch {
   };
 }
 
+interface TrunkCorridorState {
+  hTrunk: Uint16Array;
+  vTrunk: Uint16Array;
+  discount: number;
+}
+
 function runAStar(
   grid: PrecomputedGrid,
   scratch: AStarScratch,
@@ -563,11 +570,13 @@ function runAStar(
   goalDir: 0 | 1,
   bendPenalty: number,
   allowSoftInflated: boolean,
+  trunk?: TrunkCorridorState,
 ): Point[] | null {
   const { gridX, gridY, nx, ny, hInflated, vInflated, hHard, vHard } = grid;
   const hCols = nx - 1;
   const goalX = gridX[goalIx] ?? 0;
   const goalY = gridY[goalIy] ?? 0;
+  const hWeight = trunk !== undefined ? 0.85 : 1;
 
   scratch.stamp += 1;
   const stamp = scratch.stamp;
@@ -581,7 +590,7 @@ function runAStar(
 
   const startX = gridX[startIx] ?? 0;
   const startY = gridY[startIy] ?? 0;
-  heap.push(startState, Math.abs(startX - goalX) + Math.abs(startY - goalY));
+  heap.push(startState, (Math.abs(startX - goalX) + Math.abs(startY - goalY)) * hWeight);
 
   const SOFT_INFLATED_PENALTY = 8000;
   let bestGoalState = -1;
@@ -624,8 +633,13 @@ function runAStar(
       if (!hardBlocked && (!softBlocked || allowSoftInflated)) {
         const nextIx = ix + 1;
         const nextX = gridX[nextIx] ?? cx;
+        const rawDist = nextX - cx;
+        const dist =
+          !softBlocked && trunk !== undefined && (trunk.hTrunk[edgeIdx] ?? 0) > 0
+            ? rawDist * trunk.discount
+            : rawDist;
         const stepCost =
-          (nextX - cx) +
+          dist +
           (dir !== 0 ? bendPenalty : 0) +
           (softBlocked ? SOFT_INFLATED_PENALTY : 0);
         const nextG = currentG + stepCost;
@@ -637,7 +651,7 @@ function runAStar(
           visitStamp[nextState] = stamp;
           gScore[nextState] = nextG;
           parent[nextState] = state;
-          const h = Math.abs(nextX - goalX) + Math.abs(cy - goalY);
+          const h = (Math.abs(nextX - goalX) + Math.abs(cy - goalY)) * hWeight;
           heap.push(nextState, nextG + h);
         }
       }
@@ -651,8 +665,13 @@ function runAStar(
       if (!hardBlocked && (!softBlocked || allowSoftInflated)) {
         const nextIx = ix - 1;
         const nextX = gridX[nextIx] ?? cx;
+        const rawDist = cx - nextX;
+        const dist =
+          !softBlocked && trunk !== undefined && (trunk.hTrunk[edgeIdx] ?? 0) > 0
+            ? rawDist * trunk.discount
+            : rawDist;
         const stepCost =
-          (cx - nextX) +
+          dist +
           (dir !== 0 ? bendPenalty : 0) +
           (softBlocked ? SOFT_INFLATED_PENALTY : 0);
         const nextG = currentG + stepCost;
@@ -664,7 +683,7 @@ function runAStar(
           visitStamp[nextState] = stamp;
           gScore[nextState] = nextG;
           parent[nextState] = state;
-          const h = Math.abs(nextX - goalX) + Math.abs(cy - goalY);
+          const h = (Math.abs(nextX - goalX) + Math.abs(cy - goalY)) * hWeight;
           heap.push(nextState, nextG + h);
         }
       }
@@ -678,8 +697,13 @@ function runAStar(
       if (!hardBlocked && (!softBlocked || allowSoftInflated)) {
         const nextIy = iy + 1;
         const nextY = gridY[nextIy] ?? cy;
+        const rawDist = nextY - cy;
+        const dist =
+          !softBlocked && trunk !== undefined && (trunk.vTrunk[edgeIdx] ?? 0) > 0
+            ? rawDist * trunk.discount
+            : rawDist;
         const stepCost =
-          (nextY - cy) +
+          dist +
           (dir !== 1 ? bendPenalty : 0) +
           (softBlocked ? SOFT_INFLATED_PENALTY : 0);
         const nextG = currentG + stepCost;
@@ -691,7 +715,7 @@ function runAStar(
           visitStamp[nextState] = stamp;
           gScore[nextState] = nextG;
           parent[nextState] = state;
-          const h = Math.abs(cx - goalX) + Math.abs(nextY - goalY);
+          const h = (Math.abs(cx - goalX) + Math.abs(nextY - goalY)) * hWeight;
           heap.push(nextState, nextG + h);
         }
       }
@@ -705,8 +729,13 @@ function runAStar(
       if (!hardBlocked && (!softBlocked || allowSoftInflated)) {
         const nextIy = iy - 1;
         const nextY = gridY[nextIy] ?? cy;
+        const rawDist = cy - nextY;
+        const dist =
+          !softBlocked && trunk !== undefined && (trunk.vTrunk[edgeIdx] ?? 0) > 0
+            ? rawDist * trunk.discount
+            : rawDist;
         const stepCost =
-          (cy - nextY) +
+          dist +
           (dir !== 1 ? bendPenalty : 0) +
           (softBlocked ? SOFT_INFLATED_PENALTY : 0);
         const nextG = currentG + stepCost;
@@ -718,7 +747,7 @@ function runAStar(
           visitStamp[nextState] = stamp;
           gScore[nextState] = nextG;
           parent[nextState] = state;
-          const h = Math.abs(cx - goalX) + Math.abs(nextY - goalY);
+          const h = (Math.abs(cx - goalX) + Math.abs(nextY - goalY)) * hWeight;
           heap.push(nextState, nextG + h);
         }
       }
@@ -731,15 +760,94 @@ function runAStar(
 
   const reversed: Point[] = [];
   let cursor = bestGoalState;
+  let prevIx = -1;
+  let prevIy = -1;
   while (cursor >= 0) {
     const cellIdx = cursor >> 1;
     const ix = cellIdx % nx;
     const iy = (cellIdx - ix) / nx;
+    if (trunk !== undefined && prevIx >= 0) {
+      if (iy === prevIy && Math.abs(ix - prevIx) === 1) {
+        const hIdx = iy * hCols + Math.min(ix, prevIx);
+        trunk.hTrunk[hIdx] = Math.min(65535, (trunk.hTrunk[hIdx] ?? 0) + 1);
+      } else if (ix === prevIx && Math.abs(iy - prevIy) === 1) {
+        const vIdx = Math.min(iy, prevIy) * nx + ix;
+        trunk.vTrunk[vIdx] = Math.min(65535, (trunk.vTrunk[vIdx] ?? 0) + 1);
+      }
+    }
+    prevIx = ix;
+    prevIy = iy;
     reversed.push({ x: gridX[ix] ?? 0, y: gridY[iy] ?? 0 });
     cursor = parent[cursor] ?? -1;
   }
   reversed.reverse();
   return reversed;
+}
+
+function collectBundledTrunks(
+  grid: PrecomputedGrid,
+  trunk: TrunkCorridorState,
+): BundledTrunkSegment[] {
+  const segments: BundledTrunkSegment[] = [];
+  const { gridX, gridY, nx, ny } = grid;
+  const hCols = Math.max(0, nx - 1);
+  const vRows = Math.max(0, ny - 1);
+
+  for (let iy = 0; iy < ny; iy += 1) {
+    const y = gridY[iy] ?? 0;
+    let ix = 0;
+    while (ix < hCols) {
+      const cnt = trunk.hTrunk[iy * hCols + ix] ?? 0;
+      if (cnt < 2) {
+        ix += 1;
+        continue;
+      }
+      const startIx = ix;
+      let minCnt = cnt;
+      while (ix + 1 < hCols && (trunk.hTrunk[iy * hCols + (ix + 1)] ?? 0) >= 2) {
+        ix += 1;
+        const c = trunk.hTrunk[iy * hCols + ix] ?? 2;
+        if (c < minCnt) minCnt = c;
+      }
+      segments.push({
+        x1: gridX[startIx] ?? 0,
+        y1: y,
+        x2: gridX[ix + 1] ?? 0,
+        y2: y,
+        edgeCount: minCnt,
+      });
+      ix += 1;
+    }
+  }
+
+  for (let ix = 0; ix < nx; ix += 1) {
+    const x = gridX[ix] ?? 0;
+    let iy = 0;
+    while (iy < vRows) {
+      const cnt = trunk.vTrunk[iy * nx + ix] ?? 0;
+      if (cnt < 2) {
+        iy += 1;
+        continue;
+      }
+      const startIy = iy;
+      let minCnt = cnt;
+      while (iy + 1 < vRows && (trunk.vTrunk[(iy + 1) * nx + ix] ?? 0) >= 2) {
+        iy += 1;
+        const c = trunk.vTrunk[iy * nx + ix] ?? 2;
+        if (c < minCnt) minCnt = c;
+      }
+      segments.push({
+        x1: x,
+        y1: gridY[startIy] ?? 0,
+        x2: x,
+        y2: gridY[iy + 1] ?? 0,
+        edgeCount: minCnt,
+      });
+      iy += 1;
+    }
+  }
+
+  return segments;
 }
 
 // ----------------------------------------------------------------------------
@@ -920,6 +1028,7 @@ export function routeViewEdges(
     bendPenalty: options?.bendPenalty ?? DEFAULT_ROUTER_OPTIONS.bendPenalty,
     portSpacing: options?.portSpacing ?? DEFAULT_ROUTER_OPTIONS.portSpacing,
     crossingStyle: options?.crossingStyle ?? DEFAULT_ROUTER_OPTIONS.crossingStyle,
+    trunkBundling: options?.trunkBundling ?? DEFAULT_ROUTER_OPTIONS.trunkBundling ?? true,
   };
 
   // 1. 计算全部可见节点包围盒与膨胀障碍
@@ -1138,6 +1247,15 @@ export function routeViewEdges(
   const totalStates = grid.nx * grid.ny * 2;
   const scratch = createAStarScratch(Math.max(2, totalStates));
 
+  const useTrunkBundling = opts.trunkBundling === true && assignments.length >= 2;
+  const trunkState: TrunkCorridorState | undefined = useTrunkBundling
+    ? {
+        hTrunk: new Uint16Array(grid.ny * Math.max(0, grid.nx - 1)),
+        vTrunk: new Uint16Array(Math.max(0, grid.ny - 1) * grid.nx),
+        discount: 0.72,
+      }
+    : undefined;
+
   // 3. 复用预计算稀疏网格逐边执行二叉堆 A* 搜索
   const paths: Record<string, RoutedEdgePath> = {};
 
@@ -1174,6 +1292,7 @@ export function routeViewEdges(
             goalDir,
             opts.bendPenalty,
             false,
+            trunkState,
           ) ??
           runAStar(
             grid,
@@ -1186,6 +1305,7 @@ export function routeViewEdges(
             goalDir,
             opts.bendPenalty,
             true,
+            trunkState,
           ) ??
           connectOrthogonalFallback(sourceStub, targetStub);
       } else {
@@ -1215,10 +1335,12 @@ export function routeViewEdges(
     };
   }
 
-  // 4. 全局跨线交点检测
+  // 4. 全局跨线交点检测与正交共享主干汇总
   const crossings = detectCrossings(paths);
+  const bundledTrunks =
+    trunkState !== undefined ? collectBundledTrunks(grid, trunkState) : undefined;
 
-  return {
+  const result: RoutingResult = {
     paths,
     crossings,
     debug: {
@@ -1227,4 +1349,8 @@ export function routeViewEdges(
       gridY: grid.gridY,
     },
   };
+  if (bundledTrunks !== undefined && bundledTrunks.length > 0) {
+    result.bundledTrunks = bundledTrunks;
+  }
+  return result;
 }

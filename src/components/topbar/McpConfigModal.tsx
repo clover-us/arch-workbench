@@ -1,6 +1,11 @@
 import { useEffect, useMemo, useState } from 'react';
-import { Check, Copy, Cpu, Shield, Terminal, X } from 'lucide-react';
+import { Check, CheckCircle2, Copy, Cpu, Shield, Terminal, X } from 'lucide-react';
 import { useWorkspaceStore } from '../../store/useWorkspaceStore';
+import {
+  isTauriDesktopRuntime,
+  TauriNativeFsTransport,
+  type BundledMcpInfo,
+} from '../../utils/tauriBridge';
 
 const MCP_TOOLS_SUMMARY: Array<{ name: string; mode: 'read' | 'write'; desc: string }> = [
   { name: 'arch_get_summary', mode: 'read', desc: '读取拓扑总览、视图/链路清单与 Lint 健康状态' },
@@ -13,6 +18,8 @@ const MCP_TOOLS_SUMMARY: Array<{ name: string; mode: 'read' | 'write'; desc: str
   { name: 'arch_upsert_relation', mode: 'write', desc: '受控创建/更新语义关系（阻断悬空引用，支持 dryRun）' },
   { name: 'arch_import_docker_compose', mode: 'write', desc: '无损增量导入 docker-compose.yml（复用旧 Entity.id）' },
   { name: 'arch_sync_sql_ddl', mode: 'write', desc: '无损同步 PostgreSQL DDL 到 schemas.yaml / relations.yaml' },
+  { name: 'arch_scan_repo', mode: 'write', desc: '整仓扫描 K8s/Compose/OpenAPI/Proto/DDL 并产出待审候选层' },
+  { name: 'arch_review_candidates', mode: 'write', desc: '采纳或忽略 .arch/staging/candidates.yaml 中的待确认候选' },
 ];
 
 export function McpConfigModal() {
@@ -20,10 +27,36 @@ export function McpConfigModal() {
   const closeMcpConfig = useWorkspaceStore((s) => s.closeMcpConfig);
   const nativeRootDir = useWorkspaceStore((s) => s.nativeRootDir);
   const theme = useWorkspaceStore((s) => s.theme);
+  const defaultReadOnly = useWorkspaceStore((s) => s.appPreferences.mcpDefaultReadOnly);
 
-  const [readOnly, setReadOnly] = useState(false);
+  const [readOnly, setReadOnly] = useState(defaultReadOnly);
   const [clientTab, setClientTab] = useState<'json' | 'cli'>('json');
   const [copied, setCopied] = useState(false);
+  const [bundledMcp, setBundledMcp] = useState<BundledMcpInfo | null>(null);
+
+  useEffect(() => {
+    if (!open) return;
+    setReadOnly(defaultReadOnly);
+    if (isTauriDesktopRuntime()) {
+      let cancelled = false;
+      void (async () => {
+        try {
+          const info = await new TauriNativeFsTransport().getBundledMcpInfo();
+          if (!cancelled) {
+            setBundledMcp(info);
+          }
+        } catch {
+          if (!cancelled) {
+            setBundledMcp(null);
+          }
+        }
+      })();
+      return () => {
+        cancelled = true;
+      };
+    }
+    return undefined;
+  }, [defaultReadOnly, open]);
 
   useEffect(() => {
     if (!open) return;
@@ -44,7 +77,12 @@ export function McpConfigModal() {
     return '<path-to-your-repo>';
   }, [nativeRootDir]);
 
-  const serverScriptPath = '<path-to-arch-workbench>/dist-mcp/arch-mcp-server.mjs';
+  const serverScriptPath = useMemo(() => {
+    if (bundledMcp?.exists && bundledMcp.scriptPath !== null) {
+      return bundledMcp.scriptPath.replace(/\\/g, '/');
+    }
+    return '<path-to-arch-workbench>/mcp/arch-mcp-server.mjs';
+  }, [bundledMcp]);
 
   const configSnippet = useMemo(() => {
     const args = [serverScriptPath, '--workspace', workspacePath];
@@ -106,7 +144,7 @@ export function McpConfigModal() {
         <div className={`flex items-center justify-between border-b px-4 py-3 ${borderClass}`}>
           <div className="flex items-center gap-2">
             <Cpu className="h-4 w-4 text-sky-400" />
-            <span className="text-sm font-semibold">本地 MCP Server 接入配置（v0.7）</span>
+            <span className="text-sm font-semibold">本地 MCP Server 接入配置（v0.8）</span>
             <span className="rounded bg-sky-500/15 px-1.5 py-0.5 font-mono text-[10px] text-sky-400">
               stdio · JSON-RPC 2.0
             </span>
@@ -187,17 +225,33 @@ export function McpConfigModal() {
             </pre>
           </div>
 
-          <div className={`rounded-lg border px-3 py-2 font-mono text-[10.5px] ${borderClass} ${mutedText}`}>
-            首次使用请先在仓库根目录执行 <span className="text-sky-400">npm run build:mcp</span> 生成单文件服务端{' '}
-            <span className="text-sky-400">dist-mcp/arch-mcp-server.mjs</span>（零额外依赖）。
+          <div className={`flex flex-wrap items-center justify-between gap-2 rounded-lg border px-3 py-2 text-[11px] ${borderClass} ${mutedText}`}>
+            {bundledMcp?.exists ? (
+              <span className="inline-flex items-center gap-1.5 text-emerald-400">
+                <CheckCircle2 className="h-3.5 w-3.5 shrink-0" />
+                <span>
+                  已自动定位本机内置 <code className="font-mono">arch-mcp-server.mjs</code>，复制即可直接使用
+                </span>
+              </span>
+            ) : (
+              <span>
+                桌面端安装包默认内置 <code className="font-mono text-sky-400">mcp/arch-mcp-server.mjs</code>；源码开发模式可先运行{' '}
+                <code className="font-mono text-sky-400">npm run build:mcp</code>。
+              </span>
+            )}
+            {bundledMcp?.nodeVersion !== null && bundledMcp?.nodeVersion !== undefined && (
+              <span className="rounded bg-sky-500/15 px-1.5 py-0.5 font-mono text-[10px] text-sky-400">
+                Node {bundledMcp.nodeVersion}
+              </span>
+            )}
           </div>
 
           {/* 工具清单 */}
           <div>
             <div className="mb-1.5 flex items-center justify-between text-[11px] font-semibold">
-              <span>暴露的 MCP 工具清单（{readOnly ? '6 只读' : '6 只读 + 4 受控写入'}）</span>
+              <span>暴露的 MCP 工具清单（{readOnly ? '6 只读' : '6 只读 + 6 扫描/受控写入'}）</span>
               <span className={`font-mono text-[10px] font-normal ${mutedText}`}>
-                + 5 个 arch:// 资源 URI
+                + 6 个 arch:// 资源 URI
               </span>
             </div>
             <div className={`grid grid-cols-1 gap-1.5 sm:grid-cols-2`}>

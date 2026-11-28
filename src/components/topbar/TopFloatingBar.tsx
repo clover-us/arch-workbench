@@ -9,6 +9,7 @@ import {
   GitBranch,
   Home,
   Layers,
+  Map as MapIcon,
   Maximize2,
   Minimize2,
   Moon,
@@ -51,6 +52,12 @@ export function TopFloatingBar({ stats, onFitView }: TopFloatingBarProps) {
   const consolidateEdgesOverride = useWorkspaceStore((s) => s.consolidateEdgesOverride);
   const activeFlowId = useWorkspaceStore((s) => s.activeFlowId);
   const activeFlowStepOrder = useWorkspaceStore((s) => s.activeFlowStepOrder);
+  const activeEnvOverlayId = useWorkspaceStore((s) => s.activeEnvOverlayId);
+  const domainSummaryMode = useWorkspaceStore((s) => s.domainSummaryMode);
+  const minimapOpen = useWorkspaceStore((s) => s.minimapOpen);
+  const setActiveEnvOverlay = useWorkspaceStore((s) => s.setActiveEnvOverlay);
+  const toggleDomainSummaryMode = useWorkspaceStore((s) => s.toggleDomainSummaryMode);
+  const toggleMinimap = useWorkspaceStore((s) => s.toggleMinimap);
   const theme = useWorkspaceStore((s) => s.theme);
   const styleMode = useWorkspaceStore((s) => s.styleMode);
   const zenMode = useWorkspaceStore((s) => s.zenMode);
@@ -154,9 +161,37 @@ export function TopFloatingBar({ stats, onFitView }: TopFloatingBarProps) {
     if (activeFlow === undefined || activeFlowStepOrder === null) return [];
     return activeFlow.steps
       .filter((s) => s.order === activeFlowStepOrder)
-      .map((s) => s.note)
-      .filter((n): n is string => n !== undefined && n !== '');
+      .map((s) => {
+        const parts: string[] = [];
+        if (s.loop !== undefined) {
+          parts.push(
+            `[${s.loop.kind}${s.loop.over !== undefined ? `: ${s.loop.over}` : ''}${s.loop.maxAttempts !== undefined ? ` ×${s.loop.maxAttempts}` : ''}]`,
+          );
+        }
+        if (s.condition !== undefined && s.condition !== '') {
+          parts.push(`if (${s.condition})`);
+        }
+        if (s.memberId !== undefined && s.memberId !== '') {
+          parts.push(`@${s.memberId}`);
+        }
+        if (s.note !== undefined && s.note !== '') {
+          parts.push(s.note);
+        }
+        if (s.payloadSummary !== undefined && s.payloadSummary !== '') {
+          parts.push(`(${s.payloadSummary})`);
+        }
+        return parts.join(' ');
+      })
+      .filter((n) => n !== '');
   }, [activeFlow, activeFlowStepOrder]);
+
+  const availableOverlays = useMemo(
+    () =>
+      Object.values(workspace.model.overlays ?? {}).sort((a, b) =>
+        a.id < b.id ? -1 : a.id > b.id ? 1 : 0,
+      ),
+    [workspace.model.overlays],
+  );
 
   const isDark = theme === 'dark';
   const capsuleClass = isDark
@@ -225,6 +260,32 @@ export function TopFloatingBar({ stats, onFitView }: TopFloatingBarProps) {
             <span className="hidden text-xs font-semibold tracking-tight sm:inline">
               {workspace.config.name}
             </span>
+            {availableOverlays.length > 0 && (
+              <>
+                <span className={`mx-1 h-3.5 w-px ${dividerClass}`} />
+                <select
+                  value={activeEnvOverlayId ?? ''}
+                  onChange={(e) =>
+                    setActiveEnvOverlay(e.target.value === '' ? null : e.target.value)
+                  }
+                  className={`rounded-md border px-1.5 py-0.5 font-mono text-[10.5px] outline-none ${
+                    activeEnvOverlayId !== null
+                      ? 'border-violet-500/50 bg-violet-500/15 text-violet-300'
+                      : isDark
+                        ? 'border-slate-700 bg-slate-900/70 text-slate-300'
+                        : 'border-slate-200 bg-white text-slate-700'
+                  }`}
+                  title="切换环境/部署叠加层（纯瞬态视图预览，绝不脏改基础模型）"
+                >
+                  <option value="">Env: 基础模型</option>
+                  {availableOverlays.map((ov) => (
+                    <option key={ov.id} value={ov.id}>
+                      Env: {ov.name}
+                    </option>
+                  ))}
+                </select>
+              </>
+            )}
             <span className={`mx-1 h-3.5 w-px ${dividerClass}`} />
 
             <nav className="flex items-center gap-1 text-xs" aria-label="Breadcrumb">
@@ -842,6 +903,32 @@ export function TopFloatingBar({ stats, onFitView }: TopFloatingBarProps) {
           title="自适应画布 (0)"
         >
           自适应
+        </button>
+
+        <span className={`h-3.5 w-px ${dividerClass}`} />
+
+        <button
+          type="button"
+          onClick={toggleDomainSummaryMode}
+          className={`rounded-full px-2 py-1 transition ${
+            domainSummaryMode
+              ? 'bg-violet-500/20 text-violet-300 font-semibold'
+              : subtleBtnClass
+          }`}
+          title="切换 Domain 域级摘要折叠（适用于 100+ 节点大规模架构图）"
+        >
+          域摘要
+        </button>
+
+        <button
+          type="button"
+          onClick={toggleMinimap}
+          className={`flex h-6 w-6 items-center justify-center rounded-full transition ${
+            minimapOpen ? 'bg-sky-500/20 text-sky-400' : subtleBtnClass
+          }`}
+          title="按需显隐画布迷你概览图 (M)"
+        >
+          <MapIcon className="h-3.5 w-3.5" />
         </button>
       </div>
     </>

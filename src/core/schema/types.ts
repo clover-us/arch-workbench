@@ -19,6 +19,14 @@ export type EntityKind =
 export type MemberKind = 'endpoint' | 'topic' | 'column';
 export type ColumnConstraint = 'PK' | 'FK' | 'NN' | 'UQ' | 'IDX';
 
+export interface ContractField {
+  name: string;
+  type: string;
+  required?: boolean;
+  repeated?: boolean;
+  description?: string;
+}
+
 export interface EntityMember {
   id: string;
   name: string;
@@ -30,6 +38,12 @@ export interface EntityMember {
   idempotent?: boolean;
   partitions?: number;
   description?: string;
+  /** v0.8 契约绑定：源契约文件路径与消息名（如 proto/order.proto#PlaceOrderRequest） */
+  contractRef?: string;
+  /** v0.8 契约绑定：请求载荷字段摘要 */
+  requestFields?: ContractField[];
+  /** v0.8 契约绑定：响应载荷字段摘要 */
+  responseFields?: ContractField[];
 }
 
 export interface ExternalLink {
@@ -148,10 +162,26 @@ export interface Relation {
   description?: string;
 }
 
+export type FlowLoopKind = 'for_each' | 'retry' | 'while';
+
+export interface FlowStepLoop {
+  kind: FlowLoopKind;
+  over?: string;
+  maxAttempts?: number;
+}
+
 export interface FlowStep {
   order: number;
   relationId: string;
+  /** v0.8 精确调用点：指向该关系目标/源实体下的具体 RPC/Endpoint memberId */
+  memberId?: string;
   branch?: 'main' | 'fallback' | 'async';
+  /** v0.8 控制流：循环（逐项遍历 / 重试 / 条件循环） */
+  loop?: FlowStepLoop;
+  /** v0.8 控制流：分支触发条件表达式 */
+  condition?: string;
+  /** v0.8 调用载荷摘要（参数/返回字段要点） */
+  payloadSummary?: string;
   note?: string;
 }
 
@@ -165,11 +195,46 @@ export interface Flow {
   steps: FlowStep[];
 }
 
+export type AdrStatus = 'proposed' | 'accepted' | 'deprecated' | 'superseded';
+
+export interface ArchitectureDecisionRecord {
+  id: string;
+  title: string;
+  status: AdrStatus;
+  date: string;
+  deciders?: string[];
+  context: string;
+  decision: string;
+  consequences?: string;
+  entityIds?: string[];
+  relationIds?: string[];
+  supersededBy?: string;
+}
+
+export interface EntityOverlayPatch {
+  summary?: string;
+  tech?: string[];
+  replicas?: number;
+  disabled?: boolean;
+  spec?: Record<string, string | number | boolean>;
+}
+
+export interface EnvironmentOverlay {
+  id: string;
+  name: string;
+  description?: string;
+  entityOverrides: Record<string, EntityOverlayPatch>;
+}
+
 export interface SemanticModel {
   schemaVersion: SchemaVersion;
   entities: Record<string, Entity>;
   relations: Record<string, Relation>;
   flows: Record<string, Flow>;
+  /** v0.8 一等公民架构决策记录（落盘于 .arch/model/adrs.yaml） */
+  adrs?: Record<string, ArchitectureDecisionRecord>;
+  /** v0.8 环境/部署叠加层（落盘于 .arch/model/overlays/<env>.yaml） */
+  overlays?: Record<string, EnvironmentOverlay>;
 }
 
 // ----------------------------------------------------------------------------
@@ -302,6 +367,8 @@ export interface ProjectionFilterOptions {
   consolidateEdgesOverride?: boolean;
   activeFlowId?: string;
   activeFlowStepOrder?: number;
+  /** v0.8 大图分层导览：折叠所有位于可见 Domain 内的后代组件，仅保留域级摘要与跨城上卷边 */
+  domainSummaryMode?: boolean;
   egoFocus?: {
     entityId: string;
     hops: 1 | 2;
@@ -333,6 +400,8 @@ export interface ProjectionResult {
   edges: RenderedEdge[];
   dimmedNodeIds: Set<string>;
   highlightedNodeIds: Set<string>;
+  /** v0.8 域摘要折叠态下，各可见 Domain 聚合隐藏的后代组件数量 */
+  collapsedDomainCounts?: Record<string, number>;
 }
 
 export type CrossingStyle = 'arc' | 'gap';
@@ -343,6 +412,16 @@ export interface RouterOptions {
   bendPenalty: number;
   portSpacing: number;
   crossingStyle: CrossingStyle;
+  /** v0.8 启用正交通道级边捆绑（共享走廊代价折减，降低高密度图折线交错） */
+  trunkBundling?: boolean;
+}
+
+export interface BundledTrunkSegment {
+  x1: number;
+  y1: number;
+  x2: number;
+  y2: number;
+  edgeCount: number;
 }
 
 export interface SegmentCrossing {
@@ -365,6 +444,8 @@ export interface RoutedEdgePath {
 export interface RoutingResult {
   paths: Record<string, RoutedEdgePath>;
   crossings: SegmentCrossing[];
+  /** v0.8 由 >= 2 条边共享的正交主干走廊线段 */
+  bundledTrunks?: BundledTrunkSegment[];
   debug: {
     inflatedObstacles: Array<{ entityId: string; rect: Rect }>;
     gridX: number[];

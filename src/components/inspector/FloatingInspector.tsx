@@ -1287,6 +1287,54 @@ export function FloatingInspector() {
             </div>
           )}
         </div>
+        {/* 架构决策记录（Linked ADRs） */}
+        {(() => {
+          const linkedAdrs = Object.values(workspace.model.adrs ?? {}).filter(
+            (adr) => adr.entityIds?.includes(selectedEntity.id) ?? false,
+          );
+          if (linkedAdrs.length === 0) return null;
+          return (
+            <div className={`space-y-2 border-t pt-3 ${sectionBorder}`}>
+              <div className={`font-mono text-[10px] uppercase tracking-wider ${mutedText}`}>
+                关联架构决策 ADR ({linkedAdrs.length})
+              </div>
+              <div className="space-y-1.5">
+                {linkedAdrs.map((adr) => (
+                  <div
+                    key={adr.id}
+                    className={`rounded-lg border p-2 ${sectionBorder} ${
+                      isDark ? 'bg-white/[0.025]' : 'bg-slate-50/70'
+                    }`}
+                  >
+                    <div className="flex items-center justify-between gap-1.5">
+                      <span className="truncate font-mono text-[10.5px] font-semibold text-sky-400">
+                        {adr.id}
+                      </span>
+                      <span
+                        className={`shrink-0 rounded px-1.5 py-0.5 font-mono text-[9px] uppercase ${
+                          adr.status === 'accepted'
+                            ? 'bg-emerald-500/15 text-emerald-400'
+                            : adr.status === 'proposed'
+                              ? 'bg-amber-500/15 text-amber-400'
+                              : 'bg-slate-500/15 text-slate-400'
+                        }`}
+                      >
+                        {adr.status}
+                      </span>
+                    </div>
+                    <div className="mt-1 text-[11px] font-medium leading-snug">{adr.title}</div>
+                    <div className={`mt-1 text-[10.5px] leading-snug ${mutedText}`}>
+                      {adr.decision}
+                    </div>
+                    <div className={`mt-1 font-mono text-[9.5px] opacity-60 ${mutedText}`}>
+                      {adr.date}
+                    </div>
+                  </div>
+                ))}
+              </div>
+            </div>
+          );
+        })()}
       </div>
     </aside>
   );

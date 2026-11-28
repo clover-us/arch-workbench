@@ -9,6 +9,8 @@ interface NodeWritableStream {
 declare const process: {
   cwd(): string;
   argv: string[];
+  execPath: string;
+  platform: string;
   env: Record<string, string | undefined>;
   stdin: NodeReadableStream;
   stdout: NodeWritableStream;
@@ -103,6 +105,7 @@ declare module 'node:child_process' {
     options?: {
       encoding?: 'utf8';
       stdio?: 'ignore' | Array<'ignore' | 'pipe' | 'inherit'>;
+      timeout?: number;
     },
   ): string;
   export function spawnSync(
@@ -114,4 +117,8 @@ declare module 'node:child_process' {
       timeout?: number;
     },
   ): SpawnSyncResult;
+}
+
+declare module 'node:url' {
+  export function pathToFileURL(filepath: string): { toString(): string };
 }

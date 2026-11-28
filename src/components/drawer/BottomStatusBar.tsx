@@ -122,7 +122,7 @@ export function BottomStatusBar({ stats }: BottomStatusBarProps) {
           <FileCode2 className="h-3.5 w-3.5" />,
           dirtyCount > 0 ? `${dirtyCount}M` : undefined,
         )}
-        {tabBtn('sql', 'SQL 同步', <Database className="h-3.5 w-3.5" />)}
+        {tabBtn('sql', 'SQL DDL 同步', <Database className="h-3.5 w-3.5" />)}
         {tabBtn(
           'assets',
           '工程资产 & 漂移',

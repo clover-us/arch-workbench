@@ -1,0 +1,1125 @@
+// ============================================================================
+// Arch Workbench Staging Candidate Layer, Sources Config & Repo Scanner (v0.8)
+// Pure TypeScript — ZERO React, Zustand, DOM, or Node.js dependencies.
+// Turns engineering assets (K8s / Compose / OpenAPI / Protobuf / SQL DDL)
+// into reviewable, confidence-scored candidates in `.arch/staging/candidates.yaml`
+// without polluting formal `.arch/model/*.yaml` until explicitly accepted.
+// ============================================================================
+
+import yaml from 'js-yaml';
+import { ID_PATTERN, SUPPORTED_SCHEMA_VERSION } from '../schema/constants';
+import type {
+  Entity,
+  EntityKind,
+  EntityMember,
+  Rect,
+  Relation,
+  RelationKind,
+  ViewDocument,
+  WorkspaceState,
+} from '../schema/types';
+import {
+  detectApiContractFormat,
+  parseDockerComposeServices,
+  parseOpenApiEndpoints,
+  parseProtobufEndpoints,
+  type ParsedComposeService,
+} from './assetImport';
+import { syncSqlDdlToWorkspace } from './ddlSync';
+import { parseK8sManifests } from './k8sImport';
+import { measureCardBounds } from './router';
+
+export type AssetSourceKind =
+  | 'docker_compose'
+  | 'kubernetes'
+  | 'openapi'
+  | 'protobuf'
+  | 'sql_ddl';
+
+export type CandidateConfidence = 'high' | 'medium' | 'low';
+export type CandidateStatus = 'pending' | 'accepted' | 'rejected';
+export type CandidateItemKind = 'entity' | 'relation' | 'member';
+
+export interface WorkspaceSourceRule {
+  id: string;
+  kind: AssetSourceKind;
+  paths: string[];
+  targetEntityId?: string;
+  targetDatabaseId?: string;
+}
+
+export interface SourcesConfig {
+  schemaVersion: '0.2';
+  sources: WorkspaceSourceRule[];
+}
+
+export interface CandidateEvidence {
+  sourceKind: AssetSourceKind;
+  filePath: string;
+  rule: string;
+  snippet?: string;
+}
+
+export interface CandidateItem {
+  id: string;
+  itemKind: CandidateItemKind;
+  action: 'create' | 'update';
+  confidence: CandidateConfidence;
+  status: CandidateStatus;
+  title: string;
+  summary: string;
+  evidence: CandidateEvidence;
+  entity?: Entity;
+  relation?: Relation;
+  memberTarget?: {
+    entityId: string;
+    member: EntityMember;
+  };
+}
+
+export interface StagingDocument {
+  schemaVersion: '0.2';
+  generatedAt: string;
+  scannedFiles: string[];
+  candidates: CandidateItem[];
+}
+
+export interface RepoAssetInput {
+  filePath: string;
+  kind: AssetSourceKind;
+  content: string;
+  targetEntityId?: string;
+  targetDatabaseId?: string;
+}
+
+export interface RepoDriftItem {
+  code:
+    | 'DRIFT_MISSING_ENTITY'
+    | 'DRIFT_UNDOCUMENTED_DEPENDENCY'
+    | 'DRIFT_MISSING_ENDPOINT'
+    | 'DRIFT_MISSING_TABLE'
+    | 'DRIFT_STALE_ENTITY';
+  severity: 'warning' | 'info';
+  title: string;
+  detail: string;
+  sourceKind: AssetSourceKind;
+  filePath: string;
+  candidateId?: string;
+  entityId?: string;
+}
+
+export interface RepoScanResult {
+  staging: StagingDocument;
+  driftItems: RepoDriftItem[];
+  summary: {
+    scannedFileCount: number;
+    pendingCount: number;
+    highConfidenceCount: number;
+    mediumConfidenceCount: number;
+    lowConfidenceCount: number;
+    driftCount: number;
+  };
+}
+
+export interface CandidateDecisionInput {
+  candidateId: string;
+  decision: 'accept' | 'reject';
+}
+
+export interface ApplyCandidateDecisionsResult {
+  workspace: WorkspaceState;
+  staging: StagingDocument;
+  acceptedCount: number;
+  rejectedCount: number;
+  appliedEntityIds: string[];
+  appliedRelationIds: string[];
+}
+
+function isPlainRecord(v: unknown): v is Record<string, unknown> {
+  return typeof v === 'object' && v !== null && !Array.isArray(v);
+}
+
+function compareAscii(a: string, b: string): number {
+  if (a < b) return -1;
+  if (a > b) return 1;
+  return 0;
+}
+
+function sanitizeSlug(raw: string): string {
+  const cleaned = raw
+    .toLowerCase()
+    .replace(/[^a-z0-9_]+/g, '_')
+    .replace(/^_+|_+$/g, '');
+  if (cleaned === '') return 'item';
+  return /^[a-z]/.test(cleaned) ? cleaned : `n_${cleaned}`;
+}
+
+function normalizeMatchTokens(raw: string): string {
+  return raw
+    .toLowerCase()
+    .replace(/[^a-z0-9]+/g, ' ')
+    .trim();
+}
+
+function toDisplayName(raw: string): string {
+  return raw
+    .split(/[-_]+/)
+    .filter((p) => p !== '')
+    .map((p) => {
+      const up = p.toUpperCase();
+      if (up === 'API' || up === 'DB' || up === 'MQ' || up === 'UI' || up === 'RPC') {
+        return up;
+      }
+      return `${p.charAt(0).toUpperCase()}${p.slice(1)}`;
+    })
+    .join(' ');
+}
+
+function prefixForKind(kind: EntityKind): string {
+  switch (kind) {
+    case 'gateway':
+      return 'gw_';
+    case 'database':
+      return 'db_';
+    case 'cache':
+      return 'cache_';
+    case 'queue':
+      return 'mq_';
+    case 'table':
+      return 'tbl_';
+    case 'external':
+      return 'ext_';
+    case 'domain':
+      return 'dom_';
+    case 'component':
+      return 'cmp_';
+    default:
+      return 'svc_';
+  }
+}
+
+function makeEntityId(kind: EntityKind, rawName: string): string {
+  const slug = sanitizeSlug(rawName);
+  const candidate = `${prefixForKind(kind)}${slug}`.slice(0, 60);
+  return ID_PATTERN.test(candidate) ? candidate : `${prefixForKind(kind)}item`;
+}
+
+function findEntityByNameOrMeta(
+  name: string,
+  kind: EntityKind,
+  entities: Record<string, Entity>,
+): Entity | undefined {
+  const slug = sanitizeSlug(name);
+  const tokens = normalizeMatchTokens(name);
+  const expectedId = `${prefixForKind(kind)}${slug}`;
+
+  if (entities[expectedId] !== undefined) return entities[expectedId];
+  if (entities[slug] !== undefined) return entities[slug];
+
+  for (const ent of Object.values(entities)) {
+    if (ent.meta?.['composeService']?.toLowerCase() === name.toLowerCase()) return ent;
+    if (ent.meta?.['k8sName']?.toLowerCase() === name.toLowerCase()) return ent;
+    if (normalizeMatchTokens(ent.name) === tokens) return ent;
+  }
+  return undefined;
+}
+
+function inferRelationKind(targetKind: EntityKind): RelationKind {
+  switch (targetKind) {
+    case 'database':
+    case 'cache':
+      return 'data_rw';
+    case 'queue':
+      return 'async';
+    default:
+      return 'sync';
+  }
+}
+
+function buildEntityObject(
+  id: string,
+  kind: EntityKind,
+  name: string,
+  summary: string,
+  tech: string[],
+  meta: Record<string, string>,
+  parentId?: string,
+): Entity {
+  const common = {
+    id,
+    name,
+    summary,
+    tech,
+    meta,
+    ...(parentId !== undefined ? { parentId } : {}),
+  };
+  switch (kind) {
+    case 'domain':
+      return { ...common, kind: 'domain', spec: { boundaryType: 'k8s_namespace' } };
+    case 'gateway':
+      return { ...common, kind: 'gateway', spec: { authMode: 'JWT' } };
+    case 'service':
+      return { ...common, kind: 'service', spec: { deployKind: 'Stateless' } };
+    case 'component':
+      return { ...common, kind: 'component' };
+    case 'database':
+      return { ...common, kind: 'database', spec: { engine: tech[0] ?? 'PostgreSQL' } };
+    case 'cache':
+      return { ...common, kind: 'cache', spec: { engine: tech[0] ?? 'Redis' } };
+    case 'queue':
+      return { ...common, kind: 'queue', spec: { engine: tech[0] ?? 'Kafka' } };
+    case 'table':
+      return { ...common, kind: 'table', spec: { tableKind: 'entity' } };
+    case 'external':
+      return { ...common, kind: 'external', spec: { vendor: name } };
+  }
+}
+
+/**
+ * 零依赖轻量 Glob 匹配器：支持 `*`、`**`、`?`（统一正斜杠路径）
+ */
+export function matchGlobPath(filePath: string, pattern: string): boolean {
+  const normFile = filePath.replace(/\\/g, '/').replace(/^\.\//, '');
+  const normPat = pattern.replace(/\\/g, '/').replace(/^\.\//, '');
+
+  let reStr = '^';
+  for (let i = 0; i < normPat.length; i += 1) {
+    const ch = normPat[i];
+    const next = normPat[i + 1];
+    const next2 = normPat[i + 2];
+    if (ch === '*' && next === '*' && next2 === '/') {
+      reStr += '(?:.*/)?';
+      i += 2;
+    } else if (ch === '*' && next === '*') {
+      reStr += '.*';
+      i += 1;
+    } else if (ch === '*') {
+      reStr += '[^/]*';
+    } else if (ch === '?') {
+      reStr += '[^/]';
+    } else if (ch !== undefined && /[.+^${}()|[\]\\]/.test(ch)) {
+      reStr += `\\${ch}`;
+    } else if (ch !== undefined) {
+      reStr += ch;
+    }
+  }
+  reStr += '$';
+  return new RegExp(reStr, 'i').test(normFile);
+}
+
+/**
+ * 在缺少 `.arch/sources.yaml` 时，根据文件名与内容特征自动识别可摄取的工程资产类型
+ */
+export function classifyRepoAssetFile(
+  relPath: string,
+  content: string,
+): AssetSourceKind | null {
+  const norm = relPath.replace(/\\/g, '/').toLowerCase();
+  const base = norm.split('/').pop() ?? norm;
+
+  if (base.endsWith('.proto')) {
+    return /\bservice\s+[A-Za-z0-9_]+\s*\{/.test(content) ? 'protobuf' : null;
+  }
+
+  if (base.endsWith('.sql')) {
+    return /create\s+table\b/i.test(content) ? 'sql_ddl' : null;
+  }
+
+  if (
+    /^docker-compose(\.[a-z0-9_-]+)?\.ya?ml$/.test(base) ||
+    /^compose(\.[a-z0-9_-]+)?\.ya?ml$/.test(base)
+  ) {
+    return /\bservices\s*:/.test(content) ? 'docker_compose' : null;
+  }
+
+  if (base.endsWith('.yaml') || base.endsWith('.yml') || base.endsWith('.json')) {
+    if (/(?:^|\n)\s*["']?openapi["']?\s*:/m.test(content) || /(?:^|\n)\s*["']?swagger["']?\s*:/m.test(content)) {
+      return 'openapi';
+    }
+    if (
+      (base.endsWith('.yaml') || base.endsWith('.yml')) &&
+      /(?:^|\n)apiVersion\s*:/m.test(content) &&
+      /(?:^|\n)kind\s*:\s*(Deployment|StatefulSet|DaemonSet|CronJob|Service|Ingress|Namespace)\b/m.test(content)
+    ) {
+      return 'kubernetes';
+    }
+  }
+
+  return null;
+}
+
+export function parseSourcesConfig(rawYaml: string): SourcesConfig {
+  const loaded = yaml.load(rawYaml);
+  if (!isPlainRecord(loaded) || !Array.isArray(loaded['sources'])) {
+    return { schemaVersion: SUPPORTED_SCHEMA_VERSION, sources: [] };
+  }
+  const validKinds = new Set<string>([
+    'docker_compose',
+    'kubernetes',
+    'openapi',
+    'protobuf',
+    'sql_ddl',
+  ]);
+  const rules: WorkspaceSourceRule[] = [];
+  for (const item of loaded['sources']) {
+    if (!isPlainRecord(item)) continue;
+    const id = typeof item['id'] === 'string' && item['id'].trim() !== '' ? item['id'].trim() : `src_${rules.length + 1}`;
+    const kind = typeof item['kind'] === 'string' && validKinds.has(item['kind'])
+      ? (item['kind'] as AssetSourceKind)
+      : null;
+    if (kind === null) continue;
+    const paths = Array.isArray(item['paths'])
+      ? item['paths'].filter((p): p is string => typeof p === 'string' && p.trim() !== '')
+      : [];
+    if (paths.length === 0) continue;
+    const rule: WorkspaceSourceRule = { id, kind, paths };
+    if (typeof item['targetEntityId'] === 'string' && item['targetEntityId'].trim() !== '') {
+      rule.targetEntityId = item['targetEntityId'].trim();
+    }
+    if (typeof item['targetDatabaseId'] === 'string' && item['targetDatabaseId'].trim() !== '') {
+      rule.targetDatabaseId = item['targetDatabaseId'].trim();
+    }
+    rules.push(rule);
+  }
+  return { schemaVersion: SUPPORTED_SCHEMA_VERSION, sources: rules };
+}
+
+export function serializeSourcesConfig(config: SourcesConfig): string {
+  const raw = yaml.dump(config, {
+    indent: 2,
+    lineWidth: -1,
+    noRefs: true,
+    noCompatMode: true,
+    quotingType: '"',
+    forceQuotes: false,
+  });
+  return `${raw.replace(/\r\n/g, '\n').trimEnd()}\n`;
+}
+
+export function parseStagingDocument(rawYaml: string): StagingDocument | null {
+  let loaded: unknown;
+  try {
+    loaded = yaml.load(rawYaml);
+  } catch {
+    return null;
+  }
+  if (!isPlainRecord(loaded) || !Array.isArray(loaded['candidates'])) {
+    return null;
+  }
+  const scannedFiles = Array.isArray(loaded['scannedFiles'])
+    ? loaded['scannedFiles'].filter((f): f is string => typeof f === 'string')
+    : [];
+  const generatedAt =
+    typeof loaded['generatedAt'] === 'string' ? loaded['generatedAt'] : new Date().toISOString();
+
+  const candidates: CandidateItem[] = [];
+  for (const rawItem of loaded['candidates']) {
+    if (!isPlainRecord(rawItem)) continue;
+    if (
+      typeof rawItem['id'] !== 'string' ||
+      typeof rawItem['itemKind'] !== 'string' ||
+      typeof rawItem['action'] !== 'string' ||
+      typeof rawItem['confidence'] !== 'string' ||
+      typeof rawItem['status'] !== 'string' ||
+      typeof rawItem['title'] !== 'string' ||
+      typeof rawItem['summary'] !== 'string' ||
+      !isPlainRecord(rawItem['evidence'])
+    ) {
+      continue;
+    }
+    candidates.push(rawItem as unknown as CandidateItem);
+  }
+  return {
+    schemaVersion: SUPPORTED_SCHEMA_VERSION,
+    generatedAt,
+    scannedFiles,
+    candidates,
+  };
+}
+
+export function serializeStagingDocument(doc: StagingDocument): string {
+  const sorted: StagingDocument = {
+    schemaVersion: doc.schemaVersion,
+    generatedAt: doc.generatedAt,
+    scannedFiles: [...doc.scannedFiles].sort(compareAscii),
+    candidates: [...doc.candidates].sort((a, b) => compareAscii(a.id, b.id)),
+  };
+  const raw = yaml.dump(sorted, {
+    indent: 2,
+    lineWidth: -1,
+    noRefs: true,
+    noCompatMode: true,
+    quotingType: '"',
+    forceQuotes: false,
+  });
+  return `${raw.replace(/\r\n/g, '\n').trimEnd()}\n`;
+}
+
+export interface RepoFileProvider {
+  listRepoFiles(): Promise<string[]>;
+  readRepoFile(repoRelativePath: string): Promise<string | null>;
+}
+
+/**
+ * 结合 `.arch/sources.yaml`（若存在）或启发式文件识别，从代码仓库自动采集可解析的工程资产清单。
+ */
+export async function collectRepoAssets(
+  provider: RepoFileProvider,
+  rawSourcesYaml?: string,
+): Promise<RepoAssetInput[]> {
+  const allPaths = await provider.listRepoFiles();
+  const sourcesCfg =
+    rawSourcesYaml !== undefined && rawSourcesYaml.trim() !== ''
+      ? parseSourcesConfig(rawSourcesYaml)
+      : null;
+
+  const assets: RepoAssetInput[] = [];
+  const seen = new Set<string>();
+
+  if (sourcesCfg !== null && sourcesCfg.sources.length > 0) {
+    for (const rule of sourcesCfg.sources) {
+      for (const relPath of allPaths) {
+        if (!rule.paths.some((pat) => matchGlobPath(relPath, pat))) continue;
+        const key = `${rule.kind}:${relPath}`;
+        if (seen.has(key)) continue;
+        const content = await provider.readRepoFile(relPath);
+        if (content === null || content.length > 512_000) continue;
+        seen.add(key);
+        const input: RepoAssetInput = {
+          filePath: relPath,
+          kind: rule.kind,
+          content,
+        };
+        if (rule.targetEntityId !== undefined) input.targetEntityId = rule.targetEntityId;
+        if (rule.targetDatabaseId !== undefined) input.targetDatabaseId = rule.targetDatabaseId;
+        assets.push(input);
+      }
+    }
+    return assets;
+  }
+
+  for (const relPath of allPaths) {
+    const content = await provider.readRepoFile(relPath);
+    if (content === null || content.length > 512_000) continue;
+    const kind = classifyRepoAssetFile(relPath, content);
+    if (kind === null) continue;
+    const key = `${kind}:${relPath}`;
+    if (seen.has(key)) continue;
+    seen.add(key);
+    assets.push({ filePath: relPath, kind, content });
+  }
+
+  return assets;
+}
+
+/**
+ * 扫描一组真实工程资产，与当前正式 WorkspaceState 对比，产出：
+ * 1. 带置信度与证据的 StagingDocument（不修改正式 model/*.yaml）
+ * 2. 结构化持续漂移报告 RepoDriftItem[]
+ */
+export function scanAssetsToStaging(
+  workspace: WorkspaceState,
+  assets: readonly RepoAssetInput[],
+  existingStaging?: StagingDocument | null,
+): RepoScanResult {
+  const priorStatusById = new Map<string, CandidateStatus>();
+  for (const prev of existingStaging?.candidates ?? []) {
+    priorStatusById.set(prev.id, prev.status);
+  }
+
+  const candidateMap = new Map<string, CandidateItem>();
+  const driftItems: RepoDriftItem[] = [];
+  const discoveredEntityIds = new Set<string>();
+  const scannedFiles = Array.from(new Set(assets.map((a) => a.filePath))).sort(compareAscii);
+
+  const registerCandidate = (item: Omit<CandidateItem, 'status'>): CandidateItem => {
+    const existing = candidateMap.get(item.id);
+    if (existing !== undefined) {
+      return existing;
+    }
+    const prevStatus = priorStatusById.get(item.id);
+    const status: CandidateStatus = prevStatus === 'rejected' ? 'rejected' : 'pending';
+    const full: CandidateItem = { ...item, status };
+    candidateMap.set(item.id, full);
+    return full;
+  };
+
+  const hasFormalRelation = (sourceId: string, targetId: string): boolean =>
+    Object.values(workspace.model.relations).some(
+      (r) => r.source.entityId === sourceId && r.target.entityId === targetId,
+    );
+
+  // 1. Docker Compose 资产扫描
+  for (const asset of assets.filter((a) => a.kind === 'docker_compose')) {
+    let services: ParsedComposeService[];
+    try {
+      services = parseDockerComposeServices(asset.content);
+    } catch {
+      continue;
+    }
+
+    const nameToEntityId = new Map<string, { id: string; kind: EntityKind }>();
+    for (const svc of services) {
+      const matched = findEntityByNameOrMeta(svc.serviceName, svc.inferredKind, workspace.model.entities);
+      if (matched !== undefined) {
+        nameToEntityId.set(svc.serviceName, { id: matched.id, kind: matched.kind });
+        discoveredEntityIds.add(matched.id);
+      } else {
+        const newId = makeEntityId(svc.inferredKind, svc.serviceName);
+        nameToEntityId.set(svc.serviceName, { id: newId, kind: svc.inferredKind });
+        discoveredEntityIds.add(newId);
+
+        const tech = svc.image !== undefined ? [svc.image] : ['Docker'];
+        const entity = buildEntityObject(
+          newId,
+          svc.inferredKind,
+          toDisplayName(svc.serviceName),
+          `Discovered from Docker Compose (${asset.filePath})`,
+          tech,
+          { composeService: svc.serviceName, sourceFile: asset.filePath },
+        );
+        const candId = `cand_ent_${newId}`;
+        registerCandidate({
+          id: candId,
+          itemKind: 'entity',
+          action: 'create',
+          confidence: 'high',
+          title: `新增组件 ${entity.name} (${newId})`,
+          summary: `Compose 服务 "${svc.serviceName}" 尚未登记在正式模型中`,
+          evidence: {
+            sourceKind: 'docker_compose',
+            filePath: asset.filePath,
+            rule: 'compose.service',
+            ...(svc.image !== undefined ? { snippet: `image: ${svc.image}` } : {}),
+          },
+          entity,
+        });
+        driftItems.push({
+          code: 'DRIFT_MISSING_ENTITY',
+          severity: 'warning',
+          title: `未登记 Compose 服务：${svc.serviceName}`,
+          detail: `${asset.filePath} 中声明了服务 "${svc.serviceName}"，但正式 .arch/model/ 中未找到对应实体。`,
+          sourceKind: 'docker_compose',
+          filePath: asset.filePath,
+          candidateId: candId,
+        });
+      }
+    }
+
+    for (const svc of services) {
+      const srcInfo = nameToEntityId.get(svc.serviceName);
+      if (srcInfo === undefined) continue;
+      for (const depName of svc.dependencies) {
+        const dstInfo = nameToEntityId.get(depName);
+        if (dstInfo === undefined || srcInfo.id === dstInfo.id) continue;
+        if (hasFormalRelation(srcInfo.id, dstInfo.id)) continue;
+
+        const relId = `rel_${sanitizeSlug(srcInfo.id)}_${sanitizeSlug(dstInfo.id)}`.slice(0, 60);
+        const relKind = inferRelationKind(dstInfo.kind);
+        const relation: Relation = {
+          id: ID_PATTERN.test(relId) ? relId : `rel_dep_${sanitizeSlug(depName)}`,
+          kind: relKind,
+          source: { entityId: srcInfo.id },
+          target: { entityId: dstInfo.id },
+          protocol: relKind === 'data_rw' ? 'TCP/DB' : relKind === 'async' ? 'Async' : 'HTTP/gRPC',
+          label: `${svc.serviceName} -> ${depName}`,
+        };
+        const candId = `cand_rel_${relation.id}`;
+        registerCandidate({
+          id: candId,
+          itemKind: 'relation',
+          action: 'create',
+          confidence: 'high',
+          title: `新增依赖 ${srcInfo.id} → ${dstInfo.id}`,
+          summary: `Compose 声明 "${svc.serviceName}" 依赖 "${depName}"`,
+          evidence: {
+            sourceKind: 'docker_compose',
+            filePath: asset.filePath,
+            rule: 'compose.depends_on_or_env',
+            snippet: `${svc.serviceName} -> ${depName}`,
+          },
+          relation,
+        });
+        driftItems.push({
+          code: 'DRIFT_UNDOCUMENTED_DEPENDENCY',
+          severity: 'warning',
+          title: `隐性依赖未建边：${srcInfo.id} → ${dstInfo.id}`,
+          detail: `${asset.filePath} 中检测到 ${svc.serviceName} 依赖 ${depName}，但 model/relations.yaml 中缺少对应关系。`,
+          sourceKind: 'docker_compose',
+          filePath: asset.filePath,
+          candidateId: candId,
+        });
+      }
+    }
+  }
+
+  // 2. Kubernetes Manifest 资产扫描
+  for (const asset of assets.filter((a) => a.kind === 'kubernetes')) {
+    let parsedK8s;
+    try {
+      parsedK8s = parseK8sManifests(asset.content);
+    } catch {
+      continue;
+    }
+
+    const nsToDomainId = new Map<string, string>();
+    for (const ns of parsedK8s.namespaces) {
+      const existingNs = findEntityByNameOrMeta(ns, 'domain', workspace.model.entities);
+      if (existingNs !== undefined) {
+        nsToDomainId.set(ns, existingNs.id);
+        discoveredEntityIds.add(existingNs.id);
+      } else {
+        const domId = makeEntityId('domain', ns);
+        nsToDomainId.set(ns, domId);
+        discoveredEntityIds.add(domId);
+        const entity = buildEntityObject(
+          domId,
+          'domain',
+          `${toDisplayName(ns)} Namespace`,
+          `Kubernetes namespace "${ns}" (${asset.filePath})`,
+          ['Kubernetes'],
+          { k8sName: ns, sourceFile: asset.filePath },
+        );
+        registerCandidate({
+          id: `cand_ent_${domId}`,
+          itemKind: 'entity',
+          action: 'create',
+          confidence: 'high',
+          title: `新增 K8s 命名空间域 ${entity.name} (${domId})`,
+          summary: `来自 ${asset.filePath} 的 Kubernetes Namespace "${ns}"`,
+          evidence: {
+            sourceKind: 'kubernetes',
+            filePath: asset.filePath,
+            rule: 'k8s.Namespace',
+          },
+          entity,
+        });
+      }
+    }
+
+    const workloadToEntityId = new Map<string, { id: string; kind: EntityKind }>();
+    for (const w of parsedK8s.workloads) {
+      if (w.k8sKind === 'Namespace') continue;
+      const matched = findEntityByNameOrMeta(w.name, w.inferredKind, workspace.model.entities);
+      if (matched !== undefined) {
+        workloadToEntityId.set(w.name, { id: matched.id, kind: matched.kind });
+        discoveredEntityIds.add(matched.id);
+      } else {
+        const newId = makeEntityId(w.inferredKind, w.name);
+        workloadToEntityId.set(w.name, { id: newId, kind: w.inferredKind });
+        discoveredEntityIds.add(newId);
+        const tech = w.image !== undefined ? [w.image, 'Kubernetes'] : ['Kubernetes'];
+        const parentDom = nsToDomainId.get(w.namespace);
+        const entity = buildEntityObject(
+          newId,
+          w.inferredKind,
+          toDisplayName(w.name),
+          `K8s ${w.k8sKind} (${w.namespace}) from ${asset.filePath}`,
+          tech,
+          { k8sName: w.name, k8sKind: w.k8sKind, sourceFile: asset.filePath },
+          parentDom,
+        );
+        const candId = `cand_ent_${newId}`;
+        registerCandidate({
+          id: candId,
+          itemKind: 'entity',
+          action: 'create',
+          confidence: w.confidence,
+          title: `新增 K8s ${w.k8sKind} ${entity.name} (${newId})`,
+          summary: `Manifest 声明了 ${w.k8sKind}/${w.name}（namespace: ${w.namespace}）`,
+          evidence: {
+            sourceKind: 'kubernetes',
+            filePath: asset.filePath,
+            rule: w.rule,
+            ...(w.image !== undefined ? { snippet: `image: ${w.image}` } : {}),
+          },
+          entity,
+        });
+        driftItems.push({
+          code: 'DRIFT_MISSING_ENTITY',
+          severity: 'warning',
+          title: `未登记 K8s 工作负载：${w.name}`,
+          detail: `${asset.filePath} 中声明了 ${w.k8sKind} "${w.name}"，尚未进入正式模型。`,
+          sourceKind: 'kubernetes',
+          filePath: asset.filePath,
+          candidateId: candId,
+        });
+      }
+    }
+
+    for (const dep of parsedK8s.dependencies) {
+      const src = workloadToEntityId.get(dep.sourceName);
+      const dst = workloadToEntityId.get(dep.targetName);
+      if (src === undefined || dst === undefined || src.id === dst.id) continue;
+      if (hasFormalRelation(src.id, dst.id)) continue;
+
+      const relId = `rel_${sanitizeSlug(src.id)}_${sanitizeSlug(dst.id)}`.slice(0, 60);
+      const relation: Relation = {
+        id: ID_PATTERN.test(relId) ? relId : `rel_k8s_${sanitizeSlug(dep.targetName)}`,
+        kind: inferRelationKind(dst.kind),
+        source: { entityId: src.id },
+        target: { entityId: dst.id },
+        protocol: dep.protocol,
+        label: dep.label,
+      };
+      const candId = `cand_rel_${relation.id}`;
+      registerCandidate({
+        id: candId,
+        itemKind: 'relation',
+        action: 'create',
+        confidence: dep.confidence,
+        title: `新增 K8s 调用边 ${src.id} → ${dst.id}`,
+        summary: `通过 ${dep.rule} 推断 ${dep.sourceName} 调用 ${dep.targetName}`,
+        evidence: {
+          sourceKind: 'kubernetes',
+          filePath: asset.filePath,
+          rule: dep.rule,
+          ...(dep.evidenceSnippet !== undefined ? { snippet: dep.evidenceSnippet } : {}),
+        },
+        relation,
+      });
+      driftItems.push({
+        code: 'DRIFT_UNDOCUMENTED_DEPENDENCY',
+        severity: 'warning',
+        title: `未建边 K8s 调用：${src.id} → ${dst.id}`,
+        detail: `${asset.filePath}（${dep.rule}）检测到依赖线索 ${dep.evidenceSnippet ?? `${dep.sourceName} -> ${dep.targetName}`}。`,
+        sourceKind: 'kubernetes',
+        filePath: asset.filePath,
+        candidateId: candId,
+      });
+    }
+  }
+
+  // 3. OpenAPI / Protobuf 契约扫描 -> 匹配服务实体并生成候选 Endpoint 成员
+  for (const asset of assets.filter((a) => a.kind === 'openapi' || a.kind === 'protobuf')) {
+    let apiFormat: 'openapi' | 'protobuf';
+    let endpoints: ReturnType<typeof parseProtobufEndpoints>;
+    try {
+      apiFormat =
+        asset.kind === 'protobuf'
+          ? 'protobuf'
+          : asset.kind === 'openapi'
+            ? 'openapi'
+            : detectApiContractFormat(asset.content);
+      endpoints =
+        apiFormat === 'protobuf'
+          ? parseProtobufEndpoints(asset.content)
+          : parseOpenApiEndpoints(asset.content);
+    } catch {
+      continue;
+    }
+    const baseName = (asset.filePath.split('/').pop() ?? '').replace(/\.(proto|ya?ml|json)$/i, '');
+    const targetEnt =
+      (asset.targetEntityId !== undefined ? workspace.model.entities[asset.targetEntityId] : undefined) ??
+      findEntityByNameOrMeta(baseName, 'service', workspace.model.entities) ??
+      Object.values(workspace.model.entities).find((e) => e.kind === 'service' || e.kind === 'gateway');
+
+    if (targetEnt === undefined) continue;
+    const existingNames = new Set((targetEnt.members ?? []).map((m) => m.name.toLowerCase()));
+
+    for (const ep of endpoints) {
+      if (existingNames.has(ep.name.toLowerCase())) continue;
+      const memberId = `ep_${sanitizeSlug(ep.name)}`.slice(0, 60);
+      const member: EntityMember = {
+        id: ID_PATTERN.test(memberId) ? memberId : `ep_item`,
+        name: ep.name,
+        kind: 'endpoint',
+        ...(ep.dataType !== undefined ? { dataType: ep.dataType } : {}),
+        ...(ep.description !== undefined ? { description: ep.description } : {}),
+        ...(ep.contractRef !== undefined ? { contractRef: `${asset.filePath}${ep.contractRef}` } : {}),
+        ...(ep.requestFields !== undefined ? { requestFields: ep.requestFields } : {}),
+        ...(ep.responseFields !== undefined ? { responseFields: ep.responseFields } : {}),
+      };
+      const candId = `cand_mem_${targetEnt.id}_${member.id}`.slice(0, 64);
+      registerCandidate({
+        id: candId,
+        itemKind: 'member',
+        action: 'create',
+        confidence: asset.targetEntityId !== undefined ? 'high' : 'medium',
+        title: `新增接口 ${targetEnt.id}.${ep.name}`,
+        summary: `从 ${asset.filePath}（${apiFormat.toUpperCase()}）解析出的未登记端点`,
+        evidence: {
+          sourceKind: asset.kind,
+          filePath: asset.filePath,
+          rule: `${apiFormat}.endpoint`,
+          snippet: ep.name,
+        },
+        memberTarget: {
+          entityId: targetEnt.id,
+          member,
+        },
+      });
+      driftItems.push({
+        code: 'DRIFT_MISSING_ENDPOINT',
+        severity: 'warning',
+        title: `契约端点未登记：${ep.name}`,
+        detail: `${asset.filePath} 定义了 ${ep.name}，尚未同步至实体 ${targetEnt.name} (${targetEnt.id})。`,
+        sourceKind: asset.kind,
+        filePath: asset.filePath,
+        candidateId: candId,
+        entityId: targetEnt.id,
+      });
+    }
+  }
+
+  // 4. SQL DDL 扫描 -> 发现未登记表或外键并生成候选实体/关系（不修改原 workspace）
+  for (const asset of assets.filter((a) => a.kind === 'sql_ddl')) {
+    const dbEnt =
+      (asset.targetDatabaseId !== undefined
+        ? workspace.model.entities[asset.targetDatabaseId]
+        : undefined) ??
+      Object.values(workspace.model.entities).find((e) => e.kind === 'database');
+    const erView = Object.values(workspace.views).find((v) => v.kind === 'er');
+    const dbId = dbEnt?.id ?? 'db_main';
+    const erViewId = erView?.id ?? Object.keys(workspace.views)[0] ?? 'view_er';
+
+    let synced;
+    try {
+      synced = syncSqlDdlToWorkspace(workspace, dbId, erViewId, asset.content);
+    } catch {
+      continue;
+    }
+
+    for (const [tableId, tbl] of Object.entries(synced.workspace.model.entities)) {
+      if (workspace.model.entities[tableId] !== undefined || tbl.kind !== 'table') continue;
+      const candId = `cand_ent_${tableId}`;
+      registerCandidate({
+        id: candId,
+        itemKind: 'entity',
+        action: 'create',
+        confidence: 'high',
+        title: `新增数据表 ${tbl.name} (${tableId})`,
+        summary: `从 PostgreSQL DDL (${asset.filePath}) 解析出 ${tbl.members?.length ?? 0} 个字段`,
+        evidence: {
+          sourceKind: 'sql_ddl',
+          filePath: asset.filePath,
+          rule: 'sql.create_table',
+          snippet: `CREATE TABLE ${tbl.name}`,
+        },
+        entity: tbl,
+      });
+      driftItems.push({
+        code: 'DRIFT_MISSING_TABLE',
+        severity: 'warning',
+        title: `未登记数据表：${tbl.name}`,
+        detail: `${asset.filePath} 包含 CREATE TABLE ${tbl.name}，尚未同步至 model/schemas.yaml。`,
+        sourceKind: 'sql_ddl',
+        filePath: asset.filePath,
+        candidateId: candId,
+      });
+    }
+
+    for (const [relId, rel] of Object.entries(synced.workspace.model.relations)) {
+      if (workspace.model.relations[relId] !== undefined) continue;
+      if (rel.kind !== 'foreign_key') continue;
+      const candId = `cand_rel_${relId}`;
+      registerCandidate({
+        id: candId,
+        itemKind: 'relation',
+        action: 'create',
+        confidence: 'high',
+        title: `新增外键 ${rel.source.entityId} → ${rel.target.entityId}`,
+        summary: `从 PostgreSQL DDL (${asset.filePath}) 解析出的外键约束`,
+        evidence: {
+          sourceKind: 'sql_ddl',
+          filePath: asset.filePath,
+          rule: 'sql.foreign_key',
+        },
+        relation: rel,
+      });
+    }
+  }
+
+  // 5. 若扫描了基础设施编排文件（Compose 或 K8s），检测正式模型里可能陈旧的 service/gateway
+  const hasInfraAsset = assets.some((a) => a.kind === 'docker_compose' || a.kind === 'kubernetes');
+  if (hasInfraAsset && discoveredEntityIds.size > 0) {
+    for (const ent of Object.values(workspace.model.entities)) {
+      if (ent.kind !== 'service' && ent.kind !== 'gateway') continue;
+      if (discoveredEntityIds.has(ent.id)) continue;
+      driftItems.push({
+        code: 'DRIFT_STALE_ENTITY',
+        severity: 'info',
+        title: `潜在陈旧组件：${ent.name} (${ent.id})`,
+        detail: `正式模型包含 "${ent.name}"，但本次扫描的 Compose/K8s 编排文件中未发现对应工作负载。`,
+        sourceKind: assets.some((a) => a.kind === 'kubernetes') ? 'kubernetes' : 'docker_compose',
+        filePath: scannedFiles[0] ?? 'sources.yaml',
+        entityId: ent.id,
+      });
+    }
+  }
+
+  const candidates = Array.from(candidateMap.values()).sort((a, b) => compareAscii(a.id, b.id));
+  const pending = candidates.filter((c) => c.status === 'pending');
+
+  const staging: StagingDocument = {
+    schemaVersion: SUPPORTED_SCHEMA_VERSION,
+    generatedAt: new Date().toISOString(),
+    scannedFiles,
+    candidates,
+  };
+
+  return {
+    staging,
+    driftItems,
+    summary: {
+      scannedFileCount: scannedFiles.length,
+      pendingCount: pending.length,
+      highConfidenceCount: pending.filter((c) => c.confidence === 'high').length,
+      mediumConfidenceCount: pending.filter((c) => c.confidence === 'medium').length,
+      lowConfidenceCount: pending.filter((c) => c.confidence === 'low').length,
+      driftCount: driftItems.length,
+    },
+  };
+}
+
+function findNonOverlappingSlot(
+  view: ViewDocument,
+  entities: Record<string, Entity>,
+  newEntity: Entity,
+): { x: number; y: number } {
+  const occupied: Rect[] = [];
+  for (const [eid, node] of Object.entries(view.nodes)) {
+    const ent = entities[eid];
+    if (ent === undefined) continue;
+    const b = measureCardBounds(ent, node.x, node.y, 'standard', node.collapsed ?? false);
+    occupied.push({
+      x: node.x,
+      y: node.y,
+      width: node.width ?? b.width,
+      height: node.height ?? b.height,
+    });
+  }
+  const size = measureCardBounds(newEntity, 0, 0, 'standard', false);
+  const stepX = 280;
+  const stepY = 160;
+  for (let row = 0; row < 20; row += 1) {
+    for (let col = 0; col < 6; col += 1) {
+      const x = 120 + col * stepX;
+      const y = 120 + row * stepY;
+      const candidate: Rect = { x, y, width: size.width, height: size.height };
+      const collides = occupied.some(
+        (r) =>
+          candidate.x < r.x + r.width + 24 &&
+          candidate.x + candidate.width + 24 > r.x &&
+          candidate.y < r.y + r.height + 24 &&
+          candidate.y + candidate.height + 24 > r.y,
+      );
+      if (!collides) {
+        return { x, y };
+      }
+    }
+  }
+  return { x: 120, y: 120 + occupied.length * 40 };
+}
+
+/**
+ * 将人工或 CLI/MCP 审阅后的候选决策（accept / reject）无损合并进正式 WorkspaceState。
+ * 严格按 entity -> member -> relation 顺序应用，保证依赖实体先行落位、零悬空引用。
+ */
+export function applyCandidateDecisions(
+  workspace: WorkspaceState,
+  staging: StagingDocument,
+  decisions: readonly CandidateDecisionInput[],
+  targetViewId?: string,
+): ApplyCandidateDecisionsResult {
+  const decisionMap = new Map<string, 'accept' | 'reject'>();
+  for (const d of decisions) {
+    decisionMap.set(d.candidateId, d.decision);
+  }
+
+  const nextEntities: Record<string, Entity> = { ...workspace.model.entities };
+  const nextRelations: Record<string, Relation> = { ...workspace.model.relations };
+  const nextViews: Record<string, ViewDocument> = {};
+  for (const [vid, v] of Object.entries(workspace.views)) {
+    nextViews[vid] = { ...v, nodes: { ...v.nodes } };
+  }
+
+  const appliedEntityIds: string[] = [];
+  const appliedRelationIds: string[] = [];
+  let acceptedCount = 0;
+  let rejectedCount = 0;
+
+  const updatedCandidates: CandidateItem[] = staging.candidates.map((c) => ({ ...c }));
+  const orderWeight: Record<CandidateItemKind, number> = { entity: 0, member: 1, relation: 2 };
+  const ordered = [...updatedCandidates].sort(
+    (a, b) => orderWeight[a.itemKind] - orderWeight[b.itemKind] || compareAscii(a.id, b.id),
+  );
+
+  for (const cand of ordered) {
+    const decision = decisionMap.get(cand.id);
+    if (decision === undefined) continue;
+
+    if (decision === 'reject') {
+      cand.status = 'rejected';
+      rejectedCount += 1;
+      continue;
+    }
+
+    if (cand.itemKind === 'entity' && cand.entity !== undefined) {
+      const ent = cand.entity;
+      nextEntities[ent.id] = { ...ent };
+      appliedEntityIds.push(ent.id);
+
+      // 若指定了目标视图且实体尚不在视图中，分配非重叠坐标（保持 Model/View 隔离）
+      const resolvedViewId =
+        targetViewId !== undefined && nextViews[targetViewId] !== undefined
+          ? targetViewId
+          : ent.kind === 'table'
+            ? Object.values(nextViews).find((v) => v.kind === 'er')?.id
+            : Object.values(nextViews).find((v) => v.kind === 'architecture')?.id;
+      if (resolvedViewId !== undefined) {
+        const view = nextViews[resolvedViewId];
+        if (view !== undefined && view.nodes[ent.id] === undefined && ent.kind !== 'domain') {
+          const pos = findNonOverlappingSlot(view, nextEntities, ent);
+          view.nodes[ent.id] = { x: pos.x, y: pos.y };
+        }
+      }
+
+      cand.status = 'accepted';
+      acceptedCount += 1;
+    } else if (cand.itemKind === 'member' && cand.memberTarget !== undefined) {
+      const target = nextEntities[cand.memberTarget.entityId];
+      if (target !== undefined) {
+        const existingMembers = [...(target.members ?? [])];
+        if (!existingMembers.some((m) => m.id === cand.memberTarget?.member.id)) {
+          existingMembers.push(cand.memberTarget.member);
+        }
+        nextEntities[target.id] = { ...target, members: existingMembers };
+        appliedEntityIds.push(target.id);
+        cand.status = 'accepted';
+        acceptedCount += 1;
+      }
+    } else if (cand.itemKind === 'relation' && cand.relation !== undefined) {
+      const rel = cand.relation;
+      if (
+        nextEntities[rel.source.entityId] !== undefined &&
+        nextEntities[rel.target.entityId] !== undefined
+      ) {
+        nextRelations[rel.id] = { ...rel };
+        appliedRelationIds.push(rel.id);
+        cand.status = 'accepted';
+        acceptedCount += 1;
+      }
+    }
+  }
+
+  return {
+    workspace: {
+      ...workspace,
+      model: {
+        ...workspace.model,
+        entities: nextEntities,
+        relations: nextRelations,
+      },
+      views: nextViews,
+    },
+    staging: {
+      ...staging,
+      candidates: updatedCandidates,
+    },
+    acceptedCount,
+    rejectedCount,
+    appliedEntityIds: Array.from(new Set(appliedEntityIds)),
+    appliedRelationIds: Array.from(new Set(appliedRelationIds)),
+  };
+}

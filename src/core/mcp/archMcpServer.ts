@@ -11,6 +11,14 @@ import {
   type ApiContractFormat,
   type DriftCheckInput,
 } from '../engine/assetImport';
+import {
+  applyCandidateDecisions,
+  collectRepoAssets,
+  parseStagingDocument,
+  scanAssetsToStaging,
+  serializeStagingDocument,
+  type CandidateDecisionInput,
+} from '../engine/staging';
 import { syncSqlDdlToWorkspace } from '../engine/ddlSync';
 import {
   computeLineDiff,
@@ -582,9 +590,54 @@ function buildToolDefinitions(readOnly: boolean): McpToolDefinition[] {
         additionalProperties: false,
       },
     },
+    {
+      name: 'arch_review_candidates',
+      description:
+        'Accept or reject pending candidates from .arch/staging/candidates.yaml and merge accepted entities/members/relations into formal .arch/model/*.yaml (guarded by Hard Error validation).',
+      inputSchema: {
+        type: 'object',
+        properties: {
+          acceptIds: {
+            type: 'array',
+            items: { type: 'string' },
+            description: 'Specific candidate IDs to accept (or pass ["all"] / ["high"]).',
+          },
+          rejectIds: {
+            type: 'array',
+            items: { type: 'string' },
+            description: 'Specific candidate IDs to reject.',
+          },
+          modelOnly: {
+            type: 'boolean',
+            description: 'If true (default), only write model/*.yaml and staging/candidates.yaml without touching views/*.view.yaml.',
+          },
+          dryRun: {
+            type: 'boolean',
+            description: 'If true, preview changes without writing to disk.',
+          },
+        },
+        additionalProperties: false,
+      },
+    },
   ];
 
-  return [...readTools, ...writeTools];
+  const scanTool: McpToolDefinition = {
+    name: 'arch_scan_repo',
+    description:
+      'Scan repository engineering assets (Kubernetes manifests, Docker Compose, OpenAPI, Protobuf, PostgreSQL DDL via .arch/sources.yaml or heuristic discovery), compute architecture drift, and stage confidence-scored candidates into .arch/staging/candidates.yaml without modifying formal model/*.yaml.',
+    inputSchema: {
+      type: 'object',
+      properties: {
+        writeStaging: {
+          type: 'boolean',
+          description: 'If true (default in read-write mode), write .arch/staging/candidates.yaml while leaving formal model/*.yaml clean.',
+        },
+      },
+      additionalProperties: false,
+    },
+  };
+
+  return [...readTools, scanTool, ...writeTools];
 }
 
 const RESOURCE_DEFINITIONS: McpResourceDefinition[] = [
@@ -616,6 +669,18 @@ const RESOURCE_DEFINITIONS: McpResourceDefinition[] = [
     uri: 'arch://model/flows.yaml',
     name: 'Canonical Business Flows (model/flows.yaml)',
     description: 'Ordered end-to-end call chains (Flow Lens definitions).',
+    mimeType: 'text/yaml',
+  },
+  {
+    uri: 'arch://model/adrs.yaml',
+    name: 'Architecture Decision Records (model/adrs.yaml)',
+    description: 'First-class ADRs recording architectural rationale, status, and linked entities/relations.',
+    mimeType: 'text/yaml',
+  },
+  {
+    uri: 'arch://staging/candidates.yaml',
+    name: 'Staging Candidate Proposals (staging/candidates.yaml)',
+    description: 'Confidence-scored candidate entities, endpoints, and dependencies discovered from repo assets awaiting human review.',
     mimeType: 'text/yaml',
   },
 ];
@@ -791,9 +856,12 @@ export class ArchMcpServer {
         entities: Object.keys(ctx.workspace.model.entities).length,
         relations: Object.keys(ctx.workspace.model.relations).length,
         flows: flows.length,
+        adrs: Object.keys(ctx.workspace.model.adrs ?? {}).length,
+        overlays: Object.keys(ctx.workspace.model.overlays ?? {}).length,
         views: views.length,
         byEntityKind: entityCountsByKind,
       },
+      overlays: Object.keys(ctx.workspace.model.overlays ?? {}).sort(compareAscii),
       views,
       flows,
       lint: {
@@ -820,6 +888,8 @@ export class ArchMcpServer {
       'arch://model/schemas.yaml': WORKSPACE_FILE_PATHS.SCHEMAS,
       'arch://model/relations.yaml': WORKSPACE_FILE_PATHS.RELATIONS,
       'arch://model/flows.yaml': WORKSPACE_FILE_PATHS.FLOWS,
+      'arch://model/adrs.yaml': WORKSPACE_FILE_PATHS.ADRS,
+      'arch://staging/candidates.yaml': WORKSPACE_FILE_PATHS.STAGING_CANDIDATES,
     };
 
     const relPath = uriToPath[uri];
@@ -859,6 +929,10 @@ export class ArchMcpServer {
         return this.toolImportDockerCompose(args);
       case 'arch_sync_sql_ddl':
         return this.toolSyncSqlDdl(args);
+      case 'arch_scan_repo':
+        return this.toolScanRepo(args);
+      case 'arch_review_candidates':
+        return this.toolReviewCandidates(args);
       default:
         return makeToolJsonResult(
           { error: `Unknown tool: ${toolName}` },
@@ -1003,6 +1077,14 @@ export class ArchMcpServer {
           .map((s) => s.order),
       }));
 
+    const linkedAdrs = Object.values(ctx.workspace.model.adrs ?? {})
+      .filter(
+        (adr) =>
+          (adr.entityIds?.includes(entity.id) ?? false) ||
+          (adr.relationIds?.some((rid) => incidentRelationIds.has(rid)) ?? false),
+      )
+      .sort((a, b) => compareAscii(a.id, b.id));
+
     return makeToolJsonResult({
       entity,
       ancestors,
@@ -1010,6 +1092,7 @@ export class ArchMcpServer {
       outgoingRelations: outgoing,
       incomingRelations: incoming,
       participatingFlows,
+      adrs: linkedAdrs,
     });
   }
 
@@ -1113,6 +1196,10 @@ export class ArchMcpServer {
           return {
             order: step.order,
             branch: step.branch ?? 'main',
+            memberId: step.memberId ?? null,
+            loop: step.loop ?? null,
+            condition: step.condition ?? null,
+            payloadSummary: step.payloadSummary ?? null,
             note: step.note ?? null,
             relationId: step.relationId,
             relationKind: rel?.kind ?? null,
@@ -1629,6 +1716,128 @@ export class ArchMcpServer {
       dryRun: commit.dryRun,
       writtenFiles: commit.writtenFiles,
       diffs: commit.diffs,
+      lint: commit.lint,
+    });
+  }
+
+  private async toolScanRepo(args: Record<string, unknown>): Promise<McpToolCallResult> {
+    if (this.host.listRepoFiles === undefined || this.host.readRepoFile === undefined) {
+      return makeToolJsonResult(
+        { error: 'Current MCP host does not support repository file enumeration.' },
+        true,
+      );
+    }
+
+    const ctx = await this.loadContext();
+    const listRepoFiles = this.host.listRepoFiles.bind(this.host);
+    const readRepoFile = this.host.readRepoFile.bind(this.host);
+    const assets = await collectRepoAssets(
+      { listRepoFiles, readRepoFile },
+      ctx.rawFiles[WORKSPACE_FILE_PATHS.SOURCES],
+    );
+
+    const existingStagingRaw = ctx.rawFiles[WORKSPACE_FILE_PATHS.STAGING_CANDIDATES];
+    const existingStaging =
+      existingStagingRaw !== undefined ? parseStagingDocument(existingStagingRaw) : null;
+
+    const scanRes = scanAssetsToStaging(ctx.workspace, assets, existingStaging);
+    const shouldWrite = !this.readOnly && (readOptionalBoolean(args, 'writeStaging') ?? true);
+
+    if (shouldWrite) {
+      await this.host.writeWorkspaceFileAtomic(
+        WORKSPACE_FILE_PATHS.STAGING_CANDIDATES,
+        serializeStagingDocument(scanRes.staging),
+      );
+    }
+
+    return makeToolJsonResult({
+      writtenStaging: shouldWrite,
+      stagingPath: WORKSPACE_FILE_PATHS.STAGING_CANDIDATES,
+      summary: scanRes.summary,
+      scannedFiles: scanRes.staging.scannedFiles,
+      driftItems: scanRes.driftItems,
+      candidates: scanRes.staging.candidates,
+    });
+  }
+
+  private async toolReviewCandidates(args: Record<string, unknown>): Promise<McpToolCallResult> {
+    if (this.readOnly) {
+      return makeToolJsonResult(
+        { error: 'MCP server is running in --readonly mode; write tools are disabled.' },
+        true,
+      );
+    }
+
+    const ctx = await this.loadContext();
+    const rawStaging = ctx.rawFiles[WORKSPACE_FILE_PATHS.STAGING_CANDIDATES];
+    const staging = rawStaging !== undefined ? parseStagingDocument(rawStaging) : null;
+    if (staging === null) {
+      return makeToolJsonResult(
+        { error: 'No staging candidates found (.arch/staging/candidates.yaml). Run arch_scan_repo first.' },
+        true,
+      );
+    }
+
+    const acceptIds = readOptionalStringArray(args, 'acceptIds') ?? [];
+    const rejectIds = readOptionalStringArray(args, 'rejectIds') ?? [];
+    const decisions: CandidateDecisionInput[] = [];
+
+    if (acceptIds.includes('all')) {
+      for (const c of staging.candidates) {
+        if (c.status === 'pending') decisions.push({ candidateId: c.id, decision: 'accept' });
+      }
+    } else if (acceptIds.includes('high')) {
+      for (const c of staging.candidates) {
+        if (c.status === 'pending' && c.confidence === 'high') {
+          decisions.push({ candidateId: c.id, decision: 'accept' });
+        }
+      }
+    } else {
+      for (const id of acceptIds) {
+        decisions.push({ candidateId: id, decision: 'accept' });
+      }
+    }
+    for (const id of rejectIds) {
+      decisions.push({ candidateId: id, decision: 'reject' });
+    }
+
+    if (decisions.length === 0) {
+      return makeToolJsonResult({ error: 'Provide acceptIds or rejectIds' }, true);
+    }
+
+    const modelOnly = readOptionalBoolean(args, 'modelOnly') ?? true;
+    const dryRun = readOptionalBoolean(args, 'dryRun') ?? false;
+    const applied = applyCandidateDecisions(ctx.workspace, staging, decisions);
+
+    const commit = await this.commitWorkspaceMutation(ctx, applied.workspace, {
+      dryRun,
+      modelOnly,
+    });
+    if (!commit.ok) {
+      return makeToolJsonResult(
+        {
+          error: 'Write blocked by Hard Validation Errors (zero files modified)',
+          lint: commit.lint,
+        },
+        true,
+      );
+    }
+
+    if (!dryRun) {
+      await this.host.writeWorkspaceFileAtomic(
+        WORKSPACE_FILE_PATHS.STAGING_CANDIDATES,
+        serializeStagingDocument(applied.staging),
+      );
+    }
+
+    return makeToolJsonResult({
+      acceptedCount: applied.acceptedCount,
+      rejectedCount: applied.rejectedCount,
+      appliedEntityIds: applied.appliedEntityIds,
+      appliedRelationIds: applied.appliedRelationIds,
+      modelOnly,
+      dryRun: commit.dryRun,
+      writtenFiles: commit.writtenFiles,
       lint: commit.lint,
     });
   }

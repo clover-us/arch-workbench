@@ -32,8 +32,10 @@ jobs:
       - name: Strict TypeScript typecheck
         run: npm run typecheck
 
-      - name: Build standalone MCP Server bundle
-        run: npm run build:mcp
+      - name: Build standalone MCP Server & CLI bundles
+        run: |
+          npm run build:mcp
+          npm run build:cli
 
       - name: Run full test suite (incl. NativeFs & MCP stdio E2E)
         run: npm test
@@ -69,8 +71,8 @@ jobs:
           node-version: 22
           cache: npm
 
-      - name: Build frontend dist for Tauri asset embedding
-        run: npm ci && npm run build
+      - name: Build frontend dist, MCP & CLI bundles for Tauri asset embedding
+        run: npm ci && npm run build && npm run build:mcp && npm run build:cli
 
       - name: Setup Rust stable toolchain
         uses: dtolnay/rust-toolchain@stable

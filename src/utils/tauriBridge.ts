@@ -24,6 +24,13 @@ declare global {
   }
 }
 
+export interface BundledMcpInfo {
+  scriptPath: string | null;
+  exists: boolean;
+  source: 'installed' | 'resource' | 'dev' | 'missing';
+  nodeVersion: string | null;
+}
+
 export function isTauriDesktopRuntime(): boolean {
   return typeof window !== 'undefined' && window.__TAURI_INTERNALS__ !== undefined;
 }
@@ -105,6 +112,10 @@ export class TauriNativeFsTransport implements NativeFsTransport {
       downloadUrl,
       fileName,
     });
+  }
+
+  public async getBundledMcpInfo(): Promise<BundledMcpInfo> {
+    return this.getInternals().invoke('arch_get_bundled_mcp_info');
   }
 
   public subscribeExternalChange(

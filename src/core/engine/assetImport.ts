@@ -2,6 +2,7 @@ import yaml from 'js-yaml';
 import { ID_PATTERN } from '../schema/constants';
 import type {
   BaseEntity,
+  ContractField,
   Entity,
   EntityKind,
   EntityMember,
@@ -45,7 +46,8 @@ export type DriftItemKind =
   | 'DRIFT_UNDOCUMENTED_DEPENDENCY'
   | 'DRIFT_STALE_DEPENDENCY'
   | 'DRIFT_MISSING_ENDPOINT'
-  | 'DRIFT_STALE_ENDPOINT';
+  | 'DRIFT_STALE_ENDPOINT'
+  | 'DRIFT_CONTRACT_FIELD_MISMATCH';
 
 export interface DriftItem {
   kind: DriftItemKind;
@@ -551,11 +553,45 @@ export function importDockerComposeToWorkspace(
 // OpenAPI 3.x & Protobuf Endpoint Parser
 // ----------------------------------------------------------------------------
 
-interface ParsedEndpointSpec {
+export interface ParsedEndpointSpec {
   name: string;
   dataType?: string;
   idempotent?: boolean;
   description?: string;
+  contractRef?: string;
+  requestFields?: ContractField[];
+  responseFields?: ContractField[];
+}
+
+function parseProtoMessages(cleanedProto: string): Map<string, ContractField[]> {
+  const messages = new Map<string, ContractField[]>();
+  const msgRegex = /\bmessage\s+([A-Za-z_][A-Za-z0-9_]*)\s*\{([^}]*)\}/g;
+  let match = msgRegex.exec(cleanedProto);
+  while (match !== null) {
+    const msgName = match[1] ?? '';
+    const body = match[2] ?? '';
+    const fields: ContractField[] = [];
+    const fieldRegex =
+      /(?:^|[;\n])\s*(repeated|optional|required)?\s*(map\s*<[^>]+>|[A-Za-z0-9_.]+)\s+([A-Za-z_][A-Za-z0-9_]*)\s*=\s*\d+/g;
+    let fMatch = fieldRegex.exec(body);
+    while (fMatch !== null) {
+      const qualifier = (fMatch[1] ?? '').trim();
+      const fieldType = (fMatch[2] ?? '').replace(/\s+/g, '');
+      const fieldName = (fMatch[3] ?? '').trim();
+      if (fieldName !== '' && fieldType !== '' && fieldType !== 'reserved' && fieldType !== 'option') {
+        const cf: ContractField = { name: fieldName, type: fieldType };
+        if (qualifier === 'repeated') cf.repeated = true;
+        if (qualifier === 'required') cf.required = true;
+        fields.push(cf);
+      }
+      fMatch = fieldRegex.exec(body);
+    }
+    if (msgName !== '' && fields.length > 0) {
+      messages.set(msgName, fields);
+    }
+    match = msgRegex.exec(cleanedProto);
+  }
+  return messages;
 }
 
 const HTTP_METHODS = new Set(['get', 'post', 'put', 'delete', 'patch', 'head', 'options']);
@@ -579,6 +615,7 @@ function stripProtoComments(src: string): string {
 
 export function parseProtobufEndpoints(protoSource: string): ParsedEndpointSpec[] {
   const cleaned = stripProtoComments(protoSource);
+  const messageMap = parseProtoMessages(cleaned);
   const endpoints: ParsedEndpointSpec[] = [];
   const rpcRegex =
     /\brpc\s+([A-Za-z_][A-Za-z0-9_]*)\s*\(\s*(?:stream\s+)?([A-Za-z0-9_.]+)\s*\)\s*returns\s*\(\s*(?:stream\s+)?([A-Za-z0-9_.]+)\s*\)/g;
@@ -593,8 +630,19 @@ export function parseProtobufEndpoints(protoSource: string): ParsedEndpointSpec[
         name: methodName,
         idempotent: /^(get|list|query|find|check|describe)/i.test(methodName),
       };
-      if (reqType !== '') ep.dataType = reqType;
-      if (respType !== '') ep.description = `returns ${respType}`;
+      if (reqType !== '') {
+        ep.dataType = reqType;
+        ep.contractRef = `#${reqType}`;
+        const reqSimple = reqType.split('.').pop() ?? reqType;
+        const reqFields = messageMap.get(reqSimple);
+        if (reqFields !== undefined) ep.requestFields = reqFields;
+      }
+      if (respType !== '') {
+        ep.description = `returns ${respType}`;
+        const respSimple = respType.split('.').pop() ?? respType;
+        const respFields = messageMap.get(respSimple);
+        if (respFields !== undefined) ep.responseFields = respFields;
+      }
       endpoints.push(ep);
     }
     match = rpcRegex.exec(cleaned);
@@ -695,6 +743,9 @@ export function importApiContractToEntity(
         if (ep.dataType !== undefined) target.dataType = ep.dataType;
         if (ep.description !== undefined) target.description = ep.description;
         if (ep.idempotent === true) target.idempotent = true;
+        if (ep.contractRef !== undefined) target.contractRef = ep.contractRef;
+        if (ep.requestFields !== undefined) target.requestFields = ep.requestFields;
+        if (ep.responseFields !== undefined) target.responseFields = ep.responseFields;
         updatedMembers.push(ep.name);
       }
       continue;
@@ -710,6 +761,9 @@ export function importApiContractToEntity(
     if (ep.dataType !== undefined) created.dataType = ep.dataType;
     if (ep.idempotent === true) created.idempotent = true;
     if (ep.description !== undefined) created.description = ep.description;
+    if (ep.contractRef !== undefined) created.contractRef = ep.contractRef;
+    if (ep.requestFields !== undefined) created.requestFields = ep.requestFields;
+    if (ep.responseFields !== undefined) created.responseFields = ep.responseFields;
     nextMembers.push(created);
     addedMembers.push(ep.name);
   }
@@ -869,16 +923,49 @@ export function detectArchitectureDrift(
           ? parseProtobufEndpoints(input.apiContract.content)
           : parseOpenApiEndpoints(input.apiContract.content);
 
-      const modelEndpointNames = new Set(
-        (targetEntity.members ?? [])
-          .filter((m) => m.kind === 'endpoint')
-          .map((m) => m.name.toLowerCase()),
-      );
+      const modelEndpointByName = new Map<string, EntityMember>();
+      for (const m of targetEntity.members ?? []) {
+        if (m.kind === 'endpoint') {
+          modelEndpointByName.set(m.name.toLowerCase(), m);
+        }
+      }
       const specEndpointNames = new Set(specEndpoints.map((e) => e.name.toLowerCase()));
 
+      const formatFieldSig = (fields: ContractField[] | undefined): string =>
+        (fields ?? [])
+          .map((f) => `${f.name}:${f.repeated ? '[]' : ''}${f.type}`)
+          .sort()
+          .join(',');
+
       for (const ep of specEndpoints) {
-        if (modelEndpointNames.has(ep.name.toLowerCase())) {
-          inSyncCount += 1;
+        const existingMember = modelEndpointByName.get(ep.name.toLowerCase());
+        if (existingMember !== undefined) {
+          // 若模型与最新契约均带字段定义，则执行字段级契约漂移校验
+          const hasSpecReq = (ep.requestFields?.length ?? 0) > 0;
+          const hasModelReq = (existingMember.requestFields?.length ?? 0) > 0;
+          const hasSpecResp = (ep.responseFields?.length ?? 0) > 0;
+          const hasModelResp = (existingMember.responseFields?.length ?? 0) > 0;
+          const reqDiff =
+            hasSpecReq &&
+            hasModelReq &&
+            formatFieldSig(ep.requestFields) !== formatFieldSig(existingMember.requestFields);
+          const respDiff =
+            hasSpecResp &&
+            hasModelResp &&
+            formatFieldSig(ep.responseFields) !== formatFieldSig(existingMember.responseFields);
+
+          if (reqDiff || respDiff) {
+            items.push({
+              kind: 'DRIFT_CONTRACT_FIELD_MISMATCH',
+              severity: 'warning',
+              title: `接口载荷字段漂移：${targetEntity.name}.${ep.name}`,
+              detail: `${format.toUpperCase()} 契约的${reqDiff ? '请求' : ''}${reqDiff && respDiff ? '/' : ''}${respDiff ? '响应' : ''}字段签名与模型中登记的 requestFields/responseFields 不一致。`,
+              sourceAsset: format,
+              entityId: targetEntity.id,
+            });
+          } else {
+            inSyncCount += 1;
+          }
         } else {
           items.push({
             kind: 'DRIFT_MISSING_ENDPOINT',

@@ -2,6 +2,7 @@ import { create } from 'zustand';
 import {
   DEFAULT_ROUTER_OPTIONS,
   LOD_THRESHOLDS,
+  WORKSPACE_FILE_PATHS,
 } from '../core/schema/constants';
 import {
   createWorkspaceFromTemplate,
@@ -61,6 +62,17 @@ import {
 } from '../utils/tauriBridge';
 import { measureCardBounds } from '../core/engine/router';
 import {
+  applyCandidateDecisions,
+  parseStagingDocument,
+  scanAssetsToStaging,
+  serializeStagingDocument,
+  type ApplyCandidateDecisionsResult,
+  type CandidateDecisionInput,
+  type RepoAssetInput,
+  type RepoScanResult,
+  type StagingDocument,
+} from '../core/engine/staging';
+import {
   detectArchitectureDrift,
   importApiContractToEntity,
   importDockerComposeToWorkspace,
@@ -108,6 +120,18 @@ export type UpdateCheckStatus =
   | 'available'
   | 'downloading'
   | 'error';
+
+export type WorkspaceOpenPromptState =
+  | {
+      kind: 'missing_arch';
+      rootDir: string;
+      detail: string;
+    }
+  | {
+      kind: 'open_error';
+      rootDir: string;
+      detail: string;
+    };
 
 export interface DragTransientState {
   entityId: string;
@@ -157,6 +181,7 @@ export interface WorkspaceStoreState {
   fileStatuses: FileStatus[];
   validationReport: ValidationReport;
   driftReport: ArchitectureDriftReport | null;
+  stagingDoc: StagingDocument | null;
   rawEntityFileSource: Record<string, 'entities.yaml' | 'schemas.yaml'> | undefined;
   lastPersistError: string | null;
   history: CommandHistorySnapshot;
@@ -176,6 +201,9 @@ export interface WorkspaceStoreState {
   consolidateEdgesOverride: boolean | null;
   activeFlowId: string | null;
   activeFlowStepOrder: number | null;
+  activeEnvOverlayId: string | null;
+  domainSummaryMode: boolean;
+  minimapOpen: boolean;
   egoFocus: { entityId: string; hops: 1 | 2 } | null;
 
   // 底部“源码与同步”抽屉（默认收起，收起态仅 28px）
@@ -199,6 +227,9 @@ export interface WorkspaceStoreState {
   updateCheckStatus: UpdateCheckStatus;
   updateInfo: UpdateCheckResult | null;
   updateError: string | null;
+
+  // 打开本地目录缺失 .arch/ 确认或解析失败弹窗（严禁静默覆盖或初始化）
+  workspaceOpenPrompt: WorkspaceOpenPromptState | null;
 
   // Actions
   setActiveView: (viewId: string) => void;
@@ -258,6 +289,9 @@ export interface WorkspaceStoreState {
   toggleChannel: (channel: RelationKind) => void;
   toggleConsolidateEdges: () => void;
   setActiveFlow: (flowId: string | null) => void;
+  setActiveEnvOverlay: (envId: string | null) => void;
+  toggleDomainSummaryMode: () => void;
+  toggleMinimap: () => void;
   setActiveFlowStepOrder: (order: number | null) => void;
   stepActiveFlow: (direction: 1 | -1) => void;
   setEgoFocus: (focus: { entityId: string; hops: 1 | 2 } | null) => void;
@@ -283,6 +317,11 @@ export interface WorkspaceStoreState {
     rawContent: string,
   ) => Promise<ApiContractImportResult>;
   runArchitectureDriftCheck: (input: DriftCheckInput) => ArchitectureDriftReport;
+  scanInlineAssetsToStaging: (assets: RepoAssetInput[]) => Promise<RepoScanResult>;
+  reviewStagingCandidates: (
+    decisions: CandidateDecisionInput[],
+    targetViewId?: string,
+  ) => Promise<ApplyCandidateDecisionsResult | null>;
   runHealWorkspace: () => Promise<HealResult>;
   injectSoftWarningTest: () => Promise<void>;
   injectCycleHardErrorTest: () => Promise<void>;
@@ -321,6 +360,8 @@ export interface WorkspaceStoreState {
   resetVfsBaseline: () => Promise<void>;
   mountNativeWorkspace: (rootDir: string, transport: NativeFsTransport) => Promise<void>;
   pickAndOpenLocalWorkspace: () => Promise<{ ok: boolean; message: string }>;
+  dismissWorkspaceOpenPrompt: () => void;
+  confirmInitPendingWorkspace: () => Promise<{ ok: boolean; message: string }>;
   goHome: () => void;
   enterActiveWorkspace: () => void;
   enterWorkspaceWithDrawer: (tab: DrawerTab) => void;
@@ -407,6 +448,7 @@ export const useWorkspaceStore = create<WorkspaceStoreState>((set, get) => {
     fileStatuses: [],
     validationReport: validateWorkspace(initialWorkspace),
     driftReport: null,
+    stagingDoc: null,
     rawEntityFileSource: undefined,
     lastPersistError: null,
     history: dispatcher.getSnapshot(initialWorkspace.config.defaultViewId),
@@ -426,6 +468,9 @@ export const useWorkspaceStore = create<WorkspaceStoreState>((set, get) => {
     consolidateEdgesOverride: null,
     activeFlowId: null,
     activeFlowStepOrder: null,
+    activeEnvOverlayId: null,
+    domainSummaryMode: false,
+    minimapOpen: false,
     egoFocus: null,
 
     drawerOpen: false,
@@ -449,6 +494,7 @@ export const useWorkspaceStore = create<WorkspaceStoreState>((set, get) => {
     updateCheckStatus: 'idle',
     updateInfo: null,
     updateError: null,
+    workspaceOpenPrompt: null,
 
     setActiveView: (viewId) => {
       const state = get();
@@ -1753,6 +1799,20 @@ export const useWorkspaceStore = create<WorkspaceStoreState>((set, get) => {
       });
     },
 
+    setActiveEnvOverlay: (envId) => {
+      set({
+        activeEnvOverlayId: envId,
+      });
+    },
+
+    toggleDomainSummaryMode: () => {
+      set((state) => ({ domainSummaryMode: !state.domainSummaryMode }));
+    },
+
+    toggleMinimap: () => {
+      set((state) => ({ minimapOpen: !state.minimapOpen }));
+    },
+
     setActiveFlowStepOrder: (order) => {
       set({ activeFlowStepOrder: order });
     },
@@ -1888,6 +1948,61 @@ export const useWorkspaceStore = create<WorkspaceStoreState>((set, get) => {
       const report = detectArchitectureDrift(get().workspace, input);
       set({ driftReport: report });
       return report;
+    },
+
+    scanInlineAssetsToStaging: async (assets) => {
+      const state = get();
+      const result = scanAssetsToStaging(state.workspace, assets, state.stagingDoc);
+      set({ stagingDoc: result.staging });
+      const adapter =
+        state.storageMode === 'native' && state.nativeFs !== null
+          ? state.nativeFs
+          : state.vfs;
+      await adapter.writeFiles({
+        [WORKSPACE_FILE_PATHS.STAGING_CANDIDATES]: serializeStagingDocument(result.staging),
+      });
+      const statuses = await adapter.getFileStatuses();
+      set({ fileStatuses: statuses });
+      return result;
+    },
+
+    reviewStagingCandidates: async (decisions, targetViewId) => {
+      const state = get();
+      if (state.stagingDoc === null || decisions.length === 0) return null;
+      const applied = applyCandidateDecisions(
+        state.workspace,
+        state.stagingDoc,
+        decisions,
+        targetViewId ?? state.activeViewId,
+      );
+      const report = validateWorkspace(
+        applied.workspace,
+        buildValidateOptions(state.rawEntityFileSource),
+      );
+      if (report.errors.length > 0) {
+        set({
+          validationReport: report,
+          lastPersistError: `候选合入被 Hard Error 阻断：${report.errors[0]?.message ?? ''}`,
+        });
+        return null;
+      }
+      set({
+        workspace: applied.workspace,
+        stagingDoc: applied.staging,
+        validationReport: report,
+        lastPersistError: null,
+      });
+      await get().flushPersistNow();
+      const adapter =
+        state.storageMode === 'native' && state.nativeFs !== null
+          ? state.nativeFs
+          : state.vfs;
+      await adapter.writeFiles({
+        [WORKSPACE_FILE_PATHS.STAGING_CANDIDATES]: serializeStagingDocument(applied.staging),
+      });
+      const statuses = await adapter.getFileStatuses();
+      set({ fileStatuses: statuses });
+      return applied;
     },
 
     runHealWorkspace: async () => {
@@ -2297,6 +2412,9 @@ export const useWorkspaceStore = create<WorkspaceStoreState>((set, get) => {
       const adapter = new NativeFsAdapter(transport);
       const opened = await adapter.openWorkspace(rootDir);
       const statuses = await adapter.getFileStatuses();
+      const initialStagingRaw = await adapter.readFile(WORKSPACE_FILE_PATHS.STAGING_CANDIDATES);
+      const initialStaging =
+        initialStagingRaw !== null ? parseStagingDocument(initialStagingRaw) : null;
 
       // 监听外部磁盘热重载（经 SHA-256 防回声后仅真正外部变更才触发）
       adapter.onExternalChange(() => {
@@ -2315,10 +2433,12 @@ export const useWorkspaceStore = create<WorkspaceStoreState>((set, get) => {
             extraDiagnostics: parsed.diagnostics,
           });
           const nextStatuses = await adapter.getFileStatuses();
+          const stagingRaw = files[WORKSPACE_FILE_PATHS.STAGING_CANDIDATES];
           set({
             workspace: parsed.workspace,
             rawEntityFileSource: parsed.rawEntityFileSource,
             validationReport: report,
+            stagingDoc: stagingRaw !== undefined ? parseStagingDocument(stagingRaw) : null,
             fileStatuses: nextStatuses,
             gitBranch: adapter.getCachedGitStatus().branch,
           });
@@ -2393,6 +2513,7 @@ export const useWorkspaceStore = create<WorkspaceStoreState>((set, get) => {
         activeFlowStepOrder: null,
         egoFocus: null,
         driftReport: null,
+        stagingDoc: initialStaging,
         lastPersistError: null,
       });
     },
@@ -2412,10 +2533,29 @@ export const useWorkspaceStore = create<WorkspaceStoreState>((set, get) => {
 
       try {
         await get().mountNativeWorkspace(pickedDir, transport);
-      } catch {
-        // 若所选目录尚无 .arch/，自动一键初始化标准 v0.2 工作区骨架后再挂载
-        await transport.initWorkspace(pickedDir);
-        await get().mountNativeWorkspace(pickedDir, transport);
+      } catch (err) {
+        const detail = err instanceof Error ? err.message : String(err);
+        if (detail.includes('ERR_NO_ARCH_WORKSPACE')) {
+          set({
+            workspaceOpenPrompt: {
+              kind: 'missing_arch',
+              rootDir: pickedDir,
+              detail: detail.replace(/^ERR_NO_ARCH_WORKSPACE:\s*/, ''),
+            },
+          });
+          return {
+            ok: false,
+            message: `未在所选目录找到 .arch/ 工作区：${pickedDir}`,
+          };
+        }
+        set({
+          workspaceOpenPrompt: {
+            kind: 'open_error',
+            rootDir: pickedDir,
+            detail,
+          },
+        });
+        return { ok: false, message: `打开本地工作区失败：${detail}` };
       }
 
       try {
@@ -2423,8 +2563,46 @@ export const useWorkspaceStore = create<WorkspaceStoreState>((set, get) => {
       } catch {
         // ignore storage quota errors
       }
-      set({ appRoute: 'workspace' });
+      set({ appRoute: 'workspace', workspaceOpenPrompt: null });
       return { ok: true, message: `已挂载本地工作区：${pickedDir}` };
+    },
+
+    dismissWorkspaceOpenPrompt: () => {
+      set({ workspaceOpenPrompt: null });
+    },
+
+    confirmInitPendingWorkspace: async () => {
+      const prompt = get().workspaceOpenPrompt;
+      if (prompt === null || prompt.kind !== 'missing_arch') {
+        return { ok: false, message: '当前没有待初始化的目录' };
+      }
+      if (!isTauriDesktopRuntime()) {
+        set({ workspaceOpenPrompt: null });
+        return { ok: false, message: '仅桌面端支持初始化本地 .arch/ 工作区' };
+      }
+      const targetDir = prompt.rootDir;
+      try {
+        const transport = new TauriNativeFsTransport();
+        await transport.initWorkspace(targetDir);
+        await get().mountNativeWorkspace(targetDir, transport);
+        try {
+          localStorage.setItem('arch_workbench_last_dir', targetDir);
+        } catch {
+          // ignore storage quota errors
+        }
+        set({ appRoute: 'workspace', workspaceOpenPrompt: null });
+        return { ok: true, message: `已初始化并挂载工作区：${targetDir}` };
+      } catch (err) {
+        const detail = err instanceof Error ? err.message : String(err);
+        set({
+          workspaceOpenPrompt: {
+            kind: 'open_error',
+            rootDir: targetDir,
+            detail,
+          },
+        });
+        return { ok: false, message: `初始化工作区失败：${detail}` };
+      }
     },
 
     goHome: () => {
@@ -2563,6 +2741,7 @@ export const useWorkspaceStore = create<WorkspaceStoreState>((set, get) => {
         activeFlowStepOrder: null,
         egoFocus: null,
         driftReport: null,
+        stagingDoc: null,
         lastPersistError: null,
         viewports: {
           [defaultViewId]: getDefaultViewport(defaultViewId),

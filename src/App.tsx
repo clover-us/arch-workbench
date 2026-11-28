@@ -7,6 +7,7 @@ import { CommandPalette } from './components/topbar/CommandPalette';
 import { McpConfigModal } from './components/topbar/McpConfigModal';
 import { SettingsModal } from './components/topbar/SettingsModal';
 import { TopFloatingBar } from './components/topbar/TopFloatingBar';
+import { WorkspaceOpenPromptModal } from './components/topbar/WorkspaceOpenPromptModal';
 import { useWorkspaceStore } from './store/useWorkspaceStore';
 import { isTauriDesktopRuntime } from './utils/tauriBridge';
 
@@ -85,6 +86,7 @@ export default function App() {
         <ProjectsHome />
         <McpConfigModal />
         <SettingsModal />
+        <WorkspaceOpenPromptModal />
       </main>
     );
   }
@@ -98,6 +100,7 @@ export default function App() {
       <CommandPalette onFitView={handleFitView} />
       <McpConfigModal />
       <SettingsModal />
+      <WorkspaceOpenPromptModal />
     </main>
   );
 }

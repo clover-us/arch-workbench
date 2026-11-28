@@ -1,0 +1,62 @@
+# Arch Workbench CI / PR Gate Example
+# 将本文件复制到你的代码仓库 `.github/workflows/arch-pr-gate.yml` 即可启用：
+# 1. 硬阻断任何 `.arch/` 契约错误（Hard Error）
+# 2. 自动计算本次 PR 的架构语义 Diff（实体/字段/关系/链路变更）并写入 Job Summary
+# 3. Headless 导出全部架构与 ER 视图 SVG（及可选 PNG）作为构建产物供审阅
+
+name: Arch PR Gate
+
+on:
+  pull_request:
+    paths:
+      - '.arch/**'
+  push:
+    branches:
+      - main
+    paths:
+      - '.arch/**'
+
+jobs:
+  arch-gate:
+    name: Validate, Semantic Diff & Export Diagrams
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout repository (with history for semantic diff)
+        uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+
+      - name: Setup Node.js 22
+        uses: actions/setup-node@v4
+        with:
+          node-version: 22
+
+      - name: Download standalone Arch Workbench CLI
+        run: |
+          curl -fsSL -o arch-cli.mjs \
+            https://github.com/clover-us/arch-workbench/releases/latest/download/arch-cli.mjs
+
+      - name: Validate .arch/ contract (CI gate)
+        run: node arch-cli.mjs validate .
+
+      - name: Generate architecture semantic diff (Markdown)
+        if: github.event_name == 'pull_request'
+        run: |
+          node arch-cli.mjs diff . \
+            --base "origin/${{ github.base_ref }}" \
+            --format markdown >> "$GITHUB_STEP_SUMMARY"
+
+      - name: Export headless SVG architecture diagrams
+        run: |
+          node arch-cli.mjs export . \
+            --view all \
+            --format svg \
+            --theme dark \
+            --out ./arch-exports
+
+      - name: Upload exported diagrams
+        uses: actions/upload-artifact@v4
+        with:
+          name: arch-diagrams
+          path: ./arch-exports/*.svg
+          retention-days: 14

@@ -20,6 +20,12 @@ const APP_EXE_NAME: &str = "Arch Workbench.exe";
 const UNINSTALLER_EXE_NAME: &str = "Uninstall Arch Workbench.exe";
 const APP_VERSION: &str = env!("CARGO_PKG_VERSION");
 const PAYLOAD_GZ: &[u8] = include_bytes!(concat!(env!("OUT_DIR"), "/app_payload.gz"));
+const MCP_PAYLOAD_GZ: &[u8] = include_bytes!(concat!(env!("OUT_DIR"), "/mcp_payload.gz"));
+const CLI_PAYLOAD_GZ: &[u8] = include_bytes!(concat!(env!("OUT_DIR"), "/cli_payload.gz"));
+const MCP_DIR_NAME: &str = "mcp";
+const MCP_SCRIPT_NAME: &str = "arch-mcp-server.mjs";
+const CLI_DIR_NAME: &str = "cli";
+const CLI_SCRIPT_NAME: &str = "arch-cli.mjs";
 
 #[derive(Debug, Clone, Serialize)]
 #[serde(rename_all = "camelCase")]
@@ -254,7 +260,10 @@ fn installer_get_bootstrap() -> InstallerBootstrap {
     let raw_bytes: u64 = option_env!("ARCH_PAYLOAD_RAW_BYTES")
         .and_then(|s| s.parse().ok())
         .unwrap_or(10_000_000);
-    let mb = format!("{:.1}", (raw_bytes as f64) / (1024.0 * 1024.0));
+    let mcp_bytes: u64 = option_env!("ARCH_MCP_RAW_BYTES")
+        .and_then(|s| s.parse().ok())
+        .unwrap_or(0);
+    let mb = format!("{:.1}", ((raw_bytes + mcp_bytes) as f64) / (1024.0 * 1024.0));
     InstallerBootstrap {
         mode: if detect_is_uninstall_mode() {
             "uninstall".to_string()
@@ -354,8 +363,52 @@ async fn installer_run_install(
         }
         fs::rename(&tmp_exe, &target_exe).map_err(|e| format!("替换主程序文件失败: {e}"))?;
 
+        // 释放内置本地 MCP Server 单文件到 <installDir>/mcp/arch-mcp-server.mjs
+        emit_progress(&app_clone, 74, "正在安装内置本地 MCP Server…");
+        let mcp_dir = install_dir.join(MCP_DIR_NAME);
+        fs::create_dir_all(&mcp_dir)
+            .map_err(|e| format!("创建内置 MCP 目录失败: {e}"))?;
+        let target_mcp = mcp_dir.join(MCP_SCRIPT_NAME);
+        let tmp_mcp = mcp_dir.join("arch-mcp-server.mjs.tmp");
+        let mut mcp_decoder = GzDecoder::new(MCP_PAYLOAD_GZ);
+        let mut mcp_out =
+            File::create(&tmp_mcp).map_err(|e| format!("无法写入内置 MCP Server 文件: {e}"))?;
+        let mcp_written = std::io::copy(&mut mcp_decoder, &mut mcp_out)
+            .map_err(|e| format!("解压内置 MCP Server 失败: {e}"))?;
+        mcp_out.sync_all().map_err(|e| format!("同步 MCP 文件失败: {e}"))?;
+        drop(mcp_out);
+        if target_mcp.exists() {
+            let _ = fs::remove_file(&target_mcp);
+        }
+        fs::rename(&tmp_mcp, &target_mcp)
+            .map_err(|e| format!("替换内置 MCP Server 文件失败: {e}"))?;
+
+        // 释放内置独立 CLI 到 <installDir>/cli/arch-cli.mjs 与 arch.cmd 快捷启动脚本
+        emit_progress(&app_clone, 77, "正在安装内置 Arch CLI 工具…");
+        let cli_dir = install_dir.join(CLI_DIR_NAME);
+        fs::create_dir_all(&cli_dir)
+            .map_err(|e| format!("创建内置 CLI 目录失败: {e}"))?;
+        let target_cli = cli_dir.join(CLI_SCRIPT_NAME);
+        let tmp_cli = cli_dir.join("arch-cli.mjs.tmp");
+        let mut cli_decoder = GzDecoder::new(CLI_PAYLOAD_GZ);
+        let mut cli_out =
+            File::create(&tmp_cli).map_err(|e| format!("无法写入内置 CLI 文件: {e}"))?;
+        let cli_written = std::io::copy(&mut cli_decoder, &mut cli_out)
+            .map_err(|e| format!("解压内置 CLI 失败: {e}"))?;
+        cli_out.sync_all().map_err(|e| format!("同步 CLI 文件失败: {e}"))?;
+        drop(cli_out);
+        if target_cli.exists() {
+            let _ = fs::remove_file(&target_cli);
+        }
+        fs::rename(&tmp_cli, &target_cli)
+            .map_err(|e| format!("替换内置 CLI 文件失败: {e}"))?;
+        let _ = fs::write(
+            cli_dir.join("arch.cmd"),
+            "@echo off\r\nnode \"%~dp0arch-cli.mjs\" %*\r\n",
+        );
+
         // 复制自身为卸载程序（支持系统应用列表一键卸载）
-        emit_progress(&app_clone, 76, "正在配置卸载程序与快捷方式…");
+        emit_progress(&app_clone, 82, "正在配置卸载程序与快捷方式…");
         let uninstaller_exe = install_dir.join(UNINSTALLER_EXE_NAME);
         if let Ok(curr_exe) = env::current_exe() {
             if curr_exe != uninstaller_exe {
@@ -375,7 +428,7 @@ async fn installer_run_install(
         }
 
         emit_progress(&app_clone, 90, "正在注册 Windows 应用信息…");
-        let estimated_kb = (written / 1024).max(1024);
+        let estimated_kb = ((written + mcp_written + cli_written) / 1024).max(1024);
         register_windows_uninstall(&install_dir, &target_exe, &uninstaller_exe, estimated_kb)?;
 
         emit_progress(&app_clone, 100, "安装完成");
@@ -411,6 +464,14 @@ async fn installer_run_uninstall(app: AppHandle, install_dir: String) -> Result<
         let main_exe = dir.join(APP_EXE_NAME);
         if main_exe.exists() {
             let _ = fs::remove_file(&main_exe);
+        }
+        let mcp_dir = dir.join(MCP_DIR_NAME);
+        if mcp_dir.exists() {
+            let _ = fs::remove_dir_all(&mcp_dir);
+        }
+        let cli_dir = dir.join(CLI_DIR_NAME);
+        if cli_dir.exists() {
+            let _ = fs::remove_dir_all(&cli_dir);
         }
         remove_windows_uninstall_reg()?;
 

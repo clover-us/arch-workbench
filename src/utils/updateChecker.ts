@@ -1,4 +1,4 @@
-export const APP_VERSION = '0.7.0';
+export const APP_VERSION = '0.8.0';
 export const GITHUB_REPO = 'clover-us/arch-workbench';
 export const GITHUB_RELEASES_API = `https://api.github.com/repos/${GITHUB_REPO}/releases/latest`;
 export const GITHUB_RELEASES_URL = `https://github.com/${GITHUB_REPO}/releases/latest`;
@@ -78,6 +78,11 @@ export async function checkLatestRelease(): Promise<UpdateCheckResult> {
   });
 
   if (!response.ok) {
+    if (response.status === 403 || response.status === 429) {
+      throw new Error(
+        `GitHub API 匿名查询频率已达上限（HTTP ${response.status}），可点击右侧外链直接查看 Releases，或稍后重试`,
+      );
+    }
     throw new Error(`检查更新失败（HTTP ${response.status}），请检查网络或稍后重试`);
   }
 
