@@ -25,6 +25,16 @@ export default function App() {
   );
   const openProject = useWorkspaceStore((s) => s.openProject);
   const syncSystemTheme = useWorkspaceStore((s) => s.syncSystemTheme);
+  const checkForUpdates = useWorkspaceStore((s) => s.checkForUpdates);
+
+  // 开启「自动更新」时，应用启动后延迟静默检查 GitHub Releases 最新版本
+  useEffect(() => {
+    if (!appPreferences.autoUpdate) return;
+    const timer = window.setTimeout(() => {
+      void checkForUpdates({ silent: true });
+    }, 1800);
+    return () => window.clearTimeout(timer);
+  }, [appPreferences.autoUpdate, checkForUpdates]);
 
   // 跟随系统主题时监听操作系统深浅色切换
   useEffect(() => {

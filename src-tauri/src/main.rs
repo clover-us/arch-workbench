@@ -3,7 +3,14 @@
 mod fs_engine;
 
 use fs_engine::{FsEngine, GitStatusInfo, OpenWorkspaceResponse, WriteFileResponse};
+use std::process::Command;
 use tauri::{AppHandle, Emitter, Manager, State};
+
+#[cfg(target_os = "windows")]
+use std::os::windows::process::CommandExt;
+
+#[cfg(target_os = "windows")]
+const CREATE_NO_WINDOW: u32 = 0x0800_0000;
 
 #[tauri::command]
 fn arch_default_workspace_dir() -> Option<String> {
@@ -94,6 +101,114 @@ fn arch_show_main_window(app: AppHandle) {
     }
 }
 
+#[tauri::command]
+fn arch_open_external_url(url: String) -> Result<(), String> {
+    let trimmed = url.trim();
+    if !trimmed.starts_with("https://") {
+        return Err("仅允许打开 https:// 安全链接".to_string());
+    }
+    #[cfg(target_os = "windows")]
+    {
+        Command::new("cmd")
+            .args(["/C", "start", "", trimmed])
+            .creation_flags(CREATE_NO_WINDOW)
+            .spawn()
+            .map_err(|e| format!("打开系统浏览器失败: {e}"))?;
+        return Ok(());
+    }
+    #[cfg(target_os = "macos")]
+    {
+        Command::new("open")
+            .arg(trimmed)
+            .spawn()
+            .map_err(|e| format!("打开系统浏览器失败: {e}"))?;
+        return Ok(());
+    }
+    #[cfg(target_os = "linux")]
+    {
+        Command::new("xdg-open")
+            .arg(trimmed)
+            .spawn()
+            .map_err(|e| format!("打开系统浏览器失败: {e}"))?;
+        return Ok(());
+    }
+}
+
+#[tauri::command]
+async fn arch_download_and_run_installer(
+    app: AppHandle,
+    download_url: String,
+    file_name: String,
+) -> Result<(), String> {
+    let url = download_url.trim().to_string();
+    if !url.starts_with("https://github.com/clover-us/arch-workbench/")
+        && !url.starts_with("https://objects.githubusercontent.com/")
+    {
+        return Err("更新下载链接不受信任，已拦截".to_string());
+    }
+
+    let safe_name: String = file_name
+        .chars()
+        .filter(|c| c.is_ascii_alphanumeric() || matches!(c, '.' | '_' | '-' | ' '))
+        .collect();
+    let final_name = if safe_name.trim().is_empty() {
+        "Arch Workbench-update-setup.exe".to_string()
+    } else {
+        safe_name
+    };
+
+    #[cfg(target_os = "windows")]
+    {
+        let target_path = std::env::temp_dir().join(&final_name);
+        let target_str = target_path.to_string_lossy().to_string();
+        let url_esc = url.replace('\'', "''");
+        let dst_esc = target_str.replace('\'', "''");
+
+        tauri::async_runtime::spawn_blocking(move || {
+            let script = format!(
+                "$ProgressPreference = 'SilentlyContinue'; \
+                 Invoke-WebRequest -Uri '{url_esc}' -OutFile '{dst_esc}' -UseBasicParsing"
+            );
+            let output = Command::new("powershell")
+                .args([
+                    "-NoProfile",
+                    "-NonInteractive",
+                    "-ExecutionPolicy",
+                    "Bypass",
+                    "-Command",
+                    &script,
+                ])
+                .creation_flags(CREATE_NO_WINDOW)
+                .output()
+                .map_err(|e| format!("下载更新失败: {e}"))?;
+
+            if !output.status.success() {
+                let err = String::from_utf8_lossy(&output.stderr);
+                return Err(format!("下载更新失败: {}", err.trim()));
+            }
+            if !target_path.exists() {
+                return Err("下载完成但未找到安装包文件".to_string());
+            }
+
+            Command::new(&target_path)
+                .spawn()
+                .map_err(|e| format!("启动更新安装程序失败: {e}"))?;
+            Ok::<(), String>(())
+        })
+        .await
+        .map_err(|e| format!("更新任务异常: {e}"))??;
+
+        app.exit(0);
+        return Ok(());
+    }
+
+    #[cfg(not(target_os = "windows"))]
+    {
+        let _ = (app, final_name);
+        arch_open_external_url(url)
+    }
+}
+
 fn main() {
     tauri::Builder::default()
         .manage(FsEngine::new())
@@ -130,6 +245,8 @@ fn main() {
             arch_git_status,
             arch_git_baseline,
             arch_show_main_window,
+            arch_open_external_url,
+            arch_download_and_run_installer,
         ])
         .run(tauri::generate_context!())
         .expect("error while running Arch Workbench Tauri application");

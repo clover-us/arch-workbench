@@ -93,6 +93,20 @@ export class TauriNativeFsTransport implements NativeFsTransport {
     return this.getInternals().invoke('arch_git_baseline', { path: relativePath });
   }
 
+  public async openExternalUrl(url: string): Promise<void> {
+    await this.getInternals().invoke('arch_open_external_url', { url });
+  }
+
+  public async downloadAndRunInstaller(
+    downloadUrl: string,
+    fileName: string,
+  ): Promise<void> {
+    await this.getInternals().invoke('arch_download_and_run_installer', {
+      downloadUrl,
+      fileName,
+    });
+  }
+
   public subscribeExternalChange(
     handler: (event: ExternalFileChangeEvent) => void,
   ): () => void {

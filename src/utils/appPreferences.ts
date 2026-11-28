@@ -15,6 +15,7 @@ export interface AppPreferences {
   startupRoute: StartupRoutePref;
   defaultStorageMode: 'local' | 'sandbox';
   mcpDefaultReadOnly: boolean;
+  autoUpdate: boolean;
 }
 
 const PREFS_STORAGE_KEY = 'arch_workbench_prefs_v1';
@@ -29,6 +30,7 @@ export const DEFAULT_APP_PREFERENCES: AppPreferences = {
   startupRoute: 'home',
   defaultStorageMode: 'local',
   mcpDefaultReadOnly: false,
+  autoUpdate: true,
 };
 
 export function resolveEffectiveTheme(pref: ThemePreference): 'dark' | 'light' {
@@ -98,6 +100,7 @@ export function loadAppPreferences(): AppPreferences {
       defaultStorageMode:
         parsed['defaultStorageMode'] === 'sandbox' ? 'sandbox' : 'local',
       mcpDefaultReadOnly: parsed['mcpDefaultReadOnly'] === true,
+      autoUpdate: parsed['autoUpdate'] !== false,
     };
   } catch {
     return { ...DEFAULT_APP_PREFERENCES };

@@ -50,6 +50,12 @@ import type {
 } from '../core/schema/types';
 import { SUPPORTED_SCHEMA_VERSION } from '../core/schema/constants';
 import {
+  APP_VERSION,
+  GITHUB_RELEASES_URL,
+  checkLatestRelease,
+  type UpdateCheckResult,
+} from '../utils/updateChecker';
+import {
   isTauriDesktopRuntime,
   TauriNativeFsTransport,
 } from '../utils/tauriBridge';
@@ -94,6 +100,14 @@ export type ThemeMode = 'dark' | 'light';
 export type StyleMode = 'engineering' | 'sketch';
 export type DrawerTab = 'yaml' | 'sql' | 'assets' | 'lint';
 export type AppRoute = 'home' | 'workspace';
+export type SettingsTabId = 'appearance' | 'canvas' | 'workspace' | 'mcp' | 'shortcuts' | 'about';
+export type UpdateCheckStatus =
+  | 'idle'
+  | 'checking'
+  | 'up_to_date'
+  | 'available'
+  | 'downloading'
+  | 'error';
 
 export interface DragTransientState {
   entityId: string;
@@ -178,7 +192,13 @@ export interface WorkspaceStoreState {
   commandPaletteOpen: boolean;
   mcpConfigOpen: boolean;
   settingsOpen: boolean;
+  settingsTab: SettingsTabId;
   routingXRayEnabled: boolean;
+
+  // 软件更新状态
+  updateCheckStatus: UpdateCheckStatus;
+  updateInfo: UpdateCheckResult | null;
+  updateError: string | null;
 
   // Actions
   setActiveView: (viewId: string) => void;
@@ -281,8 +301,12 @@ export interface WorkspaceStoreState {
   clearSandboxProjects: () => void;
   openMcpConfig: () => void;
   closeMcpConfig: () => void;
-  openSettings: () => void;
+  openSettings: (tab?: SettingsTabId) => void;
+  setSettingsTab: (tab: SettingsTabId) => void;
   closeSettings: () => void;
+  checkForUpdates: (options?: { silent?: boolean }) => Promise<void>;
+  installLatestUpdate: () => Promise<void>;
+  openReleasesPage: () => Promise<void>;
   setZenMode: (value: boolean) => void;
   setRouterOptions: (patch: Partial<RouterOptions>) => void;
   resetRouterOptions: () => void;
@@ -419,7 +443,12 @@ export const useWorkspaceStore = create<WorkspaceStoreState>((set, get) => {
     commandPaletteOpen: false,
     mcpConfigOpen: false,
     settingsOpen: false,
+    settingsTab: 'appearance',
     routingXRayEnabled: false,
+
+    updateCheckStatus: 'idle',
+    updateInfo: null,
+    updateError: null,
 
     setActiveView: (viewId) => {
       const state = get();
@@ -2084,12 +2113,98 @@ export const useWorkspaceStore = create<WorkspaceStoreState>((set, get) => {
       set({ mcpConfigOpen: false });
     },
 
-    openSettings: () => {
-      set({ settingsOpen: true });
+    openSettings: (tab) => {
+      set((state) => ({
+        settingsOpen: true,
+        settingsTab: tab ?? state.settingsTab,
+      }));
+    },
+
+    setSettingsTab: (tab) => {
+      set({ settingsTab: tab });
     },
 
     closeSettings: () => {
       set({ settingsOpen: false });
+    },
+
+    checkForUpdates: async (options) => {
+      if (get().updateCheckStatus === 'checking' || get().updateCheckStatus === 'downloading') {
+        return;
+      }
+      if (options?.silent !== true) {
+        set({ updateCheckStatus: 'checking', updateError: null });
+      }
+      try {
+        const info = await checkLatestRelease();
+        set({
+          updateInfo: info,
+          updateError: null,
+          updateCheckStatus: info.hasUpdate ? 'available' : 'up_to_date',
+        });
+      } catch (err) {
+        if (options?.silent === true) {
+          // 启动静默检查失败时不打扰用户
+          return;
+        }
+        set({
+          updateCheckStatus: 'error',
+          updateError: err instanceof Error ? err.message : String(err),
+        });
+      }
+    },
+
+    installLatestUpdate: async () => {
+      const info = get().updateInfo;
+      const targetUrl = info?.downloadUrl ?? info?.releaseUrl ?? GITHUB_RELEASES_URL;
+      const assetName =
+        info?.assetName ?? `Arch Workbench_${info?.latestVersion ?? APP_VERSION}_x64-setup.exe`;
+
+      if (isTauriDesktopRuntime()) {
+        const transport = new TauriNativeFsTransport();
+        if (info?.downloadUrl !== null && info?.downloadUrl !== undefined) {
+          set({ updateCheckStatus: 'downloading', updateError: null });
+          try {
+            await transport.downloadAndRunInstaller(info.downloadUrl, assetName);
+            return;
+          } catch (err) {
+            set({
+              updateCheckStatus: 'error',
+              updateError: err instanceof Error ? err.message : String(err),
+            });
+            return;
+          }
+        }
+        try {
+          await transport.openExternalUrl(targetUrl);
+        } catch (err) {
+          set({
+            updateCheckStatus: 'error',
+            updateError: err instanceof Error ? err.message : String(err),
+          });
+        }
+        return;
+      }
+
+      if (typeof window !== 'undefined') {
+        window.open(targetUrl, '_blank', 'noopener,noreferrer');
+      }
+    },
+
+    openReleasesPage: async () => {
+      const url = get().updateInfo?.releaseUrl ?? GITHUB_RELEASES_URL;
+      if (isTauriDesktopRuntime()) {
+        try {
+          const transport = new TauriNativeFsTransport();
+          await transport.openExternalUrl(url);
+          return;
+        } catch {
+          // fallback to window.open
+        }
+      }
+      if (typeof window !== 'undefined') {
+        window.open(url, '_blank', 'noopener,noreferrer');
+      }
     },
 
     toggleCommandPalette: () => {

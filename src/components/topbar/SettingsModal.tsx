@@ -1,10 +1,13 @@
 import { useEffect, useMemo, useState } from 'react';
 import {
+  AlertCircle,
   Boxes,
   Check,
+  CheckCircle2,
   Copy,
   Cpu,
   Download,
+  ExternalLink,
   Grid3X3,
   HardDrive,
   Info,
@@ -12,23 +15,26 @@ import {
   Monitor,
   Moon,
   Palette,
+  RefreshCw,
   RotateCcw,
   Shield,
   Sliders,
+  Sparkles,
   Sun,
   Terminal,
   Trash2,
   X,
 } from 'lucide-react';
-import { useWorkspaceStore } from '../../store/useWorkspaceStore';
+import { useWorkspaceStore, type SettingsTabId } from '../../store/useWorkspaceStore';
 import type {
   PersistDebounceMs,
   ThemePreference,
   ZoomSensitivity,
 } from '../../utils/appPreferences';
 import { isTauriDesktopRuntime } from '../../utils/tauriBridge';
+import { APP_VERSION } from '../../utils/updateChecker';
 
-type SettingsTab = 'appearance' | 'canvas' | 'workspace' | 'mcp' | 'shortcuts' | 'about';
+type SettingsTab = SettingsTabId;
 
 const TAB_META: ReadonlyArray<{
   id: SettingsTab;
@@ -106,6 +112,8 @@ const SHORTCUT_GROUPS: ReadonlyArray<{
 
 export function SettingsModal() {
   const open = useWorkspaceStore((s) => s.settingsOpen);
+  const activeTab = useWorkspaceStore((s) => s.settingsTab);
+  const setActiveTab = useWorkspaceStore((s) => s.setSettingsTab);
   const closeSettings = useWorkspaceStore((s) => s.closeSettings);
   const theme = useWorkspaceStore((s) => s.theme);
   const styleMode = useWorkspaceStore((s) => s.styleMode);
@@ -114,6 +122,9 @@ export function SettingsModal() {
   const projects = useWorkspaceStore((s) => s.projects);
   const nativeRootDir = useWorkspaceStore((s) => s.nativeRootDir);
   const appPreferences = useWorkspaceStore((s) => s.appPreferences);
+  const updateCheckStatus = useWorkspaceStore((s) => s.updateCheckStatus);
+  const updateInfo = useWorkspaceStore((s) => s.updateInfo);
+  const updateError = useWorkspaceStore((s) => s.updateError);
 
   const setThemePreference = useWorkspaceStore((s) => s.setThemePreference);
   const toggleStyleMode = useWorkspaceStore((s) => s.toggleStyleMode);
@@ -122,8 +133,10 @@ export function SettingsModal() {
   const updateAppPreferences = useWorkspaceStore((s) => s.updateAppPreferences);
   const resetAppPreferences = useWorkspaceStore((s) => s.resetAppPreferences);
   const clearSandboxProjects = useWorkspaceStore((s) => s.clearSandboxProjects);
+  const checkForUpdates = useWorkspaceStore((s) => s.checkForUpdates);
+  const installLatestUpdate = useWorkspaceStore((s) => s.installLatestUpdate);
+  const openReleasesPage = useWorkspaceStore((s) => s.openReleasesPage);
 
-  const [activeTab, setActiveTab] = useState<SettingsTab>('appearance');
   const [confirmClear, setConfirmClear] = useState(false);
   const [mcpClientTab, setMcpClientTab] = useState<'json' | 'cli'>('json');
   const [mcpCopied, setMcpCopied] = useState(false);
@@ -926,7 +939,7 @@ export function SettingsModal() {
                     <div className="flex items-center gap-2">
                       <span className="text-base font-bold tracking-tight">Arch Workbench · 研构</span>
                       <span className="rounded-md bg-violet-500/15 px-2 py-0.5 font-mono text-[10.5px] font-semibold text-violet-400">
-                        v0.7.0
+                        v{APP_VERSION}
                       </span>
                     </div>
                     <p className={`mt-1 font-mono text-[11px] italic ${isDark ? 'text-sky-400/90' : 'text-sky-600'}`}>
@@ -935,6 +948,122 @@ export function SettingsModal() {
                     <p className={`mt-1 text-[11.5px] ${mutedText}`}>
                       研思成构，让复杂系统清晰可见。
                     </p>
+                  </div>
+                </div>
+
+                {/* 版本更新与自动更新开关 */}
+                <div className={`divide-y rounded-2xl border ${cardBg} ${isDark ? 'divide-white/[0.06]' : 'divide-slate-200/80'}`}>
+                  <div className="flex flex-wrap items-center justify-between gap-3 p-4">
+                    <div className="min-w-0 flex-1">
+                      <div className="flex items-center gap-2 font-semibold">
+                        <span>版本更新</span>
+                        {updateCheckStatus === 'up_to_date' && (
+                          <span className="inline-flex items-center gap-1 rounded-full bg-emerald-500/15 px-2 py-0.5 text-[10.5px] font-medium text-emerald-400">
+                            <CheckCircle2 className="h-3 w-3" />
+                            <span>已是最新</span>
+                          </span>
+                        )}
+                        {updateCheckStatus === 'available' && updateInfo !== null && (
+                          <span className="inline-flex items-center gap-1 rounded-full bg-sky-500/15 px-2 py-0.5 font-mono text-[10.5px] font-semibold text-sky-400">
+                            <Sparkles className="h-3 w-3" />
+                            <span>v{updateInfo.latestVersion}</span>
+                          </span>
+                        )}
+                      </div>
+
+                      <div className={`mt-1 text-[11px] leading-relaxed ${mutedText}`}>
+                        {updateCheckStatus === 'idle' && (
+                          <span>当前版本 v{APP_VERSION}，点击右侧按钮检查 GitHub Releases 最新版本</span>
+                        )}
+                        {updateCheckStatus === 'checking' && (
+                          <span>正在连接 GitHub Releases 检查最新版本…</span>
+                        )}
+                        {updateCheckStatus === 'up_to_date' && (
+                          <span>
+                            当前已是最新版本（v{updateInfo?.latestVersion ?? APP_VERSION}）
+                          </span>
+                        )}
+                        {updateCheckStatus === 'available' && updateInfo !== null && (
+                          <span className="text-sky-400">
+                            发现新版本 v{updateInfo.latestVersion}
+                            {updateInfo.assetName !== null ? ` · ${updateInfo.assetName}` : ''}
+                          </span>
+                        )}
+                        {updateCheckStatus === 'downloading' && (
+                          <span className="text-sky-400">
+                            正在后台下载新版安装包并准备启动更新向导…
+                          </span>
+                        )}
+                        {updateCheckStatus === 'error' && (
+                          <span className="inline-flex items-center gap-1 text-rose-400">
+                            <AlertCircle className="h-3.5 w-3.5 shrink-0" />
+                            <span>{updateError ?? '检查更新失败，请稍后重试'}</span>
+                          </span>
+                        )}
+                      </div>
+                    </div>
+
+                    <div className="flex shrink-0 items-center gap-2">
+                      {updateCheckStatus === 'available' && (
+                        <button
+                          type="button"
+                          onClick={() => void installLatestUpdate()}
+                          className="inline-flex items-center gap-1.5 rounded-xl bg-gradient-to-r from-violet-600 to-sky-500 px-3 py-1.5 text-[11px] font-semibold text-white shadow-sm transition hover:brightness-110"
+                        >
+                          <Download className="h-3.5 w-3.5" />
+                          <span>{isDesktop ? '立即更新' : '下载新版'}</span>
+                        </button>
+                      )}
+
+                      <button
+                        type="button"
+                        disabled={
+                          updateCheckStatus === 'checking' ||
+                          updateCheckStatus === 'downloading'
+                        }
+                        onClick={() => void checkForUpdates()}
+                        className={`inline-flex items-center gap-1.5 rounded-xl border px-3 py-1.5 text-[11px] font-medium transition disabled:opacity-50 ${borderClass} ${
+                          isDark ? 'hover:bg-white/[0.06]' : 'hover:bg-white'
+                        }`}
+                      >
+                        <RefreshCw
+                          className={`h-3.5 w-3.5 text-sky-400 ${
+                            updateCheckStatus === 'checking' ? 'animate-spin' : ''
+                          }`}
+                        />
+                        <span>
+                          {updateCheckStatus === 'checking' ? '检查中…' : '获取最新版本'}
+                        </span>
+                      </button>
+
+                      <button
+                        type="button"
+                        onClick={() => void openReleasesPage()}
+                        className={`inline-flex h-7 w-7 items-center justify-center rounded-xl border transition ${borderClass} ${mutedText} ${
+                          isDark ? 'hover:bg-white/[0.06] hover:text-slate-100' : 'hover:bg-white hover:text-slate-900'
+                        }`}
+                        title="在浏览器中打开 GitHub Releases"
+                      >
+                        <ExternalLink className="h-3.5 w-3.5" />
+                      </button>
+                    </div>
+                  </div>
+
+                  <div className="flex items-center justify-between gap-4 p-4">
+                    <div>
+                      <div className="font-semibold">自动更新</div>
+                      <div className={`mt-0.5 text-[11px] ${mutedText}`}>
+                        启动应用时自动检测 GitHub Releases 新版本，并在主页轻提示一键升级
+                      </div>
+                    </div>
+                    {renderToggle(
+                      appPreferences.autoUpdate,
+                      () =>
+                        updateAppPreferences({
+                          autoUpdate: !appPreferences.autoUpdate,
+                        }),
+                      '自动更新开关',
+                    )}
                   </div>
                 </div>
 

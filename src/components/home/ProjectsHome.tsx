@@ -44,6 +44,8 @@ export function ProjectsHome() {
   const openMcpConfig = useWorkspaceStore((s) => s.openMcpConfig);
   const openSettings = useWorkspaceStore((s) => s.openSettings);
   const appPreferences = useWorkspaceStore((s) => s.appPreferences);
+  const updateCheckStatus = useWorkspaceStore((s) => s.updateCheckStatus);
+  const updateInfo = useWorkspaceStore((s) => s.updateInfo);
   const openProject = useWorkspaceStore((s) => s.openProject);
   const enterActiveWorkspace = useWorkspaceStore((s) => s.enterActiveWorkspace);
   const pickAndOpenLocalWorkspace = useWorkspaceStore((s) => s.pickAndOpenLocalWorkspace);
@@ -513,11 +515,26 @@ export function ProjectsHome() {
             {isDark ? <Sun className="h-3.5 w-3.5 shrink-0" /> : <Moon className="h-3.5 w-3.5 shrink-0" />}
           </button>
 
-          <span
-            className={`inline-flex h-6 items-center pl-1 font-sans text-[11px] font-medium leading-none tabular-nums opacity-55 ${mutedText}`}
-          >
-            v0.7.0
-          </span>
+          {updateCheckStatus === 'available' && updateInfo !== null ? (
+            <button
+              type="button"
+              onClick={() => openSettings('about')}
+              className="inline-flex h-6 items-center gap-1 rounded-md border border-sky-500/35 bg-sky-500/15 px-2 font-sans text-[10.5px] font-semibold leading-none text-sky-400 transition hover:bg-sky-500/25"
+              title={`发现新版本 v${updateInfo.latestVersion}，点击查看更新`}
+            >
+              <span className="h-1.5 w-1.5 rounded-full bg-sky-400" />
+              <span>新版本 v{updateInfo.latestVersion}</span>
+            </button>
+          ) : (
+            <button
+              type="button"
+              onClick={() => openSettings('about')}
+              className={`inline-flex h-6 items-center rounded-md px-1.5 font-sans text-[11px] font-medium leading-none tabular-nums opacity-55 transition hover:opacity-100 ${mutedText}`}
+              title="关于与检查更新"
+            >
+              v0.7.0
+            </button>
+          )}
         </div>
       </header>
 
