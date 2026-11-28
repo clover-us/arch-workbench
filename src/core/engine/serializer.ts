@@ -265,6 +265,9 @@ function normalizeFlowStep(step: FlowStep): Record<string, unknown> {
   if (step.memberId !== undefined && step.memberId !== '') {
     out['memberId'] = step.memberId;
   }
+  if (step.subFlowId !== undefined && step.subFlowId !== '') {
+    out['subFlowId'] = step.subFlowId;
+  }
   if (step.branch !== undefined) {
     out['branch'] = step.branch;
   }
@@ -357,6 +360,13 @@ function normalizeFlowBody(flow: Flow): Record<string, unknown> {
   const out: Record<string, unknown> = {
     name: flow.name,
   };
+  if (flow.entryPoint !== undefined) {
+    const ep: Record<string, unknown> = { entityId: flow.entryPoint.entityId };
+    if (flow.entryPoint.memberId !== undefined && flow.entryPoint.memberId !== '') {
+      ep['memberId'] = flow.entryPoint.memberId;
+    }
+    out['entryPoint'] = ep;
+  }
   if (flow.category !== undefined && flow.category !== '') {
     out['category'] = flow.category;
   }
@@ -463,6 +473,9 @@ function normalizeViewDocument(view: ViewDocument): Record<string, unknown> {
   }
   if (view.defaultFlowId !== undefined && view.defaultFlowId !== '') {
     out['defaultFlowId'] = view.defaultFlowId;
+  }
+  if (view.lifelineOrder !== undefined && view.lifelineOrder.length > 0) {
+    out['lifelineOrder'] = [...view.lifelineOrder];
   }
 
   const normalizedNodes: Record<string, Record<string, unknown>> = {};
@@ -776,6 +789,7 @@ const ALLOWED_RELATION_KEYS = new Set([
 const ALLOWED_FLOW_KEYS = new Set([
   'id',
   'name',
+  'entryPoint',
   'category',
   'criticality',
   'trigger',
@@ -786,6 +800,7 @@ const ALLOWED_FLOW_STEP_KEYS = new Set([
   'order',
   'relationId',
   'memberId',
+  'subFlowId',
   'branch',
   'loop',
   'condition',
@@ -814,6 +829,7 @@ const ALLOWED_VIEW_KEYS = new Set([
   'autoRollupEdges',
   'consolidateEdges',
   'defaultFlowId',
+  'lifelineOrder',
   'viewport',
   'nodes',
   'edges',
@@ -1439,6 +1455,8 @@ function parseFlow(
       const step: FlowStep = { order, relationId };
       const memberId = readString(item, 'memberId');
       if (memberId !== undefined) step.memberId = memberId;
+      const subFlowId = readString(item, 'subFlowId');
+      if (subFlowId !== undefined) step.subFlowId = subFlowId;
       const rawBranch = item['branch'];
       if (rawBranch !== undefined) {
         if (rawBranch === 'main' || rawBranch === 'fallback' || rawBranch === 'async') {
@@ -1491,6 +1509,16 @@ function parseFlow(
     name,
     steps,
   };
+
+  if (isPlainRecord(raw['entryPoint'])) {
+    const epEntityId = readString(raw['entryPoint'], 'entityId');
+    if (epEntityId !== undefined) {
+      const ep: EndpointRef = { entityId: epEntityId };
+      const epMemberId = readString(raw['entryPoint'], 'memberId');
+      if (epMemberId !== undefined) ep.memberId = epMemberId;
+      flow.entryPoint = ep;
+    }
+  }
 
   const category = readString(raw, 'category');
   if (category !== undefined) flow.category = category;
@@ -1802,6 +1830,11 @@ function parseViewDocument(
   const defaultFlowId = readString(raw, 'defaultFlowId');
   if (defaultFlowId !== undefined) view.defaultFlowId = defaultFlowId;
 
+  const lifelineOrder = readStringArray(raw, 'lifelineOrder');
+  if (lifelineOrder !== undefined && lifelineOrder.length > 0) {
+    view.lifelineOrder = lifelineOrder;
+  }
+
   if (raw['edges'] !== undefined && !isPlainRecord(raw['edges'])) {
     diagnostics.push({
       code: 'E_EDGES_SHAPE',
@@ -2005,36 +2038,31 @@ export function deserializeWorkspaceWithDiagnostics(
     }
   }
 
-  // 4. model/flows.yaml
+  // 4. model/flows.yaml + 可选按服务分片 model/flows/*.flows.yaml
   const flows: Record<string, Flow> = {};
+  const loadFlowFile = (filePath: string, content: string): void => {
+    const loaded = safeLoadYaml(filePath, content, diagnostics);
+    if (!isPlainRecord(loaded)) return;
+    checkSchemaVersionField(loaded['schemaVersion'], filePath, diagnostics);
+    warnUnknownKeys(loaded, ALLOWED_FLOW_FILE_KEYS, filePath, filePath, diagnostics);
+    if (isPlainRecord(loaded['flows'])) {
+      for (const key of sortedKeys(loaded['flows'])) {
+        const parsed = parseFlow(key, loaded['flows'][key], filePath, diagnostics);
+        if (parsed !== undefined) {
+          flows[key] = parsed;
+        }
+      }
+    }
+  };
   const rawFlowsContent = files[WORKSPACE_FILE_PATHS.FLOWS];
   if (rawFlowsContent !== undefined) {
-    const loaded = safeLoadYaml(WORKSPACE_FILE_PATHS.FLOWS, rawFlowsContent, diagnostics);
-    if (isPlainRecord(loaded)) {
-      checkSchemaVersionField(
-        loaded['schemaVersion'],
-        WORKSPACE_FILE_PATHS.FLOWS,
-        diagnostics,
-      );
-      warnUnknownKeys(
-        loaded,
-        ALLOWED_FLOW_FILE_KEYS,
-        WORKSPACE_FILE_PATHS.FLOWS,
-        WORKSPACE_FILE_PATHS.FLOWS,
-        diagnostics,
-      );
-      if (isPlainRecord(loaded['flows'])) {
-        for (const key of sortedKeys(loaded['flows'])) {
-          const parsed = parseFlow(
-            key,
-            loaded['flows'][key],
-            WORKSPACE_FILE_PATHS.FLOWS,
-            diagnostics,
-          );
-          if (parsed !== undefined) {
-            flows[key] = parsed;
-          }
-        }
+    loadFlowFile(WORKSPACE_FILE_PATHS.FLOWS, rawFlowsContent);
+  }
+  for (const fp of sortedKeys(files)) {
+    if (fp.startsWith('model/flows/') && fp.endsWith('.yaml')) {
+      const content = files[fp];
+      if (content !== undefined) {
+        loadFlowFile(fp, content);
       }
     }
   }

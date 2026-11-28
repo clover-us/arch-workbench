@@ -175,6 +175,8 @@ export interface FlowStep {
   relationId: string;
   /** v0.8 精确调用点：指向该关系目标/源实体下的具体 RPC/Endpoint memberId */
   memberId?: string;
+  /** v0.11 显式引用的子时序图 ID（省略时由引擎自动按 target entityId + memberId 发现） */
+  subFlowId?: string;
   branch?: 'main' | 'fallback' | 'async';
   /** v0.8 控制流：循环（逐项遍历 / 重试 / 条件循环） */
   loop?: FlowStepLoop;
@@ -188,6 +190,8 @@ export interface FlowStep {
 export interface Flow {
   id: string;
   name: string;
+  /** v0.11 接口级归属锚点：绑定至特定服务/网关及具体接口（endpoint / topic） */
+  entryPoint?: EndpointRef;
   category?: string;
   criticality?: 'P0' | 'P1' | 'P2';
   trigger?: string;
@@ -302,6 +306,8 @@ export interface ViewDocument {
   autoRollupEdges?: boolean;
   consolidateEdges?: boolean;
   defaultFlowId?: string;
+  /** v0.11 时序视图自定义生命线排列顺序（纯视觉排版，仅落盘于 views/*.view.yaml） */
+  lifelineOrder?: string[];
   viewport?: ViewportState;
   nodes: Record<string, NodeProjection>;
   edges?: Record<string, EdgeProjection>;

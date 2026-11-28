@@ -54,8 +54,10 @@ export function TopFloatingBar({ stats, onFitView }: TopFloatingBarProps) {
   const activeFlowStepOrder = useWorkspaceStore((s) => s.activeFlowStepOrder);
   const flowEditorOpen = useWorkspaceStore((s) => s.flowEditorOpen);
   const flowRecordingMode = useWorkspaceStore((s) => s.flowRecordingMode);
+  const sequencePreviewMode = useWorkspaceStore((s) => s.sequencePreviewMode);
   const leftNavOpen = useWorkspaceStore((s) => s.leftNavOpen);
   const setFlowEditorOpen = useWorkspaceStore((s) => s.setFlowEditorOpen);
+  const setSequencePreviewMode = useWorkspaceStore((s) => s.setSequencePreviewMode);
   const activeEnvOverlayId = useWorkspaceStore((s) => s.activeEnvOverlayId);
   const domainSummaryMode = useWorkspaceStore((s) => s.domainSummaryMode);
   const minimapOpen = useWorkspaceStore((s) => s.minimapOpen);
@@ -246,24 +248,30 @@ export function TopFloatingBar({ stats, onFitView }: TopFloatingBarProps) {
         style={{ paddingLeft: `${leftNavOpen ? 320 : 56}px` }}
         className="pointer-events-none fixed inset-x-0 top-3 z-30 flex flex-col items-center gap-2 pr-3"
       >
-        <div className="flex w-full items-center justify-between gap-2">
-          {/* 左上：工作区名 + 面包屑 + 视图切换（返回主页已收拢至左侧常驻导航栏顶部） */}
+        <div className="flex w-full min-w-0 items-center justify-between gap-2">
+          {/* 左上：工作区名 + 面包屑 + 视图切换（强制单行截断，绝不折行变形） */}
           <div
-            className={`pointer-events-auto relative flex h-10 items-center gap-1.5 rounded-full border px-3 backdrop-blur-md ${capsuleClass}`}
+            data-testid="topbar-left-capsule"
+            className={`pointer-events-auto relative flex h-10 min-w-0 shrink items-center gap-1.5 whitespace-nowrap rounded-full border px-3 backdrop-blur-md ${capsuleClass}`}
           >
             <Layers className="h-3.5 w-3.5 shrink-0 text-sky-400" />
-            <span className="hidden text-xs font-semibold tracking-tight sm:inline">
+            <span
+              className={`hidden truncate text-xs font-semibold tracking-tight lg:inline ${
+                leftNavOpen ? 'max-w-[96px]' : 'max-w-[160px]'
+              }`}
+              title={workspace.config.name}
+            >
               {workspace.config.name}
             </span>
             {availableOverlays.length > 0 && (
               <>
-                <span className={`mx-1 h-3.5 w-px ${dividerClass}`} />
+                <span className={`mx-0.5 hidden h-3.5 w-px shrink-0 lg:inline-block ${dividerClass}`} />
                 <select
                   value={activeEnvOverlayId ?? ''}
                   onChange={(e) =>
                     setActiveEnvOverlay(e.target.value === '' ? null : e.target.value)
                   }
-                  className={`rounded-md border px-1.5 py-0.5 font-mono text-[10.5px] outline-none ${
+                  className={`shrink-0 rounded-md border px-1.5 py-0.5 font-mono text-[10.5px] outline-none ${
                     activeEnvOverlayId !== null
                       ? 'border-violet-500/50 bg-violet-500/15 text-violet-300'
                       : isDark
@@ -281,14 +289,14 @@ export function TopFloatingBar({ stats, onFitView }: TopFloatingBarProps) {
                 </select>
               </>
             )}
-            <span className={`mx-1 h-3.5 w-px ${dividerClass}`} />
+            <span className={`mx-0.5 hidden h-3.5 w-px shrink-0 lg:inline-block ${dividerClass}`} />
 
-            <nav className="flex items-center gap-1 text-xs" aria-label="Breadcrumb">
+            <nav className="flex min-w-0 items-center gap-0.5 whitespace-nowrap text-xs" aria-label="Breadcrumb">
               {breadcrumbs.map((crumb, idx) => {
                 const isLast = idx === breadcrumbs.length - 1;
                 return (
-                  <div key={crumb.id} className="flex items-center gap-1">
-                    {idx > 0 && <ChevronRight className="h-3 w-3 opacity-45" />}
+                  <div key={crumb.id} className="flex min-w-0 items-center gap-0.5">
+                    {idx > 0 && <ChevronRight className="h-3 w-3 shrink-0 opacity-45" />}
                     {isLast ? (
                       <button
                         type="button"
@@ -296,16 +304,26 @@ export function TopFloatingBar({ stats, onFitView }: TopFloatingBarProps) {
                           setViewMenuOpen((v) => !v);
                           setFlowMenuOpen(false);
                         }}
-                        className={`flex items-center gap-1 rounded-md px-1.5 py-1 font-medium transition ${subtleBtnClass}`}
+                        title={crumb.name}
+                        className={`flex min-w-0 items-center gap-1 whitespace-nowrap rounded-md px-1.5 py-1 font-medium transition ${subtleBtnClass}`}
                       >
-                        <span>{crumb.name}</span>
-                        <ChevronDown className="h-3 w-3 opacity-70" />
+                        <span
+                          className={`truncate ${
+                            leftNavOpen ? 'max-w-[110px]' : 'max-w-[180px]'
+                          }`}
+                        >
+                          {crumb.name}
+                        </span>
+                        <ChevronDown className="h-3 w-3 shrink-0 opacity-70" />
                       </button>
                     ) : (
                       <button
                         type="button"
                         onClick={() => setActiveView(crumb.id)}
-                        className={`rounded-md px-1.5 py-1 transition ${subtleBtnClass}`}
+                        title={crumb.name}
+                        className={`truncate whitespace-nowrap rounded-md px-1.5 py-1 transition ${
+                          leftNavOpen ? 'max-w-[76px]' : 'max-w-[120px]'
+                        } ${subtleBtnClass}`}
                       >
                         {crumb.name}
                       </button>
@@ -432,9 +450,10 @@ export function TopFloatingBar({ stats, onFitView }: TopFloatingBarProps) {
             )}
           </div>
 
-          {/* 中上：降维工具栏（Flow Lens / 通道滤镜 / 同源折叠） */}
+          {/* 中上：降维工具栏（Flow Lens / 通道滤镜 / 同源折叠，强制单行不折行） */}
           <div
-            className={`pointer-events-auto relative flex h-10 items-center gap-1 rounded-full border px-2 backdrop-blur-md ${capsuleClass}`}
+            data-testid="topbar-center-capsule"
+            className={`pointer-events-auto relative flex h-10 shrink-0 items-center gap-1 whitespace-nowrap rounded-full border px-2 backdrop-blur-md ${capsuleClass}`}
           >
             {/* Flow Lens 下拉触发器 */}
             <button
@@ -443,35 +462,35 @@ export function TopFloatingBar({ stats, onFitView }: TopFloatingBarProps) {
                 setFlowMenuOpen((v) => !v);
                 setViewMenuOpen(false);
               }}
-              className={`flex h-7 items-center gap-1.5 rounded-full px-2.5 text-xs font-medium transition ${
+              className={`flex h-7 shrink-0 items-center gap-1.5 whitespace-nowrap rounded-full px-2 text-xs font-medium transition ${
                 activeFlow !== undefined
                   ? 'bg-sky-500/20 text-sky-400 ring-1 ring-sky-500/40'
                   : subtleBtnClass
               }`}
               title="链路切片器 (Flow Lens)"
             >
-              <Route className="h-3.5 w-3.5" />
-              <span className="max-w-[130px] truncate">
+              <Route className="h-3.5 w-3.5 shrink-0" />
+              <span className={`truncate ${leftNavOpen ? 'max-w-[84px]' : 'max-w-[130px]'}`}>
                 {activeFlow !== undefined ? activeFlow.name : 'Flow Lens'}
               </span>
-              <ChevronDown className="h-3 w-3 opacity-70" />
+              <ChevronDown className="h-3 w-3 shrink-0 opacity-70" />
             </button>
 
             {activeFlow !== undefined && (
               <button
                 type="button"
                 onClick={() => setActiveFlow(null)}
-                className={`flex h-6 w-6 items-center justify-center rounded-full transition ${subtleBtnClass}`}
+                className={`flex h-6 w-6 shrink-0 items-center justify-center rounded-full transition ${subtleBtnClass}`}
                 title="关闭链路切片"
               >
                 <X className="h-3 w-3" />
               </button>
             )}
 
-            <span className={`mx-1 h-3.5 w-px ${dividerClass}`} />
+            <span className={`mx-0.5 h-3.5 w-px shrink-0 ${dividerClass}`} />
 
             {/* 通道滤镜 */}
-            <div className="flex items-center gap-0.5">
+            <div className="flex shrink-0 items-center gap-0.5">
               {CHANNEL_BUTTONS.map(({ kind, label, dotClass }) => {
                 const active = enabledChannels.includes(kind);
                 return (
@@ -479,7 +498,7 @@ export function TopFloatingBar({ stats, onFitView }: TopFloatingBarProps) {
                     key={kind}
                     type="button"
                     onClick={() => toggleChannel(kind)}
-                    className={`flex h-7 items-center gap-1.5 rounded-full px-2 font-mono text-[11px] transition ${
+                    className={`flex h-7 shrink-0 items-center gap-1 whitespace-nowrap rounded-full px-2 font-mono text-[11px] transition ${
                       active
                         ? isDark
                           ? 'bg-slate-800 text-slate-100'
@@ -487,7 +506,7 @@ export function TopFloatingBar({ stats, onFitView }: TopFloatingBarProps) {
                         : 'opacity-40 hover:opacity-75'
                     }`}
                   >
-                    <span className={`h-1.5 w-1.5 rounded-full ${dotClass}`} />
+                    <span className={`h-1.5 w-1.5 shrink-0 rounded-full ${dotClass}`} />
                     <span>{label}</span>
                   </button>
                 );
@@ -496,19 +515,19 @@ export function TopFloatingBar({ stats, onFitView }: TopFloatingBarProps) {
 
             {activeView?.kind !== 'er' && (
               <>
-                <span className={`mx-1 h-3.5 w-px ${dividerClass}`} />
+                <span className={`mx-0.5 h-3.5 w-px shrink-0 ${dividerClass}`} />
                 <button
                   type="button"
                   onClick={toggleConsolidateEdges}
-                  className={`flex h-7 items-center gap-1.5 rounded-full px-2.5 font-mono text-[11px] transition ${
+                  className={`flex h-7 shrink-0 items-center gap-1 whitespace-nowrap rounded-full px-2 font-mono text-[11px] transition ${
                     isConsolidated
                       ? 'bg-sky-500/15 text-sky-400'
                       : subtleBtnClass
                   }`}
                   title="切换同源多边自动折叠"
                 >
-                  <GitBranch className="h-3 w-3" />
-                  <span>折叠</span>
+                  <GitBranch className="h-3 w-3 shrink-0" />
+                  <span className={leftNavOpen ? 'hidden xl:inline' : ''}>折叠</span>
                   <span className="opacity-70">
                     {stats.visibleEdgeCount}/{stats.rawEdgeCount}
                   </span>
@@ -834,6 +853,20 @@ export function TopFloatingBar({ stats, onFitView }: TopFloatingBarProps) {
             )}
 
             <span className={`mx-1 h-3.5 w-px ${dividerClass}`} />
+            <button
+              type="button"
+              data-testid="toggle-sequence-preview-btn"
+              onClick={() => setSequencePreviewMode(!sequencePreviewMode)}
+              className={`inline-flex h-6 items-center gap-1 rounded-full px-2 font-mono text-[10.5px] transition ${
+                sequencePreviewMode || activeView?.kind === 'flow'
+                  ? 'bg-violet-500/20 text-violet-300 font-semibold'
+                  : subtleBtnClass
+              }`}
+              title="切换当前业务链路的交互式时序图视图（瞬态零写盘）"
+            >
+              <Route className="h-3 w-3" />
+              <span>时序图</span>
+            </button>
             <button
               type="button"
               onClick={() => setFlowEditorOpen(!flowEditorOpen)}

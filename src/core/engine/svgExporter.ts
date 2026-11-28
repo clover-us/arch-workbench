@@ -19,6 +19,7 @@ import {
   measureCardBounds,
   routeViewEdges,
 } from './router';
+import { computeSequenceLayout } from './sequenceLayout';
 
 export type ExportTheme = 'dark' | 'light';
 
@@ -253,6 +254,146 @@ function renderEntityCardSvg(
 }
 
 /**
+ * 确定性纯函数：将业务链路 Flow 导出为独立高锐度时序图 SVG（支持暗/亮双主题）
+ */
+export function generateSequenceSvg(
+  workspace: WorkspaceState,
+  flowId: string,
+  theme: ExportTheme,
+  options?: Pick<SvgExportOptions, 'includeGrid'> & { participantOrder?: readonly string[] },
+): ExportedSvgDocument {
+  const flow = workspace.model.flows[flowId];
+  if (flow === undefined) {
+    return {
+      svg: `<svg xmlns="http://www.w3.org/2000/svg" width="320" height="80"></svg>`,
+      width: 320,
+      height: 80,
+    };
+  }
+
+  const layout = computeSequenceLayout(
+    workspace.model,
+    flow,
+    options?.participantOrder !== undefined ? { participantOrder: options.participantOrder } : {},
+  );
+  const isDark = theme === 'dark';
+  const bg = isDark ? '#0B0F17' : '#F8FAFC';
+  const dotColor = isDark ? '#1E293B' : '#CBD5E1';
+  const cardBg = isDark ? '#111827' : '#FFFFFF';
+  const cardBorder = isDark ? '#1F2937' : '#CBD5E1';
+  const textPrimary = isDark ? '#F1F5F9' : '#0F172A';
+  const textSecondary = isDark ? '#94A3B8' : '#475569';
+  const lifelineStroke = isDark ? '#334155' : '#94A3B8';
+  const width = Math.max(640, layout.width);
+  const height = Math.max(360, layout.height + 24);
+
+  const frameSvgs = layout.frames
+    .map((f) => {
+      const stroke =
+        f.kind === 'par'
+          ? 'rgba(139,92,246,0.5)'
+          : f.kind === 'fallback'
+            ? 'rgba(244,63,94,0.5)'
+            : f.kind === 'alt'
+              ? 'rgba(245,158,11,0.5)'
+              : 'rgba(56,189,248,0.5)';
+      const fill =
+        f.kind === 'par'
+          ? 'rgba(139,92,246,0.05)'
+          : f.kind === 'fallback'
+            ? 'rgba(244,63,94,0.05)'
+            : 'rgba(56,189,248,0.04)';
+      const bw = Math.max(46, f.badge.length * 8 + 14);
+      const dash = f.kind === 'par' ? ' stroke-dasharray="6 4"' : '';
+      return `<g><rect x="${f.x}" y="${f.y}" width="${f.width}" height="${f.height}" rx="8" fill="${fill}" stroke="${stroke}" stroke-width="1.2"${dash} /><rect x="${f.x}" y="${f.y}" width="${bw}" height="18" rx="4" fill="${stroke}" /><text x="${f.x + bw / 2}" y="${f.y + 12.5}" text-anchor="middle" fill="${textPrimary}" font-size="9.5" font-weight="700" class="mono">${escapeXml(f.badge)}</text><text x="${f.x + bw + 8}" y="${f.y + 12.5}" fill="${textSecondary}" font-size="10" class="mono">${escapeXml(f.label)}</text></g>`;
+    })
+    .join('');
+
+  const lifelineSvgs = layout.lifelines
+    .map((lf) => {
+      const accent = ENTITY_ACCENT_COLORS[lf.entityKind];
+      return `<g><line x1="${lf.centerX}" y1="${lf.lineStartY}" x2="${lf.centerX}" y2="${lf.lineEndY}" stroke="${lifelineStroke}" stroke-width="1.3" stroke-dasharray="6 5" /><rect x="${lf.headerRect.x}" y="${lf.headerRect.y}" width="${lf.headerRect.width}" height="${lf.headerRect.height}" rx="8" fill="${cardBg}" stroke="${cardBorder}" stroke-width="1.1" /><rect x="${lf.headerRect.x}" y="${lf.headerRect.y}" width="3" height="${lf.headerRect.height}" fill="${accent}" /><text x="${lf.headerRect.x + 14}" y="${lf.headerRect.y + 23}" fill="${textPrimary}" font-size="12.5" font-weight="600" class="sans">${escapeXml(truncate(lf.name, 18))}</text><text x="${lf.headerRect.x + 14}" y="${lf.headerRect.y + 41}" fill="${textSecondary}" font-size="9.5" class="mono">${escapeXml(truncate(lf.techSummary, 22))}</text><rect x="${lf.footerRect.x}" y="${lf.footerRect.y}" width="${lf.footerRect.width}" height="${lf.footerRect.height}" rx="6" fill="${cardBg}" stroke="${cardBorder}" stroke-width="1" /><text x="${lf.centerX}" y="${lf.footerRect.y + 21}" text-anchor="middle" fill="${textSecondary}" font-size="11" class="sans">${escapeXml(truncate(lf.name, 18))}</text></g>`;
+    })
+    .join('');
+
+  const activationSvgs = layout.activations
+    .map(
+      (a) =>
+        `<rect x="${a.x}" y="${a.y}" width="${a.width}" height="${a.height}" rx="3" fill="${isDark ? '#1E293B' : '#E2E8F0'}" stroke="${isDark ? '#38BDF8' : '#0284C7'}" stroke-width="1" />`,
+    )
+    .join('');
+
+  const messageSvgs = layout.messages
+    .map((m) => {
+      const color =
+        m.branch === 'fallback'
+          ? isDark
+            ? '#FB7185'
+            : '#E11D48'
+          : m.isAsync
+            ? isDark
+              ? '#34D399'
+              : '#059669'
+            : m.relationKind === 'data_rw'
+              ? isDark
+                ? '#FBBF24'
+                : '#D97706'
+              : isDark
+                ? '#38BDF8'
+                : '#0284C7';
+      const dir = m.toX >= m.fromX ? 1 : -1;
+      const x1 = m.fromX + (m.isSelfCall ? 5 : dir * 5);
+      const x2 = m.toX - (m.isSelfCall ? -5 : dir * 6);
+      const midX = m.isSelfCall ? m.fromX + 58 : (x1 + x2) / 2;
+      const dash = m.isAsync ? ' stroke-dasharray="6 4"' : '';
+      const lineSvg = m.isSelfCall
+        ? `<path d="M ${m.fromX + 5} ${m.y} H ${m.fromX + 76} V ${m.y + 26} H ${m.fromX + 8}" fill="none" stroke="${color}" stroke-width="1.6"${dash} /><path d="M ${m.fromX + 6} ${m.y + 26} L ${m.fromX + 14} ${m.y + 21} L ${m.fromX + 14} ${m.y + 31} Z" fill="${color}" />`
+        : `<line x1="${x1}" y1="${m.y}" x2="${x2}" y2="${m.y}" stroke="${color}" stroke-width="1.6"${dash} /><path d="M ${x2} ${m.y} L ${x2 - dir * 9} ${m.y - 4.5} L ${x2 - dir * 9} ${m.y + 4.5} Z" fill="${color}" />`;
+      const mainLabel = `${m.memberName !== undefined ? `${m.label} · ${m.memberName}` : m.label} [${m.protocol}]`;
+      let estW = 0;
+      for (const ch of mainLabel) {
+        estW += ch.charCodeAt(0) > 0x2e80 ? 11.5 : 6.6;
+      }
+      const badgeR = 8.5;
+      const badgeGap = 6;
+      const totalW = badgeR * 2 + badgeGap + Math.ceil(estW);
+      const startX = m.isSelfCall ? m.fromX + 16 : Math.round(midX - totalW / 2);
+      const badgeX = startX + badgeR;
+      const textX = startX + badgeR * 2 + badgeGap;
+      return `<g>${lineSvg}<rect x="${startX - 6}" y="${m.y - 25}" width="${totalW + 12}" height="20" rx="6" fill="${bg}" fill-opacity="0.92" /><circle cx="${badgeX}" cy="${m.y - 15}" r="${badgeR}" fill="${color}" /><text x="${badgeX}" y="${m.y - 11.5}" text-anchor="middle" fill="#0B0F17" font-size="9.5" font-weight="700" class="mono">${m.order}</text><text x="${textX}" y="${m.y - 11}" text-anchor="start" fill="${textPrimary}" font-size="11.5" font-weight="600" class="sans">${escapeXml(mainLabel)}</text></g>`;
+    })
+    .join('');
+
+  const gridDef =
+    options?.includeGrid !== false
+      ? `<pattern id="export-grid" width="20" height="20" patternUnits="userSpaceOnUse"><circle cx="1" cy="1" r="1" fill="${dotColor}" /></pattern>`
+      : '';
+  const gridRect =
+    options?.includeGrid !== false
+      ? `<rect x="0" y="0" width="${width}" height="${height}" fill="url(#export-grid)" />`
+      : '';
+
+  const svg = [
+    `<svg xmlns="http://www.w3.org/2000/svg" width="${width}" height="${height}" viewBox="0 0 ${width} ${height}">`,
+    `<defs>`,
+    `<style>.sans{font-family:Inter,-apple-system,BlinkMacSystemFont,"Segoe UI",sans-serif;}.mono{font-family:"JetBrains Mono","Fira Code",ui-monospace,SFMono-Regular,monospace;}</style>`,
+    gridDef,
+    `</defs>`,
+    `<rect x="0" y="0" width="${width}" height="${height}" fill="${bg}" />`,
+    gridRect,
+    `<text x="72" y="28" fill="${textPrimary}" font-size="14" font-weight="700" class="sans">${escapeXml(layout.flowName)}</text>`,
+    frameSvgs,
+    lifelineSvgs,
+    activationSvgs,
+    messageSvgs,
+    `<text x="${width - 16}" y="${height - 10}" text-anchor="end" fill="#64748B" font-size="10" class="mono">${escapeXml(`${workspace.config.name} · ${flow.name} (Sequence) · ${theme}`)}</text>`,
+    `</svg>`,
+  ].join('\n');
+
+  return { svg, width, height };
+}
+
+/**
  * 确定性纯函数：生成可直贴 GitHub README / RFC 的自包含高锐度 SVG（支持暗/亮双主题）
  */
 export function generateStandaloneSvg(
@@ -268,6 +409,22 @@ export function generateStandaloneSvg(
       width: 320,
       height: 80,
     };
+  }
+
+  // Flow 时序视图自动委托给确定性时序图导出器
+  if (view.kind === 'flow') {
+    const targetFlowId =
+      options?.filterOptions?.activeFlowId ??
+      view.defaultFlowId ??
+      Object.keys(workspace.model.flows).sort()[0];
+    if (targetFlowId !== undefined && workspace.model.flows[targetFlowId] !== undefined) {
+      const seqOpts: Pick<SvgExportOptions, 'includeGrid'> & { participantOrder?: readonly string[] } = {};
+      if (options?.includeGrid !== undefined) seqOpts.includeGrid = options.includeGrid;
+      if (view.lifelineOrder !== undefined && view.lifelineOrder.length > 0) {
+        seqOpts.participantOrder = view.lifelineOrder;
+      }
+      return generateSequenceSvg(workspace, targetFlowId, theme, seqOpts);
+    }
   }
 
   const lod: LodLevel = options?.lod ?? (view.kind === 'er' ? 'detail' : 'standard');

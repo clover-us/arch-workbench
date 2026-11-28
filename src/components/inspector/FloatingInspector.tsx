@@ -4,6 +4,7 @@ import {
   Crosshair,
   Eye,
   EyeOff,
+  GitCommitHorizontal,
   Lock,
   Pencil,
   Plus,
@@ -24,6 +25,7 @@ import type {
   RenderedEdge,
 } from '../../core/schema/types';
 import { projectView } from '../../core/engine/projection';
+import { computeEndpointCallStats } from '../../core/engine/sequenceLayout';
 import { useWorkspaceStore } from '../../store/useWorkspaceStore';
 
 function sanitizeMemberSlug(raw: string): string {
@@ -97,6 +99,7 @@ export function FloatingInspector() {
   const toggleEdgeHidden = useWorkspaceStore((s) => s.toggleEdgeHidden);
   const setEgoFocus = useWorkspaceStore((s) => s.setEgoFocus);
   const setActiveFlow = useWorkspaceStore((s) => s.setActiveFlow);
+  const openOrCreateEndpointFlow = useWorkspaceStore((s) => s.openOrCreateEndpointFlow);
   const drillDownEntity = useWorkspaceStore((s) => s.drillDownEntity);
 
   const [newMemberName, setNewMemberName] = useState('');
@@ -1102,7 +1105,9 @@ export function FloatingInspector() {
                     name:
                       selectedEntity.kind === 'database'
                         ? `${selectedEntity.name} · ER 模型`
-                        : `${selectedEntity.name} · 内部架构`,
+                        : selectedEntity.kind === 'service' || selectedEntity.kind === 'gateway'
+                          ? `${selectedEntity.name} · L3 内部组件`
+                          : `${selectedEntity.name} · 内部架构`,
                     kind: selectedEntity.kind === 'database' ? 'er' : 'architecture',
                     rootEntityId: selectedEntity.id,
                   })
@@ -1113,7 +1118,9 @@ export function FloatingInspector() {
                 <span>
                   {selectedEntity.kind === 'database'
                     ? '创建 ER 下钻视图'
-                    : '创建 L2 内部下钻视图'}
+                    : selectedEntity.kind === 'service' || selectedEntity.kind === 'gateway'
+                      ? '创建服务内部组件视图 (L3)'
+                      : '创建 L2 内部下钻视图'}
                 </span>
               </button>
             )
@@ -1192,39 +1199,90 @@ export function FloatingInspector() {
             成员列表 ({selectedEntity.members?.length ?? 0})
           </div>
           <div className="space-y-1.5">
-            {(selectedEntity.members ?? []).map((member) => (
-              <div
-                key={member.id}
-                className={`flex items-center justify-between gap-1.5 rounded border px-2 py-1 ${sectionBorder}`}
-              >
-                <div className="min-w-0 flex-1">
-                  <div className="truncate font-mono text-[11px]">{member.name}</div>
-                  <div className={`truncate font-mono text-[9.5px] ${mutedText}`}>
-                    {member.dataType ?? member.kind}
-                    {member.constraints !== undefined && member.constraints.length > 0
-                      ? ` · ${member.constraints.join('/')}`
-                      : ''}
-                  </div>
-                </div>
-                <button
-                  type="button"
-                  onClick={() =>
-                    updateEntity(
-                      selectedEntity.id,
-                      (prev) => ({
-                        ...prev,
-                        members: (prev.members ?? []).filter((m) => m.id !== member.id),
-                      }),
-                      `删除成员 ${member.name}`,
-                    )
-                  }
-                  className="shrink-0 rounded p-1 opacity-50 hover:bg-rose-500/15 hover:text-rose-400 hover:opacity-100"
-                  title="删除成员"
+            {(selectedEntity.members ?? []).map((member) => {
+              const isCallable = member.kind === 'endpoint' || member.kind === 'topic';
+              const epStats = isCallable
+                ? computeEndpointCallStats(workspace.model, selectedEntity.id, member.id)
+                : null;
+              return (
+                <div
+                  key={member.id}
+                  className={`rounded border px-2 py-1.5 ${sectionBorder}`}
                 >
-                  <Trash2 className="h-3 w-3" />
-                </button>
-              </div>
-            ))}
+                  <div className="flex items-center justify-between gap-1.5">
+                    <div className="min-w-0 flex-1">
+                      <div className="truncate font-mono text-[11px] font-medium">
+                        {member.name}
+                      </div>
+                      <div className={`truncate font-mono text-[9.5px] ${mutedText}`}>
+                        {member.dataType ?? member.kind}
+                        {member.constraints !== undefined && member.constraints.length > 0
+                          ? ` · ${member.constraints.join('/')}`
+                          : ''}
+                      </div>
+                    </div>
+                    <div className="flex shrink-0 items-center gap-0.5">
+                      {isCallable && epStats !== null && (
+                        <button
+                          type="button"
+                          data-testid={`inspector-endpoint-seq-${member.id}`}
+                          onClick={() => openOrCreateEndpointFlow(selectedEntity.id, member.id)}
+                          className={`inline-flex items-center gap-1 rounded border px-1.5 py-0.5 font-mono text-[9.5px] transition ${
+                            epStats.boundFlow !== undefined
+                              ? 'border-violet-500/40 bg-violet-500/15 text-violet-400 hover:bg-violet-500/25'
+                              : 'border-sky-500/35 bg-sky-500/10 text-sky-400 hover:bg-sky-500/20'
+                          }`}
+                          title={
+                            epStats.boundFlow !== undefined
+                              ? `打开已绑定的接口时序图：${epStats.boundFlow.name}`
+                              : `基于模型拓扑为接口 ${member.name} 自动生成时序图`
+                          }
+                        >
+                          <GitCommitHorizontal className="h-2.5 w-2.5" />
+                          <span>{epStats.boundFlow !== undefined ? '时序图' : '生成时序'}</span>
+                        </button>
+                      )}
+                      <button
+                        type="button"
+                        onClick={() =>
+                          updateEntity(
+                            selectedEntity.id,
+                            (prev) => ({
+                              ...prev,
+                              members: (prev.members ?? []).filter((m) => m.id !== member.id),
+                            }),
+                            `删除成员 ${member.name}`,
+                          )
+                        }
+                        className="shrink-0 rounded p-1 opacity-50 hover:bg-rose-500/15 hover:text-rose-400 hover:opacity-100"
+                        title="删除成员"
+                      >
+                        <Trash2 className="h-3 w-3" />
+                      </button>
+                    </div>
+                  </div>
+                  {isCallable && epStats !== null && (epStats.upstreamRelations.length > 0 || epStats.downstreamRelations.length > 0 || epStats.upstreamFlowIds.length > 0) && (
+                    <div className={`mt-1 flex flex-wrap items-center gap-1.5 font-mono text-[9px] ${mutedText}`}>
+                      {epStats.upstreamRelations.length > 0 && (
+                        <span className="rounded bg-slate-500/15 px-1 py-0.5">
+                          ← {epStats.upstreamRelations.length} 调用方
+                        </span>
+                      )}
+                      {epStats.downstreamRelations.length > 0 && (
+                        <span className="rounded bg-slate-500/15 px-1 py-0.5">
+                          → {epStats.downstreamRelations.length} 下游
+                        </span>
+                      )}
+                      {epStats.upstreamFlowIds.length > 0 && (
+                        <span className="rounded bg-sky-500/10 px-1 py-0.5 text-sky-400">
+                          {epStats.upstreamFlowIds.length} 链路引用
+                        </span>
+                      )}
+                    </div>
+                  )}
+                </div>
+              );
+            })}
           </div>
 
           <div className="flex gap-1">

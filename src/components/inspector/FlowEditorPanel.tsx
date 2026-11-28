@@ -3,6 +3,7 @@ import {
   ArrowDown,
   ArrowUp,
   CircleDot,
+  GripVertical,
   Plus,
   Route,
   Square,
@@ -37,6 +38,8 @@ export function FlowEditorPanel() {
   const deleteFlow = useWorkspaceStore((s) => s.deleteFlow);
 
   const [expandedStepIdx, setExpandedStepIdx] = useState<number | null>(null);
+  const [draggingStepIdx, setDraggingStepIdx] = useState<number | null>(null);
+  const [dragOverStepIdx, setDragOverStepIdx] = useState<number | null>(null);
 
   const flow = activeFlowId !== null ? workspace.model.flows[activeFlowId] : undefined;
 
@@ -182,6 +185,84 @@ export function FlowEditorPanel() {
             placeholder="触发入口（如 POST /v1/orders）"
             className={`w-full rounded-md border px-2 py-1 font-mono text-[11px] outline-none ${inputClass}`}
           />
+
+          {/* 归属服务 / 接口 (entryPoint) 绑定 */}
+          {(() => {
+            const hostEntities = Object.values(workspace.model.entities)
+              .filter(
+                (e) =>
+                  e.kind === 'service' ||
+                  e.kind === 'gateway' ||
+                  e.kind === 'queue' ||
+                  e.kind === 'component',
+              )
+              .sort((a, b) => a.name.localeCompare(b.name));
+            const boundEntityId = flow.entryPoint?.entityId ?? '';
+            const boundEntity =
+              boundEntityId !== '' ? workspace.model.entities[boundEntityId] : undefined;
+            const boundMembers = (boundEntity?.members ?? []).filter(
+              (m) => m.kind === 'endpoint' || m.kind === 'topic',
+            );
+
+            return (
+              <div className="grid grid-cols-2 gap-1.5">
+                <label className="space-y-0.5">
+                  <span className={`block font-mono text-[9.5px] ${mutedText}`}>
+                    归属服务 (entryPoint)
+                  </span>
+                  <select
+                    data-testid="flow-entrypoint-entity-select"
+                    value={boundEntityId}
+                    onChange={(e) => {
+                      const nextEid = e.target.value;
+                      if (nextEid === '') {
+                        updateFlowMeta(flow.id, { entryPoint: null });
+                      } else {
+                        updateFlowMeta(flow.id, { entryPoint: { entityId: nextEid } });
+                      }
+                    }}
+                    className={`w-full rounded-md border px-1.5 py-1 font-mono text-[10.5px] outline-none ${inputClass}`}
+                  >
+                    <option value="">（跨服务全局）</option>
+                    {hostEntities.map((ent) => (
+                      <option key={ent.id} value={ent.id}>
+                        {ent.name}
+                      </option>
+                    ))}
+                  </select>
+                </label>
+
+                <label className="space-y-0.5">
+                  <span className={`block font-mono text-[9.5px] ${mutedText}`}>
+                    归属接口 (member)
+                  </span>
+                  <select
+                    data-testid="flow-entrypoint-member-select"
+                    value={flow.entryPoint?.memberId ?? ''}
+                    disabled={boundEntity === undefined}
+                    onChange={(e) => {
+                      if (boundEntity === undefined) return;
+                      const nextMid = e.target.value;
+                      updateFlowMeta(flow.id, {
+                        entryPoint:
+                          nextMid !== ''
+                            ? { entityId: boundEntity.id, memberId: nextMid }
+                            : { entityId: boundEntity.id },
+                      });
+                    }}
+                    className={`w-full rounded-md border px-1.5 py-1 font-mono text-[10.5px] outline-none disabled:opacity-45 ${inputClass}`}
+                  >
+                    <option value="">（服务级默认）</option>
+                    {boundMembers.map((m) => (
+                      <option key={m.id} value={m.id}>
+                        {m.name}
+                      </option>
+                    ))}
+                  </select>
+                </label>
+              </div>
+            );
+          })()}
         </div>
 
         {/* 步骤列表 */}
@@ -226,11 +307,52 @@ export function FlowEditorPanel() {
                 return (
                   <div
                     key={`${step.relationId}-${step.order}-${idx}`}
-                    className={`rounded-lg border p-2 ${borderClass} ${
+                    data-testid={`flow-editor-step-${idx}`}
+                    draggable
+                    onDragStart={(e) => {
+                      setDraggingStepIdx(idx);
+                      e.dataTransfer.setData('text/plain', String(idx));
+                      e.dataTransfer.effectAllowed = 'move';
+                    }}
+                    onDragOver={(e) => {
+                      if (draggingStepIdx === null || draggingStepIdx === idx) return;
+                      e.preventDefault();
+                      e.dataTransfer.dropEffect = 'move';
+                      if (dragOverStepIdx !== idx) setDragOverStepIdx(idx);
+                    }}
+                    onDragLeave={() => {
+                      if (dragOverStepIdx === idx) setDragOverStepIdx(null);
+                    }}
+                    onDrop={(e) => {
+                      e.preventDefault();
+                      if (draggingStepIdx !== null && draggingStepIdx !== idx) {
+                        reorderFlowSteps(flow.id, draggingStepIdx, idx);
+                        if (expandedStepIdx === draggingStepIdx) {
+                          setExpandedStepIdx(idx);
+                        }
+                      }
+                      setDraggingStepIdx(null);
+                      setDragOverStepIdx(null);
+                    }}
+                    onDragEnd={() => {
+                      setDraggingStepIdx(null);
+                      setDragOverStepIdx(null);
+                    }}
+                    className={`rounded-lg border p-2 transition ${
+                      dragOverStepIdx === idx
+                        ? 'border-sky-400 ring-1 ring-sky-400/50'
+                        : borderClass
+                    } ${draggingStepIdx === idx ? 'opacity-45' : ''} ${
                       isDark ? 'bg-white/[0.025]' : 'bg-slate-50/75'
                     }`}
                   >
                     <div className="flex items-center justify-between gap-1">
+                      <span
+                        className="cursor-grab opacity-40 hover:opacity-85 active:cursor-grabbing"
+                        title="按住拖动调整步骤顺序"
+                      >
+                        <GripVertical className="h-3.5 w-3.5 shrink-0" />
+                      </span>
                       <button
                         type="button"
                         onClick={() => {
@@ -293,6 +415,11 @@ export function FlowEditorPanel() {
                       {step.loop !== undefined && (
                         <span className="rounded bg-violet-500/15 px-1 text-violet-300">
                           loop:{step.loop.kind}
+                        </span>
+                      )}
+                      {step.subFlowId !== undefined && (
+                        <span className="rounded bg-teal-500/15 px-1 text-teal-400">
+                          ref:{workspace.model.flows[step.subFlowId]?.name ?? step.subFlowId}
                         </span>
                       )}
                       {step.note !== undefined && (
@@ -398,6 +525,37 @@ export function FlowEditorPanel() {
                             </select>
                           </label>
                         )}
+
+                        {/* 关联子时序 (subFlowId) 选择器 */}
+                        <label className="block space-y-0.5">
+                          <span className={`block font-mono text-[9.5px] ${mutedText}`}>
+                            关联子时序 (REF subFlowId)
+                          </span>
+                          <select
+                            data-testid={`flow-step-subflow-select-${idx}`}
+                            value={step.subFlowId ?? ''}
+                            onChange={(e) => {
+                              const v = e.target.value;
+                              updateFlowStep(flow.id, idx, (prev) => {
+                                const next = { ...prev };
+                                if (v === '') delete next.subFlowId;
+                                else next.subFlowId = v;
+                                return next;
+                              });
+                            }}
+                            className={`w-full rounded border px-1.5 py-1 font-mono text-[10.5px] outline-none ${inputClass}`}
+                          >
+                            <option value="">自动按目标接口发现</option>
+                            {Object.values(workspace.model.flows)
+                              .filter((f) => f.id !== flow.id)
+                              .sort((a, b) => a.name.localeCompare(b.name))
+                              .map((f) => (
+                                <option key={f.id} value={f.id}>
+                                  {f.name} ({f.steps.length} 步)
+                                </option>
+                              ))}
+                          </select>
+                        </label>
 
                         <div className="grid grid-cols-2 gap-1.5">
                           <label className="space-y-0.5">

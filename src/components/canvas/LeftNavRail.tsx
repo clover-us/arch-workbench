@@ -9,11 +9,13 @@ import {
   Database,
   Eye,
   EyeOff,
+  GitCommitHorizontal,
   Globe,
   GripVertical,
   Home,
   Layers,
   LayoutGrid,
+  Lock,
   PanelLeftClose,
   PanelLeftOpen,
   Pencil,
@@ -32,6 +34,7 @@ import {
   Zap,
 } from 'lucide-react';
 import { ENTITY_ACCENT_COLORS } from '../../core/schema/constants';
+import { canPlaceEntityInView, getViewRuleProfile } from '../../core/engine/viewRules';
 import type {
   AdrStatus,
   ArchitectureDecisionRecord,
@@ -44,6 +47,187 @@ import { useWorkspaceStore, type LeftNavTab } from '../../store/useWorkspaceStor
 
 export const DND_ENTITY_KIND_MIME = 'application/x-arch-entity-kind';
 export const DND_EXISTING_ENTITY_MIME = 'application/x-arch-existing-entity';
+export const DND_COMPONENT_PRESET_MIME = 'application/x-arch-component-preset';
+
+interface ContextualPresetItem {
+  id: string;
+  kind: 'component' | 'table';
+  title: string;
+  name: string;
+  badge: string;
+  keywords: string;
+  responsibility?: string;
+  tableKind?: 'entity' | 'junction' | 'log' | 'partitioned';
+  toneDark: PaletteTemplateItem['toneDark'];
+  toneLight: PaletteTemplateItem['toneLight'];
+}
+
+const SERVICE_COMPONENT_PRESETS: ContextualPresetItem[] = [
+  {
+    id: 'preset_handler',
+    kind: 'component',
+    title: 'API 接入层 (Handler)',
+    name: 'API Handler',
+    badge: 'Handler',
+    responsibility: 'HTTP / gRPC 入口校验与路由',
+    keywords: 'handler controller api grpc http 接入层 控制器 路由',
+    toneDark: {
+      iconBg: 'bg-sky-500/12',
+      iconBorder: 'border-sky-500/35',
+      iconText: 'text-sky-400',
+      badgeBg: 'bg-sky-500/15',
+      badgeText: 'text-sky-300',
+    },
+    toneLight: {
+      iconBg: 'bg-sky-50',
+      iconBorder: 'border-sky-200',
+      iconText: 'text-sky-600',
+      badgeBg: 'bg-sky-100/80',
+      badgeText: 'text-sky-700',
+    },
+  },
+  {
+    id: 'preset_domain',
+    kind: 'component',
+    title: '领域业务服务 (Domain)',
+    name: 'Domain Service',
+    badge: 'Domain',
+    responsibility: '核心业务规则与编排',
+    keywords: 'domain service business core 领域 核心 业务 编排',
+    toneDark: {
+      iconBg: 'bg-indigo-500/12',
+      iconBorder: 'border-indigo-500/35',
+      iconText: 'text-indigo-400',
+      badgeBg: 'bg-indigo-500/15',
+      badgeText: 'text-indigo-300',
+    },
+    toneLight: {
+      iconBg: 'bg-indigo-50',
+      iconBorder: 'border-indigo-200',
+      iconText: 'text-indigo-600',
+      badgeBg: 'bg-indigo-100/80',
+      badgeText: 'text-indigo-700',
+    },
+  },
+  {
+    id: 'preset_worker',
+    kind: 'component',
+    title: '异步工作线程 (Worker)',
+    name: 'Async Worker',
+    badge: 'Worker',
+    responsibility: '消息消费与异步任务',
+    keywords: 'worker consumer async job cron 异步 消费者 任务',
+    toneDark: {
+      iconBg: 'bg-amber-500/12',
+      iconBorder: 'border-amber-500/35',
+      iconText: 'text-amber-400',
+      badgeBg: 'bg-amber-500/15',
+      badgeText: 'text-amber-300',
+    },
+    toneLight: {
+      iconBg: 'bg-amber-50',
+      iconBorder: 'border-amber-200',
+      iconText: 'text-amber-600',
+      badgeBg: 'bg-amber-100/80',
+      badgeText: 'text-amber-700',
+    },
+  },
+  {
+    id: 'preset_repo',
+    kind: 'component',
+    title: '数据仓储层 (Repository)',
+    name: 'Repository',
+    badge: 'Repo',
+    responsibility: '持久化查询与事务封装',
+    keywords: 'repository dao store db 仓储 持久化 数据库',
+    toneDark: {
+      iconBg: 'bg-emerald-500/12',
+      iconBorder: 'border-emerald-500/35',
+      iconText: 'text-emerald-400',
+      badgeBg: 'bg-emerald-500/15',
+      badgeText: 'text-emerald-300',
+    },
+    toneLight: {
+      iconBg: 'bg-emerald-50',
+      iconBorder: 'border-emerald-200',
+      iconText: 'text-emerald-600',
+      badgeBg: 'bg-emerald-100/80',
+      badgeText: 'text-emerald-700',
+    },
+  },
+];
+
+const ER_TABLE_PRESETS: ContextualPresetItem[] = [
+  {
+    id: 'preset_er_entity',
+    kind: 'table',
+    title: '实体主表',
+    name: 'entity_table',
+    badge: 'Entity',
+    tableKind: 'entity',
+    keywords: 'table entity main 主表 实体表',
+    toneDark: {
+      iconBg: 'bg-orange-500/12',
+      iconBorder: 'border-orange-500/35',
+      iconText: 'text-orange-400',
+      badgeBg: 'bg-orange-500/15',
+      badgeText: 'text-orange-300',
+    },
+    toneLight: {
+      iconBg: 'bg-orange-50',
+      iconBorder: 'border-orange-200',
+      iconText: 'text-orange-600',
+      badgeBg: 'bg-orange-100/80',
+      badgeText: 'text-orange-700',
+    },
+  },
+  {
+    id: 'preset_er_junction',
+    kind: 'table',
+    title: '多对多关联表',
+    name: 'rel_mapping',
+    badge: 'Junction',
+    tableKind: 'junction',
+    keywords: 'table junction mapping relation 关联表 映射表',
+    toneDark: {
+      iconBg: 'bg-violet-500/12',
+      iconBorder: 'border-violet-500/35',
+      iconText: 'text-violet-400',
+      badgeBg: 'bg-violet-500/15',
+      badgeText: 'text-violet-300',
+    },
+    toneLight: {
+      iconBg: 'bg-violet-50',
+      iconBorder: 'border-violet-200',
+      iconText: 'text-violet-600',
+      badgeBg: 'bg-violet-100/80',
+      badgeText: 'text-violet-700',
+    },
+  },
+  {
+    id: 'preset_er_log',
+    kind: 'table',
+    title: '流水 / 审计日志表',
+    name: 'audit_log',
+    badge: 'Log',
+    tableKind: 'log',
+    keywords: 'table log audit event 流水 日志表 审计',
+    toneDark: {
+      iconBg: 'bg-amber-500/12',
+      iconBorder: 'border-amber-500/35',
+      iconText: 'text-amber-400',
+      badgeBg: 'bg-amber-500/15',
+      badgeText: 'text-amber-300',
+    },
+    toneLight: {
+      iconBg: 'bg-amber-50',
+      iconBorder: 'border-amber-200',
+      iconText: 'text-amber-600',
+      badgeBg: 'bg-amber-100/80',
+      badgeText: 'text-amber-700',
+    },
+  },
+];
 
 interface PaletteTemplateItem {
   kind: EntityKind;
@@ -382,6 +566,7 @@ export function LeftNavRail() {
   const workspace = useWorkspaceStore((s) => s.workspace);
   const activeViewId = useWorkspaceStore((s) => s.activeViewId);
   const activeFlowId = useWorkspaceStore((s) => s.activeFlowId);
+  const sequencePreviewMode = useWorkspaceStore((s) => s.sequencePreviewMode);
   const selectedEntityId = useWorkspaceStore((s) => s.selectedEntityId);
   const leftNavOpen = useWorkspaceStore((s) => s.leftNavOpen);
   const leftNavTab = useWorkspaceStore((s) => s.leftNavTab);
@@ -409,6 +594,7 @@ export function LeftNavRail() {
   const removeEntityFromActiveView = useWorkspaceStore((s) => s.removeEntityFromActiveView);
 
   const setActiveFlow = useWorkspaceStore((s) => s.setActiveFlow);
+  const setSequencePreviewMode = useWorkspaceStore((s) => s.setSequencePreviewMode);
   const createFlow = useWorkspaceStore((s) => s.createFlow);
   const deleteFlow = useWorkspaceStore((s) => s.deleteFlow);
   const setFlowEditorOpen = useWorkspaceStore((s) => s.setFlowEditorOpen);
@@ -420,6 +606,7 @@ export function LeftNavRail() {
 
   const [query, setQuery] = useState('');
   const [entityDisplayMode, setEntityDisplayMode] = useState<'kind' | 'tree'>('kind');
+  const [flowGroupMode, setFlowGroupMode] = useState<'endpoint' | 'category'>('endpoint');
   const [newViewName, setNewViewName] = useState('');
   const [newViewKind, setNewViewKind] = useState<ViewKind>('architecture');
   const [newFlowName, setNewFlowName] = useState('');
@@ -620,10 +807,21 @@ export function LeftNavRail() {
     setActiveAdrHighlight(payload.id);
   };
 
+  const activeRuleProfile =
+    activeView !== undefined ? getViewRuleProfile(workspace.model, activeView) : null;
+  const paletteHeaderTitle =
+    sequencePreviewMode || activeRuleProfile?.contextKind === 'flow_sequence'
+      ? '时序图组件'
+      : activeRuleProfile?.contextKind === 'service_l3'
+        ? `服务内部模块 (${SERVICE_COMPONENT_PRESETS.length + 1})`
+        : activeRuleProfile?.contextKind === 'er_schema'
+          ? `ER 数据表原语 (${ER_TABLE_PRESETS.length})`
+          : `系统架构实体 (${activeRuleProfile?.allowedEntityKinds.length ?? PALETTE_TEMPLATES.length})`;
+
   const panelBottomPx = drawerOpen ? drawerHeight + 28 : 28;
   const tabHeaderLabel: Record<LeftNavTab, string> = {
     views: `视图 (${Object.keys(workspace.views).length})`,
-    palette: `系统架构实体 (${PALETTE_TEMPLATES.length})`,
+    palette: paletteHeaderTitle,
     entities: `实体 (${Object.keys(workspace.model.entities).length})`,
     flows: `链路 (${Object.keys(workspace.model.flows).length})`,
     adrs: `决策 ADR (${allAdrs.length})`,
@@ -827,98 +1025,238 @@ export function LeftNavRail() {
 
           {/* 主列表 / 编辑器内容区 */}
           <div className="min-h-0 flex-1 overflow-y-auto p-2 text-xs">
-            {/* 1. 视图树 */}
-            {leftNavTab === 'views' && (
-              <div className="space-y-2">
-                <div className="space-y-0.5">
-                  {viewRows.map(({ view, depth }) => {
-                    const active = view.id === activeViewId;
-                    const nodeCount = Object.keys(view.nodes).length;
-                    return (
-                      <div
-                        key={view.id}
-                        style={{ paddingLeft: `${depth * 14 + 4}px` }}
-                        className={`group flex items-center justify-between rounded-lg pr-1 transition ${
-                          active
-                            ? 'bg-sky-500/15 text-sky-400'
-                            : isDark
-                              ? 'hover:bg-slate-800/70'
-                              : 'hover:bg-slate-100'
-                        }`}
-                      >
-                        <button
-                          type="button"
-                          onClick={() => setActiveView(view.id)}
-                          className="flex min-w-0 flex-1 items-center gap-1.5 py-1.5 pl-1.5 text-left"
-                        >
-                          {depth > 0 && <span className="font-mono text-[10px] opacity-40">↳</span>}
-                          <span className="truncate text-[11.5px] font-medium">{view.name}</span>
-                        </button>
-                        <div className="flex shrink-0 items-center gap-1">
-                          <span className="rounded bg-slate-500/15 px-1 py-0.5 font-mono text-[9px] uppercase opacity-70">
-                            {view.kind === 'architecture' ? 'ARCH' : view.kind.toUpperCase()} · {nodeCount}
-                          </span>
-                          {Object.keys(workspace.views).length > 1 && (
-                            <button
-                              type="button"
-                              onClick={() => deleteView(view.id)}
-                              className="rounded p-1 opacity-0 transition group-hover:opacity-60 hover:!bg-rose-500/15 hover:!text-rose-400 hover:!opacity-100"
-                              title={`删除视图 ${view.name}`}
-                            >
-                              <Trash2 className="h-3 w-3" />
-                            </button>
-                          )}
-                        </div>
-                      </div>
-                    );
-                  })}
-                </div>
+            {/* 1. 视图树（按「架构 / 数据 / 时序」三大核心维度清晰分区，并用真实语义徽章展示数量） */}
+            {leftNavTab === 'views' && (() => {
+              const archRows = viewRows.filter((r) => r.view.kind === 'architecture');
+              const dataRows = viewRows.filter((r) => r.view.kind === 'er');
+              const seqRows = viewRows.filter((r) => r.view.kind === 'flow');
+              const firstFlow = Object.values(workspace.model.flows)[0];
 
-                {/* 内联新建视图 */}
-                <div className={`space-y-1.5 border-t pt-2.5 ${borderClass}`}>
-                  <div className={`font-mono text-[10px] uppercase tracking-wider ${mutedText}`}>
-                    新建视图
-                  </div>
-                  <input
-                    type="text"
-                    value={newViewName}
-                    onChange={(e) => setNewViewName(e.target.value)}
-                    placeholder="视图名称…"
-                    className={`w-full rounded border px-2 py-1 text-[11px] outline-none ${inputClass}`}
-                  />
-                  <div className="flex items-center gap-1">
-                    <select
-                      value={newViewKind}
-                      onChange={(e) => {
-                        const v = e.target.value;
-                        if (v === 'architecture' || v === 'er' || v === 'flow') setNewViewKind(v);
-                      }}
-                      className={`flex-1 rounded border px-1.5 py-1 font-mono text-[10.5px] outline-none ${inputClass}`}
-                    >
-                      <option value="architecture">Architecture</option>
-                      <option value="er">ER Schema</option>
-                      <option value="flow">Flow View</option>
-                    </select>
+              const renderViewRow = (
+                { view, depth }: ViewTreeRow,
+                preserveIndent: boolean,
+              ) => {
+                const active = view.id === activeViewId;
+                const rootEnt =
+                  view.rootEntityId !== undefined
+                    ? workspace.model.entities[view.rootEntityId]
+                    : undefined;
+                const isL3 =
+                  view.kind === 'architecture' &&
+                  (rootEnt?.kind === 'service' || rootEnt?.kind === 'gateway');
+                const isEr = view.kind === 'er';
+                const isSeq = view.kind === 'flow';
+
+                const boundFlow = isSeq
+                  ? (view.defaultFlowId !== undefined
+                      ? workspace.model.flows[view.defaultFlowId]
+                      : undefined) ?? firstFlow
+                  : undefined;
+
+                const badgeLabel = isSeq
+                  ? `SEQ · ${boundFlow?.steps.length ?? 0}步`
+                  : isEr
+                    ? `ER · ${Object.keys(view.nodes).length}表`
+                    : isL3
+                      ? `L3 · ${Object.keys(view.nodes).length}`
+                      : `ARCH · ${Object.keys(view.nodes).length}`;
+
+                const badgeTone = isSeq
+                  ? isDark
+                    ? 'bg-violet-500/18 text-violet-300'
+                    : 'bg-violet-100 text-violet-700'
+                  : isEr
+                    ? isDark
+                      ? 'bg-orange-500/18 text-orange-300'
+                      : 'bg-orange-100 text-orange-700'
+                    : isL3
+                      ? isDark
+                        ? 'bg-indigo-500/18 text-indigo-300'
+                        : 'bg-indigo-100 text-indigo-700'
+                      : isDark
+                        ? 'bg-sky-500/15 text-sky-300'
+                        : 'bg-sky-100/90 text-sky-700';
+
+                const rowIcon = isSeq ? (
+                  <GitCommitHorizontal className="h-3.5 w-3.5 shrink-0 text-violet-400" />
+                ) : isEr ? (
+                  <Table2 className="h-3.5 w-3.5 shrink-0 text-orange-400" />
+                ) : isL3 ? (
+                  <Box className="h-3.5 w-3.5 shrink-0 text-indigo-400" />
+                ) : (
+                  <Layers className="h-3.5 w-3.5 shrink-0 text-sky-400" />
+                );
+
+                return (
+                  <div
+                    key={view.id}
+                    data-testid={`view-tree-row-${view.id}`}
+                    style={{ paddingLeft: `${preserveIndent ? depth * 14 + 4 : 4}px` }}
+                    className={`group flex items-center justify-between rounded-lg pr-1 transition ${
+                      active
+                        ? 'bg-sky-500/15 text-sky-400'
+                        : isDark
+                          ? 'hover:bg-slate-800/70'
+                          : 'hover:bg-slate-100'
+                    }`}
+                  >
                     <button
                       type="button"
-                      onClick={() => {
-                        if (newViewName.trim() === '') return;
-                        createView({ name: newViewName.trim(), kind: newViewKind });
-                        setNewViewName('');
-                      }}
-                      className="inline-flex items-center gap-1 rounded border border-sky-500/40 bg-sky-500/15 px-2.5 py-1 font-mono text-[10.5px] text-sky-400 hover:bg-sky-500/25"
+                      onClick={() => setActiveView(view.id)}
+                      className="flex min-w-0 flex-1 items-center gap-1.5 py-1.5 pl-1.5 text-left"
                     >
-                      <Plus className="h-3 w-3" />
-                      <span>创建</span>
+                      {preserveIndent && depth > 0 && (
+                        <span className="font-mono text-[10px] opacity-40">↳</span>
+                      )}
+                      {rowIcon}
+                      <span className="truncate text-[11.5px] font-medium">{view.name}</span>
                     </button>
+                    <div className="flex shrink-0 items-center gap-1">
+                      <span
+                        className={`rounded px-1.5 py-0.5 font-mono text-[9px] font-medium ${badgeTone}`}
+                      >
+                        {badgeLabel}
+                      </span>
+                      {Object.keys(workspace.views).length > 1 && (
+                        <button
+                          type="button"
+                          onClick={() => deleteView(view.id)}
+                          className="rounded p-1 opacity-0 transition group-hover:opacity-60 hover:!bg-rose-500/15 hover:!text-rose-400 hover:!opacity-100"
+                          title={`删除视图 ${view.name}`}
+                        >
+                          <Trash2 className="h-3 w-3" />
+                        </button>
+                      )}
+                    </div>
+                  </div>
+                );
+              };
+
+              return (
+                <div className="space-y-3">
+                  {/* 分组 1：架构视图（L1 系统架构 -> L2 域 -> L3 服务内部组件下钻树） */}
+                  {archRows.length > 0 && (
+                    <div className="space-y-1">
+                      <div className={`px-1 font-mono text-[10px] uppercase tracking-wider ${mutedText}`}>
+                        架构 ({archRows.length})
+                      </div>
+                      <div className="space-y-0.5">
+                        {archRows.map((row) => renderViewRow(row, true))}
+                      </div>
+                    </div>
+                  )}
+
+                  {/* 分组 2：数据视图（ER Schema 数据模型） */}
+                  {dataRows.length > 0 && (
+                    <div className="space-y-1">
+                      <div className={`px-1 font-mono text-[10px] uppercase tracking-wider ${mutedText}`}>
+                        数据 ({dataRows.length})
+                      </div>
+                      <div className="space-y-0.5">
+                        {dataRows.map((row) => renderViewRow(row, false))}
+                      </div>
+                    </div>
+                  )}
+
+                  {/* 分组 3：时序视图（Sequence 交互时序） */}
+                  {seqRows.length > 0 && (
+                    <div className="space-y-1">
+                      <div className={`px-1 font-mono text-[10px] uppercase tracking-wider ${mutedText}`}>
+                        时序 ({seqRows.length})
+                      </div>
+                      <div className="space-y-0.5">
+                        {seqRows.map((row) => renderViewRow(row, false))}
+                      </div>
+                    </div>
+                  )}
+
+                  {/* 内联新建视图 */}
+                  <div className={`space-y-1.5 border-t pt-2.5 ${borderClass}`}>
+                    <div className={`font-mono text-[10px] uppercase tracking-wider ${mutedText}`}>
+                      新建视图
+                    </div>
+                    <input
+                      type="text"
+                      value={newViewName}
+                      onChange={(e) => setNewViewName(e.target.value)}
+                      placeholder="视图名称…"
+                      className={`w-full rounded border px-2 py-1 text-[11px] outline-none ${inputClass}`}
+                    />
+                    <div className="flex items-center gap-1">
+                      <select
+                        value={newViewKind}
+                        onChange={(e) => {
+                          const v = e.target.value;
+                          if (v === 'architecture' || v === 'er' || v === 'flow') setNewViewKind(v);
+                        }}
+                        className={`flex-1 rounded border px-1.5 py-1 font-mono text-[10.5px] outline-none ${inputClass}`}
+                      >
+                        <option value="architecture">Architecture 架构图</option>
+                        <option value="er">ER Schema 数据模型</option>
+                        <option value="flow">Sequence 时序图</option>
+                      </select>
+                      <button
+                        type="button"
+                        onClick={() => {
+                          if (newViewName.trim() === '') return;
+                          const opts: { name: string; kind: ViewKind; defaultFlowId?: string } = {
+                            name: newViewName.trim(),
+                            kind: newViewKind,
+                          };
+                          if (newViewKind === 'flow') {
+                            const fallbackFlowId = activeFlowId ?? firstFlow?.id;
+                            if (fallbackFlowId !== undefined) {
+                              opts.defaultFlowId = fallbackFlowId;
+                            }
+                          }
+                          createView(opts);
+                          setNewViewName('');
+                        }}
+                        className="inline-flex items-center gap-1 rounded border border-sky-500/40 bg-sky-500/15 px-2.5 py-1 font-mono text-[10.5px] text-sky-400 hover:bg-sky-500/25"
+                      >
+                        <Plus className="h-3 w-3" />
+                        <span>创建</span>
+                      </button>
+                    </div>
                   </div>
                 </div>
-              </div>
-            )}
+              );
+            })()}
 
-            {/* 1B. 系统架构实体原语（单列横条卡片，拖拽放至画布或单击居中新建） */}
+            {/* 1B. 视图专属实体原语库（严格遵循 View-Entity 规则约束：不同视图仅呈现允许建模的组件类型） */}
             {leftNavTab === 'palette' && (() => {
-              const filteredTemplates = PALETTE_TEMPLATES.filter(
+              const ruleProfile =
+                activeView !== undefined
+                  ? getViewRuleProfile(workspace.model, activeView)
+                  : null;
+              const isSequenceContext =
+                sequencePreviewMode || ruleProfile?.contextKind === 'flow_sequence';
+              const isServiceL3 = !isSequenceContext && ruleProfile?.contextKind === 'service_l3';
+              const isErContext = !isSequenceContext && ruleProfile?.contextKind === 'er_schema';
+              const allowedSet = new Set<EntityKind>(
+                isSequenceContext ? [] : (ruleProfile?.allowedEntityKinds ?? []),
+              );
+
+              const contextPresets = isServiceL3
+                ? SERVICE_COMPONENT_PRESETS
+                : isErContext
+                  ? ER_TABLE_PRESETS
+                  : [];
+              const filteredContextPresets = contextPresets.filter(
+                (p) =>
+                  q === '' ||
+                  p.title.toLowerCase().includes(q) ||
+                  p.name.toLowerCase().includes(q) ||
+                  p.badge.toLowerCase().includes(q) ||
+                  p.keywords.toLowerCase().includes(q),
+              );
+
+              // 严格按当前视图允许的实体类型过滤通用原语（ER 视图已有 3 种专用表预设，无需重复通用 Table）
+              const allowedGenericTemplates = isErContext
+                ? []
+                : PALETTE_TEMPLATES.filter((t) => allowedSet.has(t.kind));
+
+              const filteredTemplates = allowedGenericTemplates.filter(
                 (t) =>
                   q === '' ||
                   t.title.toLowerCase().includes(q) ||
@@ -926,7 +1264,18 @@ export function LeftNavRail() {
                   t.keywords.toLowerCase().includes(q) ||
                   t.kind.toLowerCase().includes(q),
               );
-              const handleQuickClickCreate = (kind: EntityKind): void => {
+
+              const getNextSpawnWorld = (): { wx: number; wy: number } => {
+                const existingCount = Object.keys(activeView?.nodes ?? {}).length;
+                if (isServiceL3) {
+                  // 服务 L3 视图下，单击预设自动在服务边界容器内按 2 列整齐错位排布，避免节点重叠
+                  const col = existingCount % 2;
+                  const row = Math.floor(existingCount / 2);
+                  return {
+                    wx: 340 + col * 260,
+                    wy: 180 + row * 120,
+                  };
+                }
                 const vp = useWorkspaceStore.getState().viewports[activeViewId] ?? {
                   x: 100,
                   y: 80,
@@ -934,56 +1283,199 @@ export function LeftNavRail() {
                 };
                 const vw = typeof window !== 'undefined' ? window.innerWidth : 1280;
                 const vh = typeof window !== 'undefined' ? window.innerHeight : 800;
-                const wx = (vw / 2 - vp.x) / vp.zoom - 110;
-                const wy = (vh / 2 - vp.y) / vp.zoom - 45;
+                const offset = (existingCount % 5) * 32;
+                return {
+                  wx: (vw / 2 - vp.x) / vp.zoom - 110 + offset,
+                  wy: (vh / 2 - vp.y) / vp.zoom - 45 + offset,
+                };
+              };
+
+              const handleQuickClickCreate = (kind: EntityKind): void => {
+                const { wx, wy } = getNextSpawnWorld();
                 createEntityAtPosition(kind, wx, wy);
               };
 
+              const handlePresetCreate = (preset: ContextualPresetItem): void => {
+                const { wx, wy } = getNextSpawnWorld();
+                const opts: {
+                  name?: string;
+                  responsibility?: string;
+                  tableKind?: 'entity' | 'junction' | 'log' | 'partitioned';
+                } = { name: preset.name };
+                if (preset.responsibility !== undefined) opts.responsibility = preset.responsibility;
+                if (preset.tableKind !== undefined) opts.tableKind = preset.tableKind;
+                createEntityAtPosition(preset.kind, wx, wy, opts);
+              };
+
               return (
-                <div className="space-y-1.5 py-0.5" data-testid="left-nav-palette">
-                  {filteredTemplates.map((tpl) => {
-                    const tone = isDark ? tpl.toneDark : tpl.toneLight;
-                    return (
-                      <div
-                        key={tpl.kind}
-                        data-testid={`palette-item-${tpl.kind}`}
-                        draggable
-                        onDragStart={(e) => {
-                          e.dataTransfer.setData(DND_ENTITY_KIND_MIME, tpl.kind);
-                          e.dataTransfer.setData('text/plain', tpl.kind);
-                          e.dataTransfer.effectAllowed = 'copy';
-                        }}
-                        onClick={() => handleQuickClickCreate(tpl.kind)}
-                        className={`group flex cursor-grab items-center justify-between gap-2 rounded-xl border px-2 py-2 transition active:cursor-grabbing ${
-                          isDark
-                            ? 'border-white/[0.05] bg-white/[0.025] hover:border-white/[0.14] hover:bg-white/[0.06]'
-                            : 'border-slate-200/80 bg-slate-50/75 hover:border-slate-300 hover:bg-white hover:shadow-sm'
-                        }`}
-                        title={`拖拽「${tpl.title}」到画布任意位置，或单击在视口中心创建`}
-                      >
-                        <div className="flex min-w-0 items-center gap-2">
-                          <GripVertical className="h-3.5 w-3.5 shrink-0 opacity-25 transition group-hover:opacity-70" />
-                          <span
-                            className={`flex h-7 w-7 shrink-0 items-center justify-center rounded-lg border ${tone.iconBg} ${tone.iconBorder} ${tone.iconText}`}
-                          >
-                            {renderKindIcon(tpl.kind)}
-                          </span>
-                          <span className="truncate text-[12px] font-medium">
-                            {tpl.title}
-                          </span>
-                        </div>
-                        <span
-                          className={`shrink-0 rounded-md px-1.5 py-0.5 font-mono text-[10px] font-medium ${tone.badgeBg} ${tone.badgeText}`}
-                        >
-                          {tpl.badge}
+                <div className="space-y-2.5 py-0.5" data-testid="left-nav-palette">
+                  {/* 当前视图规则上下文卡片 */}
+                  {ruleProfile !== null && (
+                    <div
+                      data-testid="palette-view-rule-banner"
+                      className={`rounded-xl border px-2.5 py-2 ${
+                        isDark
+                          ? 'border-sky-500/20 bg-sky-500/[0.06] text-slate-300'
+                          : 'border-sky-200 bg-sky-50/70 text-slate-700'
+                      }`}
+                    >
+                      <div className="flex items-center justify-between gap-1">
+                        <span className="font-mono text-[10px] font-semibold text-sky-400">
+                          {isSequenceContext ? 'Sequence 时序图' : ruleProfile.badge}
                         </span>
+                        <span className={`font-mono text-[9.5px] ${mutedText}`}>视图规则约束</span>
                       </div>
-                    );
-                  })}
-                  {filteredTemplates.length === 0 && (
-                    <div className={`py-6 text-center text-[11px] ${mutedText}`}>
-                      未找到匹配的实体原语
+                      <p className={`mt-1 text-[10.5px] leading-relaxed ${mutedText}`}>
+                        {isSequenceContext
+                          ? '时序图生命线由业务链路步骤自动派生，不可手动拖放实体；请通过接口或业务链路编排。'
+                          : ruleProfile.ruleSummary}
+                      </p>
                     </div>
+                  )}
+
+                  {isSequenceContext ? (
+                    <div className={`rounded-xl border border-dashed p-3 text-center ${borderClass}`}>
+                      <div className={`text-[11px] ${mutedText}`}>
+                        前往「业务链路」选择或编排接口时序步骤
+                      </div>
+                      <button
+                        type="button"
+                        onClick={() => selectLeftNavTab('flows')}
+                        className="mt-2 inline-flex items-center gap-1 rounded-lg border border-sky-500/40 bg-sky-500/15 px-2.5 py-1 font-mono text-[10.5px] text-sky-400 hover:bg-sky-500/25"
+                      >
+                        <Route className="h-3 w-3" />
+                        <span>切换至业务链路</span>
+                      </button>
+                    </div>
+                  ) : (
+                    <>
+                      {contextPresets.length > 0 && (
+                        <div className="space-y-1.5" data-testid="palette-contextual-section">
+                          <div className="flex items-center justify-between px-1">
+                            <span
+                              className={`font-mono text-[10px] font-semibold tracking-wider uppercase ${
+                                isDark ? 'text-sky-400' : 'text-sky-600'
+                              }`}
+                            >
+                              {isServiceL3
+                                ? `服务内部模块 · ${ruleProfile?.rootEntityName ?? ''}`
+                                : `ER 数据表原语${ruleProfile?.rootEntityName !== undefined ? ` · ${ruleProfile.rootEntityName}` : ''}`}
+                            </span>
+                          </div>
+                          {filteredContextPresets.map((preset) => {
+                            const tone = isDark ? preset.toneDark : preset.toneLight;
+                            return (
+                              <div
+                                key={preset.id}
+                                data-testid={`palette-preset-${preset.id}`}
+                                draggable
+                                onDragStart={(e) => {
+                                  const payload: {
+                                    kind: 'component' | 'table';
+                                    name: string;
+                                    responsibility?: string;
+                                    tableKind?: 'entity' | 'junction' | 'log' | 'partitioned';
+                                  } = { kind: preset.kind, name: preset.name };
+                                  if (preset.responsibility !== undefined) {
+                                    payload.responsibility = preset.responsibility;
+                                  }
+                                  if (preset.tableKind !== undefined) {
+                                    payload.tableKind = preset.tableKind;
+                                  }
+                                  e.dataTransfer.setData(
+                                    DND_COMPONENT_PRESET_MIME,
+                                    JSON.stringify(payload),
+                                  );
+                                  e.dataTransfer.setData('text/plain', preset.name);
+                                  e.dataTransfer.effectAllowed = 'copy';
+                                }}
+                                onClick={() => handlePresetCreate(preset)}
+                                className={`group flex cursor-grab items-center justify-between gap-2 rounded-xl border px-2 py-2 transition active:cursor-grabbing ${
+                                  isDark
+                                    ? 'border-sky-500/20 bg-sky-500/[0.06] hover:border-sky-400/45 hover:bg-sky-500/[0.12]'
+                                    : 'border-sky-200/90 bg-sky-50/55 hover:border-sky-300 hover:bg-white hover:shadow-sm'
+                                }`}
+                                title={`拖拽「${preset.title}」到画布，或单击创建（自动归属当前上下文）`}
+                              >
+                                <div className="flex min-w-0 items-center gap-2">
+                                  <GripVertical className="h-3.5 w-3.5 shrink-0 opacity-30 transition group-hover:opacity-75" />
+                                  <span
+                                    className={`flex h-7 w-7 shrink-0 items-center justify-center rounded-lg border ${tone.iconBg} ${tone.iconBorder} ${tone.iconText}`}
+                                  >
+                                    {renderKindIcon(preset.kind)}
+                                  </span>
+                                  <span className="truncate text-[12px] font-medium">
+                                    {preset.title}
+                                  </span>
+                                </div>
+                                <span
+                                  className={`shrink-0 rounded-md px-1.5 py-0.5 font-mono text-[10px] font-medium ${tone.badgeBg} ${tone.badgeText}`}
+                                >
+                                  {preset.badge}
+                                </span>
+                              </div>
+                            );
+                          })}
+                        </div>
+                      )}
+
+                      {filteredTemplates.length > 0 && (
+                        <div className="space-y-1.5">
+                          {contextPresets.length > 0 && (
+                            <div className={`border-t pt-1.5 ${borderClass}`}>
+                              <span className={`px-1 font-mono text-[10px] uppercase tracking-wider ${mutedText}`}>
+                                通用允许实体
+                              </span>
+                            </div>
+                          )}
+                          {filteredTemplates.map((tpl) => {
+                            const tone = isDark ? tpl.toneDark : tpl.toneLight;
+                            return (
+                              <div
+                                key={tpl.kind}
+                                data-testid={`palette-item-${tpl.kind}`}
+                                draggable
+                                onDragStart={(e) => {
+                                  e.dataTransfer.setData(DND_ENTITY_KIND_MIME, tpl.kind);
+                                  e.dataTransfer.setData('text/plain', tpl.kind);
+                                  e.dataTransfer.effectAllowed = 'copy';
+                                }}
+                                onClick={() => handleQuickClickCreate(tpl.kind)}
+                                className={`group flex cursor-grab items-center justify-between gap-2 rounded-xl border px-2 py-2 transition active:cursor-grabbing ${
+                                  isDark
+                                    ? 'border-white/[0.05] bg-white/[0.025] hover:border-white/[0.14] hover:bg-white/[0.06]'
+                                    : 'border-slate-200/80 bg-slate-50/75 hover:border-slate-300 hover:bg-white hover:shadow-sm'
+                                }`}
+                                title={`拖拽「${tpl.title}」到画布任意位置，或单击在视口中心创建`}
+                              >
+                                <div className="flex min-w-0 items-center gap-2">
+                                  <GripVertical className="h-3.5 w-3.5 shrink-0 opacity-25 transition group-hover:opacity-70" />
+                                  <span
+                                    className={`flex h-7 w-7 shrink-0 items-center justify-center rounded-lg border ${tone.iconBg} ${tone.iconBorder} ${tone.iconText}`}
+                                  >
+                                    {renderKindIcon(tpl.kind)}
+                                  </span>
+                                  <span className="truncate text-[12px] font-medium">
+                                    {tpl.title}
+                                  </span>
+                                </div>
+                                <span
+                                  className={`shrink-0 rounded-md px-1.5 py-0.5 font-mono text-[10px] font-medium ${tone.badgeBg} ${tone.badgeText}`}
+                                >
+                                  {tpl.badge}
+                                </span>
+                              </div>
+                            );
+                          })}
+                        </div>
+                      )}
+
+                      {filteredTemplates.length === 0 && filteredContextPresets.length === 0 && (
+                        <div className={`py-6 text-center text-[11px] ${mutedText}`}>
+                          未找到当前视图允许的实体原语
+                        </div>
+                      )}
+                    </>
                   )}
                 </div>
               );
@@ -1032,16 +1524,27 @@ export function LeftNavRail() {
                           {ents.map((ent) => {
                             const inView = activeView?.nodes[ent.id] !== undefined;
                             const isSel = selectedEntityId === ent.id;
+                            const placement =
+                              activeView !== undefined
+                                ? canPlaceEntityInView(workspace.model, activeView, ent.kind, ent)
+                                : { allowed: false, reason: '未选择有效视图' };
+                            const canPlace = inView || placement.allowed;
                             return (
                               <div
                                 key={ent.id}
-                                draggable
+                                draggable={canPlace}
                                 onDragStart={(e) => {
+                                  if (!canPlace) {
+                                    e.preventDefault();
+                                    return;
+                                  }
                                   e.dataTransfer.setData(DND_EXISTING_ENTITY_MIME, ent.id);
                                   e.dataTransfer.setData('text/plain', ent.id);
                                   e.dataTransfer.effectAllowed = 'copyMove';
                                 }}
-                                className={`group flex cursor-grab items-center justify-between rounded-md px-1.5 py-1 transition active:cursor-grabbing ${
+                                className={`group flex items-center justify-between rounded-md px-1.5 py-1 transition ${
+                                  canPlace ? 'cursor-grab active:cursor-grabbing' : 'cursor-not-allowed opacity-50'
+                                } ${
                                   isSel
                                     ? 'bg-sky-500/15 text-sky-400'
                                     : isDark
@@ -1053,15 +1556,18 @@ export function LeftNavRail() {
                                   type="button"
                                   onClick={() => {
                                     if (inView) focusEntityInWorkspace(ent.id, false);
-                                    else addEntityToActiveView(ent.id);
+                                    else if (placement.allowed) addEntityToActiveView(ent.id);
+                                    else focusEntityInWorkspace(ent.id, false);
                                   }}
                                   className={`flex min-w-0 flex-1 items-center gap-1.5 text-left ${
-                                    inView ? '' : 'opacity-55'
+                                    inView ? '' : 'opacity-65'
                                   }`}
                                   title={
                                     inView
                                       ? `点击聚焦 ${ent.name} (${ent.id})`
-                                      : `未在当前视图显示，点击放入画布 (${ent.id})`
+                                      : placement.allowed
+                                        ? `未在当前视图显示，点击放入画布 (${ent.id})`
+                                        : `${placement.reason ?? '受当前视图规则限制'}（点击将跳转至对应视图）`
                                   }
                                 >
                                   <span
@@ -1080,7 +1586,7 @@ export function LeftNavRail() {
                                     >
                                       <EyeOff className="h-3 w-3" />
                                     </button>
-                                  ) : (
+                                  ) : placement.allowed ? (
                                     <button
                                       type="button"
                                       onClick={() => addEntityToActiveView(ent.id)}
@@ -1090,6 +1596,13 @@ export function LeftNavRail() {
                                       <Plus className="h-2.5 w-2.5" />
                                       <span>放入</span>
                                     </button>
+                                  ) : (
+                                    <span
+                                      className={`inline-flex items-center gap-0.5 rounded px-1 py-0.5 font-mono text-[9px] ${mutedText}`}
+                                      title={placement.reason}
+                                    >
+                                      <Lock className="h-2.5 w-2.5" />
+                                    </span>
                                   )}
                                 </div>
                               </div>
@@ -1104,17 +1617,28 @@ export function LeftNavRail() {
                     {entityTreeRows.map(({ entity: ent, depth }) => {
                       const inView = activeView?.nodes[ent.id] !== undefined;
                       const isSel = selectedEntityId === ent.id;
+                      const placement =
+                        activeView !== undefined
+                          ? canPlaceEntityInView(workspace.model, activeView, ent.kind, ent)
+                          : { allowed: false, reason: '未选择有效视图' };
+                      const canPlace = inView || placement.allowed;
                       return (
                         <div
                           key={ent.id}
-                          draggable
+                          draggable={canPlace}
                           onDragStart={(e) => {
+                            if (!canPlace) {
+                              e.preventDefault();
+                              return;
+                            }
                             e.dataTransfer.setData(DND_EXISTING_ENTITY_MIME, ent.id);
                             e.dataTransfer.setData('text/plain', ent.id);
                             e.dataTransfer.effectAllowed = 'copyMove';
                           }}
                           style={{ paddingLeft: `${depth * 12 + 4}px` }}
-                          className={`group flex cursor-grab items-center justify-between rounded-md py-1 pr-1 transition active:cursor-grabbing ${
+                          className={`group flex items-center justify-between rounded-md py-1 pr-1 transition ${
+                            canPlace ? 'cursor-grab active:cursor-grabbing' : 'cursor-not-allowed opacity-50'
+                          } ${
                             isSel
                               ? 'bg-sky-500/15 text-sky-400'
                               : isDark
@@ -1126,11 +1650,19 @@ export function LeftNavRail() {
                             type="button"
                             onClick={() => {
                               if (inView) focusEntityInWorkspace(ent.id, false);
-                              else addEntityToActiveView(ent.id);
+                              else if (placement.allowed) addEntityToActiveView(ent.id);
+                              else focusEntityInWorkspace(ent.id, false);
                             }}
                             className={`flex min-w-0 flex-1 items-center gap-1.5 text-left ${
-                              inView ? '' : 'opacity-55'
+                              inView ? '' : 'opacity-65'
                             }`}
+                            title={
+                              inView
+                                ? `点击聚焦 ${ent.name}`
+                                : placement.allowed
+                                  ? `点击放入当前画布`
+                                  : `${placement.reason ?? '受当前视图规则限制'}（点击将跳转至对应视图）`
+                            }
                           >
                             <span
                               className="h-3 w-[3px] shrink-0 rounded-full"
@@ -1140,7 +1672,7 @@ export function LeftNavRail() {
                           </button>
                           {inView ? (
                             <Eye className="h-3 w-3 shrink-0 text-emerald-400/60" />
-                          ) : (
+                          ) : placement.allowed ? (
                             <button
                               type="button"
                               onClick={() => addEntityToActiveView(ent.id)}
@@ -1148,6 +1680,13 @@ export function LeftNavRail() {
                             >
                               +放入
                             </button>
+                          ) : (
+                            <span
+                              className={`inline-flex items-center px-1 ${mutedText}`}
+                              title={placement.reason}
+                            >
+                              <Lock className="h-2.5 w-2.5" />
+                            </span>
                           )}
                         </div>
                       );
@@ -1157,20 +1696,78 @@ export function LeftNavRail() {
               </div>
             )}
 
-            {/* 3. 业务链路列表 */}
-            {leftNavTab === 'flows' && (
+            {/* 3. 业务链路与接口时序列表（支持「按服务/接口」与「按业务场景」双维度分组） */}
+            {leftNavTab === 'flows' && (() => {
+              const displayedGroups: Array<[string, Array<(typeof workspace.model.flows)[string]>]> =
+                flowGroupMode === 'category'
+                  ? flowGroups
+                  : (() => {
+                      const map = new Map<string, Array<(typeof workspace.model.flows)[string]>>();
+                      const allMatching = flowGroups.flatMap(([, list]) => list);
+                      for (const fl of allMatching) {
+                        const groupLabel =
+                          fl.entryPoint !== undefined
+                            ? (workspace.model.entities[fl.entryPoint.entityId]?.name ??
+                                fl.entryPoint.entityId)
+                            : '跨服务全局场景链路';
+                        const list = map.get(groupLabel) ?? [];
+                        list.push(fl);
+                        map.set(groupLabel, list);
+                      }
+                      return Array.from(map.entries()).sort(([a], [b]) => {
+                        if (a === '跨服务全局场景链路') return 1;
+                        if (b === '跨服务全局场景链路') return -1;
+                        return a.localeCompare(b);
+                      });
+                    })();
+
+              return (
               <div className="space-y-3">
-                {flowGroups.length === 0 ? (
+                <div className={`flex items-center justify-between text-[10px] ${mutedText}`}>
+                  <span>共 {Object.keys(workspace.model.flows).length} 条链路/时序</span>
+                  <div className={`inline-flex rounded border p-0.5 font-mono ${borderClass}`}>
+                    <button
+                      type="button"
+                      data-testid="flows-group-endpoint-btn"
+                      onClick={() => setFlowGroupMode('endpoint')}
+                      className={`rounded px-1.5 py-0.5 ${
+                        flowGroupMode === 'endpoint' ? 'bg-sky-500/20 text-sky-400' : ''
+                      }`}
+                    >
+                      按服务/接口
+                    </button>
+                    <button
+                      type="button"
+                      data-testid="flows-group-category-btn"
+                      onClick={() => setFlowGroupMode('category')}
+                      className={`rounded px-1.5 py-0.5 ${
+                        flowGroupMode === 'category' ? 'bg-sky-500/20 text-sky-400' : ''
+                      }`}
+                    >
+                      按场景
+                    </button>
+                  </div>
+                </div>
+
+                {displayedGroups.length === 0 ? (
                   <div className={`py-4 text-center text-[11px] ${mutedText}`}>暂无匹配的业务链路</div>
                 ) : (
-                  flowGroups.map(([cat, flows]) => (
+                  displayedGroups.map(([cat, flows]) => (
                     <div key={cat}>
                       <div className={`mb-1 px-1 font-mono text-[10px] uppercase tracking-wider ${mutedText}`}>
-                        {cat}
+                        {cat} ({flows.length})
                       </div>
                       <div className="space-y-1">
                         {flows.map((flow) => {
                           const active = activeFlowId === flow.id;
+                          const epEntity =
+                            flow.entryPoint !== undefined
+                              ? workspace.model.entities[flow.entryPoint.entityId]
+                              : undefined;
+                          const epMember =
+                            flow.entryPoint?.memberId !== undefined
+                              ? epEntity?.members?.find((m) => m.id === flow.entryPoint?.memberId)
+                              : undefined;
                           return (
                             <div
                               key={flow.id}
@@ -1193,11 +1790,28 @@ export function LeftNavRail() {
                                     </span>
                                   )}
                                 </div>
-                                <div className={`mt-0.5 font-mono text-[10px] ${mutedText}`}>
-                                  {flow.steps.length} 步骤
+                                <div className={`mt-0.5 flex items-center gap-1.5 font-mono text-[10px] ${mutedText}`}>
+                                  <span>{flow.steps.length} 步骤</span>
+                                  {epMember !== undefined && (
+                                    <span className="truncate rounded bg-violet-500/15 px-1 text-[9px] text-violet-400">
+                                      {epMember.name}
+                                    </span>
+                                  )}
                                 </div>
                               </button>
                               <div className="flex shrink-0 items-center gap-0.5">
+                                <button
+                                  type="button"
+                                  data-testid={`flow-seq-btn-${flow.id}`}
+                                  onClick={() => {
+                                    setActiveFlow(flow.id);
+                                    setSequencePreviewMode(true);
+                                  }}
+                                  className="rounded p-1 opacity-70 hover:bg-violet-500/20 hover:text-violet-400 hover:opacity-100"
+                                  title="以时序图查看该链路"
+                                >
+                                  <GitCommitHorizontal className="h-3.5 w-3.5" />
+                                </button>
                                 <button
                                   type="button"
                                   onClick={() => {
@@ -1271,7 +1885,8 @@ export function LeftNavRail() {
                   </div>
                 </div>
               </div>
-            )}
+              );
+            })()}
 
             {/* 4. 架构决策记录 ADR（列表 + 内联 CRUD 编辑器） */}
             {leftNavTab === 'adrs' && editingAdrId === null && (

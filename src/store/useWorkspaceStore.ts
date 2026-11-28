@@ -12,6 +12,11 @@ import {
 import { createSeedWorkspace } from '../core/schema/seedWorkspace';
 import { serializeWorkspace } from '../core/engine/serializer';
 import {
+  findFlowForEndpoint,
+  generateEndpointFlowDraft,
+} from '../core/engine/sequenceLayout';
+import { canPlaceEntityInView, evaluateRelationRule } from '../core/engine/viewRules';
+import {
   DEFAULT_APP_PREFERENCES,
   loadAppPreferences,
   resolveEffectiveTheme,
@@ -34,6 +39,7 @@ import type {
   ArchitectureDecisionRecord,
   BaseEntity,
   EdgeProjection,
+  EndpointRef,
   Entity,
   EntityKind,
   Flow,
@@ -240,9 +246,12 @@ export interface WorkspaceStoreState {
   pendingAdrLinkEntityId: string | null;
   activeAdrHighlightId: string | null;
 
-  // Flow 业务链路编排悬浮面板与画布录制态（瞬态 UI，绝不写盘）
+  // Flow 业务链路编排悬浮面板、画布录制态与瞬态时序预览态（绝不写盘）
   flowEditorOpen: boolean;
   flowRecordingMode: boolean;
+  sequencePreviewMode: boolean;
+  /** 跨视图实体放置/连线规则阻断时的瞬态提示文案（绝不写盘） */
+  lastRuleNotice: string | null;
 
   // 视觉外观与模式
   theme: ThemeMode;
@@ -287,15 +296,31 @@ export interface WorkspaceStoreState {
   deleteRelationsFromModel: (relationIds: string[]) => void;
   createFlow: (input: {
     name: string;
+    entryPoint?: EndpointRef;
     category?: string;
     criticality?: 'P0' | 'P1' | 'P2';
     trigger?: string;
   }) => string;
+  openOrCreateEndpointFlow: (entityId: string, memberId?: string) => string | null;
+  clearRuleNotice: () => void;
   deleteFlow: (flowId: string) => void;
   updateFlowMeta: (
     flowId: string,
-    patch: Partial<Pick<Flow, 'name' | 'category' | 'criticality' | 'trigger' | 'description'>>,
+    patch: Partial<Pick<Flow, 'name' | 'category' | 'criticality' | 'trigger' | 'description'>> & {
+      entryPoint?: EndpointRef | null;
+    },
   ) => void;
+  addSequenceMessageBetween: (
+    flowId: string,
+    sourceEntityId: string,
+    targetEntityId: string,
+    options?: {
+      label?: string;
+      protocol?: string;
+      insertAfterStepIndex?: number;
+      parallelWithPrevious?: boolean;
+    },
+  ) => { relationId: string; stepIndex: number } | null;
   addStepToFlow: (flowId: string, step: FlowStep) => void;
   updateFlowStep: (flowId: string, stepIndex: number, updater: (prev: FlowStep) => FlowStep) => void;
   removeFlowStepAt: (flowId: string, stepIndex: number) => void;
@@ -303,6 +328,7 @@ export interface WorkspaceStoreState {
   removeStepFromFlow: (flowId: string, relationId: string, order?: number) => void;
   setFlowEditorOpen: (open: boolean) => void;
   setFlowRecordingMode: (recording: boolean) => void;
+  setSequencePreviewMode: (enabled: boolean) => void;
   upsertAdr: (adr: ArchitectureDecisionRecord) => { ok: boolean; error?: string };
   deleteAdr: (adrId: string) => void;
   unlinkAdrFromEntity: (adrId: string, entityId: string) => void;
@@ -315,6 +341,7 @@ export interface WorkspaceStoreState {
     name: string;
     kind: ViewKind;
     rootEntityId?: string;
+    defaultFlowId?: string;
   }) => string;
   deleteView: (viewId: string) => boolean;
   toggleEdgeHidden: (edgeKey: string) => void;
@@ -324,7 +351,12 @@ export interface WorkspaceStoreState {
   autoLayoutActiveView: (
     direction?: SmartLayoutDirection,
   ) => { movedCount: number; layerCount: number; direction: LayoutDirection };
-  createEntityAtPosition: (kind: EntityKind, worldX: number, worldY: number) => string | null;
+  createEntityAtPosition: (
+    kind: EntityKind,
+    worldX: number,
+    worldY: number,
+    preset?: { name?: string; responsibility?: string; tableKind?: 'entity' | 'junction' | 'log' | 'partitioned' },
+  ) => string | null;
   createEntityAndConnectFrom: (
     sourceEntityId: string,
     kind: EntityKind,
@@ -561,6 +593,8 @@ export const useWorkspaceStore = create<WorkspaceStoreState>((set, get) => {
 
     flowEditorOpen: false,
     flowRecordingMode: false,
+    sequencePreviewMode: false,
+    lastRuleNotice: null,
 
     theme: initialEffectiveTheme,
     styleMode: initialAppPrefs.styleMode,
@@ -593,6 +627,7 @@ export const useWorkspaceStore = create<WorkspaceStoreState>((set, get) => {
         dragTransient: null,
         egoFocus: null,
         consolidateEdgesOverride: null,
+        sequencePreviewMode: false,
         history: dispatcher.getSnapshot(viewId),
         viewports:
           existingVp !== undefined
@@ -713,6 +748,13 @@ export const useWorkspaceStore = create<WorkspaceStoreState>((set, get) => {
       const entity = state.workspace.model.entities[entityId];
       const view = state.workspace.views[state.activeViewId];
       if (entity === undefined || view === undefined) return false;
+
+      const placement = canPlaceEntityInView(state.workspace.model, view, entity.kind, entity);
+      if (!placement.allowed) {
+        set({ lastRuleNotice: placement.reason ?? '当前视图规则不允许放入该实体' });
+        return false;
+      }
+
       if (view.nodes[entityId] !== undefined) {
         if (position !== undefined) {
           const grid = Math.max(10, state.workspace.config.preferences.gridSize || 20);
@@ -1033,6 +1075,12 @@ export const useWorkspaceStore = create<WorkspaceStoreState>((set, get) => {
       const tgt = state.workspace.model.entities[targetEntityId];
       if (src === undefined || tgt === undefined) return null;
 
+      const relRule = evaluateRelationRule(src, tgt);
+      if (!relRule.allowed) {
+        set({ lastRuleNotice: relRule.reason ?? '当前实体间不允许建立该类型连线' });
+        return null;
+      }
+
       const usedIds = new Set<string>([
         state.workspace.config.id,
         ...Object.keys(state.workspace.model.entities),
@@ -1041,10 +1089,10 @@ export const useWorkspaceStore = create<WorkspaceStoreState>((set, get) => {
         ...Object.keys(state.workspace.views),
       ]);
 
-      const isFk = src.kind === 'table' && tgt.kind === 'table';
-      const isDataRw = !isFk && (tgt.kind === 'database' || tgt.kind === 'table' || tgt.kind === 'cache');
-      const isAsync = !isFk && !isDataRw && (src.kind === 'queue' || tgt.kind === 'queue');
-      const relKind: RelationKind = isFk ? 'foreign_key' : isDataRw ? 'data_rw' : isAsync ? 'async' : 'sync';
+      const relKind: RelationKind = relRule.defaultKind;
+      const isFk = relKind === 'foreign_key';
+      const isDataRw = relKind === 'data_rw';
+      const isAsync = relKind === 'async';
 
       let seq = 1;
       let newRelId = `rel_link_${seq}`;
@@ -1122,6 +1170,9 @@ export const useWorkspaceStore = create<WorkspaceStoreState>((set, get) => {
         name: input.name.trim() || `业务链路 ${seq}`,
         steps: [],
       };
+      if (input.entryPoint !== undefined) {
+        newFlow.entryPoint = { ...input.entryPoint };
+      }
       if (input.category !== undefined && input.category.trim() !== '') {
         newFlow.category = input.category.trim();
       }
@@ -1142,6 +1193,42 @@ export const useWorkspaceStore = create<WorkspaceStoreState>((set, get) => {
       });
       set({ activeFlowId: flowId, activeFlowStepOrder: null });
       return flowId;
+    },
+
+    openOrCreateEndpointFlow: (entityId, memberId) => {
+      const state = get();
+      const existing = findFlowForEndpoint(state.workspace.model, entityId, memberId);
+      if (existing !== undefined) {
+        // 已有绑定时序图：纯瞬态打开预览，0 脏盘
+        set({
+          activeFlowId: existing.id,
+          activeFlowStepOrder: null,
+          sequencePreviewMode: true,
+        });
+        return existing.id;
+      }
+
+      const draft = generateEndpointFlowDraft(state.workspace.model, entityId, memberId);
+      if (draft === null) return null;
+
+      get().dispatchCommand({
+        commandId: nextCommandId('model'),
+        timestamp: Date.now(),
+        track: 'model',
+        label: `生成接口时序 ${draft.name}`,
+        doOps: [{ target: 'flow', action: 'upsert', id: draft.id, value: structuredClone(draft) }],
+        undoOps: [{ target: 'flow', action: 'delete', id: draft.id }],
+      });
+      set({
+        activeFlowId: draft.id,
+        activeFlowStepOrder: null,
+        sequencePreviewMode: true,
+      });
+      return draft.id;
+    },
+
+    clearRuleNotice: () => {
+      set({ lastRuleNotice: null });
     },
 
     deleteFlow: (flowId) => {
@@ -1193,6 +1280,17 @@ export const useWorkspaceStore = create<WorkspaceStoreState>((set, get) => {
         if (trimmed === '') delete next.description;
         else next.description = trimmed;
       }
+      if (patch.entryPoint !== undefined) {
+        if (patch.entryPoint === null) {
+          delete next.entryPoint;
+        } else {
+          const ep: EndpointRef = { entityId: patch.entryPoint.entityId };
+          if (patch.entryPoint.memberId !== undefined && patch.entryPoint.memberId !== '') {
+            ep.memberId = patch.entryPoint.memberId;
+          }
+          next.entryPoint = ep;
+        }
+      }
       get().dispatchCommand({
         commandId: nextCommandId('model'),
         timestamp: Date.now(),
@@ -1201,6 +1299,174 @@ export const useWorkspaceStore = create<WorkspaceStoreState>((set, get) => {
         doOps: [{ target: 'flow', action: 'upsert', id: flowId, value: next }],
         undoOps: [{ target: 'flow', action: 'upsert', id: flowId, value: structuredClone(prev) }],
       });
+    },
+
+    addSequenceMessageBetween: (flowId, sourceEntityId, targetEntityId, options) => {
+      const state = get();
+      const flow = state.workspace.model.flows[flowId];
+      const src = state.workspace.model.entities[sourceEntityId];
+      const tgt = state.workspace.model.entities[targetEntityId];
+      if (flow === undefined || src === undefined || tgt === undefined) return null;
+
+      const isSelfCall = sourceEntityId === targetEntityId;
+      let relKind: RelationKind = 'sync';
+      if (!isSelfCall) {
+        const rule = evaluateRelationRule(src, tgt);
+        if (!rule.allowed) {
+          set({ lastRuleNotice: rule.reason ?? '当前实体间不允许建立该调用消息' });
+          return null;
+        }
+        relKind = rule.defaultKind;
+      }
+
+      const customLabel = options?.label?.trim();
+      const customProtocol = options?.protocol?.trim();
+
+      // 若未指定自定义文案，优先复用模型中已存在的同方向关系，避免重复关系膨胀
+      let targetRelation: Relation | undefined;
+      if (customLabel === undefined || customLabel === '') {
+        targetRelation = Object.values(state.workspace.model.relations).find(
+          (r) =>
+            r.source.entityId === sourceEntityId &&
+            r.target.entityId === targetEntityId,
+        );
+      } else {
+        targetRelation = Object.values(state.workspace.model.relations).find(
+          (r) =>
+            r.source.entityId === sourceEntityId &&
+            r.target.entityId === targetEntityId &&
+            (r.label ?? '') === customLabel,
+        );
+      }
+
+      const doOps: PatchOp[] = [];
+      const undoOps: PatchOp[] = [];
+      let relationId: string;
+
+      if (targetRelation !== undefined) {
+        relationId = targetRelation.id;
+      } else {
+        const usedIds = new Set<string>([
+          state.workspace.config.id,
+          ...Object.keys(state.workspace.model.entities),
+          ...Object.keys(state.workspace.model.relations),
+          ...Object.keys(state.workspace.model.flows),
+          ...Object.keys(state.workspace.views),
+        ]);
+        let seq = 1;
+        relationId = `rel_seq_${seq}`;
+        while (usedIds.has(relationId)) {
+          seq += 1;
+          relationId = `rel_seq_${seq}`;
+        }
+
+        const isFk = relKind === 'foreign_key';
+        const isDataRw = relKind === 'data_rw';
+        const isAsync = relKind === 'async';
+        const defaultProto = isSelfCall
+          ? 'Internal'
+          : isDataRw
+            ? 'SQL'
+            : isAsync
+              ? 'Kafka'
+              : 'gRPC';
+        const defaultLabel = isSelfCall
+          ? '内部处理'
+          : isDataRw
+            ? '读写数据'
+            : isAsync
+              ? '发布事件'
+              : '调用';
+
+        const createdRel: Relation = isFk
+          ? {
+              id: relationId,
+              kind: 'foreign_key',
+              source: {
+                entityId: sourceEntityId,
+                ...(src.members?.[0] !== undefined ? { memberId: src.members[0].id } : {}),
+              },
+              target: {
+                entityId: targetEntityId,
+                ...(tgt.members?.[0] !== undefined ? { memberId: tgt.members[0].id } : {}),
+              },
+              cardinality: 'N:1',
+            }
+          : {
+              id: relationId,
+              kind: relKind,
+              source: { entityId: sourceEntityId },
+              target: { entityId: targetEntityId },
+              protocol: customProtocol !== undefined && customProtocol !== '' ? customProtocol : defaultProto,
+              label: customLabel !== undefined && customLabel !== '' ? customLabel : defaultLabel,
+            };
+
+        targetRelation = createdRel;
+        doOps.push({
+          target: 'relation',
+          action: 'upsert',
+          id: relationId,
+          value: structuredClone(createdRel),
+        });
+        undoOps.push({ target: 'relation', action: 'delete', id: relationId });
+      }
+
+      // 计算插入位置与步骤序号（支持追加、行间插入与并行同序号 PAR）
+      const nextFlow = structuredClone(flow);
+      const steps = nextFlow.steps;
+      let insertIdx = steps.length;
+      let nextOrder: number;
+
+      if (
+        options?.insertAfterStepIndex !== undefined &&
+        options.insertAfterStepIndex >= -1 &&
+        options.insertAfterStepIndex < steps.length
+      ) {
+        insertIdx = options.insertAfterStepIndex + 1;
+        const prevStep = options.insertAfterStepIndex >= 0 ? steps[options.insertAfterStepIndex] : undefined;
+        if (options.parallelWithPrevious === true && prevStep !== undefined) {
+          nextOrder = prevStep.order;
+        } else {
+          nextOrder = prevStep !== undefined ? prevStep.order + 1 : 1;
+          for (let i = insertIdx; i < steps.length; i += 1) {
+            if (steps[i]!.order >= nextOrder) {
+              steps[i]!.order += 1;
+            }
+          }
+        }
+      } else {
+        const maxOrder = steps.reduce((acc, s) => Math.max(acc, s.order), 0);
+        const lastStep = steps[steps.length - 1];
+        nextOrder =
+          options?.parallelWithPrevious === true && lastStep !== undefined
+            ? lastStep.order
+            : maxOrder + 1;
+      }
+
+      const newStep: FlowStep = {
+        order: nextOrder,
+        relationId,
+        branch: targetRelation.kind === 'async' ? 'async' : 'main',
+      };
+      if (targetRelation.target.memberId !== undefined) {
+        newStep.memberId = targetRelation.target.memberId;
+      }
+      steps.splice(insertIdx, 0, newStep);
+
+      doOps.push({ target: 'flow', action: 'upsert', id: flowId, value: nextFlow });
+      undoOps.unshift({ target: 'flow', action: 'upsert', id: flowId, value: structuredClone(flow) });
+
+      get().dispatchCommand({
+        commandId: nextCommandId('model'),
+        timestamp: Date.now(),
+        track: 'model',
+        label: `时序图新增消息 ${src.name} -> ${tgt.name}`,
+        doOps,
+        undoOps,
+      });
+
+      set({ activeFlowStepOrder: nextOrder });
+      return { relationId, stepIndex: insertIdx };
     },
 
     addStepToFlow: (flowId, step) => {
@@ -1323,6 +1589,14 @@ export const useWorkspaceStore = create<WorkspaceStoreState>((set, get) => {
       set((state) => ({
         flowRecordingMode: recording && state.activeFlowId !== null,
         flowEditorOpen: recording ? true : state.flowEditorOpen,
+        sequencePreviewMode: recording ? false : state.sequencePreviewMode,
+      }));
+    },
+
+    setSequencePreviewMode: (enabled) => {
+      set((state) => ({
+        sequencePreviewMode: enabled && state.activeFlowId !== null,
+        flowRecordingMode: enabled ? false : state.flowRecordingMode,
       }));
     },
 
@@ -1530,6 +1804,9 @@ export const useWorkspaceStore = create<WorkspaceStoreState>((set, get) => {
       };
       if (input.rootEntityId !== undefined) {
         newView.rootEntityId = input.rootEntityId;
+      }
+      if (input.defaultFlowId !== undefined) {
+        newView.defaultFlowId = input.defaultFlowId;
       }
 
       get().dispatchCommand({
@@ -1803,10 +2080,17 @@ export const useWorkspaceStore = create<WorkspaceStoreState>((set, get) => {
       };
     },
 
-    createEntityAtPosition: (kind, worldX, worldY) => {
+    createEntityAtPosition: (kind, worldX, worldY, preset) => {
       const state = get();
       const view = state.workspace.views[state.activeViewId];
       if (view === undefined) return null;
+
+      const placement = canPlaceEntityInView(state.workspace.model, view, kind);
+      if (!placement.allowed) {
+        set({ lastRuleNotice: placement.reason ?? '当前视图规则不允许新建该类型实体' });
+        return null;
+      }
+      const autoParentId = placement.autoParentId;
 
       const usedIds = new Set<string>([
         state.workspace.config.id,
@@ -1838,19 +2122,25 @@ export const useWorkspaceStore = create<WorkspaceStoreState>((set, get) => {
 
       let newEntity: Entity;
       switch (kind) {
-        case 'table':
+        case 'table': {
+          const tableParentId = autoParentId ?? view.rootEntityId;
+          const tableName =
+            preset?.name !== undefined && preset.name.trim() !== ''
+              ? `${preset.name.trim()}_${seq}`
+              : `new_table_${seq}`;
           newEntity = {
             id: newId,
             kind: 'table',
-            name: `new_table_${seq}`,
-            ...(view.rootEntityId !== undefined ? { parentId: view.rootEntityId } : {}),
-            spec: { schemaName: 'public', tableKind: 'entity' },
+            name: tableName,
+            ...(tableParentId !== undefined ? { parentId: tableParentId } : {}),
+            spec: { schemaName: 'public', tableKind: preset?.tableKind ?? 'entity' },
             members: [
               { id: `col_n${seq}_id`, name: 'id', kind: 'column', dataType: 'uuid', constraints: ['PK'] },
               { id: `col_n${seq}_created_at`, name: 'created_at', kind: 'column', dataType: 'timestamptz', constraints: ['NN'], defaultValue: 'now()' },
             ],
           } satisfies BaseEntity<'table'>;
           break;
+        }
         case 'database':
           newEntity = {
             id: newId,
@@ -1899,8 +2189,9 @@ export const useWorkspaceStore = create<WorkspaceStoreState>((set, get) => {
           newEntity = {
             id: newId,
             kind: 'component',
-            name: `${label} ${seq}`,
-            spec: { responsibility: 'Core Module' },
+            name: preset?.name !== undefined && preset.name.trim() !== '' ? `${preset.name} ${seq}` : `${label} ${seq}`,
+            ...(autoParentId !== undefined ? { parentId: autoParentId } : {}),
+            spec: { responsibility: preset?.responsibility ?? 'Core Module' },
           } satisfies BaseEntity<'component'>;
           break;
         case 'domain':
@@ -2651,6 +2942,7 @@ export const useWorkspaceStore = create<WorkspaceStoreState>((set, get) => {
         egoFocus: flowId !== null ? null : state.egoFocus,
         flowEditorOpen: flowId === null ? false : state.flowEditorOpen,
         flowRecordingMode: flowId === null ? false : state.flowRecordingMode,
+        sequencePreviewMode: flowId === null ? false : state.sequencePreviewMode,
       }));
     },
 

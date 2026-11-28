@@ -42,6 +42,7 @@ import {
   Unlock,
   X,
 } from 'lucide-react';
+import { computeServiceBoundaryContext } from '../../core/engine/boundaryContext';
 import {
   applyAxisGridLock,
   computeDraggedSegmentWaypoints,
@@ -68,10 +69,12 @@ import { CanvasMinimap } from './CanvasMinimap';
 import { EdgeLayer, type EdgeDragPreview } from './EdgeLayer';
 import { EntityCard, type CardPortSide } from './EntityCard';
 import {
+  DND_COMPONENT_PRESET_MIME,
   DND_ENTITY_KIND_MIME,
   DND_EXISTING_ENTITY_MIME,
 } from './LeftNavRail';
 import { RoutingXRayLayer, RoutingXRayTunerCard } from './RoutingXRayLayer';
+import { ServiceBoundaryLayer } from './ServiceBoundaryLayer';
 import {
   VisualGroupLayer,
   type GroupDragTransient,
@@ -190,6 +193,7 @@ export function ArchCanvas({ onFitViewRef, onStatsChange }: ArchCanvasProps) {
   const toggleMinimap = useWorkspaceStore((s) => s.toggleMinimap);
   const toggleLeftNav = useWorkspaceStore((s) => s.toggleLeftNav);
   const addStepToFlow = useWorkspaceStore((s) => s.addStepToFlow);
+  const updateRelation = useWorkspaceStore((s) => s.updateRelation);
   const setFlowEditorOpen = useWorkspaceStore((s) => s.setFlowEditorOpen);
   const setFlowRecordingMode = useWorkspaceStore((s) => s.setFlowRecordingMode);
   const setActiveAdrHighlight = useWorkspaceStore((s) => s.setActiveAdrHighlight);
@@ -222,6 +226,14 @@ export function ArchCanvas({ onFitViewRef, onStatsChange }: ArchCanvasProps) {
     connectFromEntityId?: string;
   } | null>(null);
   const [dropGhostPos, setDropGhostPos] = useState<Point | null>(null);
+  const [recentRelationPicker, setRecentRelationPicker] = useState<{
+    relationId: string;
+    sourceName: string;
+    targetEntityId: string;
+    targetName: string;
+    clientX: number;
+    clientY: number;
+  } | null>(null);
 
   const portDragRef = useRef<{
     pointerId: number;
@@ -263,6 +275,7 @@ export function ArchCanvas({ onFitViewRef, onStatsChange }: ArchCanvasProps) {
   const setDragTransient = useWorkspaceStore((s) => s.setDragTransient);
   const commitNodeMove = useWorkspaceStore((s) => s.commitNodeMove);
   const selectEntity = useWorkspaceStore((s) => s.selectEntity);
+  const focusEntityInWorkspace = useWorkspaceStore((s) => s.focusEntityInWorkspace);
   const toggleEntitySelection = useWorkspaceStore((s) => s.toggleEntitySelection);
   const setSelectedEntityIds = useWorkspaceStore((s) => s.setSelectedEntityIds);
   const selectEdge = useWorkspaceStore((s) => s.selectEdge);
@@ -376,6 +389,12 @@ export function ArchCanvas({ onFitViewRef, onStatsChange }: ArchCanvasProps) {
     () => applyEnvironmentOverlayToModel(workspace.model, activeEnvOverlayId),
     [workspace.model, activeEnvOverlayId],
   );
+
+  // 服务 L3 内部组件边界与上下游外部桩（纯派生，绝不写盘；供渲染与拖线命中共用）
+  const serviceBoundary = useMemo(() => {
+    if (activeView === undefined) return null;
+    return computeServiceBoundaryContext(effectiveModel, activeView, lod);
+  }, [effectiveModel, activeView, lod]);
 
   const projection = useMemo(() => {
     if (activeView === undefined) {
@@ -1059,7 +1078,7 @@ export function ArchCanvas({ onFitViewRef, onStatsChange }: ArchCanvasProps) {
         portDrag.currX = wx;
         portDrag.currY = wy;
 
-        // 确定性包围盒命中检测（不触碰 DOM 布局）
+        // 确定性包围盒命中检测（不触碰 DOM 布局），同时支持命中 L3 外部边界桩
         let hitTarget: string | null = null;
         for (const nid of projection.visibleNodeIds) {
           if (nid === portDrag.sourceEntityId) continue;
@@ -1072,6 +1091,21 @@ export function ArchCanvas({ onFitViewRef, onStatsChange }: ArchCanvasProps) {
           if (wx >= node.x - 10 && wx <= node.x + w + 10 && wy >= node.y - 10 && wy <= node.y + h + 10) {
             hitTarget = nid;
             break;
+          }
+        }
+        if (hitTarget === null && serviceBoundary !== null) {
+          const allStubs = [...serviceBoundary.upstreamStubs, ...serviceBoundary.downstreamStubs];
+          for (const stub of allStubs) {
+            if (stub.entityId === portDrag.sourceEntityId) continue;
+            if (
+              wx >= stub.rect.x - 10 &&
+              wx <= stub.rect.x + stub.rect.width + 10 &&
+              wy >= stub.rect.y - 10 &&
+              wy <= stub.rect.y + stub.rect.height + 10
+            ) {
+              hitTarget = stub.entityId;
+              break;
+            }
           }
         }
         portDrag.hoveredTargetId = hitTarget;
@@ -1238,6 +1272,7 @@ export function ArchCanvas({ onFitViewRef, onStatsChange }: ArchCanvasProps) {
       gridSize,
       lod,
       projection.visibleNodeIds,
+      serviceBoundary,
       setDragTransient,
       setViewport,
       viewport.x,
@@ -1257,7 +1292,24 @@ export function ArchCanvas({ onFitViewRef, onStatsChange }: ArchCanvasProps) {
           e.currentTarget.releasePointerCapture(e.pointerId);
         }
         if (portDrag.hoveredTargetId !== null) {
-          createRelationBetween(portDrag.sourceEntityId, portDrag.hoveredTargetId);
+          const relId = createRelationBetween(portDrag.sourceEntityId, portDrag.hoveredTargetId);
+          if (relId !== null) {
+            const tgtEnt = effectiveModel.entities[portDrag.hoveredTargetId];
+            const srcEnt = effectiveModel.entities[portDrag.sourceEntityId];
+            const callableMembers = (tgtEnt?.members ?? []).filter(
+              (m) => m.kind === 'endpoint' || m.kind === 'topic',
+            );
+            if (tgtEnt !== undefined && callableMembers.length > 0) {
+              setRecentRelationPicker({
+                relationId: relId,
+                sourceName: srcEnt?.name ?? portDrag.sourceEntityId,
+                targetEntityId: tgtEnt.id,
+                targetName: tgtEnt.name,
+                clientX: e.clientX,
+                clientY: e.clientY,
+              });
+            }
+          }
         } else if (portDrag.moved) {
           setQuickSpawnMenu({
             clientX: e.clientX,
@@ -1432,18 +1484,22 @@ export function ArchCanvas({ onFitViewRef, onStatsChange }: ArchCanvasProps) {
     [drillDownEntity],
   );
 
-  // 接收左侧导航栏（实体组件库 / 已有实体池）拖入画布
+  // 接收左侧导航栏（实体组件库 / 服务内部模块预设 / 已有实体池）拖入画布
   const handleCanvasDragOver = useCallback(
     (e: React.DragEvent<SVGSVGElement>) => {
       const types = Array.from(e.dataTransfer.types);
       if (
         !types.includes(DND_ENTITY_KIND_MIME) &&
-        !types.includes(DND_EXISTING_ENTITY_MIME)
+        !types.includes(DND_EXISTING_ENTITY_MIME) &&
+        !types.includes(DND_COMPONENT_PRESET_MIME)
       ) {
         return;
       }
       e.preventDefault();
-      e.dataTransfer.dropEffect = types.includes(DND_ENTITY_KIND_MIME) ? 'copy' : 'move';
+      e.dataTransfer.dropEffect =
+        types.includes(DND_ENTITY_KIND_MIME) || types.includes(DND_COMPONENT_PRESET_MIME)
+          ? 'copy'
+          : 'move';
       const worldX = (e.clientX - viewport.x) / viewport.zoom - 110;
       const worldY = (e.clientY - viewport.y) / viewport.zoom - 45;
       const snappedX = Math.round(worldX / gridSize) * gridSize;
@@ -1469,6 +1525,24 @@ export function ArchCanvas({ onFitViewRef, onStatsChange }: ArchCanvasProps) {
       const worldY = (e.clientY - viewport.y) / viewport.zoom - 45;
       const snappedX = Math.round(worldX / gridSize) * gridSize;
       const snappedY = Math.round(worldY / gridSize) * gridSize;
+
+      const rawPreset = e.dataTransfer.getData(DND_COMPONENT_PRESET_MIME).trim();
+      if (rawPreset !== '') {
+        try {
+          const parsed = JSON.parse(rawPreset) as {
+            kind?: EntityKind;
+            name?: string;
+            responsibility?: string;
+            tableKind?: 'entity' | 'junction' | 'log' | 'partitioned';
+          };
+          if (parsed.kind === 'component' || parsed.kind === 'table') {
+            createEntityAtPosition(parsed.kind, snappedX, snappedY, parsed);
+            return;
+          }
+        } catch {
+          // 忽略格式异常的预设数据
+        }
+      }
 
       const droppedKind = e.dataTransfer.getData(DND_ENTITY_KIND_MIME).trim();
       const validKinds: readonly EntityKind[] = [
@@ -1616,6 +1690,25 @@ export function ArchCanvas({ onFitViewRef, onStatsChange }: ArchCanvasProps) {
           data-layer="viewport-root"
           transform={`translate(${viewport.x}, ${viewport.y}) scale(${viewport.zoom})`}
         >
+          {serviceBoundary !== null && (
+            <ServiceBoundaryLayer
+              context={serviceBoundary}
+              nodes={activeView.nodes}
+              theme={theme}
+              styleMode={styleMode}
+              hoveredConnectStubId={portDragPreview?.hoveredTargetId ?? null}
+              onSelectStub={(eid) => selectEntity(eid)}
+              onDoubleClickStub={(eid) => {
+                if (!drillDownEntity(eid)) {
+                  focusEntityInWorkspace(eid, false);
+                }
+              }}
+              onStartStubConnect={(ev, stubEid, ax, ay) =>
+                handlePortPointerDown(ev, stubEid, 'right', ax, ay)
+              }
+            />
+          )}
+
           <VisualGroupLayer
             groups={activeView.visualGroups ?? []}
             theme={theme}
@@ -2715,6 +2808,72 @@ export function ArchCanvas({ onFitViewRef, onStatsChange }: ArchCanvasProps) {
           </div>
         </div>
       )}
+
+      {/* 连线后顺手绑定目标接口 (Endpoint / Topic) 浮层 */}
+      {recentRelationPicker !== null && (() => {
+        const tgtEnt = workspace.model.entities[recentRelationPicker.targetEntityId];
+        const members = (tgtEnt?.members ?? []).filter(
+          (m) => m.kind === 'endpoint' || m.kind === 'topic',
+        );
+        if (members.length === 0) return null;
+        const vw = typeof window !== 'undefined' ? window.innerWidth : 1280;
+        const vh = typeof window !== 'undefined' ? window.innerHeight : 800;
+        const left = Math.min(recentRelationPicker.clientX + 12, vw - 260);
+        const top = Math.min(recentRelationPicker.clientY + 12, vh - 240);
+        return (
+          <div
+            data-testid="arch-relation-endpoint-picker"
+            style={{ left: `${Math.max(56, left)}px`, top: `${Math.max(56, top)}px` }}
+            className={`fixed z-40 w-[248px] rounded-xl border p-2.5 text-xs shadow-2xl backdrop-blur-xl ${
+              isDark
+                ? 'border-sky-500/40 bg-[#111827]/96 text-slate-200'
+                : 'border-sky-400/50 bg-white/96 text-slate-800'
+            }`}
+          >
+            <div className="mb-1.5 flex items-center justify-between gap-1">
+              <span className="truncate font-mono text-[10px] font-semibold text-sky-400">
+                绑定目标接口 · {recentRelationPicker.targetName}
+              </span>
+              <button
+                type="button"
+                onClick={() => setRecentRelationPicker(null)}
+                className="rounded px-1 text-[10px] opacity-60 hover:opacity-100"
+              >
+                跳过
+              </button>
+            </div>
+            <div className="max-h-44 space-y-1 overflow-y-auto">
+              {members.map((m) => (
+                <button
+                  key={m.id}
+                  type="button"
+                  data-testid={`arch-bind-endpoint-${m.id}`}
+                  onClick={() => {
+                    updateRelation(
+                      recentRelationPicker.relationId,
+                      (prev) => ({
+                        ...prev,
+                        target: { ...prev.target, memberId: m.id },
+                        label: m.name,
+                      }),
+                      `绑定调用接口 ${m.name}`,
+                    );
+                    setRecentRelationPicker(null);
+                  }}
+                  className={`flex w-full items-center justify-between rounded-lg px-2 py-1 text-left transition ${
+                    isDark ? 'hover:bg-sky-500/20' : 'hover:bg-sky-50'
+                  }`}
+                >
+                  <span className="truncate font-mono text-[11px] font-medium">{m.name}</span>
+                  <span className="ml-1 shrink-0 rounded bg-slate-500/15 px-1 py-0.5 font-mono text-[9px] uppercase opacity-70">
+                    {m.kind}
+                  </span>
+                </button>
+              ))}
+            </div>
+          </div>
+        );
+      })()}
 
       {/* Routing X-Ray 开启时左下角浮现的实时调参微卡 */}
       <RoutingXRayTunerCard

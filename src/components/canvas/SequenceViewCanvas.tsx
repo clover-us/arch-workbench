@@ -1,0 +1,2748 @@
+import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react';
+import {
+  ArrowDown,
+  ArrowLeft,
+  ArrowUp,
+  ChevronRight,
+  GitFork,
+  Maximize2,
+  Pencil,
+  Plus,
+  Route,
+  Search,
+  Trash2,
+  UserPlus,
+  X,
+} from 'lucide-react';
+import { applyEnvironmentOverlayToModel } from '../../core/engine/overlays';
+import {
+  computeSequenceLayout,
+  type SequenceFrameKind,
+  type SequenceMessage,
+} from '../../core/engine/sequenceLayout';
+import { ENTITY_ACCENT_COLORS } from '../../core/schema/constants';
+import type { RelationKind } from '../../core/schema/types';
+import { useWorkspaceStore } from '../../store/useWorkspaceStore';
+import { getZoomFactorForSensitivity } from '../../utils/appPreferences';
+
+interface SequenceViewCanvasProps {
+  onFitViewRef?: React.MutableRefObject<(() => void) | null>;
+  /** 瞬态时序预览模式（在架构图内点击「时序图」按钮进入，绝不写盘） */
+  isTransientPreview?: boolean;
+}
+
+const MIN_ZOOM = 0.35;
+const MAX_ZOOM = 2.2;
+
+/** 确定性字符宽度估算（绝不调用 getBoundingClientRect） */
+function estimateLabelWidth(text: string, fontSize: number): number {
+  let width = 0;
+  for (const ch of text) {
+    const code = ch.charCodeAt(0);
+    if (code > 0x2e80) {
+      width += fontSize * 1.02;
+    } else if (ch === ' ' || ch === '.' || ch === '·' || ch === '[' || ch === ']') {
+      width += fontSize * 0.42;
+    } else {
+      width += fontSize * 0.6;
+    }
+  }
+  return Math.ceil(width);
+}
+
+/**
+ * 为手绘风生成确定性的微抖动多段二次贝塞尔路径：
+ * 彻底绕开 SVG `<filter filterUnits="objectBoundingBox">` 对纯水平/纯垂直零宽零高 `<line>` 裁剪成不可见的浏览器规范陷阱。
+ */
+function buildSketchSegmentPath(
+  x1: number,
+  y1: number,
+  x2: number,
+  y2: number,
+  seed: number,
+): string {
+  const dx = x2 - x1;
+  const dy = y2 - y1;
+  const len = Math.hypot(dx, dy);
+  if (len < 1) return `M ${x1} ${y1} L ${x2} ${y2}`;
+  const nx = -dy / len;
+  const ny = dx / len;
+  const segments = Math.max(2, Math.min(10, Math.round(len / 90)));
+  const cmds: string[] = [`M ${x1.toFixed(1)} ${y1.toFixed(1)}`];
+  for (let i = 0; i < segments; i += 1) {
+    const t0 = i / segments;
+    const t1 = (i + 1) / segments;
+    const tm = (t0 + t1) / 2;
+    const amp = Math.sin((seed * 17.3 + i * 2.7) * 1.3) * 1.35;
+    const cx = x1 + dx * tm + nx * amp;
+    const cy = y1 + dy * tm + ny * amp;
+    const ex = x1 + dx * t1;
+    const ey = y1 + dy * t1;
+    cmds.push(`Q ${cx.toFixed(1)} ${cy.toFixed(1)} ${ex.toFixed(1)} ${ey.toFixed(1)}`);
+  }
+  return cmds.join(' ');
+}
+
+function getMessageColor(
+  kind: RelationKind,
+  branch: SequenceMessage['branch'],
+  isDark: boolean,
+): string {
+  if (branch === 'fallback') return isDark ? '#FB7185' : '#E11D48';
+  if (kind === 'async' || branch === 'async') return isDark ? '#34D399' : '#059669';
+  if (kind === 'data_rw' || kind === 'foreign_key') return isDark ? '#FBBF24' : '#D97706';
+  return isDark ? '#38BDF8' : '#0284C7';
+}
+
+function getFrameStyle(
+  kind: SequenceFrameKind,
+  isDark: boolean,
+): { stroke: string; fill: string; badgeBg: string; badgeText: string } {
+  switch (kind) {
+    case 'par':
+      return isDark
+        ? {
+            stroke: 'rgba(139, 92, 246, 0.48)',
+            fill: 'rgba(139, 92, 246, 0.055)',
+            badgeBg: 'rgba(139, 92, 246, 0.24)',
+            badgeText: '#DDD6FE',
+          }
+        : {
+            stroke: 'rgba(124, 58, 237, 0.42)',
+            fill: 'rgba(124, 58, 237, 0.045)',
+            badgeBg: 'rgba(124, 58, 237, 0.14)',
+            badgeText: '#6D28D9',
+          };
+    case 'loop':
+      return isDark
+        ? {
+            stroke: 'rgba(56, 189, 248, 0.45)',
+            fill: 'rgba(56, 189, 248, 0.045)',
+            badgeBg: 'rgba(56, 189, 248, 0.22)',
+            badgeText: '#BAE6FD',
+          }
+        : {
+            stroke: 'rgba(2, 132, 199, 0.40)',
+            fill: 'rgba(2, 132, 199, 0.04)',
+            badgeBg: 'rgba(2, 132, 199, 0.14)',
+            badgeText: '#0369A1',
+          };
+    case 'fallback':
+      return isDark
+        ? {
+            stroke: 'rgba(244, 63, 94, 0.48)',
+            fill: 'rgba(244, 63, 94, 0.05)',
+            badgeBg: 'rgba(244, 63, 94, 0.24)',
+            badgeText: '#FECDD3',
+          }
+        : {
+            stroke: 'rgba(225, 29, 72, 0.40)',
+            fill: 'rgba(225, 29, 72, 0.04)',
+            badgeBg: 'rgba(225, 29, 72, 0.14)',
+            badgeText: '#BE123C',
+          };
+    case 'ref':
+      return isDark
+        ? {
+            stroke: 'rgba(20, 184, 166, 0.58)',
+            fill: 'rgba(20, 184, 166, 0.06)',
+            badgeBg: 'rgba(20, 184, 166, 0.24)',
+            badgeText: '#99F6E4',
+          }
+        : {
+            stroke: 'rgba(13, 148, 136, 0.48)',
+            fill: 'rgba(13, 148, 136, 0.045)',
+            badgeBg: 'rgba(13, 148, 136, 0.14)',
+            badgeText: '#0F766E',
+          };
+    case 'alt':
+      return isDark
+        ? {
+            stroke: 'rgba(245, 158, 11, 0.48)',
+            fill: 'rgba(245, 158, 11, 0.05)',
+            badgeBg: 'rgba(245, 158, 11, 0.22)',
+            badgeText: '#FDE68A',
+          }
+        : {
+            stroke: 'rgba(217, 119, 6, 0.42)',
+            fill: 'rgba(217, 119, 6, 0.04)',
+            badgeBg: 'rgba(217, 119, 6, 0.14)',
+            badgeText: '#B45309',
+          };
+  }
+}
+
+export function SequenceViewCanvas({
+  onFitViewRef,
+  isTransientPreview = false,
+}: SequenceViewCanvasProps) {
+  const workspace = useWorkspaceStore((s) => s.workspace);
+  const activeViewId = useWorkspaceStore((s) => s.activeViewId);
+  const activeFlowId = useWorkspaceStore((s) => s.activeFlowId);
+  const activeFlowStepOrder = useWorkspaceStore((s) => s.activeFlowStepOrder);
+  const activeEnvOverlayId = useWorkspaceStore((s) => s.activeEnvOverlayId);
+  const selectedEntityId = useWorkspaceStore((s) => s.selectedEntityId);
+  const viewports = useWorkspaceStore((s) => s.viewports);
+  const theme = useWorkspaceStore((s) => s.theme);
+  const styleMode = useWorkspaceStore((s) => s.styleMode);
+  const zenMode = useWorkspaceStore((s) => s.zenMode);
+  const leftNavOpen = useWorkspaceStore((s) => s.leftNavOpen);
+  const appPreferences = useWorkspaceStore((s) => s.appPreferences);
+
+  const setViewport = useWorkspaceStore((s) => s.setViewport);
+  const selectEntity = useWorkspaceStore((s) => s.selectEntity);
+  const clearSelection = useWorkspaceStore((s) => s.clearSelection);
+  const setActiveFlow = useWorkspaceStore((s) => s.setActiveFlow);
+  const setActiveFlowStepOrder = useWorkspaceStore((s) => s.setActiveFlowStepOrder);
+  const setFlowEditorOpen = useWorkspaceStore((s) => s.setFlowEditorOpen);
+  const setSequencePreviewMode = useWorkspaceStore((s) => s.setSequencePreviewMode);
+  const createView = useWorkspaceStore((s) => s.createView);
+  const updateActiveView = useWorkspaceStore((s) => s.updateActiveView);
+  const updateRelation = useWorkspaceStore((s) => s.updateRelation);
+  const updateFlowStep = useWorkspaceStore((s) => s.updateFlowStep);
+  const reorderFlowSteps = useWorkspaceStore((s) => s.reorderFlowSteps);
+  const removeFlowStepAt = useWorkspaceStore((s) => s.removeFlowStepAt);
+  const addSequenceMessageBetween = useWorkspaceStore((s) => s.addSequenceMessageBetween);
+
+  const svgRef = useRef<SVGSVGElement | null>(null);
+
+  const activeView = workspace.views[activeViewId];
+  const allFlows = useMemo(
+    () =>
+      Object.values(workspace.model.flows).sort((a, b) =>
+        a.name.localeCompare(b.name),
+      ),
+    [workspace.model.flows],
+  );
+
+  // 决定当前渲染哪条 Flow：优先 activeFlowId，其次视图绑定的 defaultFlowId，最后回退首条链路
+  const resolvedFlowId = useMemo(() => {
+    if (activeFlowId !== null && workspace.model.flows[activeFlowId] !== undefined) {
+      return activeFlowId;
+    }
+    if (
+      activeView?.defaultFlowId !== undefined &&
+      workspace.model.flows[activeView.defaultFlowId] !== undefined
+    ) {
+      return activeView.defaultFlowId;
+    }
+    return allFlows[0]?.id ?? null;
+  }, [activeFlowId, activeView?.defaultFlowId, allFlows, workspace.model.flows]);
+
+  const effectiveModel = useMemo(
+    () => applyEnvironmentOverlayToModel(workspace.model, activeEnvOverlayId),
+    [workspace.model, activeEnvOverlayId],
+  );
+
+  const resolvedFlow =
+    resolvedFlowId !== null ? effectiveModel.flows[resolvedFlowId] : undefined;
+
+  const [expandedSubFlowKeys, setExpandedSubFlowKeys] = useState<Set<string>>(() => new Set());
+  const [flowCallStack, setFlowCallStack] = useState<string[]>([]);
+  const [stagedParticipantIds, setStagedParticipantIds] = useState<string[]>([]);
+  const [participantPickerOpen, setParticipantPickerOpen] = useState(false);
+  const [participantQuery, setParticipantQuery] = useState('');
+  const [hoveredLifeline, setHoveredLifeline] = useState<{
+    entityId: string;
+    worldY: number;
+  } | null>(null);
+  // 瞬态预览态下的自定义生命线列顺序（0 脏盘；保存为独立 flow 视图时则落盘至 view.lifelineOrder）
+  const [transientLifelineOrder, setTransientLifelineOrder] = useState<Record<string, string[]>>({});
+  const [lifelineReorderGhost, setLifelineReorderGhost] = useState<{
+    sourceEntityId: string;
+    sourceName: string;
+    targetIndex: number;
+    indicatorX: number;
+  } | null>(null);
+  const lifelineDragRef = useRef<{
+    pointerId: number;
+    sourceEntityId: string;
+    sourceName: string;
+    startClientX: number;
+    dragging: boolean;
+  } | null>(null);
+  const justReorderedLifelineRef = useRef(false);
+
+  // 生命线拖线松手后瞬间弹出的「文案 + 目标接口 + 协议」一步到位浮层
+  const [postDropEdit, setPostDropEdit] = useState<{
+    flowId: string;
+    stepIndex: number;
+    relationId: string;
+    targetEntityId: string;
+    label: string;
+    protocol: string;
+    memberId: string;
+    screenX: number;
+    screenY: number;
+  } | null>(null);
+  // 时序图专属右键上下文菜单（支持画布空白 / 生命线 / 消息行三种上下文）
+  const [contextMenu, setContextMenu] = useState<
+    | { kind: 'canvas'; x: number; y: number }
+    | { kind: 'lifeline'; x: number; y: number; entityId: string; entityName: string }
+    | {
+        kind: 'message';
+        x: number;
+        y: number;
+        stepIndex: number;
+        order: number;
+        relationId: string;
+        label: string;
+        fromEntityId: string;
+        toEntityId: string;
+        midX: number;
+        msgY: number;
+        isSelfCall: boolean;
+      }
+    | null
+  >(null);
+
+  // 消息行垂直拖拽重排瞬态状态（pointermove 仅更新插入指示线，松手后派发单条 reorderFlowSteps）
+  const [reorderGhost, setReorderGhost] = useState<{
+    sourceStepIndex: number;
+    sourceLabel: string;
+    targetIndex: number;
+    indicatorY: number;
+  } | null>(null);
+
+  const reorderRef = useRef<{
+    pointerId: number;
+    sourceStepIndex: number;
+    sourceLabel: string;
+    startClientY: number;
+    dragging: boolean;
+  } | null>(null);
+  const justReorderedRef = useRef(false);
+
+  // 双击消息文案原地内联重命名态
+  const [editingMsg, setEditingMsg] = useState<{
+    relationId: string;
+    value: string;
+    screenX: number;
+    screenY: number;
+  } | null>(null);
+
+  // 快速插入消息步骤弹窗态
+  const [quickStepDraft, setQuickStepDraft] = useState<{
+    fromEntityId: string;
+    toEntityId: string;
+    label: string;
+    parallelWithPrevious: boolean;
+    insertAfterStepIndex?: number;
+  } | null>(null);
+
+  // 生命线拖拽直连瞬态状态（pointermove 仅更新轻量坐标，绝不派发命令或写盘）
+  const [connectGhost, setConnectGhost] = useState<{
+    sourceEntityId: string;
+    startX: number;
+    startY: number;
+    curX: number;
+    curY: number;
+    hoverTargetEntityId: string | null;
+    draggedOut: boolean;
+  } | null>(null);
+
+  const connectRef = useRef<{
+    pointerId: number;
+    sourceEntityId: string;
+    startX: number;
+    startY: number;
+    draggedOut: boolean;
+  } | null>(null);
+
+  // 切换 Flow 时清空暂存参与者与编辑态
+  useEffect(() => {
+    setStagedParticipantIds([]);
+    setParticipantPickerOpen(false);
+    setEditingMsg(null);
+    setPostDropEdit(null);
+    setQuickStepDraft(null);
+    setContextMenu(null);
+  }, [resolvedFlowId]);
+
+  // Esc 关闭右键菜单 / 弹窗
+  useEffect(() => {
+    const onKeyDown = (e: KeyboardEvent): void => {
+      if (e.key === 'Escape') {
+        setContextMenu(null);
+        setParticipantPickerOpen(false);
+        setPostDropEdit(null);
+      }
+    };
+    window.addEventListener('keydown', onKeyDown);
+    return () => window.removeEventListener('keydown', onKeyDown);
+  }, []);
+
+  const toggleSubFlowExpand = useCallback((expandKey: string) => {
+    setExpandedSubFlowKeys((prev) => {
+      const next = new Set(prev);
+      if (next.has(expandKey)) next.delete(expandKey);
+      else next.add(expandKey);
+      return next;
+    });
+  }, []);
+
+  const drillIntoSubFlow = useCallback(
+    (currentId: string, targetFlowId: string) => {
+      setFlowCallStack((prev) => [...prev, currentId]);
+      setExpandedSubFlowKeys(new Set());
+      setActiveFlow(targetFlowId);
+    },
+    [setActiveFlow],
+  );
+
+  const activeParticipantOrder = useMemo(() => {
+    if (!isTransientPreview && activeView?.kind === 'flow' && activeView.lifelineOrder !== undefined) {
+      return activeView.lifelineOrder;
+    }
+    return resolvedFlowId !== null ? transientLifelineOrder[resolvedFlowId] : undefined;
+  }, [activeView?.kind, activeView?.lifelineOrder, isTransientPreview, resolvedFlowId, transientLifelineOrder]);
+
+  const layout = useMemo(() => {
+    if (resolvedFlow === undefined) return null;
+    const opts: Parameters<typeof computeSequenceLayout>[2] = {
+      expandedSubFlowKeys,
+      extraParticipantIds: stagedParticipantIds,
+    };
+    if (activeParticipantOrder !== undefined && activeParticipantOrder.length > 0) {
+      opts.participantOrder = activeParticipantOrder;
+    }
+    return computeSequenceLayout(effectiveModel, resolvedFlow, opts);
+  }, [activeParticipantOrder, effectiveModel, resolvedFlow, expandedSubFlowKeys, stagedParticipantIds]);
+
+  const availableParticipants = useMemo(() => {
+    const existing = new Set((layout?.lifelines ?? []).map((l) => l.entityId));
+    const q = participantQuery.trim().toLowerCase();
+    return Object.values(workspace.model.entities)
+      .filter((ent) => {
+        if (existing.has(ent.id)) return false;
+        if (ent.kind === 'domain') return false;
+        if (q === '') return true;
+        return (
+          ent.name.toLowerCase().includes(q) ||
+          ent.id.toLowerCase().includes(q) ||
+          ent.kind.toLowerCase().includes(q)
+        );
+      })
+      .sort((a, b) => a.name.localeCompare(b.name));
+  }, [layout?.lifelines, participantQuery, workspace.model.entities]);
+
+  const viewportKey = isTransientPreview ? `__seq_${resolvedFlowId ?? 'none'}` : activeViewId;
+  const viewport = viewports[viewportKey] ?? { x: 80, y: 76, zoom: 1 };
+
+  const panRef = useRef<{
+    pointerId: number;
+    startX: number;
+    startY: number;
+    originX: number;
+    originY: number;
+    moved: boolean;
+  } | null>(null);
+
+  const fitSequenceView = useCallback(() => {
+    if (layout === null) return;
+    const vw = typeof window !== 'undefined' ? window.innerWidth : 1280;
+    const vh = typeof window !== 'undefined' ? window.innerHeight : 800;
+    const leftPad = leftNavOpen ? 330 : 72;
+    const availW = Math.max(360, vw - leftPad - 48);
+    const availH = Math.max(300, vh - 140);
+    const zoom = Math.max(
+      MIN_ZOOM,
+      Math.min(1.15, Math.min(availW / layout.width, availH / layout.height)),
+    );
+    const roundedZoom = Math.round(zoom * 100) / 100;
+    const offsetX = Math.round(leftPad + (availW - layout.width * roundedZoom) / 2);
+    const offsetY = Math.round(72 + Math.max(0, (availH - layout.height * roundedZoom) / 2));
+    setViewport(viewportKey, { x: offsetX, y: offsetY, zoom: roundedZoom });
+  }, [layout, leftNavOpen, setViewport, viewportKey]);
+
+  useEffect(() => {
+    if (onFitViewRef !== undefined) {
+      onFitViewRef.current = fitSequenceView;
+    }
+  }, [onFitViewRef, fitSequenceView]);
+
+  // 首次进入或切换 Flow 时自动居中适配
+  useEffect(() => {
+    if (layout !== null && viewports[viewportKey] === undefined) {
+      fitSequenceView();
+    }
+  }, [fitSequenceView, layout, viewportKey, viewports]);
+
+  const startLifelineConnectDrag = useCallback(
+    (e: React.PointerEvent<SVGElement>, sourceEntityId: string, centerX: number) => {
+      if (e.button !== 0 || resolvedFlow === undefined) return;
+      e.stopPropagation();
+      const worldY = (e.clientY - viewport.y) / viewport.zoom;
+      svgRef.current?.setPointerCapture(e.pointerId);
+      connectRef.current = {
+        pointerId: e.pointerId,
+        sourceEntityId,
+        startX: centerX,
+        startY: worldY,
+        draggedOut: false,
+      };
+      setConnectGhost({
+        sourceEntityId,
+        startX: centerX,
+        startY: worldY,
+        curX: centerX,
+        curY: worldY,
+        hoverTargetEntityId: null,
+        draggedOut: false,
+      });
+    },
+    [resolvedFlow, viewport.y, viewport.zoom],
+  );
+
+  const startLifelineReorderDrag = useCallback(
+    (e: React.PointerEvent<SVGElement>, entityId: string, entityName: string) => {
+      if (e.button !== 0 || resolvedFlow === undefined) return;
+      e.stopPropagation();
+      setContextMenu(null);
+      svgRef.current?.setPointerCapture(e.pointerId);
+      lifelineDragRef.current = {
+        pointerId: e.pointerId,
+        sourceEntityId: entityId,
+        sourceName: entityName,
+        startClientX: e.clientX,
+        dragging: false,
+      };
+    },
+    [resolvedFlow],
+  );
+
+  const startMessageReorderDrag = useCallback(
+    (e: React.PointerEvent<SVGElement>, msg: SequenceMessage) => {
+      if (e.button !== 0 || msg.depth !== 0 || resolvedFlow === undefined) return;
+      e.stopPropagation();
+      setContextMenu(null);
+      svgRef.current?.setPointerCapture(e.pointerId);
+      reorderRef.current = {
+        pointerId: e.pointerId,
+        sourceStepIndex: msg.stepIndex,
+        sourceLabel: msg.label,
+        startClientY: e.clientY,
+        dragging: false,
+      };
+    },
+    [resolvedFlow],
+  );
+
+  const handlePointerDown = useCallback(
+    (e: React.PointerEvent<SVGSVGElement>) => {
+      if (e.button !== 0 && e.button !== 1) return;
+      setParticipantPickerOpen(false);
+      setContextMenu(null);
+      e.currentTarget.setPointerCapture(e.pointerId);
+      panRef.current = {
+        pointerId: e.pointerId,
+        startX: e.clientX,
+        startY: e.clientY,
+        originX: viewport.x,
+        originY: viewport.y,
+        moved: false,
+      };
+    },
+    [viewport.x, viewport.y],
+  );
+
+  const handlePointerMove = useCallback(
+    (e: React.PointerEvent<SVGSVGElement>) => {
+      const lfDrag = lifelineDragRef.current;
+      if (lfDrag !== null && lfDrag.pointerId === e.pointerId) {
+        if (!lfDrag.dragging && Math.abs(e.clientX - lfDrag.startClientX) > 8) {
+          lfDrag.dragging = true;
+        }
+        if (lfDrag.dragging) {
+          const curX = (e.clientX - viewport.x) / viewport.zoom;
+          const lifelines = layout?.lifelines ?? [];
+          if (lifelines.length > 0) {
+            let slotIdx = lifelines.length - 1;
+            let indicatorX =
+              lifelines[lifelines.length - 1]!.headerRect.x +
+              lifelines[lifelines.length - 1]!.headerRect.width +
+              14;
+            for (let i = 0; i < lifelines.length; i += 1) {
+              if (curX < lifelines[i]!.centerX) {
+                slotIdx = i;
+                indicatorX =
+                  i === 0
+                    ? lifelines[0]!.headerRect.x - 14
+                    : Math.round(
+                        (lifelines[i - 1]!.headerRect.x +
+                          lifelines[i - 1]!.headerRect.width +
+                          lifelines[i]!.headerRect.x) /
+                          2,
+                      );
+                break;
+              }
+            }
+            setLifelineReorderGhost({
+              sourceEntityId: lfDrag.sourceEntityId,
+              sourceName: lfDrag.sourceName,
+              targetIndex: slotIdx,
+              indicatorX,
+            });
+          }
+        }
+        return;
+      }
+
+      const reord = reorderRef.current;
+      if (reord !== null && reord.pointerId === e.pointerId) {
+        if (!reord.dragging && Math.abs(e.clientY - reord.startClientY) > 6) {
+          reord.dragging = true;
+        }
+        if (reord.dragging) {
+          const curY = (e.clientY - viewport.y) / viewport.zoom;
+          const rootMsgs = (layout?.messages ?? []).filter((m) => m.depth === 0);
+          if (rootMsgs.length > 0) {
+            let slotIdx = rootMsgs.length - 1;
+            let indicatorY = rootMsgs[rootMsgs.length - 1]!.y + 34;
+            for (let i = 0; i < rootMsgs.length; i += 1) {
+              if (curY < rootMsgs[i]!.y) {
+                slotIdx = i;
+                indicatorY =
+                  i === 0
+                    ? rootMsgs[0]!.y - 34
+                    : Math.round((rootMsgs[i - 1]!.y + rootMsgs[i]!.y) / 2);
+                break;
+              }
+            }
+            const targetStepIndex = rootMsgs[slotIdx]?.stepIndex ?? reord.sourceStepIndex;
+            setReorderGhost({
+              sourceStepIndex: reord.sourceStepIndex,
+              sourceLabel: reord.sourceLabel,
+              targetIndex: targetStepIndex,
+              indicatorY,
+            });
+          }
+        }
+        return;
+      }
+
+      const conn = connectRef.current;
+      if (conn !== null && conn.pointerId === e.pointerId) {
+        const curX = (e.clientX - viewport.x) / viewport.zoom;
+        const curY = (e.clientY - viewport.y) / viewport.zoom;
+        if (Math.abs(curX - conn.startX) > 28) {
+          conn.draggedOut = true;
+        }
+        let hitTarget: string | null = null;
+        let bestDist = 76;
+        for (const lf of layout?.lifelines ?? []) {
+          const dist = Math.abs(curX - lf.centerX);
+          if (dist < bestDist) {
+            bestDist = dist;
+            hitTarget = lf.entityId;
+          }
+        }
+        if (hitTarget === conn.sourceEntityId && !conn.draggedOut) {
+          hitTarget = null;
+        }
+        setConnectGhost({
+          sourceEntityId: conn.sourceEntityId,
+          startX: conn.startX,
+          startY: conn.startY,
+          curX,
+          curY,
+          hoverTargetEntityId: hitTarget,
+          draggedOut: conn.draggedOut,
+        });
+        return;
+      }
+
+      const pan = panRef.current;
+      if (pan === null || pan.pointerId !== e.pointerId) return;
+      const dx = e.clientX - pan.startX;
+      const dy = e.clientY - pan.startY;
+      if (Math.abs(dx) > 3 || Math.abs(dy) > 3) pan.moved = true;
+      setViewport(viewportKey, {
+        x: pan.originX + dx,
+        y: pan.originY + dy,
+        zoom: viewport.zoom,
+      });
+    },
+    [layout?.lifelines, layout?.messages, setViewport, viewport.x, viewport.y, viewport.zoom, viewportKey],
+  );
+
+  const handlePointerUp = useCallback(
+    (e: React.PointerEvent<SVGSVGElement>) => {
+      const lfDrag = lifelineDragRef.current;
+      if (lfDrag !== null && lfDrag.pointerId === e.pointerId) {
+        lifelineDragRef.current = null;
+        if (e.currentTarget.hasPointerCapture(e.pointerId)) {
+          e.currentTarget.releasePointerCapture(e.pointerId);
+        }
+        const ghost = lifelineReorderGhost;
+        setLifelineReorderGhost(null);
+        if (lfDrag.dragging) {
+          justReorderedLifelineRef.current = true;
+          window.setTimeout(() => {
+            justReorderedLifelineRef.current = false;
+          }, 80);
+          if (ghost !== null && layout !== null && resolvedFlowId !== null) {
+            const currentIds = layout.lifelines.map((l) => l.entityId);
+            const fromIdx = currentIds.indexOf(lfDrag.sourceEntityId);
+            if (fromIdx !== -1 && fromIdx !== ghost.targetIndex) {
+              const nextOrder = [...currentIds];
+              const [moved] = nextOrder.splice(fromIdx, 1);
+              if (moved !== undefined) {
+                nextOrder.splice(ghost.targetIndex, 0, moved);
+                if (!isTransientPreview && activeView?.kind === 'flow') {
+                  // 独立时序视图：仅脏标 views/*.view.yaml（严守 Model/View 物理隔离）
+                  updateActiveView(
+                    (prev) => ({ ...prev, lifelineOrder: nextOrder }),
+                    '调整时序图生命线列顺序',
+                  );
+                } else {
+                  // 瞬态预览态：纯内存态调整，0 脏盘
+                  setTransientLifelineOrder((prev) => ({
+                    ...prev,
+                    [resolvedFlowId]: nextOrder,
+                  }));
+                }
+              }
+            }
+          }
+        }
+        return;
+      }
+
+      const reord = reorderRef.current;
+      if (reord !== null && reord.pointerId === e.pointerId) {
+        reorderRef.current = null;
+        if (e.currentTarget.hasPointerCapture(e.pointerId)) {
+          e.currentTarget.releasePointerCapture(e.pointerId);
+        }
+        const ghost = reorderGhost;
+        setReorderGhost(null);
+        if (reord.dragging) {
+          justReorderedRef.current = true;
+          window.setTimeout(() => {
+            justReorderedRef.current = false;
+          }, 80);
+          if (
+            resolvedFlow !== undefined &&
+            ghost !== null &&
+            ghost.targetIndex !== reord.sourceStepIndex
+          ) {
+            reorderFlowSteps(resolvedFlow.id, reord.sourceStepIndex, ghost.targetIndex);
+          }
+        }
+        return;
+      }
+
+      const conn = connectRef.current;
+      if (conn !== null && conn.pointerId === e.pointerId) {
+        connectRef.current = null;
+        if (e.currentTarget.hasPointerCapture(e.pointerId)) {
+          e.currentTarget.releasePointerCapture(e.pointerId);
+        }
+        const ghost = connectGhost;
+        setConnectGhost(null);
+
+        if (
+          resolvedFlow !== undefined &&
+          ghost !== null &&
+          ghost.hoverTargetEntityId !== null &&
+          (ghost.hoverTargetEntityId !== conn.sourceEntityId || ghost.draggedOut)
+        ) {
+          // 根据起始 Y 坐标自动判断是头部插入、两步间插入还是尾部追加
+          const rootMsgs = (layout?.messages ?? []).filter((m) => m.depth === 0);
+          let insertAfterStepIndex: number | undefined;
+          if (rootMsgs.length > 0) {
+            const firstMsg = rootMsgs[0]!;
+            const lastMsg = rootMsgs[rootMsgs.length - 1]!;
+            if (conn.startY < firstMsg.y - 16) {
+              insertAfterStepIndex = -1;
+            } else if (conn.startY < lastMsg.y + 18) {
+              let chosen = -1;
+              for (const rm of rootMsgs) {
+                if (conn.startY >= rm.y - 16) {
+                  chosen = rm.stepIndex;
+                }
+              }
+              insertAfterStepIndex = chosen;
+            }
+          }
+          const addOpts: { insertAfterStepIndex?: number } = {};
+          if (insertAfterStepIndex !== undefined) {
+            addOpts.insertAfterStepIndex = insertAfterStepIndex;
+          }
+          const created = addSequenceMessageBetween(
+            resolvedFlow.id,
+            conn.sourceEntityId,
+            ghost.hoverTargetEntityId,
+            addOpts,
+          );
+          if (created !== null) {
+            const latestWs = useWorkspaceStore.getState().workspace;
+            const rel = latestWs.model.relations[created.relationId];
+            setPostDropEdit({
+              flowId: resolvedFlow.id,
+              stepIndex: created.stepIndex,
+              relationId: created.relationId,
+              targetEntityId: ghost.hoverTargetEntityId,
+              label: rel?.label ?? '',
+              protocol: rel?.protocol ?? 'gRPC',
+              memberId: rel?.target.memberId ?? '',
+              screenX: e.clientX,
+              screenY: e.clientY,
+            });
+          }
+        }
+        return;
+      }
+
+      const pan = panRef.current;
+      if (pan === null || pan.pointerId !== e.pointerId) return;
+      panRef.current = null;
+      if (e.currentTarget.hasPointerCapture(e.pointerId)) {
+        e.currentTarget.releasePointerCapture(e.pointerId);
+      }
+      if (!pan.moved) {
+        clearSelection();
+      }
+    },
+    [
+      activeView?.kind,
+      addSequenceMessageBetween,
+      clearSelection,
+      connectGhost,
+      isTransientPreview,
+      layout,
+      lifelineReorderGhost,
+      reorderFlowSteps,
+      reorderGhost,
+      resolvedFlow,
+      resolvedFlowId,
+      updateActiveView,
+    ],
+  );
+
+  const handleWheel = useCallback(
+    (e: React.WheelEvent<SVGSVGElement>) => {
+      e.preventDefault();
+      const factor =
+        e.deltaY < 0
+          ? getZoomFactorForSensitivity(appPreferences.zoomSensitivity)
+          : 1 / getZoomFactorForSensitivity(appPreferences.zoomSensitivity);
+      const nextZoom = Math.max(
+        MIN_ZOOM,
+        Math.min(MAX_ZOOM, Math.round(viewport.zoom * factor * 100) / 100),
+      );
+      if (nextZoom === viewport.zoom) return;
+      const worldX = (e.clientX - viewport.x) / viewport.zoom;
+      const worldY = (e.clientY - viewport.y) / viewport.zoom;
+      setViewport(viewportKey, {
+        x: e.clientX - worldX * nextZoom,
+        y: e.clientY - worldY * nextZoom,
+        zoom: nextZoom,
+      });
+    },
+    [appPreferences.zoomSensitivity, setViewport, viewport, viewportKey],
+  );
+
+  const isDark = theme === 'dark';
+  const isSketch = styleMode === 'sketch';
+  const canvasBg = isSketch
+    ? isDark
+      ? '#15161B'
+      : '#FBF8F1'
+    : isDark
+      ? '#0B0F17'
+      : '#F8FAFC';
+  const dotColor = isSketch
+    ? isDark
+      ? '#2E313D'
+      : '#D8CFC0'
+    : isDark
+      ? '#1E293B'
+      : '#CBD5E1';
+  const cardBg = isSketch
+    ? isDark
+      ? '#1B1D26'
+      : '#FFFEFA'
+    : isDark
+      ? '#111827'
+      : '#FFFFFF';
+  const cardBorder = isSketch
+    ? isDark
+      ? '#64748B'
+      : '#475569'
+    : isDark
+      ? '#1F2937'
+      : '#CBD5E1';
+  const textPrimary = isDark ? '#F1F5F9' : '#0F172A';
+  const textSecondary = isDark ? '#94A3B8' : '#475569';
+  const lifelineStroke = isDark ? '#334155' : '#94A3B8';
+
+  const scaledGrid = 20 * viewport.zoom;
+  const patternOffsetX = ((viewport.x % scaledGrid) + scaledGrid) % scaledGrid;
+  const patternOffsetY = ((viewport.y % scaledGrid) + scaledGrid) % scaledGrid;
+
+  const handleSaveAsSequenceView = (): void => {
+    if (resolvedFlow === undefined) return;
+    const newViewId = createView({
+      name: `${resolvedFlow.name} · 时序图`,
+      kind: 'flow',
+      defaultFlowId: resolvedFlow.id,
+    });
+    setSequencePreviewMode(false);
+    setActiveFlow(resolvedFlow.id);
+    if (newViewId !== '') {
+      // 视角已在 createView 中自动切换至新时序视图
+    }
+  };
+
+  return (
+    <div className="relative h-full w-full overflow-hidden">
+      <svg
+        ref={svgRef}
+        data-testid="sequence-canvas"
+        data-style-mode={styleMode}
+        className="h-full w-full select-none touch-none"
+        style={{
+          backgroundColor: canvasBg,
+          cursor:
+            connectGhost !== null
+              ? 'crosshair'
+              : reorderGhost !== null
+                ? 'ns-resize'
+                : lifelineReorderGhost !== null
+                  ? 'ew-resize'
+                  : 'grab',
+        }}
+        onPointerDown={handlePointerDown}
+        onPointerMove={handlePointerMove}
+        onPointerUp={handlePointerUp}
+        onPointerCancel={handlePointerUp}
+        onContextMenu={(e) => {
+          e.preventDefault();
+          setParticipantPickerOpen(false);
+          setContextMenu({ kind: 'canvas', x: e.clientX, y: e.clientY });
+        }}
+        onWheel={handleWheel}
+      >
+        <defs>
+          <pattern
+            id="seq-dot-grid"
+            width={scaledGrid}
+            height={scaledGrid}
+            x={patternOffsetX}
+            y={patternOffsetY}
+            patternUnits="userSpaceOnUse"
+          >
+            <circle cx={1} cy={1} r={1} fill={dotColor} />
+          </pattern>
+          <filter id="seq-sketch-stroke" x="-8%" y="-8%" width="116%" height="116%">
+            <feTurbulence
+              type="fractalNoise"
+              baseFrequency="0.032"
+              numOctaves="3"
+              seed="7"
+              result="noise"
+            />
+            <feDisplacementMap
+              in="SourceGraphic"
+              in2="noise"
+              scale="3.2"
+              xChannelSelector="R"
+              yChannelSelector="G"
+            />
+          </filter>
+          <pattern
+            id="seq-sketch-hatch"
+            width="7"
+            height="7"
+            patternUnits="userSpaceOnUse"
+            patternTransform="rotate(42)"
+          >
+            <line x1="0" y1="0" x2="0" y2="7" stroke="#64748B" strokeWidth="1.2" strokeOpacity="0.4" />
+          </pattern>
+        </defs>
+
+        {appPreferences.showGrid && (
+          <rect x={0} y={0} width="100%" height="100%" fill="url(#seq-dot-grid)" />
+        )}
+
+        {layout !== null && layout.lifelines.length > 0 && (
+          <g transform={`translate(${viewport.x}, ${viewport.y}) scale(${viewport.zoom})`}>
+            {/* 顶部链路标题与触发入口摘要 */}
+            <g transform="translate(72, 16)">
+              <text
+                x={0}
+                y={12}
+                fill={textPrimary}
+                fontSize={14}
+                fontWeight={700}
+                className="font-sans"
+              >
+                {layout.flowName}
+              </text>
+              {(layout.trigger !== undefined || layout.criticality !== undefined) && (
+                <text
+                  x={0}
+                  y={28}
+                  fill={textSecondary}
+                  fontSize={10.5}
+                  className="font-mono"
+                >
+                  {[
+                    layout.criticality,
+                    layout.category,
+                    layout.trigger !== undefined ? `Trigger: ${layout.trigger}` : undefined,
+                  ]
+                    .filter((x) => x !== undefined && x !== '')
+                    .join(' · ')}
+                </text>
+              )}
+            </g>
+
+            {/* 1. 控制流片段框（PAR / LOOP / ALT / FALLBACK） */}
+            <g data-layer="sequence-frames">
+              {layout.frames.map((frame) => {
+                const st = getFrameStyle(frame.kind, isDark);
+                const dimmed =
+                  activeFlowStepOrder !== null && !frame.orders.includes(activeFlowStepOrder);
+                const badgeW = Math.max(46, frame.badge.length * 8 + 14);
+                return (
+                  <g key={frame.id} opacity={dimmed ? 0.2 : 1}>
+                    <rect
+                      x={frame.x}
+                      y={frame.y}
+                      width={frame.width}
+                      height={frame.height}
+                      rx={isSketch ? 12 : 8}
+                      fill={st.fill}
+                      stroke={st.stroke}
+                      strokeWidth={isSketch ? 1.6 : 1.2}
+                      strokeDasharray={frame.kind === 'par' ? '6 4' : undefined}
+                      filter={isSketch ? 'url(#seq-sketch-stroke)' : undefined}
+                    />
+                    <rect
+                      x={frame.x}
+                      y={frame.y}
+                      width={badgeW}
+                      height={18}
+                      rx={4}
+                      fill={st.badgeBg}
+                    />
+                    <text
+                      x={frame.x + badgeW / 2}
+                      y={frame.y + 12.5}
+                      textAnchor="middle"
+                      fill={st.badgeText}
+                      fontSize={9.5}
+                      fontWeight={700}
+                      className="font-mono"
+                    >
+                      {frame.badge}
+                    </text>
+                    <text
+                      x={frame.x + badgeW + 8}
+                      y={frame.y + 12.5}
+                      fill={st.badgeText}
+                      fontSize={10}
+                      className="font-mono"
+                    >
+                      {frame.label}
+                    </text>
+                  </g>
+                );
+              })}
+            </g>
+
+            {/* 2. 生命线竖直虚线、可拖拽直连热区、顶部实体卡与底部收口 */}
+            <g data-layer="sequence-lifelines">
+              {layout.lifelines.map((lf, lfIdx) => {
+                const accent = ENTITY_ACCENT_COLORS[lf.entityKind];
+                const selected = selectedEntityId === lf.entityId;
+                const isConnectTarget = connectGhost?.hoverTargetEntityId === lf.entityId;
+                const isHoveredLine = hoveredLifeline?.entityId === lf.entityId;
+                const slidingPortY = isHoveredLine
+                  ? hoveredLifeline.worldY
+                  : lf.lineStartY + 20;
+                const isDraggingThisLifeline =
+                  lifelineReorderGhost?.sourceEntityId === lf.entityId;
+                return (
+                  <g
+                    key={lf.entityId}
+                    data-sequence-lifeline={lf.entityId}
+                    opacity={isDraggingThisLifeline ? 0.45 : 1}
+                    onPointerLeave={() =>
+                      setHoveredLifeline((prev) =>
+                        prev?.entityId === lf.entityId ? null : prev,
+                      )
+                    }
+                    onContextMenu={(e) => {
+                      e.preventDefault();
+                      e.stopPropagation();
+                      setParticipantPickerOpen(false);
+                      setContextMenu({
+                        kind: 'lifeline',
+                        x: e.clientX,
+                        y: e.clientY,
+                        entityId: lf.entityId,
+                        entityName: lf.name,
+                      });
+                    }}
+                  >
+                    {isConnectTarget && (
+                      <rect
+                        x={lf.centerX - 18}
+                        y={lf.lineStartY}
+                        width={36}
+                        height={lf.lineEndY - lf.lineStartY}
+                        rx={12}
+                        fill={isDark ? 'rgba(56, 189, 248, 0.12)' : 'rgba(2, 132, 199, 0.1)'}
+                      />
+                    )}
+
+                    {isSketch ? (
+                      <path
+                        d={buildSketchSegmentPath(
+                          lf.centerX,
+                          lf.lineStartY,
+                          lf.centerX,
+                          lf.lineEndY,
+                          lfIdx + 1,
+                        )}
+                        fill="none"
+                        stroke={isConnectTarget ? '#38BDF8' : lifelineStroke}
+                        strokeWidth={isConnectTarget ? 2.2 : 1.5}
+                        strokeDasharray="7 5"
+                        strokeLinecap="round"
+                      />
+                    ) : (
+                      <line
+                        x1={lf.centerX}
+                        y1={lf.lineStartY}
+                        x2={lf.centerX}
+                        y2={lf.lineEndY}
+                        stroke={isConnectTarget ? '#38BDF8' : lifelineStroke}
+                        strokeWidth={isConnectTarget ? 2.2 : 1.3}
+                        strokeDasharray="6 5"
+                      />
+                    )}
+
+                    {/* 沿生命线全长的透明拖拽画线热区（小蓝点实时跟随鼠标纵坐标滑动，指哪拖哪） */}
+                    <rect
+                      data-sequence-lifeline-drag={lf.entityId}
+                      x={lf.centerX - 14}
+                      y={lf.lineStartY}
+                      width={28}
+                      height={Math.max(20, lf.lineEndY - lf.lineStartY)}
+                      fill="transparent"
+                      style={{ cursor: 'crosshair' }}
+                      onPointerMove={(e) => {
+                        if (connectRef.current !== null || reorderRef.current !== null) return;
+                        const rawY = (e.clientY - viewport.y) / viewport.zoom;
+                        const clampedY = Math.max(
+                          lf.lineStartY + 12,
+                          Math.min(lf.lineEndY - 12, Math.round(rawY)),
+                        );
+                        setHoveredLifeline((prev) =>
+                          prev !== null &&
+                          prev.entityId === lf.entityId &&
+                          Math.abs(prev.worldY - clampedY) < 2
+                            ? prev
+                            : { entityId: lf.entityId, worldY: clampedY },
+                        );
+                      }}
+                      onPointerDown={(e) => startLifelineConnectDrag(e, lf.entityId, lf.centerX)}
+                    >
+                      <title>{`从「${lf.name}」任意位置按住拖拽至目标生命线（或回拖自身）绘制调用消息`}</title>
+                    </rect>
+
+                    {/* 跟随鼠标沿生命线滑行的蓝色拖线锚点 */}
+                    {(isHoveredLine || isConnectTarget) && (
+                      <circle
+                        data-testid={`seq-sliding-port-${lf.entityId}`}
+                        cx={lf.centerX}
+                        cy={slidingPortY}
+                        r={5.5}
+                        fill="#38BDF8"
+                        stroke={canvasBg}
+                        strokeWidth={2}
+                        style={{ cursor: 'crosshair' }}
+                        onPointerDown={(e) => startLifelineConnectDrag(e, lf.entityId, lf.centerX)}
+                      />
+                    )}
+
+                    {/* 生命线顶部实体卡（单击选中检查器，左右拖拽重排列顺序） */}
+                    <g
+                      data-sequence-lifeline-header={lf.entityId}
+                      style={{ cursor: 'grab' }}
+                      onPointerDown={(e) => startLifelineReorderDrag(e, lf.entityId, lf.name)}
+                      onClick={(e) => {
+                        e.stopPropagation();
+                        if (justReorderedLifelineRef.current) return;
+                        selectEntity(lf.entityId);
+                      }}
+                    >
+                      <title>{`单击选中「${lf.name}」；左右拖拽可调整生命线列顺序`}</title>
+                      {isSketch && (
+                        <rect
+                          x={lf.headerRect.x + 4}
+                          y={lf.headerRect.y + 4}
+                          width={lf.headerRect.width}
+                          height={lf.headerRect.height}
+                          rx={11}
+                          fill="url(#seq-sketch-hatch)"
+                          filter="url(#seq-sketch-stroke)"
+                        />
+                      )}
+                      <rect
+                        x={lf.headerRect.x}
+                        y={lf.headerRect.y}
+                        width={lf.headerRect.width}
+                        height={lf.headerRect.height}
+                        rx={isSketch ? 11 : 8}
+                        fill={cardBg}
+                        stroke={selected ? '#38BDF8' : cardBorder}
+                        strokeWidth={selected ? 2 : isSketch ? 1.7 : 1.1}
+                        filter={isSketch ? 'url(#seq-sketch-stroke)' : undefined}
+                      />
+                      <rect
+                        x={lf.headerRect.x}
+                        y={lf.headerRect.y}
+                        width={isSketch ? 6 : 3}
+                        height={lf.headerRect.height}
+                        rx={2}
+                        fill={accent}
+                      />
+                      <text
+                        x={lf.headerRect.x + 14}
+                        y={lf.headerRect.y + 23}
+                        fill={textPrimary}
+                        fontSize={12.5}
+                        fontWeight={600}
+                        className="font-sans"
+                      >
+                        {lf.name.length > 18 ? `${lf.name.slice(0, 17)}…` : lf.name}
+                      </text>
+                      <text
+                        x={lf.headerRect.x + 14}
+                        y={lf.headerRect.y + 41}
+                        fill={textSecondary}
+                        fontSize={9.5}
+                        className="font-mono"
+                      >
+                        {lf.techSummary.length > 22
+                          ? `${lf.techSummary.slice(0, 21)}…`
+                          : lf.techSummary}
+                      </text>
+                    </g>
+
+                    {/* 生命线底部简洁锚框 */}
+                    <rect
+                      x={lf.footerRect.x}
+                      y={lf.footerRect.y}
+                      width={lf.footerRect.width}
+                      height={lf.footerRect.height}
+                      rx={isSketch ? 10 : 6}
+                      fill={cardBg}
+                      stroke={cardBorder}
+                      strokeWidth={1}
+                      opacity={0.85}
+                      filter={isSketch ? 'url(#seq-sketch-stroke)' : undefined}
+                    />
+                    <text
+                      x={lf.centerX}
+                      y={lf.footerRect.y + 21}
+                      textAnchor="middle"
+                      fill={textSecondary}
+                      fontSize={11}
+                      fontWeight={500}
+                    >
+                      {lf.name.length > 18 ? `${lf.name.slice(0, 17)}…` : lf.name}
+                    </text>
+                  </g>
+                );
+              })}
+
+              {/* 激活条 */}
+              {layout.activations.map((act) => (
+                <rect
+                  key={act.id}
+                  x={act.x}
+                  y={act.y}
+                  width={act.width}
+                  height={act.height}
+                  rx={3}
+                  fill={isDark ? '#1E293B' : '#E2E8F0'}
+                  stroke={isDark ? '#38BDF8' : '#0284C7'}
+                  strokeWidth={1}
+                />
+              ))}
+
+              {/* 右侧「+ 添加参与者」直接画布按钮 */}
+              {!zenMode && layout.lifelines.length > 0 && (() => {
+                const lastLf = layout.lifelines[layout.lifelines.length - 1]!;
+                const addX = lastLf.headerRect.x + lastLf.headerRect.width + 28;
+                const addY = lastLf.headerRect.y + 9;
+                return (
+                  <g
+                    data-testid="seq-add-participant-btn"
+                    style={{ cursor: 'pointer' }}
+                    onPointerDown={(e) => e.stopPropagation()}
+                    onClick={(e) => {
+                      e.stopPropagation();
+                      setParticipantPickerOpen((open) => !open);
+                    }}
+                  >
+                    <rect
+                      x={addX}
+                      y={addY}
+                      width={132}
+                      height={38}
+                      rx={isSketch ? 11 : 8}
+                      fill={isDark ? 'rgba(56, 189, 248, 0.06)' : 'rgba(2, 132, 199, 0.05)'}
+                      stroke={isDark ? 'rgba(56, 189, 248, 0.4)' : 'rgba(2, 132, 199, 0.45)'}
+                      strokeWidth={1.2}
+                      strokeDasharray="5 4"
+                    />
+                    <text
+                      x={addX + 66}
+                      y={addY + 23}
+                      textAnchor="middle"
+                      fill={isDark ? '#38BDF8' : '#0284C7'}
+                      fontSize={11.5}
+                      fontWeight={600}
+                      className="font-sans"
+                    >
+                      + 添加参与者
+                    </text>
+                  </g>
+                );
+              })()}
+            </g>
+
+            {/* 3. 消息箭头、步骤号、调用点与备注 */}
+            <g data-layer="sequence-messages">
+              {layout.messages.map((msg, idx) => {
+                const isActive =
+                  activeFlowStepOrder === null || activeFlowStepOrder === msg.order;
+                const color = getMessageColor(msg.relationKind, msg.branch, isDark);
+                const dir = msg.toX >= msg.fromX ? 1 : -1;
+                const x1 = msg.fromX + (msg.isSelfCall ? 5 : dir * 5);
+                const x2 = msg.toX - (msg.isSelfCall ? -5 : dir * 6);
+                const midX = msg.isSelfCall ? msg.fromX + 58 : (x1 + x2) / 2;
+
+                const mainText = [
+                  msg.memberName !== undefined ? `${msg.label} · ${msg.memberName}` : msg.label,
+                  `[${msg.protocol}]`,
+                ].join(' ');
+                const subParts = [
+                  msg.payloadSummary,
+                  msg.timeoutMs !== undefined ? `${msg.timeoutMs}ms` : undefined,
+                  msg.note,
+                ].filter((p) => p !== undefined && p !== '');
+                const subText = subParts.join(' · ');
+
+                // 统一计算「序号胶囊 + 主文案 + 可选子时序展开/钻取芯片」整体宽度，永不重叠
+                const isWideOrder = msg.displayOrder.length > 2;
+                const badgeW = isWideOrder ? Math.max(24, msg.displayOrder.length * 6.5 + 8) : 17;
+                const badgeGap = 6;
+                const mainTextW = estimateLabelWidth(mainText, 11.5);
+                const hasSubFlow = msg.subFlowId !== undefined;
+                const subChipText = msg.isExpandedSubFlow
+                  ? '⊖ 收起'
+                  : `⊕ 子时序(${msg.subFlowStepCount ?? 0})`;
+                const subChipW = hasSubFlow ? estimateLabelWidth(subChipText, 9.5) + 14 : 0;
+                const drillBtnW = hasSubFlow ? 20 : 0;
+                const extraSubW = hasSubFlow ? 8 + subChipW + 4 + drillBtnW : 0;
+
+                const pillContentW = badgeW + badgeGap + mainTextW + extraSubW;
+                const pillStartX = msg.isSelfCall
+                  ? msg.fromX + 16
+                  : Math.round(midX - pillContentW / 2);
+                const badgeCx = pillStartX + badgeW / 2;
+                const mainTextX = pillStartX + badgeW + badgeGap;
+                const subChipX = mainTextX + mainTextW + 8;
+                const drillBtnX = subChipX + subChipW + 4;
+                const subTextW = subText !== '' ? estimateLabelWidth(subText, 10) : 0;
+
+                return (
+                  <g
+                    key={`seq-msg-${idx}-${msg.relationId}`}
+                    data-sequence-step={msg.order}
+                    opacity={
+                      reorderGhost?.sourceStepIndex === msg.stepIndex && msg.depth === 0
+                        ? 0.35
+                        : isActive
+                          ? 1
+                          : 0.2
+                    }
+                    style={{
+                      cursor: msg.depth === 0 ? 'grab' : 'pointer',
+                      transition: 'opacity 140ms ease',
+                    }}
+                    onPointerDown={(e) => {
+                      if (msg.depth === 0) {
+                        startMessageReorderDrag(e, msg);
+                      } else {
+                        e.stopPropagation();
+                      }
+                    }}
+                    onContextMenu={(e) => {
+                      if (msg.depth !== 0) return;
+                      e.preventDefault();
+                      e.stopPropagation();
+                      setParticipantPickerOpen(false);
+                      setContextMenu({
+                        kind: 'message',
+                        x: e.clientX,
+                        y: e.clientY,
+                        stepIndex: msg.stepIndex,
+                        order: msg.order,
+                        relationId: msg.relationId,
+                        label: workspace.model.relations[msg.relationId]?.label ?? msg.label,
+                        fromEntityId: msg.fromEntityId,
+                        toEntityId: msg.toEntityId,
+                        midX,
+                        msgY: msg.y,
+                        isSelfCall: msg.isSelfCall,
+                      });
+                    }}
+                    onClick={(e) => {
+                      e.stopPropagation();
+                      if (justReorderedRef.current) return;
+                      setActiveFlowStepOrder(
+                        activeFlowStepOrder === msg.order ? null : msg.order,
+                      );
+                    }}
+                    onDoubleClick={(e) => {
+                      e.stopPropagation();
+                      const rel = workspace.model.relations[msg.relationId];
+                      setEditingMsg({
+                        relationId: msg.relationId,
+                        value: rel?.label ?? msg.label,
+                        screenX: viewport.x + (msg.isSelfCall ? msg.fromX + 90 : midX) * viewport.zoom,
+                        screenY: viewport.y + (msg.y - 16) * viewport.zoom,
+                      });
+                    }}
+                  >
+                    {/* 整条消息行连续透明命中区：保证点击/右键/垂直拖拽排序不漏击空隙 */}
+                    <rect
+                      x={msg.isSelfCall ? msg.fromX + 4 : Math.min(x1, x2)}
+                      y={msg.y - 26}
+                      width={msg.isSelfCall ? Math.max(120, pillContentW + 24) : Math.max(80, Math.abs(x2 - x1))}
+                      height={msg.isSelfCall ? 56 : 44}
+                      fill="transparent"
+                    />
+                    {msg.isSelfCall ? (
+                      <>
+                        <path
+                          d={`M ${msg.fromX + 5} ${msg.y} H ${msg.fromX + 76} V ${msg.y + 26} H ${msg.fromX + 8}`}
+                          fill="none"
+                          stroke={color}
+                          strokeWidth={isSketch ? 2.1 : 1.7}
+                          strokeDasharray={msg.isAsync ? '6 4' : undefined}
+                          strokeLinecap="round"
+                          strokeLinejoin="round"
+                        />
+                        <path
+                          d={`M ${msg.fromX + 6} ${msg.y + 26} L ${msg.fromX + 14} ${msg.y + 21} L ${msg.fromX + 14} ${msg.y + 31} Z`}
+                          fill={color}
+                        />
+                      </>
+                    ) : (
+                      <>
+                        {isSketch ? (
+                          <path
+                            d={buildSketchSegmentPath(x1, msg.y, x2, msg.y, idx + 11)}
+                            fill="none"
+                            stroke={color}
+                            strokeWidth={2.0}
+                            strokeDasharray={msg.isAsync ? '7 5' : undefined}
+                            strokeLinecap="round"
+                          />
+                        ) : (
+                          <line
+                            x1={x1}
+                            y1={msg.y}
+                            x2={x2}
+                            y2={msg.y}
+                            stroke={color}
+                            strokeWidth={1.7}
+                            strokeDasharray={msg.isAsync ? '6 4' : undefined}
+                          />
+                        )}
+                        <path
+                          d={`M ${x2} ${msg.y} L ${x2 - dir * 9} ${msg.y - 4.5} L ${x2 - dir * 9} ${msg.y + 4.5} Z`}
+                          fill={color}
+                        />
+                      </>
+                    )}
+
+                    {/* 统一背景胶囊：彻底隔断跨越的竖直生命线，并保证序号圆标与文案永不重叠 */}
+                    <rect
+                      x={pillStartX - 6}
+                      y={msg.y - 25}
+                      width={pillContentW + 12}
+                      height={20}
+                      rx={6}
+                      fill={canvasBg}
+                      fillOpacity={0.92}
+                    />
+
+                    {/* 步骤序号圆标 / 嵌套序号胶囊 */}
+                    <rect
+                      x={pillStartX}
+                      y={msg.y - 23.5}
+                      width={badgeW}
+                      height={17}
+                      rx={8.5}
+                      fill={color}
+                    />
+                    <text
+                      x={badgeCx}
+                      y={msg.y - 11.5}
+                      textAnchor="middle"
+                      fill="#0B0F17"
+                      fontSize={isWideOrder ? 8.5 : 9.5}
+                      fontWeight={700}
+                      className="font-mono"
+                    >
+                      {msg.displayOrder}
+                    </text>
+
+                    {/* 主调用文案 */}
+                    <text
+                      x={mainTextX}
+                      y={msg.y - 11}
+                      textAnchor="start"
+                      fill={textPrimary}
+                      fontSize={11.5}
+                      fontWeight={600}
+                    >
+                      {mainText}
+                    </text>
+
+                    {/* 组合式子时序内联展开 / 独立钻取芯片（纯瞬态，0 脏盘） */}
+                    {hasSubFlow && msg.subFlowId !== undefined && (
+                      <g>
+                        <g
+                          data-testid={`seq-toggle-subflow-${msg.expandKey}`}
+                          style={{ cursor: 'pointer' }}
+                          onPointerDown={(e) => e.stopPropagation()}
+                          onClick={(e) => {
+                            e.stopPropagation();
+                            toggleSubFlowExpand(msg.expandKey);
+                          }}
+                        >
+                          <rect
+                            x={subChipX}
+                            y={msg.y - 23}
+                            width={subChipW}
+                            height={16}
+                            rx={8}
+                            fill={
+                              msg.isExpandedSubFlow
+                                ? isDark
+                                  ? 'rgba(20, 184, 166, 0.28)'
+                                  : 'rgba(13, 148, 136, 0.18)'
+                                : isDark
+                                  ? 'rgba(56, 189, 248, 0.2)'
+                                  : 'rgba(2, 132, 199, 0.14)'
+                            }
+                            stroke={
+                              msg.isExpandedSubFlow
+                                ? isDark
+                                  ? '#2DD4BF'
+                                  : '#0D9488'
+                                : isDark
+                                  ? '#38BDF8'
+                                  : '#0284C7'
+                            }
+                            strokeWidth={0.9}
+                          />
+                          <text
+                            x={subChipX + subChipW / 2}
+                            y={msg.y - 12}
+                            textAnchor="middle"
+                            fill={
+                              msg.isExpandedSubFlow
+                                ? isDark
+                                  ? '#99F6E4'
+                                  : '#0F766E'
+                                : isDark
+                                  ? '#7DD3FC'
+                                  : '#0369A1'
+                            }
+                            fontSize={9}
+                            fontWeight={600}
+                            className="font-mono"
+                          >
+                            {subChipText}
+                          </text>
+                        </g>
+                        <g
+                          data-testid={`seq-drill-subflow-${msg.expandKey}`}
+                          style={{ cursor: 'pointer' }}
+                          onPointerDown={(e) => e.stopPropagation()}
+                          onClick={(e) => {
+                            e.stopPropagation();
+                            if (resolvedFlowId !== null && msg.subFlowId !== undefined) {
+                              drillIntoSubFlow(resolvedFlowId, msg.subFlowId);
+                            }
+                          }}
+                        >
+                          <title>{`独立进入子时序：${msg.subFlowName ?? msg.subFlowId}`}</title>
+                          <rect
+                            x={drillBtnX}
+                            y={msg.y - 23}
+                            width={drillBtnW}
+                            height={16}
+                            rx={8}
+                            fill={isDark ? 'rgba(148, 163, 184, 0.16)' : 'rgba(15, 23, 42, 0.08)'}
+                          />
+                          <text
+                            x={drillBtnX + drillBtnW / 2}
+                            y={msg.y - 12}
+                            textAnchor="middle"
+                            fill={textPrimary}
+                            fontSize={9.5}
+                            fontWeight={700}
+                            className="font-mono"
+                          >
+                            ↗
+                          </text>
+                        </g>
+                      </g>
+                    )}
+
+                    {/* 载荷 / 超时 / 备注副文案 */}
+                    {subText !== '' && (
+                      <>
+                        <rect
+                          x={
+                            msg.isSelfCall
+                              ? msg.fromX + 80
+                              : Math.round(midX - subTextW / 2 - 5)
+                          }
+                          y={msg.y + 5}
+                          width={subTextW + 10}
+                          height={15}
+                          rx={4}
+                          fill={canvasBg}
+                          fillOpacity={0.86}
+                        />
+                        <text
+                          x={msg.isSelfCall ? msg.fromX + 84 : midX}
+                          y={msg.y + 16}
+                          textAnchor={msg.isSelfCall ? 'start' : 'middle'}
+                          fill={textSecondary}
+                          fontSize={10}
+                          className="font-mono"
+                        >
+                          {subText}
+                        </text>
+                      </>
+                    )}
+                  </g>
+                );
+              })}
+            </g>
+            {/* 4. 生命线列排序指示线 & 消息垂直拖拽排序指示线 & 生命线实时拖拽画线幽灵箭头 */}
+            {lifelineReorderGhost !== null && layout.lifelines.length > 0 && (() => {
+              const yStart = layout.lifelines[0]!.headerRect.y - 10;
+              const yEnd = layout.lifelines[0]!.footerRect.y + 42;
+              return (
+                <g pointerEvents="none" data-testid="sequence-lifeline-reorder-ghost">
+                  <line
+                    x1={lifelineReorderGhost.indicatorX}
+                    y1={yStart}
+                    x2={lifelineReorderGhost.indicatorX}
+                    y2={yEnd}
+                    stroke="#38BDF8"
+                    strokeWidth={2.5}
+                    strokeDasharray="6 4"
+                  />
+                  <circle cx={lifelineReorderGhost.indicatorX} cy={yStart} r={4.5} fill="#38BDF8" />
+                  <circle cx={lifelineReorderGhost.indicatorX} cy={yEnd} r={4.5} fill="#38BDF8" />
+                </g>
+              );
+            })()}
+
+            {reorderGhost !== null && layout.lifelines.length > 0 && (() => {
+              const xStart = layout.lifelines[0]!.centerX - 36;
+              const xEnd = layout.lifelines[layout.lifelines.length - 1]!.centerX + 36;
+              const labelX = Math.round((xStart + xEnd) / 2);
+              const tip = `移动「${reorderGhost.sourceLabel}」至此位置`;
+              const tipW = estimateLabelWidth(tip, 10) + 20;
+              return (
+                <g pointerEvents="none" data-testid="sequence-reorder-ghost">
+                  <line
+                    x1={xStart}
+                    y1={reorderGhost.indicatorY}
+                    x2={xEnd}
+                    y2={reorderGhost.indicatorY}
+                    stroke="#38BDF8"
+                    strokeWidth={2.2}
+                    strokeDasharray="6 4"
+                  />
+                  <circle cx={xStart} cy={reorderGhost.indicatorY} r={4} fill="#38BDF8" />
+                  <circle cx={xEnd} cy={reorderGhost.indicatorY} r={4} fill="#38BDF8" />
+                  <rect
+                    x={labelX - tipW / 2}
+                    y={reorderGhost.indicatorY - 11}
+                    width={tipW}
+                    height={22}
+                    rx={11}
+                    fill={isDark ? '#0F172A' : '#FFFFFF'}
+                    stroke="#38BDF8"
+                    strokeWidth={1.1}
+                  />
+                  <text
+                    x={labelX}
+                    y={reorderGhost.indicatorY + 3.5}
+                    textAnchor="middle"
+                    fill="#38BDF8"
+                    fontSize={10}
+                    fontWeight={600}
+                    className="font-mono"
+                  >
+                    {tip}
+                  </text>
+                </g>
+              );
+            })()}
+
+            {connectGhost !== null && (() => {
+              const targetLf =
+                connectGhost.hoverTargetEntityId !== null
+                  ? layout.lifelines.find((l) => l.entityId === connectGhost.hoverTargetEntityId)
+                  : undefined;
+              const endX = targetLf !== undefined ? targetLf.centerX : connectGhost.curX;
+              const endY = connectGhost.startY;
+              const isSelfPreview =
+                targetLf !== undefined &&
+                targetLf.entityId === connectGhost.sourceEntityId &&
+                connectGhost.draggedOut;
+              const dir = endX >= connectGhost.startX ? 1 : -1;
+              const srcName =
+                workspace.model.entities[connectGhost.sourceEntityId]?.name ??
+                connectGhost.sourceEntityId;
+              const tgtName =
+                targetLf !== undefined ? targetLf.name : '拖向目标生命线…';
+              const previewText = isSelfPreview
+                ? `${srcName} ↺ 自调用`
+                : `${srcName} → ${tgtName}`;
+              const previewW = estimateLabelWidth(previewText, 10.5) + 18;
+              const labelCx = isSelfPreview
+                ? connectGhost.startX + 68
+                : (connectGhost.startX + endX) / 2;
+
+              return (
+                <g pointerEvents="none" data-testid="sequence-connect-ghost">
+                  {isSelfPreview ? (
+                    <>
+                      <path
+                        d={`M ${connectGhost.startX + 4} ${endY} H ${connectGhost.startX + 74} V ${endY + 26} H ${connectGhost.startX + 8}`}
+                        fill="none"
+                        stroke="#38BDF8"
+                        strokeWidth={2}
+                        strokeDasharray="5 4"
+                      />
+                      <path
+                        d={`M ${connectGhost.startX + 6} ${endY + 26} L ${connectGhost.startX + 14} ${endY + 21} L ${connectGhost.startX + 14} ${endY + 31} Z`}
+                        fill="#38BDF8"
+                      />
+                    </>
+                  ) : (
+                    <>
+                      <line
+                        x1={connectGhost.startX}
+                        y1={endY}
+                        x2={endX}
+                        y2={endY}
+                        stroke="#38BDF8"
+                        strokeWidth={2}
+                        strokeDasharray="5 4"
+                      />
+                      <path
+                        d={`M ${endX} ${endY} L ${endX - dir * 9} ${endY - 4.5} L ${endX - dir * 9} ${endY + 4.5} Z`}
+                        fill="#38BDF8"
+                      />
+                    </>
+                  )}
+                  <rect
+                    x={labelCx - previewW / 2}
+                    y={endY - 26}
+                    width={previewW}
+                    height={20}
+                    rx={10}
+                    fill={isDark ? '#0F172A' : '#FFFFFF'}
+                    stroke="#38BDF8"
+                    strokeWidth={1}
+                  />
+                  <text
+                    x={labelCx}
+                    y={endY - 12.5}
+                    textAnchor="middle"
+                    fill="#38BDF8"
+                    fontSize={10.5}
+                    fontWeight={600}
+                    className="font-mono"
+                  >
+                    {previewText}
+                  </text>
+                </g>
+              );
+            })()}
+          </g>
+        )}
+      </svg>
+
+      {/* 生命线拖线松手后瞬间弹出的「消息文案 + 目标接口 (Endpoint) + 协议」一步到位微卡 */}
+      {postDropEdit !== null && (() => {
+        const tgtEnt = workspace.model.entities[postDropEdit.targetEntityId];
+        const callableMembers = (tgtEnt?.members ?? []).filter(
+          (m) => m.kind === 'endpoint' || m.kind === 'topic',
+        );
+        const vw = typeof window !== 'undefined' ? window.innerWidth : 1280;
+        const vh = typeof window !== 'undefined' ? window.innerHeight : 800;
+        const left = Math.max(56, Math.min(postDropEdit.screenX - 130, vw - 296));
+        const top = Math.max(64, Math.min(postDropEdit.screenY + 14, vh - 260));
+
+        const commitPostDrop = (overrideMemberId?: string, overrideLabel?: string): void => {
+          const nextLabel = (overrideLabel ?? postDropEdit.label).trim();
+          const nextProto = postDropEdit.protocol.trim();
+          const nextMemberId = overrideMemberId ?? postDropEdit.memberId;
+          updateRelation(
+            postDropEdit.relationId,
+            (prev) => {
+              const next = { ...prev, target: { ...prev.target } };
+              if (nextLabel !== '') next.label = nextLabel;
+              if (nextProto !== '') next.protocol = nextProto;
+              if (nextMemberId !== '') next.target.memberId = nextMemberId;
+              else delete next.target.memberId;
+              return next;
+            },
+            `完善调用消息 ${nextLabel || postDropEdit.relationId}`,
+          );
+          updateFlowStep(postDropEdit.flowId, postDropEdit.stepIndex, (prev) => {
+            const next = { ...prev };
+            if (nextMemberId !== '') next.memberId = nextMemberId;
+            else delete next.memberId;
+            return next;
+          });
+          setPostDropEdit(null);
+        };
+
+        return (
+          <div
+            data-testid="seq-post-drop-popover"
+            style={{ left: `${left}px`, top: `${top}px` }}
+            onPointerDown={(e) => e.stopPropagation()}
+            className={`fixed z-45 w-[280px] rounded-xl border p-3 text-xs shadow-2xl backdrop-blur-xl ${
+              isDark
+                ? 'border-sky-500/45 bg-[#111827]/96 text-slate-200'
+                : 'border-sky-400/60 bg-white/96 text-slate-800'
+            }`}
+          >
+            <div className="mb-2 flex items-center justify-between">
+              <span className="font-mono text-[10.5px] font-semibold text-sky-400">
+                完善消息 · → {tgtEnt?.name ?? postDropEdit.targetEntityId}
+              </span>
+              <button
+                type="button"
+                onClick={() => setPostDropEdit(null)}
+                className="rounded p-0.5 opacity-60 hover:opacity-100"
+              >
+                <X className="h-3.5 w-3.5" />
+              </button>
+            </div>
+            <div className="space-y-2">
+              <div className="grid grid-cols-3 gap-1.5">
+                <input
+                  data-testid="seq-post-drop-label-input"
+                  type="text"
+                  autoFocus
+                  value={postDropEdit.label}
+                  onChange={(e) =>
+                    setPostDropEdit((prev) => (prev ? { ...prev, label: e.target.value } : null))
+                  }
+                  onKeyDown={(e) => {
+                    if (e.key === 'Enter') commitPostDrop();
+                    else if (e.key === 'Escape') setPostDropEdit(null);
+                  }}
+                  placeholder="调用文案…"
+                  className={`col-span-2 rounded-lg border px-2 py-1 text-xs outline-none ${
+                    isDark
+                      ? 'border-slate-700 bg-[#0B0F17] text-slate-100'
+                      : 'border-slate-300 bg-slate-50 text-slate-900'
+                  }`}
+                />
+                <input
+                  type="text"
+                  value={postDropEdit.protocol}
+                  onChange={(e) =>
+                    setPostDropEdit((prev) => (prev ? { ...prev, protocol: e.target.value } : null))
+                  }
+                  onKeyDown={(e) => {
+                    if (e.key === 'Enter') commitPostDrop();
+                    else if (e.key === 'Escape') setPostDropEdit(null);
+                  }}
+                  placeholder="gRPC"
+                  className={`rounded-lg border px-1.5 py-1 font-mono text-[11px] outline-none ${
+                    isDark
+                      ? 'border-slate-700 bg-[#0B0F17] text-slate-100'
+                      : 'border-slate-300 bg-slate-50 text-slate-900'
+                  }`}
+                />
+              </div>
+
+              {callableMembers.length > 0 && (
+                <div>
+                  <div className="mb-1 font-mono text-[9.5px] opacity-65">
+                    顺手绑定目标接口（自动激活 REF 子时序关联）：
+                  </div>
+                  <div className="flex flex-wrap gap-1">
+                    {callableMembers.map((m) => {
+                      const active = postDropEdit.memberId === m.id;
+                      return (
+                        <button
+                          key={m.id}
+                          type="button"
+                          data-testid={`seq-post-drop-member-${m.id}`}
+                          onClick={() =>
+                            commitPostDrop(
+                              m.id,
+                              postDropEdit.label === '' || postDropEdit.label === '调用'
+                                ? m.name
+                                : postDropEdit.label,
+                            )
+                          }
+                          className={`rounded-md border px-1.5 py-0.5 font-mono text-[10px] transition ${
+                            active
+                              ? 'border-sky-400 bg-sky-500/20 text-sky-300'
+                              : isDark
+                                ? 'border-slate-700 bg-slate-800/70 text-slate-300 hover:border-sky-500/50 hover:text-sky-300'
+                                : 'border-slate-200 bg-slate-100 text-slate-700 hover:border-sky-400 hover:bg-sky-50'
+                          }`}
+                        >
+                          {m.name}
+                        </button>
+                      );
+                    })}
+                  </div>
+                </div>
+              )}
+
+              <div className="flex items-center justify-end gap-1.5 pt-0.5">
+                <button
+                  type="button"
+                  onClick={() => setPostDropEdit(null)}
+                  className="rounded-lg px-2 py-1 text-[10.5px] opacity-70 hover:opacity-100"
+                >
+                  跳过 (Esc)
+                </button>
+                <button
+                  type="button"
+                  data-testid="seq-post-drop-confirm-btn"
+                  onClick={() => commitPostDrop()}
+                  className="rounded-lg bg-sky-500 px-2.5 py-1 font-mono text-[10.5px] font-semibold text-slate-950 hover:bg-sky-400"
+                >
+                  确定 (Enter)
+                </button>
+              </div>
+            </div>
+          </div>
+        );
+      })()}
+
+      {/* 双击消息文案原地内联重命名输入框 */}
+      {editingMsg !== null && (
+        <div
+          style={{
+            left: `${Math.max(80, editingMsg.screenX - 110)}px`,
+            top: `${Math.max(64, editingMsg.screenY - 16)}px`,
+          }}
+          className="fixed z-40"
+        >
+          <input
+            data-testid="seq-inline-label-input"
+            type="text"
+            autoFocus
+            value={editingMsg.value}
+            onChange={(e) => setEditingMsg((prev) => (prev ? { ...prev, value: e.target.value } : null))}
+            onKeyDown={(e) => {
+              if (e.key === 'Enter') {
+                const nextVal = editingMsg.value.trim();
+                if (nextVal !== '') {
+                  updateRelation(
+                    editingMsg.relationId,
+                    (prev) => ({ ...prev, label: nextVal }),
+                    `修改调用文案 ${nextVal}`,
+                  );
+                }
+                setEditingMsg(null);
+              } else if (e.key === 'Escape') {
+                setEditingMsg(null);
+              }
+            }}
+            onBlur={() => {
+              const nextVal = editingMsg.value.trim();
+              if (nextVal !== '') {
+                updateRelation(
+                  editingMsg.relationId,
+                  (prev) => ({ ...prev, label: nextVal }),
+                  `修改调用文案 ${nextVal}`,
+                );
+              }
+              setEditingMsg(null);
+            }}
+            className={`w-[220px] rounded-lg border px-2.5 py-1 text-xs font-medium shadow-xl outline-none ${
+              isDark
+                ? 'border-sky-400 bg-[#0F172A] text-slate-100'
+                : 'border-sky-500 bg-white text-slate-900'
+            }`}
+          />
+        </div>
+      )}
+
+      {/* 「+ 添加参与者」浮层选择器 */}
+      {participantPickerOpen && (
+        <div
+          data-testid="seq-participant-picker"
+          className={`fixed right-6 top-20 z-40 w-[260px] rounded-xl border p-2.5 text-xs shadow-2xl backdrop-blur-xl ${
+            isDark
+              ? 'border-[#1F2937] bg-[#111827]/95 text-slate-200'
+              : 'border-slate-200 bg-white/95 text-slate-800'
+          }`}
+        >
+          <div className="mb-2 flex items-center justify-between">
+            <span className="inline-flex items-center gap-1.5 font-mono text-[10.5px] font-semibold text-sky-400">
+              <UserPlus className="h-3.5 w-3.5" />
+              <span>添加参与者生命线</span>
+            </span>
+            <button
+              type="button"
+              onClick={() => setParticipantPickerOpen(false)}
+              className="rounded p-0.5 opacity-60 hover:opacity-100"
+            >
+              <X className="h-3.5 w-3.5" />
+            </button>
+          </div>
+          <div className="relative mb-2 flex items-center">
+            <Search className="pointer-events-none absolute left-2 h-3.5 w-3.5 opacity-50" />
+            <input
+              type="text"
+              autoFocus
+              value={participantQuery}
+              onChange={(e) => setParticipantQuery(e.target.value)}
+              placeholder="搜索服务 / DB / MQ / 组件…"
+              className={`w-full rounded-lg border py-1 pl-7 pr-2 text-[11px] outline-none ${
+                isDark
+                  ? 'border-slate-700 bg-[#0B0F17] text-slate-100'
+                  : 'border-slate-300 bg-slate-50 text-slate-900'
+              }`}
+            />
+          </div>
+          <div className="max-h-56 space-y-1 overflow-y-auto">
+            {availableParticipants.length === 0 ? (
+              <div className="py-4 text-center text-[11px] opacity-60">
+                所有模型实体已在画布中，或无匹配项
+              </div>
+            ) : (
+              availableParticipants.map((ent) => (
+                <button
+                  key={ent.id}
+                  type="button"
+                  data-testid={`seq-pick-participant-${ent.id}`}
+                  onClick={() => {
+                    setStagedParticipantIds((prev) =>
+                      prev.includes(ent.id) ? prev : [...prev, ent.id],
+                    );
+                    setParticipantPickerOpen(false);
+                    setParticipantQuery('');
+                  }}
+                  className={`flex w-full items-center justify-between rounded-lg px-2 py-1.5 text-left transition ${
+                    isDark ? 'hover:bg-slate-800/80' : 'hover:bg-slate-100'
+                  }`}
+                >
+                  <span className="flex min-w-0 items-center gap-1.5">
+                    <span
+                      className="h-2.5 w-2.5 shrink-0 rounded-full"
+                      style={{ backgroundColor: ENTITY_ACCENT_COLORS[ent.kind] }}
+                    />
+                    <span className="truncate font-medium">{ent.name}</span>
+                  </span>
+                  <span className="ml-1 shrink-0 rounded bg-slate-500/15 px-1 py-0.5 font-mono text-[9px] uppercase opacity-75">
+                    {ent.kind}
+                  </span>
+                </button>
+              ))
+            )}
+          </div>
+        </div>
+      )}
+
+      {/* 「+ 插入消息步骤」紧凑快捷弹窗 */}
+      {quickStepDraft !== null && resolvedFlow !== undefined && layout !== null && (
+        <div
+          data-testid="seq-quick-step-modal"
+          className={`fixed left-1/2 top-1/2 z-40 w-[320px] -translate-x-1/2 -translate-y-1/2 rounded-2xl border p-4 text-xs shadow-2xl backdrop-blur-xl ${
+            isDark
+              ? 'border-sky-500/40 bg-[#111827]/96 text-slate-200'
+              : 'border-sky-400/50 bg-white/96 text-slate-800'
+          }`}
+        >
+          <div className="mb-3 flex items-center justify-between">
+            <span className="font-mono text-[11px] font-semibold text-sky-400">
+              {quickStepDraft.insertAfterStepIndex !== undefined
+                ? '插入消息步骤'
+                : '追加消息步骤'}
+            </span>
+            <button
+              type="button"
+              onClick={() => setQuickStepDraft(null)}
+              className="rounded p-0.5 opacity-60 hover:opacity-100"
+            >
+              <X className="h-3.5 w-3.5" />
+            </button>
+          </div>
+          <div className="space-y-2.5">
+            <div className="grid grid-cols-2 gap-2">
+              <label className="space-y-1">
+                <span className="block font-mono text-[10px] opacity-70">发起方 (From)</span>
+                <select
+                  data-testid="seq-quick-from-select"
+                  value={quickStepDraft.fromEntityId}
+                  onChange={(e) =>
+                    setQuickStepDraft((prev) =>
+                      prev ? { ...prev, fromEntityId: e.target.value } : null,
+                    )
+                  }
+                  className={`w-full rounded-lg border px-2 py-1 font-mono text-[11px] outline-none ${
+                    isDark
+                      ? 'border-slate-700 bg-[#0B0F17] text-slate-100'
+                      : 'border-slate-300 bg-slate-50 text-slate-900'
+                  }`}
+                >
+                  {layout.lifelines.map((lf) => (
+                    <option key={lf.entityId} value={lf.entityId}>
+                      {lf.name}
+                    </option>
+                  ))}
+                </select>
+              </label>
+              <label className="space-y-1">
+                <span className="block font-mono text-[10px] opacity-70">接收方 (To)</span>
+                <select
+                  data-testid="seq-quick-to-select"
+                  value={quickStepDraft.toEntityId}
+                  onChange={(e) =>
+                    setQuickStepDraft((prev) =>
+                      prev ? { ...prev, toEntityId: e.target.value } : null,
+                    )
+                  }
+                  className={`w-full rounded-lg border px-2 py-1 font-mono text-[11px] outline-none ${
+                    isDark
+                      ? 'border-slate-700 bg-[#0B0F17] text-slate-100'
+                      : 'border-slate-300 bg-slate-50 text-slate-900'
+                  }`}
+                >
+                  {layout.lifelines.map((lf) => (
+                    <option key={lf.entityId} value={lf.entityId}>
+                      {lf.name}
+                    </option>
+                  ))}
+                </select>
+              </label>
+            </div>
+            <label className="block space-y-1">
+              <span className="block font-mono text-[10px] opacity-70">
+                消息文案（留空则自动复用已有关系或默认文案）
+              </span>
+              <input
+                data-testid="seq-quick-label-input"
+                type="text"
+                autoFocus
+                value={quickStepDraft.label}
+                onChange={(e) =>
+                  setQuickStepDraft((prev) => (prev ? { ...prev, label: e.target.value } : null))
+                }
+                onKeyDown={(e) => {
+                  if (e.key === 'Escape') setQuickStepDraft(null);
+                }}
+                placeholder="例如：校验库存余量"
+                className={`w-full rounded-lg border px-2.5 py-1.5 text-xs outline-none ${
+                  isDark
+                    ? 'border-slate-700 bg-[#0B0F17] text-slate-100'
+                    : 'border-slate-300 bg-slate-50 text-slate-900'
+                }`}
+              />
+            </label>
+            <label className="flex cursor-pointer items-center gap-2 text-[11px]">
+              <input
+                type="checkbox"
+                checked={quickStepDraft.parallelWithPrevious}
+                onChange={(e) =>
+                  setQuickStepDraft((prev) =>
+                    prev ? { ...prev, parallelWithPrevious: e.target.checked } : null,
+                  )
+                }
+                className="h-3.5 w-3.5 accent-sky-500"
+              />
+              <span>与上一步并发执行（自动生成 PAR 并发框）</span>
+            </label>
+            <div className="flex items-center justify-end gap-2 pt-1">
+              <button
+                type="button"
+                onClick={() => setQuickStepDraft(null)}
+                className="rounded-lg border border-slate-600/40 px-3 py-1.5 text-[11px] hover:bg-slate-500/15"
+              >
+                取消
+              </button>
+              <button
+                type="button"
+                data-testid="seq-quick-step-submit"
+                onClick={() => {
+                  const opts: {
+                    label?: string;
+                    insertAfterStepIndex?: number;
+                    parallelWithPrevious?: boolean;
+                  } = {
+                    parallelWithPrevious: quickStepDraft.parallelWithPrevious,
+                  };
+                  if (quickStepDraft.label.trim() !== '') {
+                    opts.label = quickStepDraft.label.trim();
+                  }
+                  if (quickStepDraft.insertAfterStepIndex !== undefined) {
+                    opts.insertAfterStepIndex = quickStepDraft.insertAfterStepIndex;
+                  }
+                  addSequenceMessageBetween(
+                    resolvedFlow.id,
+                    quickStepDraft.fromEntityId,
+                    quickStepDraft.toEntityId,
+                    opts,
+                  );
+                  setQuickStepDraft(null);
+                }}
+                className="rounded-lg bg-sky-500 px-3.5 py-1.5 font-mono text-[11px] font-semibold text-slate-950 hover:bg-sky-400"
+              >
+                添加消息
+              </button>
+            </div>
+          </div>
+        </div>
+      )}
+
+      {/* 时序图专属右键上下文菜单（支持画布 / 生命线 / 消息行三态） */}
+      {contextMenu !== null && (() => {
+        const vw = typeof window !== 'undefined' ? window.innerWidth : 1280;
+        const vh = typeof window !== 'undefined' ? window.innerHeight : 800;
+        const menuX = Math.min(contextMenu.x, vw - 224);
+        const menuY = Math.min(contextMenu.y, vh - 260);
+        const itemBtnClass = `flex w-full items-center gap-2 rounded-lg px-2.5 py-1.5 text-left text-[11.5px] transition ${
+          isDark ? 'hover:bg-slate-800/90 text-slate-200' : 'hover:bg-slate-100 text-slate-800'
+        }`;
+        const dividerCls = `my-1 h-px ${isDark ? 'bg-slate-800' : 'bg-slate-200'}`;
+
+        return (
+          <div
+            data-testid="sequence-context-menu"
+            style={{ left: `${Math.max(12, menuX)}px`, top: `${Math.max(12, menuY)}px` }}
+            onPointerDown={(e) => e.stopPropagation()}
+            onContextMenu={(e) => e.preventDefault()}
+            className={`fixed z-50 w-[212px] rounded-xl border p-1.5 shadow-2xl backdrop-blur-xl ${
+              isDark
+                ? 'border-[#1F2937] bg-[#111827]/96 text-slate-200'
+                : 'border-slate-200 bg-white/96 text-slate-800'
+            }`}
+          >
+            {contextMenu.kind === 'message' && resolvedFlow !== undefined && (() => {
+              const stepCount = resolvedFlow.steps.length;
+              const prevStep =
+                contextMenu.stepIndex > 0
+                  ? resolvedFlow.steps[contextMenu.stepIndex - 1]
+                  : undefined;
+              const isParallelWithPrev =
+                prevStep !== undefined && prevStep.order === contextMenu.order;
+              return (
+                <>
+                  <div className="px-2.5 py-1 font-mono text-[9.5px] uppercase tracking-wider opacity-55">
+                    步骤 #{contextMenu.order} · 右键操作
+                  </div>
+                  <button
+                    type="button"
+                    data-testid="seq-ctx-rename-msg"
+                    className={itemBtnClass}
+                    onClick={() => {
+                      setEditingMsg({
+                        relationId: contextMenu.relationId,
+                        value: contextMenu.label,
+                        screenX:
+                          viewport.x +
+                          (contextMenu.isSelfCall
+                            ? (layout?.lifelines.find((l) => l.entityId === contextMenu.fromEntityId)
+                                ?.centerX ?? contextMenu.midX) + 90
+                            : contextMenu.midX) *
+                            viewport.zoom,
+                        screenY: viewport.y + (contextMenu.msgY - 16) * viewport.zoom,
+                      });
+                      setContextMenu(null);
+                    }}
+                  >
+                    <Pencil className="h-3.5 w-3.5 text-sky-400" />
+                    <span>编辑消息文案</span>
+                  </button>
+                  <button
+                    type="button"
+                    data-testid="seq-ctx-insert-after"
+                    className={itemBtnClass}
+                    onClick={() => {
+                      const defaultTo =
+                        layout?.lifelines.find((l) => l.entityId !== contextMenu.toEntityId)
+                          ?.entityId ?? contextMenu.toEntityId;
+                      setQuickStepDraft({
+                        fromEntityId: contextMenu.toEntityId,
+                        toEntityId: defaultTo,
+                        label: '',
+                        parallelWithPrevious: false,
+                        insertAfterStepIndex: contextMenu.stepIndex,
+                      });
+                      setContextMenu(null);
+                    }}
+                  >
+                    <Plus className="h-3.5 w-3.5 text-sky-400" />
+                    <span>在此步骤后插入消息…</span>
+                  </button>
+                  {prevStep !== undefined && (
+                    <button
+                      type="button"
+                      data-testid="seq-ctx-toggle-par"
+                      className={itemBtnClass}
+                      onClick={() => {
+                        updateFlowStep(resolvedFlow.id, contextMenu.stepIndex, (prev) => ({
+                          ...prev,
+                          order: isParallelWithPrev ? prevStep.order + 1 : prevStep.order,
+                        }));
+                        setContextMenu(null);
+                      }}
+                    >
+                      <GitFork className="h-3.5 w-3.5 text-violet-400" />
+                      <span>
+                        {isParallelWithPrev ? '取消并发（独立序号）' : '与上一步并发 (PAR)'}
+                      </span>
+                    </button>
+                  )}
+                  <div className={dividerCls} />
+                  <button
+                    type="button"
+                    disabled={contextMenu.stepIndex <= 0}
+                    className={`${itemBtnClass} disabled:opacity-35`}
+                    onClick={() => {
+                      reorderFlowSteps(
+                        resolvedFlow.id,
+                        contextMenu.stepIndex,
+                        contextMenu.stepIndex - 1,
+                      );
+                      setContextMenu(null);
+                    }}
+                  >
+                    <ArrowUp className="h-3.5 w-3.5 opacity-70" />
+                    <span>上移一步</span>
+                  </button>
+                  <button
+                    type="button"
+                    disabled={contextMenu.stepIndex >= stepCount - 1}
+                    className={`${itemBtnClass} disabled:opacity-35`}
+                    onClick={() => {
+                      reorderFlowSteps(
+                        resolvedFlow.id,
+                        contextMenu.stepIndex,
+                        contextMenu.stepIndex + 1,
+                      );
+                      setContextMenu(null);
+                    }}
+                  >
+                    <ArrowDown className="h-3.5 w-3.5 opacity-70" />
+                    <span>下移一步</span>
+                  </button>
+                  <div className={dividerCls} />
+                  <button
+                    type="button"
+                    data-testid="seq-ctx-delete-step"
+                    className={`flex w-full items-center gap-2 rounded-lg px-2.5 py-1.5 text-left text-[11.5px] text-rose-400 transition hover:bg-rose-500/15`}
+                    onClick={() => {
+                      removeFlowStepAt(resolvedFlow.id, contextMenu.stepIndex);
+                      setContextMenu(null);
+                    }}
+                  >
+                    <Trash2 className="h-3.5 w-3.5" />
+                    <span>删除此步骤</span>
+                  </button>
+                </>
+              );
+            })()}
+
+            {contextMenu.kind === 'lifeline' && (() => {
+              const isStagedOnly =
+                stagedParticipantIds.includes(contextMenu.entityId) &&
+                !(layout?.messages ?? []).some(
+                  (m) =>
+                    m.fromEntityId === contextMenu.entityId ||
+                    m.toEntityId === contextMenu.entityId,
+                );
+              const otherEntityId =
+                layout?.lifelines.find((l) => l.entityId !== contextMenu.entityId)?.entityId ??
+                contextMenu.entityId;
+              return (
+                <>
+                  <div className="truncate px-2.5 py-1 font-mono text-[9.5px] uppercase tracking-wider opacity-55">
+                    生命线 · {contextMenu.entityName}
+                  </div>
+                  {resolvedFlow !== undefined && (
+                    <>
+                      <button
+                        type="button"
+                        className={itemBtnClass}
+                        onClick={() => {
+                          setQuickStepDraft({
+                            fromEntityId: contextMenu.entityId,
+                            toEntityId: otherEntityId,
+                            label: '',
+                            parallelWithPrevious: false,
+                          });
+                          setContextMenu(null);
+                        }}
+                      >
+                        <Plus className="h-3.5 w-3.5 text-sky-400" />
+                        <span>从此生命线发起消息…</span>
+                      </button>
+                      <button
+                        type="button"
+                        className={itemBtnClass}
+                        onClick={() => {
+                          setQuickStepDraft({
+                            fromEntityId: otherEntityId,
+                            toEntityId: contextMenu.entityId,
+                            label: '',
+                            parallelWithPrevious: false,
+                          });
+                          setContextMenu(null);
+                        }}
+                      >
+                        <Plus className="h-3.5 w-3.5 text-emerald-400" />
+                        <span>向此生命线发送消息…</span>
+                      </button>
+                    </>
+                  )}
+                  <button
+                    type="button"
+                    className={itemBtnClass}
+                    onClick={() => {
+                      selectEntity(contextMenu.entityId);
+                      setContextMenu(null);
+                    }}
+                  >
+                    <Pencil className="h-3.5 w-3.5 opacity-70" />
+                    <span>查看实体属性检查器</span>
+                  </button>
+                  {isStagedOnly && (
+                    <>
+                      <div className={dividerCls} />
+                      <button
+                        type="button"
+                        className="flex w-full items-center gap-2 rounded-lg px-2.5 py-1.5 text-left text-[11.5px] text-rose-400 transition hover:bg-rose-500/15"
+                        onClick={() => {
+                          setStagedParticipantIds((prev) =>
+                            prev.filter((id) => id !== contextMenu.entityId),
+                          );
+                          setContextMenu(null);
+                        }}
+                      >
+                        <Trash2 className="h-3.5 w-3.5" />
+                        <span>移除暂存生命线</span>
+                      </button>
+                    </>
+                  )}
+                </>
+              );
+            })()}
+
+            {contextMenu.kind === 'canvas' && (
+              <>
+                <div className="px-2.5 py-1 font-mono text-[9.5px] uppercase tracking-wider opacity-55">
+                  时序图画布
+                </div>
+                {resolvedFlow !== undefined && layout !== null && layout.lifelines.length > 0 && (
+                  <button
+                    type="button"
+                    data-testid="seq-ctx-add-msg"
+                    className={itemBtnClass}
+                    onClick={() => {
+                      const firstId = layout.lifelines[0]!.entityId;
+                      const secondId = layout.lifelines[1]?.entityId ?? firstId;
+                      setQuickStepDraft({
+                        fromEntityId: firstId,
+                        toEntityId: secondId,
+                        label: '',
+                        parallelWithPrevious: false,
+                      });
+                      setContextMenu(null);
+                    }}
+                  >
+                    <Plus className="h-3.5 w-3.5 text-sky-400" />
+                    <span>新增消息步骤…</span>
+                  </button>
+                )}
+                <button
+                  type="button"
+                  data-testid="seq-ctx-add-participant"
+                  className={itemBtnClass}
+                  onClick={() => {
+                    setParticipantPickerOpen(true);
+                    setContextMenu(null);
+                  }}
+                >
+                  <UserPlus className="h-3.5 w-3.5 text-sky-400" />
+                  <span>添加参与者生命线…</span>
+                </button>
+                {resolvedFlow !== undefined && (
+                  <button
+                    type="button"
+                    className={itemBtnClass}
+                    onClick={() => {
+                      setActiveFlow(resolvedFlow.id);
+                      setFlowEditorOpen(true);
+                      setContextMenu(null);
+                    }}
+                  >
+                    <Pencil className="h-3.5 w-3.5 opacity-70" />
+                    <span>打开步骤编排面板</span>
+                  </button>
+                )}
+                <div className={dividerCls} />
+                <button
+                  type="button"
+                  className={itemBtnClass}
+                  onClick={() => {
+                    fitSequenceView();
+                    setContextMenu(null);
+                  }}
+                >
+                  <Maximize2 className="h-3.5 w-3.5 opacity-70" />
+                  <span>自适应居中视野</span>
+                </button>
+                {isTransientPreview && (
+                  <button
+                    type="button"
+                    className={itemBtnClass}
+                    onClick={() => {
+                      setSequencePreviewMode(false);
+                      setContextMenu(null);
+                    }}
+                  >
+                    <ArrowLeft className="h-3.5 w-3.5 opacity-70" />
+                    <span>返回架构图</span>
+                  </button>
+                )}
+              </>
+            )}
+          </div>
+        );
+      })()}
+
+      {/* 调用栈面包屑（从父链路钻入子接口时序时自动出现，支持一键逐级返回） */}
+      {!zenMode && flowCallStack.length > 0 && resolvedFlow !== undefined && (
+        <div
+          data-testid="sequence-callstack-breadcrumb"
+          className={`fixed bottom-[90px] right-4 z-25 flex items-center gap-1 rounded-full border px-3 py-1 font-mono text-[10.5px] backdrop-blur-xl shadow-md ${
+            isDark
+              ? 'border-teal-500/35 bg-[#111827]/92 text-slate-200'
+              : 'border-teal-500/35 bg-white/95 text-slate-800'
+          }`}
+        >
+          {flowCallStack.map((fid, idx) => (
+            <React.Fragment key={`${fid}_${idx}`}>
+              <button
+                type="button"
+                onClick={() => {
+                  setFlowCallStack((prev) => prev.slice(0, idx));
+                  setExpandedSubFlowKeys(new Set());
+                  setActiveFlow(fid);
+                }}
+                className="max-w-[140px] truncate text-teal-400 hover:underline"
+              >
+                {workspace.model.flows[fid]?.name ?? fid}
+              </button>
+              <ChevronRight className="h-3 w-3 opacity-50" />
+            </React.Fragment>
+          ))}
+          <span className="max-w-[160px] truncate font-semibold">{resolvedFlow.name}</span>
+        </div>
+      )}
+
+      {/* 时序视图专属悬浮控制条（固定右下角避开顶部 Flow Lens 与左下角缩放胶囊） */}
+      {!zenMode && (
+        <div
+          data-testid="sequence-mode-bar"
+          className={`fixed bottom-11 right-4 z-25 flex items-center gap-2 rounded-full border px-3 py-1.5 text-xs backdrop-blur-xl shadow-lg ${
+            isDark
+              ? 'border-sky-500/35 bg-[#111827]/92 text-slate-200'
+              : 'border-sky-500/35 bg-white/95 text-slate-800'
+          }`}
+        >
+          {isTransientPreview && (
+            <button
+              type="button"
+              data-testid="exit-sequence-preview-btn"
+              onClick={() => setSequencePreviewMode(false)}
+              className="inline-flex items-center gap-1 rounded-full bg-sky-500/20 px-2.5 py-0.5 font-mono text-[11px] font-medium text-sky-400 hover:bg-sky-500/30"
+            >
+              <ArrowLeft className="h-3 w-3" />
+              <span>返回架构图</span>
+            </button>
+          )}
+
+          <span className="inline-flex items-center gap-1 font-mono text-[10.5px] font-semibold text-sky-400">
+            <Route className="h-3.5 w-3.5" />
+            <span>时序图</span>
+          </span>
+
+          {allFlows.length > 0 && (
+            <select
+              value={resolvedFlowId ?? ''}
+              onChange={(e) => {
+                const nextId = e.target.value;
+                setActiveFlow(nextId || null);
+                if (!isTransientPreview && activeView?.kind === 'flow' && nextId !== '') {
+                  updateActiveView(
+                    (prev) => ({ ...prev, defaultFlowId: nextId }),
+                    `切换时序视图默认链路`,
+                  );
+                }
+              }}
+              className={`rounded-full border px-2 py-0.5 font-mono text-[11px] outline-none ${
+                isDark
+                  ? 'border-slate-700 bg-[#0B0F17] text-slate-100'
+                  : 'border-slate-300 bg-slate-50 text-slate-900'
+              }`}
+            >
+              {allFlows.map((f) => (
+                <option key={f.id} value={f.id}>
+                  {f.name} ({f.steps.length} 步)
+                </option>
+              ))}
+            </select>
+          )}
+
+          {resolvedFlow !== undefined && layout !== null && layout.lifelines.length > 0 && (
+            <button
+              type="button"
+              data-testid="seq-quick-add-step-btn"
+              onClick={() => {
+                const firstId = layout.lifelines[0]!.entityId;
+                const secondId = layout.lifelines[1]?.entityId ?? firstId;
+                setQuickStepDraft({
+                  fromEntityId: firstId,
+                  toEntityId: secondId,
+                  label: '',
+                  parallelWithPrevious: false,
+                });
+              }}
+              className="inline-flex items-center gap-1 rounded-full border border-sky-500/35 bg-sky-500/12 px-2 py-0.5 font-mono text-[10.5px] text-sky-400 hover:bg-sky-500/22"
+              title="新增一条消息步骤（也可直接按住生命线拖拽连线）"
+            >
+              <Plus className="h-3 w-3" />
+              <span>消息</span>
+            </button>
+          )}
+
+          {resolvedFlow !== undefined && (
+            <button
+              type="button"
+              onClick={() => {
+                setActiveFlow(resolvedFlow.id);
+                setFlowEditorOpen(true);
+              }}
+              className="inline-flex items-center gap-1 rounded-full border border-slate-500/30 px-2 py-0.5 font-mono text-[10.5px] hover:bg-slate-500/15"
+            >
+              <Pencil className="h-3 w-3" />
+              <span>编排步骤</span>
+            </button>
+          )}
+
+          {isTransientPreview && resolvedFlow !== undefined && (
+            <button
+              type="button"
+              onClick={handleSaveAsSequenceView}
+              className="inline-flex items-center gap-1 rounded-full border border-emerald-500/35 bg-emerald-500/15 px-2 py-0.5 font-mono text-[10.5px] text-emerald-400 hover:bg-emerald-500/25"
+              title="将该时序图保存为独立 views/*.view.yaml 文档"
+            >
+              <Plus className="h-3 w-3" />
+              <span>存为时序视图</span>
+            </button>
+          )}
+        </div>
+      )}
+
+      {/* 空链路引导 */}
+      {(layout === null || layout.lifelines.length === 0) && (
+        <div
+          className={`fixed left-1/2 top-1/2 z-20 w-96 -translate-x-1/2 -translate-y-1/2 rounded-2xl border p-5 text-center backdrop-blur-xl shadow-2xl ${
+            isDark
+              ? 'border-[#1F2937] bg-[#111827]/95 text-slate-200'
+              : 'border-slate-200 bg-white/95 text-slate-800'
+          }`}
+        >
+          <div className="font-mono text-[11px] uppercase tracking-wider text-sky-400">
+            Sequence Diagram
+          </div>
+          <div className="mt-1.5 text-sm font-semibold">
+            {resolvedFlow === undefined
+              ? '当前模型尚无业务链路'
+              : `链路「${resolvedFlow.name}」尚无调用步骤`}
+          </div>
+          <div className="mt-1 text-xs opacity-70">
+            在编排面板添加步骤，或在架构图上开启录制模式点选连线，即可自动派生交互时序图。
+          </div>
+          <div className="mt-4 flex flex-wrap items-center justify-center gap-2">
+            {resolvedFlow !== undefined && (
+              <>
+                <button
+                  type="button"
+                  data-testid="seq-empty-add-participant-btn"
+                  onClick={() => setParticipantPickerOpen(true)}
+                  className="inline-flex items-center gap-1.5 rounded-lg bg-sky-500 px-3 py-1.5 font-mono text-xs font-semibold text-slate-950 hover:bg-sky-400"
+                >
+                  <UserPlus className="h-3.5 w-3.5" />
+                  <span>添加参与者直接起草</span>
+                </button>
+                <button
+                  type="button"
+                  onClick={() => {
+                    setActiveFlow(resolvedFlow.id);
+                    setFlowEditorOpen(true);
+                  }}
+                  className="inline-flex items-center gap-1.5 rounded-lg border border-sky-500/40 bg-sky-500/15 px-3 py-1.5 font-mono text-xs text-sky-400 hover:bg-sky-500/25"
+                >
+                  <Pencil className="h-3.5 w-3.5" />
+                  <span>打开步骤编排</span>
+                </button>
+              </>
+            )}
+            {isTransientPreview && (
+              <button
+                type="button"
+                onClick={() => setSequencePreviewMode(false)}
+                className="inline-flex items-center gap-1.5 rounded-lg border border-slate-600/50 px-3 py-1.5 font-mono text-xs hover:bg-slate-500/15"
+              >
+                <ArrowLeft className="h-3.5 w-3.5" />
+                <span>返回架构图录制</span>
+              </button>
+            )}
+          </div>
+        </div>
+      )}
+    </div>
+  );
+}
