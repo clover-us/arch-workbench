@@ -34,7 +34,7 @@ import { NodeMcpWorkspaceHost, resolveArchWorkspace } from '../mcp/nodeHost';
 import { loadArchFilesFromDir, loadArchFilesFromGitRef } from './gitLoader';
 import { rasterizeSvgToPng } from './svgRasterizer';
 
-const CLI_VERSION = '0.8.0';
+const CLI_VERSION = '0.8.1';
 
 interface ParsedFlags {
   positionals: string[];
