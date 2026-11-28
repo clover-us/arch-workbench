@@ -119,6 +119,7 @@ jobs:
         env:
           GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
         with:
+          projectPath: src-tauri
           tagName: ${{ needs.verify-and-build-mcp.outputs.release_tag }}
           releaseName: 'Arch Workbench · 研构 ${{ needs.verify-and-build-mcp.outputs.release_tag }}'
           releaseBody: |
