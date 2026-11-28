@@ -558,6 +558,8 @@ export interface ParsedEndpointSpec {
   dataType?: string;
   idempotent?: boolean;
   description?: string;
+  /** 可选：所属 Protobuf service 名称（用于单 .proto 含多 service 块时精确路由到对应实体） */
+  serviceName?: string;
   contractRef?: string;
   requestFields?: ContractField[];
   responseFields?: ContractField[];
@@ -613,39 +615,88 @@ function stripProtoComments(src: string): string {
     .replace(/\/\/[^\n]*/g, '');
 }
 
+function extractProtoServiceBlocks(
+  cleanedProto: string,
+): Array<{ serviceName: string; body: string }> {
+  const blocks: Array<{ serviceName: string; body: string }> = [];
+  const headerRegex = /\bservice\s+([A-Za-z_][A-Za-z0-9_]*)\s*\{/g;
+  let match = headerRegex.exec(cleanedProto);
+  while (match !== null) {
+    const serviceName = match[1] ?? '';
+    const openBraceIdx = match.index + match[0].length - 1;
+    let depth = 0;
+    let closeIdx = -1;
+    for (let i = openBraceIdx; i < cleanedProto.length; i += 1) {
+      const ch = cleanedProto[i];
+      if (ch === '{') depth += 1;
+      else if (ch === '}') {
+        depth -= 1;
+        if (depth === 0) {
+          closeIdx = i;
+          break;
+        }
+      }
+    }
+    if (serviceName !== '' && closeIdx > openBraceIdx) {
+      blocks.push({
+        serviceName,
+        body: cleanedProto.slice(openBraceIdx + 1, closeIdx),
+      });
+      headerRegex.lastIndex = closeIdx + 1;
+    }
+    match = headerRegex.exec(cleanedProto);
+  }
+  return blocks;
+}
+
 export function parseProtobufEndpoints(protoSource: string): ParsedEndpointSpec[] {
   const cleaned = stripProtoComments(protoSource);
   const messageMap = parseProtoMessages(cleaned);
   const endpoints: ParsedEndpointSpec[] = [];
-  const rpcRegex =
+  const rpcPattern =
     /\brpc\s+([A-Za-z_][A-Za-z0-9_]*)\s*\(\s*(?:stream\s+)?([A-Za-z0-9_.]+)\s*\)\s*returns\s*\(\s*(?:stream\s+)?([A-Za-z0-9_.]+)\s*\)/g;
 
-  let match = rpcRegex.exec(cleaned);
-  while (match !== null) {
-    const methodName = match[1] ?? '';
-    const reqType = match[2] ?? '';
-    const respType = match[3] ?? '';
-    if (methodName !== '') {
-      const ep: ParsedEndpointSpec = {
-        name: methodName,
-        idempotent: /^(get|list|query|find|check|describe)/i.test(methodName),
-      };
-      if (reqType !== '') {
-        ep.dataType = reqType;
-        ep.contractRef = `#${reqType}`;
-        const reqSimple = reqType.split('.').pop() ?? reqType;
-        const reqFields = messageMap.get(reqSimple);
-        if (reqFields !== undefined) ep.requestFields = reqFields;
+  const parseBlock = (source: string, serviceName?: string): void => {
+    const rpcRegex = new RegExp(rpcPattern.source, 'g');
+    let match = rpcRegex.exec(source);
+    while (match !== null) {
+      const methodName = match[1] ?? '';
+      const reqType = match[2] ?? '';
+      const respType = match[3] ?? '';
+      if (methodName !== '') {
+        const ep: ParsedEndpointSpec = {
+          name: methodName,
+          idempotent: /^(get|list|query|find|check|describe)/i.test(methodName),
+        };
+        if (serviceName !== undefined && serviceName !== '') {
+          ep.serviceName = serviceName;
+        }
+        if (reqType !== '') {
+          ep.dataType = reqType;
+          ep.contractRef = `#${reqType}`;
+          const reqSimple = reqType.split('.').pop() ?? reqType;
+          const reqFields = messageMap.get(reqSimple);
+          if (reqFields !== undefined) ep.requestFields = reqFields;
+        }
+        if (respType !== '') {
+          ep.description = `returns ${respType}`;
+          const respSimple = respType.split('.').pop() ?? respType;
+          const respFields = messageMap.get(respSimple);
+          if (respFields !== undefined) ep.responseFields = respFields;
+        }
+        endpoints.push(ep);
       }
-      if (respType !== '') {
-        ep.description = `returns ${respType}`;
-        const respSimple = respType.split('.').pop() ?? respType;
-        const respFields = messageMap.get(respSimple);
-        if (respFields !== undefined) ep.responseFields = respFields;
-      }
-      endpoints.push(ep);
+      match = rpcRegex.exec(source);
     }
-    match = rpcRegex.exec(cleaned);
+  };
+
+  const serviceBlocks = extractProtoServiceBlocks(cleaned);
+  if (serviceBlocks.length > 0) {
+    for (const block of serviceBlocks) {
+      parseBlock(block.body, block.serviceName);
+    }
+  } else {
+    parseBlock(cleaned);
   }
   return endpoints;
 }

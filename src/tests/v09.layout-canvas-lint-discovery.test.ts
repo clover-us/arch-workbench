@@ -5,7 +5,9 @@ import path from 'node:path';
 import { describe, expect, it } from 'vitest';
 import { computeAutoLayout } from '../core/engine/autoLayout';
 import { lintViewCanvas, lintWorkspaceCanvas } from '../core/engine/canvasLint';
+import { parseK8sManifests } from '../core/engine/k8sImport';
 import { serializeWorkspace } from '../core/engine/serializer';
+import { applyCandidateDecisions, scanAssetsToStaging } from '../core/engine/staging';
 import { ArchMcpServer } from '../core/mcp/archMcpServer';
 import type { McpWorkspaceHost } from '../core/mcp/protocol';
 import { createSeedWorkspace } from '../core/schema/seedWorkspace';
@@ -279,5 +281,110 @@ describe('v0.9.0 · 纯 TS 自动分层排版、渲染前画布可读性 Lint �
     } finally {
       fs.rmSync(tmpRoot, { recursive: true, force: true });
     }
+  });
+
+  it('Online Boutique 实战 4 项精进：REDIS_ADDR→Redis、多 service Protobuf 精确路由、已 reject 漂移静音、标签避障零碰撞', () => {
+    // 1. K8s REDIS_ADDR 识别为 Redis 而非被 _addr 误判为 gRPC
+    const k8sYaml = `apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: cartservice
+spec:
+  template:
+    spec:
+      containers:
+        - name: server
+          image: gcr.io/demo/cartservice:v1
+          env:
+            - name: REDIS_ADDR
+              value: redis-cart:6379
+---
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: redis-cart
+spec:
+  template:
+    spec:
+      containers:
+        - name: redis
+          image: redis:alpine
+`;
+    const parsedK8s = parseK8sManifests(k8sYaml);
+    const redisDep = parsedK8s.dependencies.find(
+      (d) => d.sourceName === 'cartservice' && d.targetName === 'redis-cart',
+    );
+    expect(redisDep?.protocol).toBe('Redis');
+
+    // 2. 单 .proto 内含多 service 块精确分派到各自实体，未知 Health 不误挂
+    const multiProto = `syntax = "proto3";
+service CartService {
+  rpc AddItem(AddItemRequest) returns (Empty) {}
+}
+service PaymentService {
+  rpc Charge(ChargeRequest) returns (ChargeResponse) {}
+}
+service Health {
+  rpc Check(HealthCheckRequest) returns (HealthCheckResponse) {}
+}
+message AddItemRequest { string user_id = 1; }
+message ChargeRequest { int64 amount = 1; }
+`;
+    const ws: WorkspaceState = {
+      config: {
+        schemaVersion: '0.2',
+        id: 'ws_demo',
+        name: 'Demo',
+        defaultViewId: 'view_l1',
+        preferences: { theme: 'dark', styleMode: 'engineering', gridSize: 20 },
+      },
+      model: {
+        schemaVersion: '0.2',
+        entities: {
+          svc_adservice: { id: 'svc_adservice', kind: 'service', name: 'Ad Service' },
+          svc_cartservice: { id: 'svc_cartservice', kind: 'service', name: 'Cart Service' },
+          svc_paymentservice: { id: 'svc_paymentservice', kind: 'service', name: 'Payment Service' },
+        },
+        relations: {},
+        flows: {},
+      },
+      views: {
+        view_l1: { schemaVersion: '0.2', id: 'view_l1', name: 'L1', kind: 'architecture', nodes: {} },
+      },
+    };
+
+    const scanProto = scanAssetsToStaging(ws, [
+      { filePath: 'protos/demo.proto', kind: 'protobuf', content: multiProto },
+    ]);
+    const memTargets = scanProto.staging.candidates
+      .filter((c) => c.itemKind === 'member')
+      .map((c) => `${c.memberTarget?.entityId}.${c.memberTarget?.member.name}`);
+    expect(memTargets).toContain('svc_cartservice.AddItem');
+    expect(memTargets).toContain('svc_paymentservice.Charge');
+    expect(memTargets.some((m) => m.startsWith('svc_adservice.'))).toBe(false);
+    expect(memTargets.some((m) => m.includes('Check'))).toBe(false);
+
+    // 3. 明确 reject 候选后复扫：driftCount 归零静音
+    const rejected = applyCandidateDecisions(
+      ws,
+      scanProto.staging,
+      scanProto.staging.candidates.map((c) => ({ candidateId: c.id, decision: 'reject' as const })),
+    );
+    const rescanAfterReject = scanAssetsToStaging(
+      rejected.workspace,
+      [{ filePath: 'protos/demo.proto', kind: 'protobuf', content: multiProto }],
+      rejected.staging,
+    );
+    expect(rescanAfterReject.summary.pendingCount).toBe(0);
+    expect(rescanAfterReject.summary.driftCount).toBe(0);
+
+    // 4. 自动排版 + 智能标签避障在默认 Seed 工作区 L1 视图达到 0 标签碰撞、0 重叠、0 穿卡
+    const seed = createSeedWorkspace();
+    const l1 = seed.views['view_l1_system']!;
+    const laid = computeAutoLayout(seed.model, l1, { direction: 'LR', lod: 'standard' });
+    const lint = lintViewCanvas(seed.model, laid.view, { lod: 'standard' });
+    expect(lint.overlapCount).toBe(0);
+    expect(lint.cardPenetrationCount).toBe(0);
+    expect(lint.labelCollisionCount).toBe(0);
   });
 });

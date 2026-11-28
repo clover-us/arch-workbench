@@ -114,8 +114,8 @@ export function computeAutoLayout(
 ): AutoLayoutResult {
   const direction: LayoutDirection = options.direction ?? 'LR';
   const lod: LodLevel = options.lod ?? (view.kind === 'er' ? 'detail' : 'standard');
-  const layerGap = Math.max(40, options.layerGap ?? 120);
-  const nodeGap = Math.max(24, options.nodeGap ?? 56);
+  const layerGap = Math.max(40, options.layerGap ?? 160);
+  const nodeGap = Math.max(24, options.nodeGap ?? 64);
   const originX = options.originX ?? 80;
   const originY = options.originY ?? 80;
   const gridSize = Math.max(1, options.gridSize ?? 20);

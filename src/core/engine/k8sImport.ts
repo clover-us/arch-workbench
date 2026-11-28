@@ -209,21 +209,32 @@ function extractContainerPorts(containers: Record<string, unknown>[]): string[] 
 
 function inferProtocolFromEnv(envName: string, envValue: string, targetKind: EntityKind): string {
   const lower = `${envName} ${envValue}`.toLowerCase();
-  if (lower.includes('grpc') || lower.includes(':5005') || lower.includes(':9090') || lower.includes('_addr')) {
-    return 'gRPC';
-  }
+  // 优先识别明确的数据存储 / 缓存 / 队列协议，避免 REDIS_ADDR / DB_ADDR 被泛化 _addr 误判为 gRPC
   if (lower.includes('postgres') || lower.includes(':5432')) return 'PostgreSQL';
   if (lower.includes('mysql') || lower.includes(':3306')) return 'MySQL';
-  if (lower.includes('redis') || lower.includes(':6379')) return 'Redis';
-  if (lower.includes('kafka') || lower.includes(':9092') || lower.includes('amqp')) return 'Kafka/MQ';
-  if (lower.includes('http://') || lower.includes('https://') || lower.includes(':8080')) return 'HTTP';
+  if (lower.includes('redis') || lower.includes(':6379') || targetKind === 'cache') return 'Redis';
+  if (
+    lower.includes('kafka') ||
+    lower.includes(':9092') ||
+    lower.includes('amqp') ||
+    targetKind === 'queue'
+  ) {
+    return 'Kafka/MQ';
+  }
+  if (
+    lower.includes('grpc') ||
+    lower.includes(':5005') ||
+    lower.includes(':9090') ||
+    lower.includes('_addr')
+  ) {
+    return 'gRPC';
+  }
+  if (lower.includes('http://') || lower.includes('https://') || lower.includes(':8080')) {
+    return 'HTTP';
+  }
   switch (targetKind) {
     case 'database':
       return 'SQL';
-    case 'cache':
-      return 'Redis';
-    case 'queue':
-      return 'Async MQ';
     default:
       return 'gRPC / HTTP';
   }

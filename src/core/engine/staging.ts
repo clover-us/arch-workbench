@@ -911,15 +911,63 @@ export function scanAssetsToStaging(
       continue;
     }
     const baseName = (asset.filePath.split('/').pop() ?? '').replace(/\.(proto|ya?ml|json)$/i, '');
-    const targetEnt =
+    const matchServiceEntityByHint = (hint: string): Entity | undefined => {
+      const direct =
+        findEntityByNameOrMeta(hint, 'service', workspace.model.entities) ??
+        findEntityByNameOrMeta(hint, 'gateway', workspace.model.entities);
+      if (direct !== undefined) return direct;
+      const compactHint = hint.toLowerCase().replace(/[^a-z0-9]/g, '');
+      const strippedHint = compactHint.replace(/service$/, '');
+      for (const ent of Object.values(workspace.model.entities)) {
+        if (ent.kind !== 'service' && ent.kind !== 'gateway') continue;
+        const compactId = ent.id.replace(/^(svc_|gw_)/, '').replace(/[^a-z0-9]/g, '');
+        const compactName = ent.name.toLowerCase().replace(/[^a-z0-9]/g, '');
+        const compactK8s = (ent.meta?.['k8sName'] ?? '').toLowerCase().replace(/[^a-z0-9]/g, '');
+        if (
+          compactId === compactHint ||
+          compactName === compactHint ||
+          compactK8s === compactHint ||
+          (strippedHint.length >= 2 &&
+            (compactId === strippedHint ||
+              compactId === `${strippedHint}service` ||
+              compactK8s === strippedHint ||
+              compactK8s === `${strippedHint}service`))
+        ) {
+          return ent;
+        }
+      }
+      return undefined;
+    };
+
+    const fileFallbackTarget =
       (asset.targetEntityId !== undefined ? workspace.model.entities[asset.targetEntityId] : undefined) ??
-      findEntityByNameOrMeta(baseName, 'service', workspace.model.entities) ??
+      matchServiceEntityByHint(baseName) ??
       Object.values(workspace.model.entities).find((e) => e.kind === 'service' || e.kind === 'gateway');
 
-    if (targetEnt === undefined) continue;
-    const existingNames = new Set((targetEnt.members ?? []).map((m) => m.name.toLowerCase()));
-
     for (const ep of endpoints) {
+      let targetEnt: Entity | undefined;
+      let matchedByServiceBlock = false;
+      if (asset.targetEntityId !== undefined) {
+        targetEnt = workspace.model.entities[asset.targetEntityId];
+      } else if (apiFormat === 'protobuf' && ep.serviceName !== undefined) {
+        // 单 .proto 包含多 service 块（如 demo.proto 内含 CartService/PaymentService/Health）：
+        // 按每个 service 块名精确路由到对应实体，未命中任何实体（如 grpc.health.v1.Health）直接跳过避免误挂
+        targetEnt = matchServiceEntityByHint(ep.serviceName);
+        if (targetEnt === undefined) {
+          // 若文件名本身匹配到了明确服务且 .proto 仅含 1 个 service 块，则仍允许归入该文件对应服务
+          const distinctServices = new Set(endpoints.map((x) => x.serviceName).filter(Boolean));
+          if (distinctServices.size === 1) {
+            targetEnt = matchServiceEntityByHint(baseName);
+          }
+        } else {
+          matchedByServiceBlock = true;
+        }
+      } else {
+        targetEnt = fileFallbackTarget;
+      }
+
+      if (targetEnt === undefined) continue;
+      const existingNames = new Set((targetEnt.members ?? []).map((m) => m.name.toLowerCase()));
       if (existingNames.has(ep.name.toLowerCase())) continue;
       const memberId = `ep_${sanitizeSlug(ep.name)}`.slice(0, 60);
       const member: EntityMember = {
@@ -937,14 +985,14 @@ export function scanAssetsToStaging(
         id: candId,
         itemKind: 'member',
         action: 'create',
-        confidence: asset.targetEntityId !== undefined ? 'high' : 'medium',
+        confidence: asset.targetEntityId !== undefined || matchedByServiceBlock ? 'high' : 'medium',
         title: `新增接口 ${targetEnt.id}.${ep.name}`,
-        summary: `从 ${asset.filePath}（${apiFormat.toUpperCase()}）解析出的未登记端点`,
+        summary: `从 ${asset.filePath}${ep.serviceName !== undefined ? `#${ep.serviceName}` : ''}（${apiFormat.toUpperCase()}）解析出的未登记端点`,
         evidence: {
           sourceKind: asset.kind,
           filePath: asset.filePath,
           rule: `${apiFormat}.endpoint`,
-          snippet: ep.name,
+          snippet: ep.serviceName !== undefined ? `${ep.serviceName}.${ep.name}` : ep.name,
         },
         memberTarget: {
           entityId: targetEnt.id,
@@ -955,7 +1003,7 @@ export function scanAssetsToStaging(
         code: 'DRIFT_MISSING_ENDPOINT',
         severity: 'warning',
         title: `契约端点未登记：${ep.name}`,
-        detail: `${asset.filePath} 定义了 ${ep.name}，尚未同步至实体 ${targetEnt.name} (${targetEnt.id})。`,
+        detail: `${asset.filePath} 定义了 ${ep.serviceName !== undefined ? `${ep.serviceName}.${ep.name}` : ep.name}，尚未同步至实体 ${targetEnt.name} (${targetEnt.id})。`,
         sourceKind: asset.kind,
         filePath: asset.filePath,
         candidateId: candId,
@@ -1051,6 +1099,11 @@ export function scanAssetsToStaging(
     }
   }
 
+  // 已明确 reject 的候选不再触发持续漂移告警（避免 --fail-on-drift 对人工确认忽略的项反复报警）
+  const activeDriftItems = driftItems.filter(
+    (d) => d.candidateId === undefined || candidateMap.get(d.candidateId)?.status !== 'rejected',
+  );
+
   const candidates = Array.from(candidateMap.values()).sort((a, b) => compareAscii(a.id, b.id));
   const pending = candidates.filter((c) => c.status === 'pending');
 
@@ -1063,14 +1116,14 @@ export function scanAssetsToStaging(
 
   return {
     staging,
-    driftItems,
+    driftItems: activeDriftItems,
     summary: {
       scannedFileCount: scannedFiles.length,
       pendingCount: pending.length,
       highConfidenceCount: pending.filter((c) => c.confidence === 'high').length,
       mediumConfidenceCount: pending.filter((c) => c.confidence === 'medium').length,
       lowConfidenceCount: pending.filter((c) => c.confidence === 'low').length,
-      driftCount: driftItems.length,
+      driftCount: activeDriftItems.length,
     },
   };
 }

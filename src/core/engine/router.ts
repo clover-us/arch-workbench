@@ -938,6 +938,189 @@ function computeLabelPoint(points: Point[], ratio: number): Point {
   return points[points.length - 1] ?? { x: 0, y: 0 };
 }
 
+function rectsOverlapSimple(a: Rect, b: Rect, pad: number): boolean {
+  return (
+    a.x < b.x + b.width + pad &&
+    a.x + a.width + pad > b.x &&
+    a.y < b.y + b.height + pad &&
+    a.y + a.height + pad > b.y
+  );
+}
+
+function makeLabelPillRect(pt: Point, width: number, height: number): Rect {
+  return {
+    x: pt.x - width / 2,
+    y: pt.y - height / 2,
+    width,
+    height,
+  };
+}
+
+/**
+ * 智能避障边标签落点算法：
+ * - 若用户显式配置了 `labelRatio`，严格遵从用户手工比例；
+ * - 否则在折线各段候选点中优先挑选「不压住任何可见卡片、不与已放置兄弟标签重叠、优先落在较长水平段」的最佳位置。
+ */
+function computeSmartLabelPoint(
+  points: Point[],
+  explicitRatio: number | undefined,
+  labelText: string,
+  obstacleRects: readonly Rect[],
+  placedLabelRects: Rect[],
+): Point {
+  const defaultPt = computeLabelPoint(points, explicitRatio ?? 0.5);
+  if (explicitRatio !== undefined || points.length < 2) {
+    return defaultPt;
+  }
+
+  const charCount = Math.max(2, Math.min(36, labelText.length || 4));
+  const pillW = Math.round(charCount * 6.8 + 14);
+  const pillH = 20;
+
+  let totalLen = 0;
+  const segLens: number[] = [];
+  for (let i = 0; i < points.length - 1; i += 1) {
+    const a = points[i];
+    const b = points[i + 1];
+    if (a === undefined || b === undefined) {
+      segLens.push(0);
+      continue;
+    }
+    const len = Math.abs(b.x - a.x) + Math.abs(b.y - a.y);
+    segLens.push(len);
+    totalLen += len;
+  }
+  if (totalLen < EPS) return defaultPt;
+
+  interface LabelCandidate {
+    pt: Point;
+    isHorizontal: boolean;
+    segLen: number;
+    globalRatio: number;
+    isEndStub: boolean;
+  }
+  const candidates: LabelCandidate[] = [];
+  const sampleFractions = [0.5, 0.35, 0.65, 0.22, 0.78, 0.14, 0.86];
+
+  let acc = 0;
+  const segCount = Math.max(0, points.length - 1);
+  for (let i = 0; i < segCount; i += 1) {
+    const a = points[i];
+    const b = points[i + 1];
+    const len = segLens[i] ?? 0;
+    if (a === undefined || b === undefined || len < 16) {
+      acc += len;
+      continue;
+    }
+    const isHorizontal = Math.abs(a.y - b.y) < 0.5;
+    const isEndStub = segCount >= 3 && (i === 0 || i === segCount - 1);
+    const fracs = len >= 60 ? sampleFractions : [0.5, 0.3, 0.7];
+    for (const f of fracs) {
+      const pt: Point = {
+        x: Math.round((a.x + (b.x - a.x) * f) * 100) / 100,
+        y: Math.round((a.y + (b.y - a.y) * f) * 100) / 100,
+      };
+      candidates.push({
+        pt,
+        isHorizontal,
+        segLen: len,
+        globalRatio: (acc + len * f) / totalLen,
+        isEndStub,
+      });
+    }
+    acc += len;
+  }
+
+  candidates.push({
+    pt: defaultPt,
+    isHorizontal: true,
+    segLen: 0,
+    globalRatio: 0.5,
+    isEndStub: segCount >= 3,
+  });
+
+  const evaluatePoint = (
+    pt: Point,
+    isHorizontal: boolean,
+    segLen: number,
+    globalRatio: number,
+    offsetPenalty: number,
+    isEndStub: boolean,
+  ): number => {
+    const rect = makeLabelPillRect(pt, pillW, pillH);
+    let score = offsetPenalty;
+    for (let i = 0; i < obstacleRects.length; i += 1) {
+      const obs = obstacleRects[i];
+      if (obs !== undefined && rectsOverlapSimple(rect, obs, 4)) {
+        score += 10_000;
+      }
+    }
+    for (let i = 0; i < placedLabelRects.length; i += 1) {
+      const prev = placedLabelRects[i];
+      if (prev !== undefined && rectsOverlapSimple(rect, prev, 4)) {
+        score += 5_000;
+      }
+    }
+    // 多段折线尽量把标签放在专属中段/支路上，避免挤占起点/终点的扇出短通道
+    if (isEndStub) {
+      score += 120;
+    }
+    if (!isHorizontal) {
+      score += 24;
+    }
+    score += Math.abs(globalRatio - 0.5) * 20;
+    score -= Math.min(segLen, 240) * 0.06;
+    return score;
+  };
+
+  let bestPt = defaultPt;
+  let bestScore = Number.POSITIVE_INFINITY;
+
+  for (const cand of candidates) {
+    const score = evaluatePoint(
+      cand.pt,
+      cand.isHorizontal,
+      cand.segLen,
+      cand.globalRatio,
+      0,
+      cand.isEndStub,
+    );
+    if (score < bestScore) {
+      bestScore = score;
+      bestPt = cand.pt;
+    }
+  }
+
+  // 若所有在线段上的候选点都与卡片或兄弟标签碰撞，尝试沿法线方向轻微偏移（±18px / ±28px）寻找零碰撞空位
+  if (bestScore >= 5_000) {
+    const offsets = [-18, 18, -28, 28];
+    for (const cand of candidates) {
+      for (const delta of offsets) {
+        const shifted: Point = cand.isHorizontal
+          ? { x: cand.pt.x, y: Math.round((cand.pt.y + delta) * 100) / 100 }
+          : { x: Math.round((cand.pt.x + delta) * 100) / 100, y: cand.pt.y };
+        const score = evaluatePoint(
+          shifted,
+          cand.isHorizontal,
+          cand.segLen,
+          cand.globalRatio,
+          Math.abs(delta) * 2,
+          cand.isEndStub,
+        );
+        if (score < bestScore) {
+          bestScore = score;
+          bestPt = shifted;
+        }
+      }
+    }
+  }
+
+  if (labelText !== '') {
+    placedLabelRects.push(makeLabelPillRect(bestPt, pillW, pillH));
+  }
+  return bestPt;
+}
+
 interface HorizontalSeg {
   edgeId: string;
   y: number;
@@ -1258,6 +1441,7 @@ export function routeViewEdges(
 
   // 3. 复用预计算稀疏网格逐边执行二叉堆 A* 搜索
   const paths: Record<string, RoutedEdgePath> = {};
+  const placedLabelRects: Rect[] = [];
 
   for (const item of assignments) {
     const { edge, sourceSide, targetSide, sourcePort, targetPort, sourceStub, targetStub } =
@@ -1321,9 +1505,6 @@ export function routeViewEdges(
       ]);
     }
 
-    const labelRatio = view.edges?.[edge.id]?.labelRatio ?? 0.5;
-    const labelPoint = computeLabelPoint(fullPoints, labelRatio);
-
     paths[edge.id] = {
       edgeId: edge.id,
       points: fullPoints,
@@ -1331,8 +1512,43 @@ export function routeViewEdges(
       targetPort,
       sourceStub,
       targetStub,
-      labelPoint,
+      labelPoint: computeLabelPoint(fullPoints, view.edges?.[edge.id]?.labelRatio ?? 0.5),
     };
+  }
+
+  // 3.5 按折线总长度升序分配智能避障标签（直连短边优先占位，多段长边自适应落于无遮挡中段）
+  const edgeLengthOf = (pts: Point[]): number => {
+    let total = 0;
+    for (let i = 0; i < pts.length - 1; i += 1) {
+      const a = pts[i];
+      const b = pts[i + 1];
+      if (a !== undefined && b !== undefined) {
+        total += Math.abs(b.x - a.x) + Math.abs(b.y - a.y);
+      }
+    }
+    return total;
+  };
+
+  const labelOrder = [...assignments].sort((a, b) => {
+    const la = edgeLengthOf(paths[a.edge.id]?.points ?? []);
+    const lb = edgeLengthOf(paths[b.edge.id]?.points ?? []);
+    return la - lb || compareAscii(a.edge.id, b.edge.id);
+  });
+
+  for (const item of labelOrder) {
+    const routedPath = paths[item.edge.id];
+    if (routedPath === undefined) continue;
+    const explicitLabelRatio = view.edges?.[item.edge.id]?.labelRatio;
+    const labelText = [item.edge.protocols.join('/'), item.edge.badgeText]
+      .filter((s) => s !== undefined && s !== '')
+      .join(' · ');
+    routedPath.labelPoint = computeSmartLabelPoint(
+      routedPath.points,
+      explicitLabelRatio,
+      labelText,
+      rawRects,
+      placedLabelRects,
+    );
   }
 
   // 4. 全局跨线交点检测与正交共享主干汇总

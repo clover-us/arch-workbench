@@ -274,7 +274,11 @@ export class NodeMcpWorkspaceHost implements McpWorkspaceHost {
       'fixtures',
       '__tests__',
       'e2e',
+      'helm-chart',
+      'helm-charts',
+      'charts',
     ]);
+    const IGNORED_REL_PREFIXES = ['kustomize/components', 'kustomize/overlays'];
     const ALLOWED_EXTS = ['.yaml', '.yml', '.json', '.proto', '.sql'];
 
     // 读取仓库根目录 .archignore（每行一个 glob 或目录前缀，# 开头为注释）
@@ -330,8 +334,10 @@ export class NodeMcpWorkspaceHost implements McpWorkspaceHost {
         const full = path.join(dir, entry.name);
         const rel = path.relative(this.repoRoot, full).replace(/\\/g, '/');
         if (entry.isDirectory()) {
+          const relLower = rel.toLowerCase();
           if (
             IGNORED_DIRS.has(entry.name.toLowerCase()) ||
+            IGNORED_REL_PREFIXES.some((p) => relLower === p || relLower.startsWith(`${p}/`)) ||
             entry.name.startsWith('.') ||
             isIgnoredByArchIgnore(rel, true)
           ) {
