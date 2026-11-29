@@ -14,6 +14,15 @@ import {
 import { computeAutoLayout, type LayoutDirection } from '../engine/autoLayout';
 import { lintWorkspaceCanvas } from '../engine/canvasLint';
 import {
+  analyzeEntityImpact,
+  formatImpactReportMarkdown,
+  type ImpactDirection,
+} from '../engine/impactAnalysis';
+import {
+  generateArchitectureRfcBundle,
+  type RfcSvgMode,
+} from '../engine/rfcExporter';
+import {
   applyCandidateDecisions,
   collectRepoAssets,
   parseStagingDocument,
@@ -1996,6 +2005,68 @@ function buildToolDefinitions(readOnly: boolean): McpToolDefinition[] {
         additionalProperties: false,
       },
     },
+    {
+      name: 'arch_analyze_impact',
+      description:
+        'Analyze multi-hop change impact (Blast Radius) for any Entity.id (service, database, table, cache_key, event_schema, domain): computes directional upstream callers, downstream dependencies, impacted P0/P1/P2 business flows (sequence diagrams), impacted views, linked ADRs, PII exposure, and deterministic risk level.',
+      inputSchema: {
+        type: 'object',
+        properties: {
+          entityId: {
+            type: 'string',
+            description: 'Exact target Entity.id to analyze (e.g. tbl_orders, svc_order, ck_order_detail).',
+          },
+          maxDepth: {
+            type: 'number',
+            description: 'Maximum traversal hops (1..5, default: 3).',
+          },
+          direction: {
+            type: 'string',
+            enum: ['both', 'upstream', 'downstream'],
+            description: 'Propagation direction (default: both).',
+          },
+          includeMarkdown: {
+            type: 'boolean',
+            description: 'Include formatted Markdown impact report ready for PR comments (default: true).',
+          },
+        },
+        required: ['entityId'],
+        additionalProperties: false,
+      },
+    },
+    {
+      name: 'arch_export_rfc',
+      description:
+        'Generate a complete, deterministic Architecture Design Document (RFC) covering L1/L2/L3 architecture views, API endpoints, multi-model data schemas (ER tables, Redis cache keys, MQ event topics, cross-storage lineage), sequence diagrams, and ADRs. Returns Markdown RFC, stats, and generated SVG asset manifest.',
+      inputSchema: {
+        type: 'object',
+        properties: {
+          theme: {
+            type: 'string',
+            enum: ['light', 'dark'],
+            description: 'SVG theme for exported diagrams (default: light).',
+          },
+          svgMode: {
+            type: 'string',
+            enum: ['files', 'inline_data_uri', 'none'],
+            description: 'How Markdown references SVGs: files (./assets/*.svg, default), inline_data_uri (single-file self-contained), or none.',
+          },
+          title: {
+            type: 'string',
+            description: 'Optional custom RFC title.',
+          },
+          includeHtml: {
+            type: 'boolean',
+            description: 'Include self-contained interactive HTML document in the response (default: false to keep payload concise).',
+          },
+          includeSvgAssets: {
+            type: 'boolean',
+            description: 'Include full SVG source texts map in the response (default: false; asset paths & counts are always returned).',
+          },
+        },
+        additionalProperties: false,
+      },
+    },
   ];
 
   if (readOnly) {
@@ -2789,6 +2860,10 @@ export class ArchMcpServer {
         return this.toolValidateAndDrift(args);
       case 'arch_lint_canvas':
         return this.toolLintCanvas(args);
+      case 'arch_analyze_impact':
+        return this.toolAnalyzeImpact(args);
+      case 'arch_export_rfc':
+        return this.toolExportRfc(args);
       case 'arch_upsert_entity':
         return this.toolUpsertEntity(args);
       case 'arch_upsert_relation':
@@ -3207,6 +3282,82 @@ export class ArchMcpServer {
     return makeToolJsonResult({
       count: traces.length,
       flows: traces,
+    });
+  }
+
+  private async toolAnalyzeImpact(args: Record<string, unknown>): Promise<McpToolCallResult> {
+    const entityId = readOptionalString(args, 'entityId')?.trim() ?? '';
+    if (entityId === '') {
+      return makeToolJsonResult({ error: 'entityId is required' }, true);
+    }
+
+    const dirRaw = readOptionalString(args, 'direction')?.trim();
+    if (dirRaw !== undefined && dirRaw !== 'both' && dirRaw !== 'upstream' && dirRaw !== 'downstream') {
+      return makeToolJsonResult(
+        { error: `Invalid direction "${dirRaw}"; expected both | upstream | downstream` },
+        true,
+      );
+    }
+
+    const maxDepthRaw = readOptionalNumber(args, 'maxDepth');
+    const includeMarkdown = readOptionalBoolean(args, 'includeMarkdown') ?? true;
+
+    const ctx = await this.loadContext();
+    const opts: { maxDepth?: number; direction?: ImpactDirection } = {};
+    if (maxDepthRaw !== undefined) opts.maxDepth = maxDepthRaw;
+    if (dirRaw !== undefined) opts.direction = dirRaw as ImpactDirection;
+
+    const report = analyzeEntityImpact(ctx.workspace, entityId, opts);
+    if (report === null) {
+      return makeToolJsonResult(
+        {
+          error: `Entity not found: ${entityId}`,
+          availableEntityIds: Object.keys(ctx.workspace.model.entities).sort(compareAscii),
+        },
+        true,
+      );
+    }
+
+    return makeToolJsonResult({
+      ...report,
+      ...(includeMarkdown ? { markdown: formatImpactReportMarkdown(report) } : {}),
+    });
+  }
+
+  private async toolExportRfc(args: Record<string, unknown>): Promise<McpToolCallResult> {
+    const themeRaw = readOptionalString(args, 'theme')?.trim();
+    if (themeRaw !== undefined && themeRaw !== 'light' && themeRaw !== 'dark') {
+      return makeToolJsonResult({ error: `Invalid theme "${themeRaw}"; expected light | dark` }, true);
+    }
+    const svgModeRaw = readOptionalString(args, 'svgMode')?.trim();
+    if (
+      svgModeRaw !== undefined &&
+      svgModeRaw !== 'files' &&
+      svgModeRaw !== 'inline_data_uri' &&
+      svgModeRaw !== 'none'
+    ) {
+      return makeToolJsonResult(
+        { error: `Invalid svgMode "${svgModeRaw}"; expected files | inline_data_uri | none` },
+        true,
+      );
+    }
+    const title = readOptionalString(args, 'title')?.trim();
+    const includeHtml = readOptionalBoolean(args, 'includeHtml') ?? false;
+    const includeSvgAssets = readOptionalBoolean(args, 'includeSvgAssets') ?? false;
+
+    const ctx = await this.loadContext();
+    const bundle = generateArchitectureRfcBundle(ctx.workspace, {
+      theme: (themeRaw as 'light' | 'dark' | undefined) ?? 'light',
+      svgMode: (svgModeRaw as RfcSvgMode | undefined) ?? 'files',
+      ...(title !== undefined && title !== '' ? { title } : {}),
+    });
+
+    return makeToolJsonResult({
+      stats: bundle.stats,
+      assetPaths: Object.keys(bundle.assets).sort(compareAscii),
+      markdown: bundle.markdown,
+      ...(includeHtml ? { html: bundle.html } : {}),
+      ...(includeSvgAssets ? { assets: bundle.assets } : {}),
     });
   }
 

@@ -1,6 +1,8 @@
 import { useMemo, useState } from 'react';
 import {
   ArrowDownRight,
+  Check,
+  Copy,
   Crosshair,
   Eye,
   EyeOff,
@@ -8,11 +10,17 @@ import {
   Lock,
   Pencil,
   Plus,
+  Radar,
   Route,
   Trash2,
   Unlock,
   X,
 } from 'lucide-react';
+import {
+  analyzeEntityImpact,
+  formatImpactReportMarkdown,
+  type ImpactRiskLevel,
+} from '../../core/engine/impactAnalysis';
 import { ENTITY_ACCENT_COLORS, ID_PATTERN, isDataSchemaEntityKind } from '../../core/schema/constants';
 import type {
   CacheDataStructure,
@@ -84,6 +92,7 @@ export function FloatingInspector() {
   const selectedEdgeId = useWorkspaceStore((s) => s.selectedEdgeId);
   const lockedEntityIds = useWorkspaceStore((s) => s.lockedEntityIds);
   const egoFocus = useWorkspaceStore((s) => s.egoFocus);
+  const impactFocus = useWorkspaceStore((s) => s.impactFocus);
   const activeFlowId = useWorkspaceStore((s) => s.activeFlowId);
   const enabledChannels = useWorkspaceStore((s) => s.enabledChannels);
   const consolidateEdgesOverride = useWorkspaceStore((s) => s.consolidateEdgesOverride);
@@ -101,6 +110,8 @@ export function FloatingInspector() {
   const toggleNodeLock = useWorkspaceStore((s) => s.toggleNodeLock);
   const toggleEdgeHidden = useWorkspaceStore((s) => s.toggleEdgeHidden);
   const setEgoFocus = useWorkspaceStore((s) => s.setEgoFocus);
+  const setImpactFocus = useWorkspaceStore((s) => s.setImpactFocus);
+  const focusEntityInWorkspace = useWorkspaceStore((s) => s.focusEntityInWorkspace);
   const setActiveFlow = useWorkspaceStore((s) => s.setActiveFlow);
   const openOrCreateEndpointFlow = useWorkspaceStore((s) => s.openOrCreateEndpointFlow);
   const drillDownEntity = useWorkspaceStore((s) => s.drillDownEntity);
@@ -109,6 +120,7 @@ export function FloatingInspector() {
   const [newMemberType, setNewMemberType] = useState('');
   const [stepFlowDraft, setStepFlowDraft] = useState<string>('');
   const [stepOrderDraft, setStepOrderDraft] = useState<string>('1');
+  const [impactCopied, setImpactCopied] = useState(false);
 
   const activeView = workspace.views[activeViewId];
   const selectedEntity =
@@ -154,6 +166,16 @@ export function FloatingInspector() {
     if (selectedEntity === undefined) return undefined;
     return Object.values(workspace.views).find((v) => v.rootEntityId === selectedEntity.id);
   }, [selectedEntity, workspace.views]);
+
+  const impactReport = useMemo(() => {
+    if (selectedEntity === undefined || impactFocus?.entityId !== selectedEntity.id) {
+      return null;
+    }
+    return analyzeEntityImpact(workspace, selectedEntity.id, {
+      maxDepth: impactFocus.maxDepth,
+      direction: impactFocus.direction,
+    });
+  }, [workspace, selectedEntity, impactFocus]);
 
   // 未选中或 Zen 模式时不渲染任何 DOM（零占位）
   if (zenMode || (selectedEntity === undefined && selectedEdge === undefined)) {
@@ -1225,6 +1247,20 @@ export function FloatingInspector() {
   const accent = ENTITY_ACCENT_COLORS[selectedEntity.kind];
   const isLocked = lockedEntityIds.includes(selectedEntity.id);
   const isEgoFocused = egoFocus?.entityId === selectedEntity.id;
+  const isImpactActive = impactFocus?.entityId === selectedEntity.id;
+
+  const riskBadgeClass = (level: ImpactRiskLevel): string => {
+    switch (level) {
+      case 'critical':
+        return 'border-rose-500/50 bg-rose-500/15 text-rose-400';
+      case 'high':
+        return 'border-amber-500/50 bg-amber-500/15 text-amber-400';
+      case 'medium':
+        return 'border-sky-500/50 bg-sky-500/15 text-sky-400';
+      case 'low':
+        return 'border-emerald-500/50 bg-emerald-500/15 text-emerald-400';
+    }
+  };
 
   return (
     <aside
@@ -1274,6 +1310,26 @@ export function FloatingInspector() {
           >
             <Crosshair className="h-3 w-3" />
             <span>{isEgoFocused ? '取消 1-Hop' : '1-Hop 聚焦'}</span>
+          </button>
+
+          <button
+            type="button"
+            data-testid="inspector-impact-btn"
+            onClick={() =>
+              setImpactFocus(
+                isImpactActive
+                  ? null
+                  : { entityId: selectedEntity.id, maxDepth: 3, direction: 'both' },
+              )
+            }
+            className={`flex items-center gap-1 rounded-md border px-2 py-1 font-mono text-[10px] transition ${
+              isImpactActive
+                ? 'border-rose-500/60 bg-rose-500/15 text-rose-400'
+                : `${sectionBorder} hover:bg-slate-500/15`
+            }`}
+          >
+            <Radar className="h-3 w-3" />
+            <span>{isImpactActive ? '退出影响面' : '影响面分析'}</span>
           </button>
 
           <button
@@ -1351,6 +1407,151 @@ export function FloatingInspector() {
             )
           )}
         </div>
+
+        {/* 变更影响面分析（Blast Radius）瞬态详情面板 */}
+        {impactReport !== null && impactFocus !== null && (
+          <div
+            data-testid="inspector-impact-panel"
+            className={`space-y-2.5 rounded-lg border p-2.5 ${
+              theme === 'dark'
+                ? 'border-rose-500/30 bg-rose-950/15'
+                : 'border-rose-300/70 bg-rose-50/70'
+            }`}
+          >
+            <div className="flex items-center justify-between gap-1.5">
+              <div className="flex items-center gap-1.5">
+                <span
+                  className={`rounded border px-1.5 py-0.5 font-mono text-[9.5px] font-bold uppercase ${riskBadgeClass(impactReport.riskLevel)}`}
+                >
+                  {impactReport.riskLevel}
+                </span>
+                {(impactReport.target.hasPii ||
+                  impactReport.upstream.some((u) => u.hasPii) ||
+                  impactReport.downstream.some((d) => d.hasPii)) && (
+                  <span className="rounded bg-rose-500/20 px-1.5 py-0.5 font-mono text-[9.5px] font-semibold text-rose-400">
+                    PII
+                  </span>
+                )}
+              </div>
+              <button
+                type="button"
+                onClick={() => {
+                  const md = formatImpactReportMarkdown(impactReport);
+                  if (typeof navigator !== 'undefined' && navigator.clipboard !== undefined) {
+                    void navigator.clipboard.writeText(md);
+                    setImpactCopied(true);
+                    setTimeout(() => setImpactCopied(false), 1600);
+                  }
+                }}
+                className="flex items-center gap-1 rounded px-1.5 py-0.5 font-mono text-[9.5px] opacity-80 hover:bg-slate-500/20 hover:opacity-100"
+                title="复制 PR 评审用 Markdown 报告"
+              >
+                {impactCopied ? <Check className="h-3 w-3 text-emerald-400" /> : <Copy className="h-3 w-3" />}
+                <span>{impactCopied ? '已复制' : '复制 MD'}</span>
+              </button>
+            </div>
+
+            {impactReport.riskReasons.length > 0 && (
+              <div className={`text-[10.5px] leading-relaxed ${mutedText}`}>
+                {impactReport.riskReasons.join(' · ')}
+              </div>
+            )}
+
+            <div className="grid grid-cols-4 gap-1 text-center font-mono">
+              <div className={`rounded border py-1 ${sectionBorder}`}>
+                <div className="text-[11px] font-bold text-amber-400">
+                  {impactReport.upstream.length}
+                </div>
+                <div className="text-[9px] opacity-60">上游</div>
+              </div>
+              <div className={`rounded border py-1 ${sectionBorder}`}>
+                <div className="text-[11px] font-bold text-sky-400">
+                  {impactReport.downstream.length}
+                </div>
+                <div className="text-[9px] opacity-60">下游</div>
+              </div>
+              <div className={`rounded border py-1 ${sectionBorder}`}>
+                <div className="text-[11px] font-bold text-violet-400">
+                  {impactReport.impactedFlows.length}
+                </div>
+                <div className="text-[9px] opacity-60">链路</div>
+              </div>
+              <div className={`rounded border py-1 ${sectionBorder}`}>
+                <div className="text-[11px] font-bold text-emerald-400">
+                  {impactReport.impactedAdrs.length}
+                </div>
+                <div className="text-[9px] opacity-60">ADR</div>
+              </div>
+            </div>
+
+            {impactReport.upstream.length > 0 && (
+              <div className="space-y-1">
+                <div className={`font-mono text-[9.5px] uppercase tracking-wider ${mutedText}`}>
+                  上游调用方 ({impactReport.upstream.length})
+                </div>
+                <div className="max-h-28 space-y-1 overflow-y-auto pr-0.5">
+                  {impactReport.upstream.map((item) => (
+                    <button
+                      key={`up-${item.entityId}`}
+                      type="button"
+                      onClick={() => focusEntityInWorkspace(item.entityId, false)}
+                      className={`flex w-full items-center justify-between gap-1 rounded px-1.5 py-1 text-left font-mono text-[10px] transition hover:bg-slate-500/15 ${sectionBorder} border`}
+                      title={`点击定位 ${item.name}`}
+                    >
+                      <span className="truncate font-sans font-medium">{item.name}</span>
+                      <span className="shrink-0 text-[9px] text-amber-400">{item.hop}跳</span>
+                    </button>
+                  ))}
+                </div>
+              </div>
+            )}
+
+            {impactReport.downstream.length > 0 && (
+              <div className="space-y-1">
+                <div className={`font-mono text-[9.5px] uppercase tracking-wider ${mutedText}`}>
+                  下游依赖 ({impactReport.downstream.length})
+                </div>
+                <div className="max-h-28 space-y-1 overflow-y-auto pr-0.5">
+                  {impactReport.downstream.map((item) => (
+                    <button
+                      key={`dn-${item.entityId}`}
+                      type="button"
+                      onClick={() => focusEntityInWorkspace(item.entityId, false)}
+                      className={`flex w-full items-center justify-between gap-1 rounded px-1.5 py-1 text-left font-mono text-[10px] transition hover:bg-slate-500/15 ${sectionBorder} border`}
+                      title={`点击定位 ${item.name}`}
+                    >
+                      <span className="truncate font-sans font-medium">{item.name}</span>
+                      <span className="shrink-0 text-[9px] text-sky-400">{item.hop}跳</span>
+                    </button>
+                  ))}
+                </div>
+              </div>
+            )}
+
+            {impactReport.impactedFlows.length > 0 && (
+              <div className="space-y-1">
+                <div className={`font-mono text-[9.5px] uppercase tracking-wider ${mutedText}`}>
+                  受影响业务链路 ({impactReport.impactedFlows.length})
+                </div>
+                <div className="space-y-1">
+                  {impactReport.impactedFlows.map((fl) => (
+                    <button
+                      key={`imp-fl-${fl.flowId}`}
+                      type="button"
+                      onClick={() => setActiveFlow(fl.flowId)}
+                      className={`flex w-full items-center justify-between gap-1 rounded border px-1.5 py-1 text-left text-[10px] transition hover:bg-violet-500/15 ${sectionBorder}`}
+                    >
+                      <span className="truncate font-medium">{fl.name}</span>
+                      <span className="shrink-0 rounded bg-violet-500/20 px-1 py-0.5 font-mono text-[9px] text-violet-400">
+                        {fl.criticality ?? 'P2'}
+                      </span>
+                    </button>
+                  ))}
+                </div>
+              </div>
+            )}
+          </div>
+        )}
 
         {/* 基础语义字段（严格仅脏标 model/*.yaml） */}
         <div className={`space-y-2 border-t pt-3 ${sectionBorder}`}>

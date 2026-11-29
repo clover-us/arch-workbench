@@ -97,6 +97,7 @@ import {
   type ComposeImportResult,
   type DriftCheckInput,
 } from '../core/engine/assetImport';
+import type { ImpactDirection } from '../core/engine/impactAnalysis';
 import {
   syncSqlDdlToWorkspace,
   type DdlSyncResult,
@@ -164,6 +165,12 @@ export type WorkspaceOpenPromptState =
       rootDir: string;
       detail: string;
     };
+
+export interface ImpactFocusState {
+  entityId: string;
+  maxDepth: 1 | 2 | 3;
+  direction: ImpactDirection;
+}
 
 export interface EntityCreationPreset {
   name?: string;
@@ -251,6 +258,7 @@ export interface WorkspaceStoreState {
   domainSummaryMode: boolean;
   minimapOpen: boolean;
   egoFocus: { entityId: string; hops: 1 | 2 } | null;
+  impactFocus: ImpactFocusState | null;
 
   // 底部“源码与同步”抽屉（默认收起，收起态仅 28px）
   drawerOpen: boolean;
@@ -422,6 +430,7 @@ export interface WorkspaceStoreState {
   setActiveFlowStepOrder: (order: number | null) => void;
   stepActiveFlow: (direction: 1 | -1) => void;
   setEgoFocus: (focus: { entityId: string; hops: 1 | 2 } | null) => void;
+  setImpactFocus: (focus: ImpactFocusState | null) => void;
 
   // Drawer controls
   toggleDrawerTab: (tab: DrawerTab) => void;
@@ -600,6 +609,7 @@ export const useWorkspaceStore = create<WorkspaceStoreState>((set, get) => {
     domainSummaryMode: false,
     minimapOpen: false,
     egoFocus: null,
+    impactFocus: null,
 
     drawerOpen: false,
     drawerTab: 'yaml',
@@ -3322,6 +3332,7 @@ export const useWorkspaceStore = create<WorkspaceStoreState>((set, get) => {
         activeFlowId: flowId,
         activeFlowStepOrder: null,
         egoFocus: flowId !== null ? null : state.egoFocus,
+        impactFocus: flowId !== null ? null : state.impactFocus,
         flowEditorOpen: flowId === null ? false : state.flowEditorOpen,
         flowRecordingMode: flowId === null ? false : state.flowRecordingMode,
         sequencePreviewMode: flowId === null ? false : state.sequencePreviewMode,
@@ -3385,8 +3396,19 @@ export const useWorkspaceStore = create<WorkspaceStoreState>((set, get) => {
     setEgoFocus: (focus) => {
       set({
         egoFocus: focus,
+        impactFocus: focus !== null ? null : get().impactFocus,
         activeFlowId: focus !== null ? null : get().activeFlowId,
         activeFlowStepOrder: focus !== null ? null : get().activeFlowStepOrder,
+      });
+    },
+
+    setImpactFocus: (focus) => {
+      set({
+        impactFocus: focus,
+        egoFocus: focus !== null ? null : get().egoFocus,
+        activeFlowId: focus !== null ? null : get().activeFlowId,
+        activeFlowStepOrder: focus !== null ? null : get().activeFlowStepOrder,
+        activeAdrHighlightId: focus !== null ? null : get().activeAdrHighlightId,
       });
     },
 

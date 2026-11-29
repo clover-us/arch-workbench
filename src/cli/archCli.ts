@@ -4,7 +4,13 @@ import path from 'node:path';
 import { createInterface } from 'node:readline';
 import { computeAutoLayout, type LayoutDirection } from '../core/engine/autoLayout';
 import { lintWorkspaceCanvas } from '../core/engine/canvasLint';
+import {
+  analyzeEntityImpact,
+  formatImpactReportMarkdown,
+  type ImpactDirection,
+} from '../core/engine/impactAnalysis';
 import { applyEnvironmentOverlayToWorkspace } from '../core/engine/overlays';
+import { generateArchitectureRfcBundle, type RfcSvgMode } from '../core/engine/rfcExporter';
 import {
   computeSemanticDiff,
   formatSemanticDiffMarkdown,
@@ -40,7 +46,7 @@ import {
 import { loadArchFilesFromDir, loadArchFilesFromGitRef } from './gitLoader';
 import { rasterizeSvgToPng } from './svgRasterizer';
 
-const CLI_VERSION = '0.12.0';
+const CLI_VERSION = '0.13.0';
 
 interface ParsedFlags {
   positionals: string[];
@@ -143,6 +149,8 @@ function printHelp(): void {
       '  summary    [dir]    输出工作区拓扑、视图、链路与健康摘要',
       '  diff     [dir]      计算架构语义级 Diff（默认对比 Git HEAD，支持 Markdown 贴 PR）',
       '  export   [dir]      Headless 确定性导出视图为 SVG 或 PNG',
+      '  doc      [dir]      一键导出架构设计文档包（ARCHITECTURE.md + 单文件交互 HTML + SVG 资产）',
+      '  impact <id> [dir]   变更影响面分析（Blast Radius：上游调用方 / 下游依赖 / 链路风险评估）',
       '  scan     [dir]      整仓扫描 K8s/Compose/OpenAPI/Proto/DDL 并产出待审候选层',
       '  drift    [dir]      持续漂移检测（对比代码仓库资产与正式 .arch/model/）',
       '  review   [dir]      采纳或忽略 .arch/staging/candidates.yaml 中的候选变更',
@@ -177,6 +185,15 @@ function printHelp(): void {
       '             --lod <macro|standard|detail> 节点详情粒度（默认 standard）',
       '             --scale <number>              PNG 缩放倍率（默认 2）',
       '             -o, --out <path>              输出目录或单视图输出文件路径',
+      '  doc:       --format <bundle|markdown|html> 导出产物形态（默认 bundle，全套输出）',
+      '             --theme <light|dark>          图表主题（默认 light，适合文档与打印评审）',
+      '             --env <overlayId>             可选：叠加指定环境部署视角',
+      '             --svg-mode <files|inline|none> Markdown 内图表引用方式（默认 files）',
+      '             -o, --out <dir>               输出目录（默认 docs/architecture）',
+      '  impact:    -e, --entity <entityId>       目标实体 ID（也可直接作为首个位置参数传入）',
+      '             -d, --depth <1..5>            最大传播跳数（默认 3）',
+      '             --direction <both|upstream|downstream> 分析方向（默认 both）',
+      '             --format <text|markdown|json> 输出格式（默认 text）',
       '  scan:      --dry-run                     仅打印扫描结果，不写入 .arch/staging/candidates.yaml',
       '             --apply-high                  自动采纳高置信候选到正式 model/（经 Hard Error 校验）',
       '  drift:     --fail-on-drift               发现任意漂移时返回退出码 1（CI 守门）',
@@ -970,6 +987,185 @@ async function cmdInit(parsed: ParsedFlags): Promise<number> {
   return 0;
 }
 
+async function cmdDoc(parsed: ParsedFlags): Promise<number> {
+  const targetDir = resolveTargetDir(parsed);
+  const formatRaw = (getStringFlag(parsed.flags, 'format', 'f') ?? 'bundle').toLowerCase();
+  const themeRaw = (getStringFlag(parsed.flags, 'theme') ?? 'light').toLowerCase();
+  const envOverlay = getStringFlag(parsed.flags, 'env');
+  const svgModeRaw = (getStringFlag(parsed.flags, 'svg-mode') ?? 'files').toLowerCase();
+  const asJson = getBoolFlag(parsed.flags, 'json');
+
+  if (formatRaw !== 'bundle' && formatRaw !== 'markdown' && formatRaw !== 'md' && formatRaw !== 'html') {
+    throw new Error(`不支持的文档格式 "${formatRaw}"，仅支持 bundle / markdown / html`);
+  }
+  const theme: ExportTheme = themeRaw === 'dark' ? 'dark' : 'light';
+  const svgMode: RfcSvgMode =
+    svgModeRaw === 'inline' || svgModeRaw === 'inline_data_uri'
+      ? 'inline_data_uri'
+      : svgModeRaw === 'none'
+        ? 'none'
+        : 'files';
+
+  const { host, workspace } = await loadValidatedWorkspace(targetDir);
+  let effectiveWorkspace = workspace;
+  if (envOverlay !== undefined) {
+    const applied = applyEnvironmentOverlayToWorkspace(workspace, envOverlay);
+    if (applied === null) {
+      throw new Error(`未找到环境视角 overlay "${envOverlay}"`);
+    }
+    effectiveWorkspace = applied;
+  }
+
+  const outDirRaw = getStringFlag(parsed.flags, 'out', 'o');
+  const outDir =
+    outDirRaw !== undefined
+      ? path.resolve(outDirRaw)
+      : path.join(host.getRepoRoot(), 'docs', 'architecture');
+  fs.mkdirSync(outDir, { recursive: true });
+
+  const bundle = generateArchitectureRfcBundle(effectiveWorkspace, {
+    theme,
+    svgMode,
+  });
+
+  const writtenFiles: string[] = [];
+  const writeOutput = (relPath: string, content: string): void => {
+    const absPath = path.join(outDir, relPath);
+    fs.mkdirSync(path.dirname(absPath), { recursive: true });
+    fs.writeFileSync(absPath, content, 'utf8');
+    writtenFiles.push(relPath);
+  };
+
+  if (formatRaw === 'bundle' || formatRaw === 'markdown' || formatRaw === 'md') {
+    writeOutput('ARCHITECTURE.md', bundle.markdown);
+    if (svgMode === 'files') {
+      for (const [assetPath, svgContent] of Object.entries(bundle.assets).sort(([a], [b]) =>
+        a < b ? -1 : a > b ? 1 : 0,
+      )) {
+        writeOutput(assetPath, svgContent);
+      }
+    }
+  }
+  if (formatRaw === 'bundle' || formatRaw === 'html') {
+    writeOutput('ARCHITECTURE.html', bundle.html);
+  }
+
+  if (asJson) {
+    process.stdout.write(
+      `${JSON.stringify(
+        {
+          ok: true,
+          archDir: host.getArchDir(),
+          outDir,
+          format: formatRaw,
+          theme,
+          svgMode,
+          ...(envOverlay !== undefined ? { envOverlay } : {}),
+          writtenFiles,
+          stats: bundle.stats,
+        },
+        null,
+        2,
+      )}\n`,
+    );
+  } else {
+    process.stdout.write(
+      `[DOC] 已导出架构设计文档包: ${outDir}\n` +
+        `      format: ${formatRaw} | theme: ${theme} | files: ${writtenFiles.length}\n` +
+        `      coverage: ${bundle.stats.viewCount} 视图 (${bundle.stats.svgCount} SVGs) · ${bundle.stats.entityCount} 实体 · ${bundle.stats.flowCount} 时序链路 · ${bundle.stats.adrCount} ADRs\n`,
+    );
+  }
+  return 0;
+}
+
+async function cmdImpact(parsed: ParsedFlags): Promise<number> {
+  const flagEntityId = getStringFlag(parsed.flags, 'entity', 'e');
+  const entityId = flagEntityId ?? parsed.positionals[0];
+  if (entityId === undefined || entityId.trim() === '') {
+    throw new Error('请指定目标实体 ID，例如: arch impact svc_order');
+  }
+
+  const targetDir =
+    getStringFlag(parsed.flags, 'workspace', 'w') ??
+    (flagEntityId !== undefined ? parsed.positionals[0] : parsed.positionals[1]) ??
+    process.env['ARCH_WORKBENCH_WORKSPACE'] ??
+    process.cwd();
+
+  const depthRaw = Number(getStringFlag(parsed.flags, 'depth', 'd') ?? '3');
+  const maxDepth = Number.isFinite(depthRaw) ? Math.max(1, Math.min(5, Math.round(depthRaw))) : 3;
+  const dirRaw = (getStringFlag(parsed.flags, 'direction') ?? 'both').toLowerCase();
+  if (dirRaw !== 'both' && dirRaw !== 'upstream' && dirRaw !== 'downstream') {
+    throw new Error(`不支持的方向 "${dirRaw}"，仅支持 both / upstream / downstream`);
+  }
+  const direction: ImpactDirection = dirRaw;
+  const formatRaw =
+    getBoolFlag(parsed.flags, 'json')
+      ? 'json'
+      : (getStringFlag(parsed.flags, 'format', 'f') ?? 'text').toLowerCase();
+
+  const { host, workspace } = await loadValidatedWorkspace(targetDir);
+  const report = analyzeEntityImpact(workspace, entityId, { maxDepth, direction });
+
+  if (report === null) {
+    if (formatRaw === 'json') {
+      process.stdout.write(
+        `${JSON.stringify({ ok: false, error: `Entity "${entityId}" not found`, archDir: host.getArchDir() }, null, 2)}\n`,
+      );
+    } else {
+      process.stderr.write(`[IMPACT] 未找到实体 "${entityId}" (${host.getArchDir()})\n`);
+    }
+    return 1;
+  }
+
+  if (formatRaw === 'json') {
+    process.stdout.write(
+      `${JSON.stringify({ ok: true, archDir: host.getArchDir(), report }, null, 2)}\n`,
+    );
+  } else if (formatRaw === 'markdown' || formatRaw === 'md') {
+    process.stdout.write(formatImpactReportMarkdown(report));
+  } else {
+    const p0Count = report.impactedFlows.filter((f) => f.criticality === 'P0').length;
+    const hasAnyPii =
+      report.target.hasPii ||
+      report.upstream.some((u) => u.hasPii) ||
+      report.downstream.some((d) => d.hasPii);
+    const lines = [
+      `[IMPACT] ${report.target.name} (${report.target.id} · ${report.target.kind})`,
+      `         风险评级: ${report.riskLevel.toUpperCase()} | 方向: ${report.direction} | 深度: ≤${report.maxDepth} 跳`,
+      `         摘要: 上游 ${report.upstream.length} · 下游 ${report.downstream.length} · 受影响链路 ${report.impactedFlows.length} (P0=${p0Count}) · 视图 ${report.impactedViews.length} · ADR ${report.impactedAdrs.length}${hasAnyPii ? ' · 含 PII' : ''}`,
+    ];
+    if (report.riskReasons.length > 0) {
+      lines.push(`         风险依据: ${report.riskReasons.join('；')}`);
+    }
+    if (report.upstream.length > 0) {
+      lines.push('         上游调用方:');
+      for (const item of report.upstream.slice(0, 12)) {
+        lines.push(
+          `           - [${item.hop}跳] ${item.name} (${item.entityId}, ${item.kind}) via ${item.viaRelations.map((r) => r.label ?? r.protocol ?? r.kind).join(' / ')}`,
+        );
+      }
+    }
+    if (report.downstream.length > 0) {
+      lines.push('         下游依赖:');
+      for (const item of report.downstream.slice(0, 12)) {
+        lines.push(
+          `           - [${item.hop}跳] ${item.name} (${item.entityId}, ${item.kind}) via ${item.viaRelations.map((r) => r.label ?? r.protocol ?? r.kind).join(' / ')}`,
+        );
+      }
+    }
+    if (report.impactedFlows.length > 0) {
+      lines.push('         受影响业务链路:');
+      for (const f of report.impactedFlows) {
+        lines.push(`           - [${f.criticality ?? 'P2'}] ${f.name} (${f.flowId}) — 步骤 ${f.matchedStepOrders.map((n) => `#${n}`).join(', ')}`);
+      }
+    }
+    lines.push('');
+    process.stdout.write(lines.join('\n'));
+  }
+
+  return 0;
+}
+
 async function main(): Promise<void> {
   const argv = process.argv.slice(2);
   if (argv.length === 0 || argv[0] === '--help' || argv[0] === '-h' || argv[0] === 'help') {
@@ -1022,6 +1218,16 @@ async function main(): Promise<void> {
       }
       case 'export': {
         const code = await cmdExport(parsed);
+        process.exit(code);
+        break;
+      }
+      case 'doc': {
+        const code = await cmdDoc(parsed);
+        process.exit(code);
+        break;
+      }
+      case 'impact': {
+        const code = await cmdImpact(parsed);
         process.exit(code);
         break;
       }

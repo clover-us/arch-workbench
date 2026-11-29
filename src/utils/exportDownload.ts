@@ -1,9 +1,13 @@
 import {
+  generateArchitectureRfcBundle,
+  type RfcSvgMode,
+} from '../core/engine/rfcExporter';
+import {
   generateStandaloneSvg,
   type ExportTheme,
   type SvgExportOptions,
 } from '../core/engine/svgExporter';
-import type { WorkspaceState } from '../core/schema/types';
+import type { RouterOptions, WorkspaceState } from '../core/schema/types';
 
 function triggerBlobDownload(blob: Blob, filename: string): void {
   const url = URL.createObjectURL(blob);
@@ -97,4 +101,33 @@ export async function downloadDualThemePng(
   await downloadThemePng(workspace, viewId, 'dark', options);
   await new Promise<void>((resolve) => setTimeout(resolve, 180));
   await downloadThemePng(workspace, viewId, 'light', options);
+}
+
+export function downloadRfcHtml(
+  workspace: WorkspaceState,
+  theme: ExportTheme = 'light',
+  routerOptions?: RouterOptions,
+): void {
+  const bundle = generateArchitectureRfcBundle(workspace, {
+    theme,
+    svgMode: 'none',
+    ...(routerOptions !== undefined ? { routerOptions } : {}),
+  });
+  const blob = new Blob([bundle.html], { type: 'text/html;charset=utf-8' });
+  triggerBlobDownload(blob, `${workspace.config.id}-architecture-rfc-${theme}.html`);
+}
+
+export function downloadRfcMarkdown(
+  workspace: WorkspaceState,
+  theme: ExportTheme = 'light',
+  svgMode: RfcSvgMode = 'inline_data_uri',
+  routerOptions?: RouterOptions,
+): void {
+  const bundle = generateArchitectureRfcBundle(workspace, {
+    theme,
+    svgMode,
+    ...(routerOptions !== undefined ? { routerOptions } : {}),
+  });
+  const blob = new Blob([bundle.markdown], { type: 'text/markdown;charset=utf-8' });
+  triggerBlobDownload(blob, `${workspace.config.id}-architecture-rfc.md`);
 }

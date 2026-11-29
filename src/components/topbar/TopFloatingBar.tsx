@@ -33,6 +33,8 @@ import { resolveLodFromZoom, useWorkspaceStore } from '../../store/useWorkspaceS
 import {
   downloadDualThemePng,
   downloadDualThemeSvg,
+  downloadRfcHtml,
+  downloadRfcMarkdown,
   downloadThemeSvg,
 } from '../../utils/exportDownload';
 import { isTauriDesktopRuntime } from '../../utils/tauriBridge';
@@ -753,13 +755,14 @@ export function TopFloatingBar({ stats, onFitView }: TopFloatingBarProps) {
                   setFlowMenuOpen(false);
                 }}
                 className={`flex h-7 w-7 items-center justify-center rounded-full transition ${subtleBtnClass}`}
-                title="导出双主题 SVG / PNG"
+                title="导出 SVG / PNG / 架构 RFC 文档包"
+                data-testid="export-menu-trigger"
               >
                 <Download className="h-3.5 w-3.5" />
               </button>
               {exportMenuOpen && (
                 <div
-                  className={`absolute right-0 top-10 z-40 w-56 rounded-xl border p-1.5 font-mono text-[11px] backdrop-blur-xl ${dropdownClass}`}
+                  className={`absolute right-0 top-10 z-40 w-64 rounded-xl border p-1.5 font-mono text-[11px] backdrop-blur-xl ${dropdownClass}`}
                 >
                   <div className="px-2 py-1 text-[10px] uppercase tracking-wider opacity-50">
                     Vector &amp; Image Export
@@ -796,6 +799,35 @@ export function TopFloatingBar({ stats, onFitView }: TopFloatingBarProps) {
                   >
                     <span>仅当前主题 SVG</span>
                     <span className="text-[9.5px] opacity-60">{theme}</span>
+                  </button>
+
+                  <div className={`my-1.5 border-t ${dividerClass}`} />
+                  <div className="px-2 py-1 text-[10px] uppercase tracking-wider opacity-50">
+                    Architecture RFC Bundle
+                  </div>
+                  <button
+                    type="button"
+                    data-testid="export-rfc-html-btn"
+                    onClick={() => {
+                      downloadRfcHtml(workspace, 'light', routerOptions);
+                      setExportMenuOpen(false);
+                    }}
+                    className={`flex w-full items-center justify-between rounded-lg px-2.5 py-1.5 text-left transition ${subtleBtnClass}`}
+                  >
+                    <span>架构评审文档 (全套图 HTML)</span>
+                    <span className="text-[9.5px] text-violet-400">HTML</span>
+                  </button>
+                  <button
+                    type="button"
+                    data-testid="export-rfc-md-btn"
+                    onClick={() => {
+                      downloadRfcMarkdown(workspace, 'light', 'inline_data_uri', routerOptions);
+                      setExportMenuOpen(false);
+                    }}
+                    className={`flex w-full items-center justify-between rounded-lg px-2.5 py-1.5 text-left transition ${subtleBtnClass}`}
+                  >
+                    <span>架构 RFC 文档 (Markdown)</span>
+                    <span className="text-[9.5px] text-amber-400">MD</span>
                   </button>
                 </div>
               )}

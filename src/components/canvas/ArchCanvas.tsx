@@ -11,6 +11,7 @@ import {
   ArrowDownRight,
   ArrowLeftRight,
   Boxes,
+  Check,
   Command,
   Copy,
   Crosshair,
@@ -29,6 +30,7 @@ import {
   Maximize2,
   Pencil,
   Plus,
+  Radar,
   Radio,
   Redo2,
   RotateCcw,
@@ -51,8 +53,14 @@ import {
   computeSnapGuides,
   type SnapGuideLine,
 } from '../../core/engine/hybridRouting';
+import {
+  analyzeEntityImpact,
+  formatImpactReportMarkdown,
+  type ImpactDirection,
+  type ImpactRiskLevel,
+} from '../../core/engine/impactAnalysis';
 import { applyEnvironmentOverlayToModel } from '../../core/engine/overlays';
-import { projectView } from '../../core/engine/projection';
+import { projectView, resolveVisibleAncestor } from '../../core/engine/projection';
 import { measureCardBounds, routeViewEdges } from '../../core/engine/router';
 import { resolveViewContextKind } from '../../core/engine/viewRules';
 import type {
@@ -197,6 +205,7 @@ export function ArchCanvas({ onFitViewRef, onStatsChange }: ArchCanvasProps) {
   const drawerHeight = useWorkspaceStore((s) => s.drawerHeight);
   const zenMode = useWorkspaceStore((s) => s.zenMode);
   const egoFocus = useWorkspaceStore((s) => s.egoFocus);
+  const impactFocus = useWorkspaceStore((s) => s.impactFocus);
   const toggleMinimap = useWorkspaceStore((s) => s.toggleMinimap);
   const toggleLeftNav = useWorkspaceStore((s) => s.toggleLeftNav);
   const addStepToFlow = useWorkspaceStore((s) => s.addStepToFlow);
@@ -306,6 +315,7 @@ export function ArchCanvas({ onFitViewRef, onStatsChange }: ArchCanvasProps) {
   const reverseRelationDirection = useWorkspaceStore((s) => s.reverseRelationDirection);
   const deleteRelationsFromModel = useWorkspaceStore((s) => s.deleteRelationsFromModel);
   const setEgoFocus = useWorkspaceStore((s) => s.setEgoFocus);
+  const setImpactFocus = useWorkspaceStore((s) => s.setImpactFocus);
   const createEntityAtPosition = useWorkspaceStore((s) => s.createEntityAtPosition);
   const addEntityToActiveView = useWorkspaceStore((s) => s.addEntityToActiveView);
   const createEntityAndConnectFrom = useWorkspaceStore((s) => s.createEntityAndConnectFrom);
@@ -341,6 +351,7 @@ export function ArchCanvas({ onFitViewRef, onStatsChange }: ArchCanvasProps) {
   const [entityContextMenu, setEntityContextMenu] = useState<EntityContextMenuState | null>(null);
   const [canvasContextMenu, setCanvasContextMenu] = useState<CanvasContextMenuState | null>(null);
   const [connectSourceId, setConnectSourceId] = useState<string | null>(null);
+  const [impactBannerCopied, setImpactBannerCopied] = useState(false);
 
   // 构建下钻目标索引（rootEntityId -> viewId）
   const drillableEntityIds = useMemo(() => {
@@ -417,6 +428,48 @@ export function ArchCanvas({ onFitViewRef, onStatsChange }: ArchCanvasProps) {
     }
     return projectView(effectiveModel, activeView, filterOptions);
   }, [effectiveModel, activeView, filterOptions]);
+
+  // 变更影响面分析（Blast Radius / Impact Lens）——纯派生叠加，绝不触发 routeViewEdges 重算
+  const impactReport = useMemo(() => {
+    if (impactFocus === null) return null;
+    return analyzeEntityImpact(workspace, impactFocus.entityId, {
+      maxDepth: impactFocus.maxDepth,
+      direction: impactFocus.direction,
+    });
+  }, [workspace, impactFocus]);
+
+  const impactVisual = useMemo(() => {
+    if (impactReport === null || activeView === undefined) return null;
+    const visibleSet = new Set(projection.visibleNodeIds);
+    const highlightedVisibleNodeIds = new Set<string>();
+    for (const eid of impactReport.allImpactedEntityIds) {
+      const visibleId = resolveVisibleAncestor(eid, visibleSet, effectiveModel);
+      if (visibleId !== null) {
+        highlightedVisibleNodeIds.add(visibleId);
+      }
+    }
+    const impactedRelIds = new Set(impactReport.allImpactedRelationIds);
+    return {
+      highlightedVisibleNodeIds,
+      impactedRelIds,
+    };
+  }, [impactReport, activeView, projection.visibleNodeIds, effectiveModel.entities]);
+
+  const displayEdges = useMemo(() => {
+    if (impactVisual === null) return projection.edges;
+    return projection.edges.map((edge) => {
+      const hitByRel = edge.underlyingRelationIds.some((rid) => impactVisual.impactedRelIds.has(rid));
+      const hitByEnds =
+        impactVisual.highlightedVisibleNodeIds.has(edge.sourceEntityId) &&
+        impactVisual.highlightedVisibleNodeIds.has(edge.targetEntityId);
+      const isHit = hitByRel || hitByEnds;
+      return {
+        ...edge,
+        highlighted: isHit,
+        dimmed: !isHit,
+      };
+    });
+  }, [projection.edges, impactVisual]);
 
   // 稀疏可见性网格 A* 路由（选中绝不重跑）
   const baseRouting = useMemo(() => {
@@ -732,6 +785,7 @@ export function ArchCanvas({ onFitViewRef, onStatsChange }: ArchCanvasProps) {
         setFlowRecordingMode(false);
         setFlowEditorOpen(false);
         setActiveAdrHighlight(null);
+        setImpactFocus(null);
         clearSelection();
         setZenMode(false);
         return;
@@ -788,6 +842,7 @@ export function ArchCanvas({ onFitViewRef, onStatsChange }: ArchCanvasProps) {
     setFlowEditorOpen,
     setFlowRecordingMode,
     setActiveAdrHighlight,
+    setImpactFocus,
     stepActiveFlow,
     fitToView,
   ]);
@@ -1875,7 +1930,7 @@ export function ArchCanvas({ onFitViewRef, onStatsChange }: ArchCanvasProps) {
 
           <EdgeLayer
             model={effectiveModel}
-            edges={projection.edges}
+            edges={displayEdges}
             routing={routing}
             lod={lod}
             theme={theme}
@@ -1935,12 +1990,18 @@ export function ArchCanvas({ onFitViewRef, onStatsChange }: ArchCanvasProps) {
                   ? (groupDragTransient?.dy ?? 0)
                   : 0;
               const adrHighlightedIds =
-                activeAdrHighlightId !== null && activeFlowId === null && egoFocus === null
+                activeAdrHighlightId !== null &&
+                activeFlowId === null &&
+                egoFocus === null &&
+                impactVisual === null
                   ? workspace.model.adrs?.[activeAdrHighlightId]?.entityIds
                   : undefined;
               const hasAdrSpotlight =
                 adrHighlightedIds !== undefined && adrHighlightedIds.length > 0;
               const adrHit = hasAdrSpotlight && adrHighlightedIds.includes(entityId);
+              const impactHit =
+                impactVisual !== null && impactVisual.highlightedVisibleNodeIds.has(entityId);
+              const impactDimmed = impactVisual !== null && !impactHit;
 
               return (
                 <EntityCard
@@ -1951,8 +2012,12 @@ export function ArchCanvas({ onFitViewRef, onStatsChange }: ArchCanvasProps) {
                   theme={theme}
                   styleMode={styleMode}
                   selected={selectedEntityId === entityId || selectedEntitySet.has(entityId)}
-                  highlighted={projection.highlightedNodeIds.has(entityId) || adrHit}
-                  dimmed={projection.dimmedNodeIds.has(entityId) || (hasAdrSpotlight && !adrHit)}
+                  highlighted={projection.highlightedNodeIds.has(entityId) || adrHit || impactHit}
+                  dimmed={
+                    projection.dimmedNodeIds.has(entityId) ||
+                    (hasAdrSpotlight && !adrHit) ||
+                    impactDimmed
+                  }
                   hasDrillDown={drillableEntityIds.has(entityId)}
                   isConnectTarget={portDragPreview?.hoveredTargetId === entityId}
                   isRenaming={renamingEntityId === entityId}
@@ -2156,6 +2221,121 @@ export function ArchCanvas({ onFitViewRef, onStatsChange }: ArchCanvasProps) {
           </div>
         </div>
       )}
+
+      {/* 变更影响面分析（Blast Radius / Impact Lens）悬浮洞察控制条 */}
+      {impactReport !== null && impactFocus !== null && !zenMode && selectedEntityIds.length < 2 && (() => {
+        const riskCls = (level: ImpactRiskLevel): string => {
+          switch (level) {
+            case 'critical':
+              return 'bg-rose-500/20 text-rose-400 border-rose-500/40';
+            case 'high':
+              return 'bg-amber-500/20 text-amber-400 border-amber-500/40';
+            case 'medium':
+              return 'bg-sky-500/20 text-sky-400 border-sky-500/40';
+            case 'low':
+              return 'bg-emerald-500/20 text-emerald-400 border-emerald-500/40';
+          }
+        };
+        const dirButtons: Array<{ value: ImpactDirection; label: string }> = [
+          { value: 'both', label: '双向' },
+          { value: 'upstream', label: '上游' },
+          { value: 'downstream', label: '下游' },
+        ];
+        const depthButtons: Array<1 | 2 | 3> = [1, 2, 3];
+        const inspectorOpen = selectedEntityId !== null || selectedEdgeId !== null;
+        return (
+          <div
+            data-testid="impact-lens-banner"
+            className={`fixed top-16 z-30 flex -translate-x-1/2 flex-wrap items-center gap-1.5 rounded-full border px-3 py-1.5 font-mono text-[11px] backdrop-blur-xl shadow-xl ${
+              inspectorOpen
+                ? 'left-[calc(22px+(100vw-300px)/2)] max-w-[calc(100vw-348px)] xl:left-1/2'
+                : 'left-1/2 max-w-[92vw]'
+            } ${
+              isDark
+                ? 'border-rose-500/40 bg-[#111827]/95 text-slate-100'
+                : 'border-rose-400/50 bg-white/95 text-slate-900'
+            }`}
+          >
+            <Radar className="h-3.5 w-3.5 shrink-0 text-rose-400" />
+            <span className="max-w-[140px] truncate font-sans text-xs font-semibold">
+              {impactReport.target.name}
+            </span>
+            <span
+              className={`rounded-full border px-1.5 py-0.5 text-[9.5px] font-bold uppercase ${riskCls(impactReport.riskLevel)}`}
+            >
+              {impactReport.riskLevel}
+            </span>
+            <span className="text-[10px] opacity-75">
+              上游 {impactReport.upstream.length} · 下游 {impactReport.downstream.length} · 链路{' '}
+              {impactReport.impactedFlows.length}
+            </span>
+
+            <div className={`mx-0.5 flex items-center gap-0.5 border-x px-1.5 ${isDark ? 'border-slate-700' : 'border-slate-200'}`}>
+              {depthButtons.map((d) => (
+                <button
+                  key={d}
+                  type="button"
+                  onClick={() => setImpactFocus({ ...impactFocus, maxDepth: d })}
+                  className={`rounded px-1.5 py-0.5 text-[10px] transition ${
+                    impactFocus.maxDepth === d
+                      ? 'bg-rose-500/20 font-semibold text-rose-400'
+                      : 'opacity-65 hover:bg-slate-500/15 hover:opacity-100'
+                  }`}
+                >
+                  {d}跳
+                </button>
+              ))}
+            </div>
+
+            <div className="flex items-center gap-0.5">
+              {dirButtons.map((b) => (
+                <button
+                  key={b.value}
+                  type="button"
+                  onClick={() => setImpactFocus({ ...impactFocus, direction: b.value })}
+                  className={`rounded px-1.5 py-0.5 text-[10px] transition ${
+                    impactFocus.direction === b.value
+                      ? 'bg-sky-500/20 font-semibold text-sky-400'
+                      : 'opacity-65 hover:bg-slate-500/15 hover:opacity-100'
+                  }`}
+                >
+                  {b.label}
+                </button>
+              ))}
+            </div>
+
+            <button
+              type="button"
+              onClick={() => {
+                const md = formatImpactReportMarkdown(impactReport);
+                if (typeof navigator !== 'undefined' && navigator.clipboard !== undefined) {
+                  void navigator.clipboard.writeText(md);
+                  setImpactBannerCopied(true);
+                  setTimeout(() => setImpactBannerCopied(false), 1600);
+                }
+              }}
+              className="flex items-center gap-1 rounded-full px-2 py-0.5 text-[10px] opacity-80 hover:bg-slate-500/20 hover:opacity-100"
+              title="复制 Markdown 影响面报告"
+            >
+              {impactBannerCopied ? (
+                <Check className="h-3 w-3 text-emerald-400" />
+              ) : (
+                <Copy className="h-3 w-3" />
+              )}
+              <span>{impactBannerCopied ? '已复制' : 'MD'}</span>
+            </button>
+
+            <button
+              type="button"
+              onClick={() => setImpactFocus(null)}
+              className="rounded-full p-0.5 opacity-60 hover:bg-slate-500/20 hover:opacity-100"
+              title="退出影响面分析 (Esc)"
+            >
+              <X className="h-3.5 w-3.5" />
+            </button>
+          </div>
+        );
+      })()}
 
       {/* 多选悬浮微条（Shift+Click 或 Shift+Drag 框选 ≥2 节点时浮现：对齐 + 均分 + 复制 + 分组） */}
       {selectedEntityIds.length >= 2 && (
@@ -2676,6 +2856,7 @@ export function ArchCanvas({ onFitViewRef, onStatsChange }: ArchCanvasProps) {
         const isLocked = lockedEntityIds.includes(entity.id);
         const isCollapsed = node.collapsed === true;
         const isEgo = egoFocus?.entityId === entity.id;
+        const isImpact = impactFocus?.entityId === entity.id;
         const canDrill = drillableEntityIds.has(entity.id);
         const divider = isDark ? 'border-slate-800' : 'border-slate-200';
         const itemClass = isDark
@@ -2752,6 +2933,21 @@ export function ArchCanvas({ onFitViewRef, onStatsChange }: ArchCanvasProps) {
             >
               <Crosshair className="h-3.5 w-3.5 opacity-75" />
               <span>{isEgo ? '取消 1-Hop 聚焦' : '1-Hop 邻域聚焦'}</span>
+            </button>
+
+            <button
+              type="button"
+              onClick={() => {
+                setImpactFocus(
+                  isImpact ? null : { entityId: entity.id, maxDepth: 3, direction: 'both' },
+                );
+                selectEntity(entity.id);
+                setEntityContextMenu(null);
+              }}
+              className={`flex w-full items-center gap-2 rounded-lg px-2.5 py-1.5 text-left transition ${itemClass}`}
+            >
+              <Radar className="h-3.5 w-3.5 text-rose-400" />
+              <span>{isImpact ? '退出变更影响面分析' : '变更影响面分析 (Blast Radius)'}</span>
             </button>
 
             <button
