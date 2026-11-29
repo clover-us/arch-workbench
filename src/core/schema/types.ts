@@ -14,6 +14,8 @@ export type EntityKind =
   | 'cache'
   | 'queue'
   | 'table'
+  | 'cache_key'
+  | 'event_schema'
   | 'external';
 
 export type MemberKind = 'endpoint' | 'topic' | 'column';
@@ -102,6 +104,33 @@ export interface TableSpec {
   compositeIndexes?: string[][];
 }
 
+export type CacheDataStructure = 'string' | 'hash' | 'zset' | 'list' | 'set' | 'stream' | 'bitmap';
+export type CachePattern =
+  | 'cache_aside'
+  | 'write_through'
+  | 'write_behind'
+  | 'distributed_lock'
+  | 'rate_limit';
+
+export interface CacheKeySpec {
+  keyPattern?: string;
+  dataStructure?: CacheDataStructure;
+  ttl?: string;
+  cachePattern?: CachePattern;
+  evictionSafe?: boolean;
+}
+
+export type EventFormat = 'json' | 'protobuf' | 'avro';
+
+export interface EventSchemaSpec {
+  topicName?: string;
+  format?: EventFormat;
+  partitionKey?: string;
+  idempotencyKey?: string;
+  dlqTopic?: string;
+  retention?: string;
+}
+
 export interface ExternalSpec {
   vendor: string;
   degradable?: boolean;
@@ -117,6 +146,8 @@ export interface EntitySpecMap {
   cache: CacheSpec;
   queue: QueueSpec;
   table: TableSpec;
+  cache_key: CacheKeySpec;
+  event_schema: EventSchemaSpec;
   external: ExternalSpec;
 }
 
@@ -246,6 +277,7 @@ export interface SemanticModel {
 // ----------------------------------------------------------------------------
 
 export type ViewKind = 'architecture' | 'er' | 'flow';
+export type DataModelKind = 'relational' | 'cache' | 'event' | 'lineage';
 export type NodeLodOverride = 'auto' | 'compact' | 'detail';
 export type GroupTone = 'neutral' | 'blue' | 'emerald' | 'amber' | 'rose' | 'violet';
 export type AnchorSide = 'auto' | 'top' | 'right' | 'bottom' | 'left';
@@ -302,6 +334,8 @@ export interface ViewDocument {
   id: string;
   name: string;
   kind: ViewKind;
+  /** v0.12 数据模型视图子类型（仅当 kind === 'er' 时生效：关系表 ER / 缓存键空间 / 事件契约 / 跨存储数据流） */
+  dataModelKind?: DataModelKind;
   rootEntityId?: string;
   autoRollupEdges?: boolean;
   consolidateEdges?: boolean;

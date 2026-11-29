@@ -35,7 +35,10 @@ export interface BoundaryStubNode {
   links: BoundaryStubLink[];
 }
 
+export type BoundaryContextLevel = 'l2_domain' | 'l3_service';
+
 export interface ServiceBoundaryContext {
+  boundaryLevel: BoundaryContextLevel;
   hostEntity: Entity;
   scopeRect: Rect;
   exposedEndpoints: Array<{ id: string; name: string }>;
@@ -79,7 +82,8 @@ export function collectDescendantIds(
 }
 
 /**
- * 为下钻至 service / gateway 的 L3 组件视图计算边界容器与上下游外部上下文桩（纯派生，绝不写盘）
+ * 为下钻至 domain（L2 业务域）或 service / gateway（L3 服务内部）的架构视图
+ * 计算边界容器与上下游外部上下文桩（纯瞬态派生，绝不写盘）
  */
 export function computeServiceBoundaryContext(
   model: SemanticModel,
@@ -92,10 +96,15 @@ export function computeServiceBoundaryContext(
   const hostEntity = model.entities[view.rootEntityId];
   if (
     hostEntity === undefined ||
-    (hostEntity.kind !== 'service' && hostEntity.kind !== 'gateway')
+    (hostEntity.kind !== 'domain' &&
+      hostEntity.kind !== 'service' &&
+      hostEntity.kind !== 'gateway')
   ) {
     return null;
   }
+
+  const boundaryLevel: BoundaryContextLevel =
+    hostEntity.kind === 'domain' ? 'l2_domain' : 'l3_service';
 
   const familyIds = collectDescendantIds(hostEntity.id, model.entities);
   const viewNodeIds = Object.keys(view.nodes).filter((id) => model.entities[id] !== undefined);
@@ -143,7 +152,10 @@ export function computeServiceBoundaryContext(
     let curr: Entity = start;
     const visited = new Set<string>([curr.id]);
     while (
-      (curr.kind === 'table' || curr.kind === 'component') &&
+      (curr.kind === 'table' ||
+        curr.kind === 'cache_key' ||
+        curr.kind === 'event_schema' ||
+        curr.kind === 'component') &&
       curr.parentId !== undefined
     ) {
       if (visited.has(curr.parentId)) break;
@@ -169,9 +181,9 @@ export function computeServiceBoundaryContext(
     if (srcInside === tgtInside) continue;
 
     if (!srcInside && tgtInside) {
-      // 上游外部调用方 -> 本服务或内部组件
+      // 上游外部调用方 -> 本域/本服务或内部节点
       const extId = resolveExternalStubId(rel.source.entityId);
-      if (extId === null) continue;
+      if (extId === null || familyIds.has(extId) || viewNodeSet.has(extId)) continue;
       const list = upstreamMap.get(extId) ?? [];
       const link: BoundaryStubLink = {
         relationId: rel.id,
@@ -185,9 +197,9 @@ export function computeServiceBoundaryContext(
       list.push(link);
       upstreamMap.set(extId, list);
     } else if (srcInside && !tgtInside) {
-      // 本服务或内部组件 -> 下游外部依赖
+      // 本域/本服务或内部节点 -> 下游外部依赖
       const extId = resolveExternalStubId(rel.target.entityId);
-      if (extId === null) continue;
+      if (extId === null || familyIds.has(extId) || viewNodeSet.has(extId)) continue;
       const list = downstreamMap.get(extId) ?? [];
       const link: BoundaryStubLink = {
         relationId: rel.id,
@@ -240,6 +252,7 @@ export function computeServiceBoundaryContext(
     .map((m) => ({ id: m.id, name: m.name }));
 
   return {
+    boundaryLevel,
     hostEntity,
     scopeRect,
     exposedEndpoints,

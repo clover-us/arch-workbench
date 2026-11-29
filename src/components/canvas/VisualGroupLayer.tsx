@@ -13,6 +13,10 @@ export interface GroupDragTransient {
   y: number;
   width: number;
   height: number;
+  mode?: 'move' | 'resize';
+  dx?: number;
+  dy?: number;
+  containedNodeIds?: readonly string[];
 }
 
 interface VisualGroupLayerProps {
@@ -21,6 +25,7 @@ interface VisualGroupLayerProps {
   styleMode?: StyleMode;
   dragTransient?: GroupDragTransient | null;
   renamingGroupId?: string | null;
+  groupL2BadgeMap?: Record<string, { hasL2View: boolean; isDomain: boolean }>;
   onGroupMovePointerDown?: (
     e: React.PointerEvent<SVGGElement>,
     group: VisualGroup,
@@ -34,6 +39,7 @@ interface VisualGroupLayerProps {
     e: React.MouseEvent<SVGElement>,
     group: VisualGroup,
   ) => void;
+  onOpenGroupL2?: (groupId: string) => void;
   onStartRenameGroup?: (groupId: string) => void;
   onCommitRenameGroup?: (groupId: string, nextTitle: string) => void;
   onCancelRenameGroup?: () => void;
@@ -130,9 +136,11 @@ export const VisualGroupLayer = React.memo(function VisualGroupLayer({
   styleMode = 'engineering',
   dragTransient = null,
   renamingGroupId = null,
+  groupL2BadgeMap,
   onGroupMovePointerDown,
   onGroupResizePointerDown,
   onGroupContextMenu,
+  onOpenGroupL2,
   onStartRenameGroup,
   onCommitRenameGroup,
   onCancelRenameGroup,
@@ -318,6 +326,48 @@ export const VisualGroupLayer = React.memo(function VisualGroupLayer({
                 />
               </foreignObject>
             )}
+
+            {/* L2 业务域一键下钻按钮（Domain 分组常驻显示，普通分组悬浮显示） */}
+            {!isRenaming &&
+              onOpenGroupL2 !== undefined &&
+              ((groupL2BadgeMap?.[group.id]?.isDomain ?? false) || isHovered) && (
+                <g
+                  data-testid={`visual-group-l2-btn-${group.id}`}
+                  style={{ cursor: 'pointer' }}
+                  onPointerDown={(e) => e.stopPropagation()}
+                  onClick={(e) => {
+                    e.stopPropagation();
+                    onOpenGroupL2(group.id);
+                  }}
+                >
+                  <rect
+                    x={14 + titleWidth + 6}
+                    y={-11}
+                    width={46}
+                    height={22}
+                    rx={isSketch ? 9 : 6}
+                    fill={isDark ? 'rgba(139, 92, 246, 0.22)' : 'rgba(124, 58, 237, 0.12)'}
+                    stroke={isDark ? 'rgba(167, 139, 250, 0.55)' : 'rgba(124, 58, 237, 0.45)'}
+                    strokeWidth={1}
+                  />
+                  <text
+                    x={14 + titleWidth + 29}
+                    y={3.5}
+                    textAnchor="middle"
+                    fill={isDark ? '#DDD6FE' : '#6D28D9'}
+                    fontSize={9.5}
+                    fontWeight={700}
+                    className="font-mono select-none"
+                  >
+                    ↘ L2
+                  </text>
+                  <title>
+                    {groupL2BadgeMap?.[group.id]?.hasL2View
+                      ? `进入「${group.title}」L2 域架构视图`
+                      : `创建并进入「${group.title}」L2 域架构视图`}
+                  </title>
+                </g>
+              )}
 
             {/* 四角缩放手柄（悬停或拖拽时显示） */}
             {isHovered &&

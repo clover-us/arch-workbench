@@ -13,11 +13,14 @@ import {
   Unlock,
   X,
 } from 'lucide-react';
-import { ENTITY_ACCENT_COLORS, ID_PATTERN } from '../../core/schema/constants';
+import { ENTITY_ACCENT_COLORS, ID_PATTERN, isDataSchemaEntityKind } from '../../core/schema/constants';
 import type {
+  CacheDataStructure,
+  CachePattern,
   Cardinality,
   Entity,
   EntityMember,
+  EventFormat,
   Flow,
   MemberKind,
   ProjectionFilterOptions,
@@ -38,7 +41,7 @@ function sanitizeMemberSlug(raw: string): string {
 }
 
 function defaultMemberKindForEntity(entity: Entity): MemberKind {
-  if (entity.kind === 'table') return 'column';
+  if (isDataSchemaEntityKind(entity.kind)) return 'column';
   if (entity.kind === 'queue') return 'topic';
   return 'endpoint';
 }
@@ -603,6 +606,205 @@ export function FloatingInspector() {
           </div>
         );
 
+      case 'cache_key':
+        return (
+          <div className="space-y-2">
+            <label className="block">
+              <span className={`text-[10px] font-mono ${mutedText}`}>keyPattern</span>
+              <input
+                type="text"
+                value={entity.spec?.keyPattern ?? ''}
+                placeholder="order:detail:{order_id}"
+                onChange={(e) =>
+                  updateEntity(entity.id, (prev) => {
+                    if (prev.kind !== 'cache_key') return prev;
+                    return { ...prev, spec: { ...prev.spec, keyPattern: e.target.value } };
+                  })
+                }
+                className={`mt-1 w-full rounded border px-2 py-1 font-mono text-xs outline-none ${inputClass}`}
+              />
+            </label>
+            <div className="grid grid-cols-2 gap-2">
+              <label className="block">
+                <span className={`text-[10px] font-mono ${mutedText}`}>dataStructure</span>
+                <select
+                  value={entity.spec?.dataStructure ?? 'hash'}
+                  onChange={(e) => {
+                    const v = e.target.value as CacheDataStructure;
+                    updateEntity(entity.id, (prev) => {
+                      if (prev.kind !== 'cache_key') return prev;
+                      return { ...prev, spec: { ...prev.spec, dataStructure: v } };
+                    });
+                  }}
+                  className={`mt-1 w-full rounded border px-2 py-1 font-mono text-xs outline-none ${inputClass}`}
+                >
+                  <option value="string">string</option>
+                  <option value="hash">hash</option>
+                  <option value="zset">zset</option>
+                  <option value="list">list</option>
+                  <option value="set">set</option>
+                  <option value="stream">stream</option>
+                  <option value="bitmap">bitmap</option>
+                </select>
+              </label>
+              <label className="block">
+                <span className={`text-[10px] font-mono ${mutedText}`}>ttl</span>
+                <input
+                  type="text"
+                  value={entity.spec?.ttl ?? ''}
+                  placeholder="30m / 24h / persistent"
+                  onChange={(e) =>
+                    updateEntity(entity.id, (prev) => {
+                      if (prev.kind !== 'cache_key') return prev;
+                      return { ...prev, spec: { ...prev.spec, ttl: e.target.value } };
+                    })
+                  }
+                  className={`mt-1 w-full rounded border px-2 py-1 font-mono text-xs outline-none ${inputClass}`}
+                />
+              </label>
+            </div>
+            <label className="block">
+              <span className={`text-[10px] font-mono ${mutedText}`}>cachePattern</span>
+              <select
+                value={entity.spec?.cachePattern ?? 'cache_aside'}
+                onChange={(e) => {
+                  const v = e.target.value as CachePattern;
+                  updateEntity(entity.id, (prev) => {
+                    if (prev.kind !== 'cache_key') return prev;
+                    return { ...prev, spec: { ...prev.spec, cachePattern: v } };
+                  });
+                }}
+                className={`mt-1 w-full rounded border px-2 py-1 font-mono text-xs outline-none ${inputClass}`}
+              >
+                <option value="cache_aside">cache_aside</option>
+                <option value="write_through">write_through</option>
+                <option value="write_behind">write_behind</option>
+                <option value="distributed_lock">distributed_lock</option>
+                <option value="rate_limit">rate_limit</option>
+              </select>
+            </label>
+            <label className="flex items-center gap-2 text-xs">
+              <input
+                type="checkbox"
+                checked={entity.spec?.evictionSafe !== false}
+                onChange={(e) =>
+                  updateEntity(entity.id, (prev) => {
+                    if (prev.kind !== 'cache_key') return prev;
+                    return { ...prev, spec: { ...prev.spec, evictionSafe: e.target.checked } };
+                  })
+                }
+              />
+              <span>允许 LRU 淘汰回源 (evictionSafe)</span>
+            </label>
+          </div>
+        );
+
+      case 'event_schema':
+        return (
+          <div className="space-y-2">
+            <label className="block">
+              <span className={`text-[10px] font-mono ${mutedText}`}>topicName</span>
+              <input
+                type="text"
+                value={entity.spec?.topicName ?? ''}
+                placeholder="trade.order.created.v1"
+                onChange={(e) =>
+                  updateEntity(entity.id, (prev) => {
+                    if (prev.kind !== 'event_schema') return prev;
+                    return { ...prev, spec: { ...prev.spec, topicName: e.target.value } };
+                  })
+                }
+                className={`mt-1 w-full rounded border px-2 py-1 font-mono text-xs outline-none ${inputClass}`}
+              />
+            </label>
+            <div className="grid grid-cols-2 gap-2">
+              <label className="block">
+                <span className={`text-[10px] font-mono ${mutedText}`}>format</span>
+                <select
+                  value={entity.spec?.format ?? 'json'}
+                  onChange={(e) => {
+                    const v = e.target.value as EventFormat;
+                    updateEntity(entity.id, (prev) => {
+                      if (prev.kind !== 'event_schema') return prev;
+                      return { ...prev, spec: { ...prev.spec, format: v } };
+                    });
+                  }}
+                  className={`mt-1 w-full rounded border px-2 py-1 font-mono text-xs outline-none ${inputClass}`}
+                >
+                  <option value="json">json</option>
+                  <option value="protobuf">protobuf</option>
+                  <option value="avro">avro</option>
+                </select>
+              </label>
+              <label className="block">
+                <span className={`text-[10px] font-mono ${mutedText}`}>retention</span>
+                <input
+                  type="text"
+                  value={entity.spec?.retention ?? ''}
+                  placeholder="7d"
+                  onChange={(e) =>
+                    updateEntity(entity.id, (prev) => {
+                      if (prev.kind !== 'event_schema') return prev;
+                      return { ...prev, spec: { ...prev.spec, retention: e.target.value } };
+                    })
+                  }
+                  className={`mt-1 w-full rounded border px-2 py-1 font-mono text-xs outline-none ${inputClass}`}
+                />
+              </label>
+            </div>
+            <div className="grid grid-cols-2 gap-2">
+              <label className="block">
+                <span className={`text-[10px] font-mono ${mutedText}`}>partitionKey</span>
+                <input
+                  type="text"
+                  value={entity.spec?.partitionKey ?? ''}
+                  placeholder="order_id"
+                  onChange={(e) =>
+                    updateEntity(entity.id, (prev) => {
+                      if (prev.kind !== 'event_schema') return prev;
+                      return { ...prev, spec: { ...prev.spec, partitionKey: e.target.value } };
+                    })
+                  }
+                  className={`mt-1 w-full rounded border px-2 py-1 font-mono text-xs outline-none ${inputClass}`}
+                />
+              </label>
+              <label className="block">
+                <span className={`text-[10px] font-mono ${mutedText}`}>idempotencyKey</span>
+                <input
+                  type="text"
+                  value={entity.spec?.idempotencyKey ?? ''}
+                  placeholder="event_id"
+                  onChange={(e) =>
+                    updateEntity(entity.id, (prev) => {
+                      if (prev.kind !== 'event_schema') return prev;
+                      return { ...prev, spec: { ...prev.spec, idempotencyKey: e.target.value } };
+                    })
+                  }
+                  className={`mt-1 w-full rounded border px-2 py-1 font-mono text-xs outline-none ${inputClass}`}
+                />
+              </label>
+            </div>
+            <label className="block">
+              <span className={`text-[10px] font-mono ${mutedText}`}>dlqTopic（死信主题）</span>
+              <input
+                type="text"
+                value={entity.spec?.dlqTopic ?? ''}
+                placeholder="trade.order.created.dlq"
+                onChange={(e) =>
+                  updateEntity(entity.id, (prev) => {
+                    if (prev.kind !== 'event_schema') return prev;
+                    const nextSpec = { ...prev.spec };
+                    if (e.target.value.trim() === '') delete nextSpec.dlqTopic;
+                    else nextSpec.dlqTopic = e.target.value;
+                    return { ...prev, spec: nextSpec };
+                  })
+                }
+                className={`mt-1 w-full rounded border px-2 py-1 font-mono text-xs outline-none ${inputClass}`}
+              />
+            </label>
+          </div>
+        );
+
       case 'component':
         return (
           <div className="space-y-2">
@@ -1097,30 +1299,53 @@ export function FloatingInspector() {
               <span>下钻：{drillView.name}</span>
             </button>
           ) : (
-            selectedEntity.kind !== 'table' && (
+            !isDataSchemaEntityKind(selectedEntity.kind) && (
               <button
                 type="button"
-                onClick={() =>
-                  createView({
-                    name:
-                      selectedEntity.kind === 'database'
-                        ? `${selectedEntity.name} · ER 模型`
-                        : selectedEntity.kind === 'service' || selectedEntity.kind === 'gateway'
-                          ? `${selectedEntity.name} · L3 内部组件`
-                          : `${selectedEntity.name} · 内部架构`,
-                    kind: selectedEntity.kind === 'database' ? 'er' : 'architecture',
-                    rootEntityId: selectedEntity.id,
-                  })
-                }
+                data-testid={`inspector-create-drilldown-${selectedEntity.id}`}
+                onClick={() => {
+                  if (selectedEntity.kind === 'database') {
+                    createView({
+                      name: `${selectedEntity.name} · ER 模型`,
+                      kind: 'er',
+                      dataModelKind: 'relational',
+                      rootEntityId: selectedEntity.id,
+                    });
+                  } else if (selectedEntity.kind === 'cache') {
+                    createView({
+                      name: `${selectedEntity.name} · Cache Key-Space`,
+                      kind: 'er',
+                      dataModelKind: 'cache',
+                      rootEntityId: selectedEntity.id,
+                    });
+                  } else if (selectedEntity.kind === 'queue') {
+                    createView({
+                      name: `${selectedEntity.name} · Event 契约`,
+                      kind: 'er',
+                      dataModelKind: 'event',
+                      rootEntityId: selectedEntity.id,
+                    });
+                  } else {
+                    createView({
+                      name: selectedEntity.name,
+                      kind: 'architecture',
+                      rootEntityId: selectedEntity.id,
+                    });
+                  }
+                }}
                 className={`flex w-full items-center justify-center gap-1.5 rounded-md border px-2.5 py-1.5 font-mono text-[10.5px] transition ${sectionBorder} hover:border-sky-500/40 hover:bg-sky-500/10 hover:text-sky-400`}
               >
                 <Plus className="h-3.5 w-3.5" />
                 <span>
                   {selectedEntity.kind === 'database'
                     ? '创建 ER 下钻视图'
-                    : selectedEntity.kind === 'service' || selectedEntity.kind === 'gateway'
-                      ? '创建服务内部组件视图 (L3)'
-                      : '创建 L2 内部下钻视图'}
+                    : selectedEntity.kind === 'cache'
+                      ? '创建缓存 Key-Space 视图'
+                      : selectedEntity.kind === 'queue'
+                        ? '创建事件契约视图 (Event Schema)'
+                        : selectedEntity.kind === 'service' || selectedEntity.kind === 'gateway'
+                          ? '创建服务内部组件视图 (L3)'
+                          : '创建 L2 内部下钻视图'}
                 </span>
               </button>
             )
@@ -1161,7 +1386,7 @@ export function FloatingInspector() {
               className={`mt-1 w-full resize-none rounded border px-2 py-1 text-xs outline-none ${inputClass}`}
             />
           </label>
-          {selectedEntity.kind !== 'table' && (
+          {!isDataSchemaEntityKind(selectedEntity.kind) && (
             <label className="block">
               <span className={`text-[10px] font-mono ${mutedText}`}>tech（逗号分隔）</span>
               <input
@@ -1288,7 +1513,13 @@ export function FloatingInspector() {
           <div className="flex gap-1">
             <input
               type="text"
-              placeholder={selectedEntity.kind === 'table' ? '列名' : '接口/主题名'}
+              placeholder={
+                selectedEntity.kind === 'table'
+                  ? '列名'
+                  : isDataSchemaEntityKind(selectedEntity.kind)
+                    ? '字段名'
+                    : '接口/主题名'
+              }
               value={newMemberName}
               onChange={(e) => setNewMemberName(e.target.value)}
               className={`min-w-0 flex-1 rounded border px-2 py-1 font-mono text-[11px] outline-none ${inputClass}`}

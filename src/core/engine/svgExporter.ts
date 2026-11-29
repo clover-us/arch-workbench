@@ -1,4 +1,4 @@
-import { ENTITY_ACCENT_COLORS } from '../schema/constants';
+import { ENTITY_ACCENT_COLORS, isDataSchemaEntityKind } from '../schema/constants';
 import type {
   CrossingStyle,
   Entity,
@@ -204,13 +204,27 @@ function renderEntityCardSvg(
     `<rect x="0" y="0" width="3" height="${h}" fill="${accent}" />`,
   ];
 
-  if (entity.kind === 'table') {
-    const tableKind = entity.spec?.tableKind ?? 'entity';
+  if (isDataSchemaEntityKind(entity.kind)) {
+    const schemaBadge =
+      entity.kind === 'table'
+        ? (entity.spec?.tableKind ?? 'entity')
+        : entity.kind === 'cache_key'
+          ? `${(entity.spec?.dataStructure ?? 'string').toUpperCase()}${entity.spec?.ttl ? ` · ${entity.spec.ttl}` : ''}`
+          : entity.kind === 'event_schema'
+            ? `${(entity.spec?.format ?? 'json').toUpperCase()}`
+            : '';
+    const titleLabel =
+      entity.kind === 'cache_key'
+        ? (entity.spec?.keyPattern ?? entity.name)
+        : entity.kind === 'event_schema'
+          ? (entity.spec?.topicName ?? entity.name)
+          : entity.name;
+    const badgeW = Math.min(92, Math.max(54, schemaBadge.length * 6.2 + 12));
     const { columns, hiddenCount } = getVisibleTableColumns(entity, lod, collapsed);
     inner.push(`<rect x="3" y="0" width="${w - 3}" height="${ER_CARD_HEADER_HEIGHT}" fill="${headerBg}" />`);
-    inner.push(`<text x="14" y="24" fill="${textPrimary}" font-size="13" font-weight="600" class="mono">${escapeXml(truncate(entity.name, 22))}</text>`);
-    inner.push(`<rect x="${w - 66}" y="11" width="54" height="18" rx="4" fill="${pillBg}" stroke="${pillBorder}" stroke-width="0.75" />`);
-    inner.push(`<text x="${w - 39}" y="23" text-anchor="middle" fill="${accent}" font-size="9.5" font-weight="600" class="mono">${escapeXml(tableKind)}</text>`);
+    inner.push(`<text x="14" y="24" fill="${textPrimary}" font-size="12.5" font-weight="600" class="mono">${escapeXml(truncate(titleLabel, 20))}</text>`);
+    inner.push(`<rect x="${w - badgeW - 10}" y="11" width="${badgeW}" height="18" rx="4" fill="${pillBg}" stroke="${pillBorder}" stroke-width="0.75" />`);
+    inner.push(`<text x="${w - badgeW / 2 - 10}" y="23" text-anchor="middle" fill="${accent}" font-size="9" font-weight="600" class="mono">${escapeXml(truncate(schemaBadge, 14))}</text>`);
     if (!collapsed && lod !== 'macro') {
       inner.push(`<line x1="3" y1="${ER_CARD_HEADER_HEIGHT}" x2="${w}" y2="${ER_CARD_HEADER_HEIGHT}" stroke="${border}" stroke-width="1" />`);
       columns.forEach((col, idx) => {
@@ -228,7 +242,7 @@ function renderEntityCardSvg(
       });
       if (hiddenCount > 0) {
         const fy = ER_CARD_HEADER_HEIGHT + columns.length * ER_CARD_ROW_HEIGHT + 16;
-        inner.push(`<text x="14" y="${fy}" fill="${textMuted}" font-size="10" class="mono">+${hiddenCount} more columns</text>`);
+        inner.push(`<text x="14" y="${fy}" fill="${textMuted}" font-size="10" class="mono">+${hiddenCount} more fields</text>`);
       }
     }
   } else {

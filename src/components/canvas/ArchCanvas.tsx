@@ -22,6 +22,7 @@ import {
   GitBranchPlus,
   Globe,
   HardDrive,
+  KeyRound,
   LayoutGrid,
   Link2,
   Lock,
@@ -32,6 +33,7 @@ import {
   Redo2,
   RotateCcw,
   Scan,
+  Send,
   Server,
   Shield,
   Sliders,
@@ -52,6 +54,7 @@ import {
 import { applyEnvironmentOverlayToModel } from '../../core/engine/overlays';
 import { projectView } from '../../core/engine/projection';
 import { measureCardBounds, routeViewEdges } from '../../core/engine/router';
+import { resolveViewContextKind } from '../../core/engine/viewRules';
 import type {
   EntityKind,
   GroupTone,
@@ -62,7 +65,11 @@ import type {
   VisualGroup,
 } from '../../core/schema/types';
 import { shouldSilenceGlobalShortcut } from '../../store/commandSearch';
-import { resolveLodFromZoom, useWorkspaceStore } from '../../store/useWorkspaceStore';
+import {
+  resolveLodFromZoom,
+  useWorkspaceStore,
+  type EntityCreationPreset,
+} from '../../store/useWorkspaceStore';
 import { getZoomFactorForSensitivity } from '../../utils/appPreferences';
 import { downloadDualThemeSvg } from '../../utils/exportDownload';
 import { CanvasMinimap } from './CanvasMinimap';
@@ -263,6 +270,7 @@ export function ArchCanvas({ onFitViewRef, onStatsChange }: ArchCanvasProps) {
     lastY: number;
     lastW: number;
     lastH: number;
+    containedNodeIds: string[];
   } | null>(null);
 
   const theme = useWorkspaceStore((s) => s.theme);
@@ -307,6 +315,7 @@ export function ArchCanvas({ onFitViewRef, onStatsChange }: ArchCanvasProps) {
   const updateVisualGroup = useWorkspaceStore((s) => s.updateVisualGroup);
   const moveVisualGroup = useWorkspaceStore((s) => s.moveVisualGroup);
   const deleteVisualGroup = useWorkspaceStore((s) => s.deleteVisualGroup);
+  const openOrCreateDomainL2View = useWorkspaceStore((s) => s.openOrCreateDomainL2View);
   const spawnDownstreamEntity = useWorkspaceStore((s) => s.spawnDownstreamEntity);
   const groupSelectedEntities = useWorkspaceStore((s) => s.groupSelectedEntities);
   const openCommandPalette = useWorkspaceStore((s) => s.openCommandPalette);
@@ -427,47 +436,95 @@ export function ArchCanvas({ onFitViewRef, onStatsChange }: ArchCanvasProps) {
     );
   }, [workspace.model, activeView, projection.edges, lod, routerOptions]);
 
-  // 拖拽实体期间：仅针对与该实体相连的边做轻量瞬态动态路由（不入栈 ViewCommand、不序列化、不写盘）
+  // 拖拽实体或域/视觉分组期间：实时平移内部边并针对跨边界连线做轻量瞬态动态路由（不入栈 ViewCommand、不序列化、不写盘）
   const routing = useMemo(() => {
-    if (
-      activeView === undefined ||
-      dragTransient === null ||
-      (dragTransient.dx === 0 && dragTransient.dy === 0)
+    if (activeView === undefined) {
+      return baseRouting;
+    }
+
+    let movedIds: readonly string[] = [];
+    let moveDx = 0;
+    let moveDy = 0;
+
+    if (dragTransient !== null && (dragTransient.dx !== 0 || dragTransient.dy !== 0)) {
+      if (activeView.nodes[dragTransient.entityId] !== undefined) {
+        movedIds = [dragTransient.entityId];
+        moveDx = dragTransient.dx;
+        moveDy = dragTransient.dy;
+      }
+    } else if (
+      groupDragTransient !== null &&
+      groupDragTransient.mode === 'move' &&
+      groupDragTransient.containedNodeIds !== undefined &&
+      groupDragTransient.containedNodeIds.length > 0 &&
+      ((groupDragTransient.dx ?? 0) !== 0 || (groupDragTransient.dy ?? 0) !== 0)
     ) {
+      movedIds = groupDragTransient.containedNodeIds;
+      moveDx = groupDragTransient.dx ?? 0;
+      moveDy = groupDragTransient.dy ?? 0;
+    }
+
+    if (movedIds.length === 0) {
       return baseRouting;
     }
 
-    const draggedNode = activeView.nodes[dragTransient.entityId];
-    if (draggedNode === undefined) {
-      return baseRouting;
+    const movedSet = new Set<string>(movedIds);
+    const translatedPaths: typeof baseRouting.paths = {};
+    const crossingEdges: typeof projection.edges = [];
+
+    for (const edge of projection.edges) {
+      if (edge.hidden) continue;
+      const srcMoved = movedSet.has(edge.sourceEntityId);
+      const tgtMoved = movedSet.has(edge.targetEntityId);
+      if (srcMoved && tgtMoved) {
+        // 域/分组内部连线：直接随内部卡片整体平移（零 A* 开销，60fps 且完全保形）
+        const prevPath = baseRouting.paths[edge.id];
+        if (prevPath !== undefined) {
+          translatedPaths[edge.id] = {
+            ...prevPath,
+            points: prevPath.points.map((pt) => ({
+              x: pt.x + moveDx,
+              y: pt.y + moveDy,
+            })),
+          };
+        }
+      } else if (srcMoved || tgtMoved) {
+        crossingEdges.push(edge);
+      }
     }
 
-    const incidentEdges = projection.edges.filter(
-      (e) =>
-        !e.hidden &&
-        (e.sourceEntityId === dragTransient.entityId ||
-          e.targetEntityId === dragTransient.entityId),
-    );
-    if (incidentEdges.length === 0) {
-      return baseRouting;
+    if (crossingEdges.length === 0) {
+      if (Object.keys(translatedPaths).length === 0) return baseRouting;
+      return {
+        paths: {
+          ...baseRouting.paths,
+          ...translatedPaths,
+        },
+        crossings: baseRouting.crossings,
+        debug: baseRouting.debug,
+      };
     }
 
+    const nextTransientNodes = { ...activeView.nodes };
+    for (const mid of movedSet) {
+      const prevNode = activeView.nodes[mid];
+      if (prevNode !== undefined) {
+        nextTransientNodes[mid] = {
+          ...prevNode,
+          x: prevNode.x + moveDx,
+          y: prevNode.y + moveDy,
+        };
+      }
+    }
     const transientView = {
       ...activeView,
-      nodes: {
-        ...activeView.nodes,
-        [dragTransient.entityId]: {
-          ...draggedNode,
-          x: draggedNode.x + dragTransient.dx,
-          y: draggedNode.y + dragTransient.dy,
-        },
-      },
+      nodes: nextTransientNodes,
     };
 
-    const incidentRouting = routeViewEdges(
+    const crossingRouting = routeViewEdges(
       workspace.model,
       transientView,
-      incidentEdges,
+      crossingEdges,
       lod,
       routerOptions,
     );
@@ -475,12 +532,22 @@ export function ArchCanvas({ onFitViewRef, onStatsChange }: ArchCanvasProps) {
     return {
       paths: {
         ...baseRouting.paths,
-        ...incidentRouting.paths,
+        ...translatedPaths,
+        ...crossingRouting.paths,
       },
-      crossings: incidentRouting.crossings,
-      debug: incidentRouting.debug,
+      crossings: crossingRouting.crossings,
+      debug: crossingRouting.debug,
     };
-  }, [activeView, baseRouting, dragTransient, lod, projection.edges, routerOptions, workspace.model]);
+  }, [
+    activeView,
+    baseRouting,
+    dragTransient,
+    groupDragTransient,
+    lod,
+    projection.edges,
+    routerOptions,
+    workspace.model,
+  ]);
 
   useEffect(() => {
     if (onStatsChange !== undefined) {
@@ -979,12 +1046,37 @@ export function ArchCanvas({ onFitViewRef, onStatsChange }: ArchCanvasProps) {
     [],
   );
 
-  // VisualGroup 标题栏拖拽移动（瞬态 60fps，仅 pointerup 落单条 ViewCommand）
+  // VisualGroup / 业务域框标题栏拖拽移动（瞬态 60fps 联动内部节点与连线，仅 pointerup 落单条 ViewCommand）
   const handleGroupMovePointerDown = useCallback(
     (e: React.PointerEvent<SVGGElement>, group: VisualGroup) => {
       setGroupContextMenu(null);
       setCanvasContextMenu(null);
       svgRef.current?.setPointerCapture(e.pointerId);
+
+      // 预计算落在当前分组框内的可见节点，与 store.moveVisualGroup 判定口径完全一致（零 getBoundingClientRect）
+      const containedNodeIds: string[] = [];
+      if (activeView !== undefined) {
+        for (const nid of projection.visibleNodeIds) {
+          const node = activeView.nodes[nid];
+          const ent = workspace.model.entities[nid];
+          if (node === undefined) continue;
+          const bounds =
+            ent !== undefined
+              ? measureCardBounds(ent, node.x, node.y, lod, node.collapsed === true)
+              : { x: node.x, y: node.y, width: node.width ?? 230, height: node.height ?? 100 };
+          const cx = node.x + (node.width ?? bounds.width) / 2;
+          const cy = node.y + (node.height ?? bounds.height) / 2;
+          if (
+            cx >= group.x &&
+            cx <= group.x + group.width &&
+            cy >= group.y &&
+            cy <= group.y + group.height
+          ) {
+            containedNodeIds.push(nid);
+          }
+        }
+      }
+
       groupDragRef.current = {
         pointerId: e.pointerId,
         mode: 'move',
@@ -1000,6 +1092,7 @@ export function ArchCanvas({ onFitViewRef, onStatsChange }: ArchCanvasProps) {
         lastY: group.y,
         lastW: group.width,
         lastH: group.height,
+        containedNodeIds,
       };
       setGroupDragTransient({
         groupId: group.id,
@@ -1007,9 +1100,13 @@ export function ArchCanvas({ onFitViewRef, onStatsChange }: ArchCanvasProps) {
         y: group.y,
         width: group.width,
         height: group.height,
+        mode: 'move',
+        dx: 0,
+        dy: 0,
+        containedNodeIds: e.altKey ? [] : containedNodeIds,
       });
     },
-    [viewport.zoom],
+    [activeView, lod, projection.visibleNodeIds, viewport.zoom, workspace.model.entities],
   );
 
   // VisualGroup 四角缩放（瞬态 60fps，仅 pointerup 落单条 ViewCommand）
@@ -1038,6 +1135,7 @@ export function ArchCanvas({ onFitViewRef, onStatsChange }: ArchCanvasProps) {
         lastY: group.y,
         lastW: group.width,
         lastH: group.height,
+        containedNodeIds: [],
       };
       setGroupDragTransient({
         groupId: group.id,
@@ -1045,6 +1143,7 @@ export function ArchCanvas({ onFitViewRef, onStatsChange }: ArchCanvasProps) {
         y: group.y,
         width: group.width,
         height: group.height,
+        mode: 'resize',
       });
     },
     [viewport.zoom],
@@ -1163,6 +1262,14 @@ export function ArchCanvas({ onFitViewRef, onStatsChange }: ArchCanvasProps) {
           y: gDrag.lastY,
           width: gDrag.lastW,
           height: gDrag.lastH,
+          mode: gDrag.mode,
+          ...(gDrag.mode === 'move'
+            ? {
+                dx: gDrag.lastX - gDrag.origX,
+                dy: gDrag.lastY - gDrag.origY,
+                containedNodeIds: e.altKey ? [] : gDrag.containedNodeIds,
+              }
+            : {}),
         });
         return;
       }
@@ -1529,13 +1636,15 @@ export function ArchCanvas({ onFitViewRef, onStatsChange }: ArchCanvasProps) {
       const rawPreset = e.dataTransfer.getData(DND_COMPONENT_PRESET_MIME).trim();
       if (rawPreset !== '') {
         try {
-          const parsed = JSON.parse(rawPreset) as {
+          const parsed = JSON.parse(rawPreset) as EntityCreationPreset & {
             kind?: EntityKind;
-            name?: string;
-            responsibility?: string;
-            tableKind?: 'entity' | 'junction' | 'log' | 'partitioned';
           };
-          if (parsed.kind === 'component' || parsed.kind === 'table') {
+          if (
+            parsed.kind === 'component' ||
+            parsed.kind === 'table' ||
+            parsed.kind === 'cache_key' ||
+            parsed.kind === 'event_schema'
+          ) {
             createEntityAtPosition(parsed.kind, snappedX, snappedY, parsed);
             return;
           }
@@ -1554,6 +1663,8 @@ export function ArchCanvas({ onFitViewRef, onStatsChange }: ArchCanvasProps) {
         'cache',
         'queue',
         'table',
+        'cache_key',
+        'event_schema',
         'external',
       ];
       const matchedKind = validKinds.find((k) => k === droppedKind);
@@ -1715,9 +1826,43 @@ export function ArchCanvas({ onFitViewRef, onStatsChange }: ArchCanvasProps) {
             styleMode={styleMode}
             dragTransient={groupDragTransient}
             renamingGroupId={renamingGroupId}
+            groupL2BadgeMap={(() => {
+              const map: Record<string, { hasL2View: boolean; isDomain: boolean }> = {};
+              const allEntities = Object.values(workspace.model.entities);
+              const allViews = Object.values(workspace.views);
+              for (const g of activeView.visualGroups ?? []) {
+                const lowerTitle = g.title.trim().toLowerCase();
+                let matchedDomainId = allEntities.find(
+                  (e) => e.kind === 'domain' && e.name.trim().toLowerCase() === lowerTitle,
+                )?.id;
+                if (matchedDomainId === undefined) {
+                  for (const [nid, node] of Object.entries(activeView.nodes)) {
+                    const ent = workspace.model.entities[nid];
+                    if (ent?.parentId === undefined) continue;
+                    if (workspace.model.entities[ent.parentId]?.kind !== 'domain') continue;
+                    const bounds = measureCardBounds(ent, node.x, node.y, lod, node.collapsed === true);
+                    const cx = node.x + (node.width ?? bounds.width) / 2;
+                    const cy = node.y + (node.height ?? bounds.height) / 2;
+                    if (cx >= g.x && cx <= g.x + g.width && cy >= g.y && cy <= g.y + g.height) {
+                      matchedDomainId = ent.parentId;
+                      break;
+                    }
+                  }
+                }
+                const hasL2View =
+                  matchedDomainId !== undefined &&
+                  allViews.some((v) => v.kind === 'architecture' && v.rootEntityId === matchedDomainId);
+                map[g.id] = {
+                  hasL2View,
+                  isDomain: matchedDomainId !== undefined || g.tone === 'violet',
+                };
+              }
+              return map;
+            })()}
             onGroupMovePointerDown={handleGroupMovePointerDown}
             onGroupResizePointerDown={handleGroupResizePointerDown}
             onGroupContextMenu={handleGroupContextMenu}
+            onOpenGroupL2={(gid) => openOrCreateDomainL2View(gid)}
             onStartRenameGroup={(gid) => setRenamingGroupId(gid)}
             onCommitRenameGroup={(gid, nextTitle) => {
               updateVisualGroup(gid, (prev) => ({ ...prev, title: nextTitle }), `重命名分组 ${nextTitle}`);
@@ -1775,6 +1920,20 @@ export function ArchCanvas({ onFitViewRef, onStatsChange }: ArchCanvasProps) {
               if (entity === undefined || node === undefined) return null;
 
               const isDraggingThis = dragTransient?.entityId === entityId;
+              const isDraggingViaGroup =
+                !isDraggingThis &&
+                groupDragTransient?.mode === 'move' &&
+                (groupDragTransient.containedNodeIds?.includes(entityId) ?? false);
+              const cardDragDx = isDraggingThis
+                ? dragTransient.dx
+                : isDraggingViaGroup
+                  ? (groupDragTransient?.dx ?? 0)
+                  : 0;
+              const cardDragDy = isDraggingThis
+                ? dragTransient.dy
+                : isDraggingViaGroup
+                  ? (groupDragTransient?.dy ?? 0)
+                  : 0;
               const adrHighlightedIds =
                 activeAdrHighlightId !== null && activeFlowId === null && egoFocus === null
                   ? workspace.model.adrs?.[activeAdrHighlightId]?.entityIds
@@ -1797,8 +1956,8 @@ export function ArchCanvas({ onFitViewRef, onStatsChange }: ArchCanvasProps) {
                   hasDrillDown={drillableEntityIds.has(entityId)}
                   isConnectTarget={portDragPreview?.hoveredTargetId === entityId}
                   isRenaming={renamingEntityId === entityId}
-                  dragDx={isDraggingThis ? dragTransient.dx : 0}
-                  dragDy={isDraggingThis ? dragTransient.dy : 0}
+                  dragDx={cardDragDx}
+                  dragDy={cardDragDy}
                   onPointerDown={handleEntityPointerDown}
                   onDoubleClick={handleEntityDoubleClick}
                   onContextMenu={handleEntityContextMenu}
@@ -1930,42 +2089,68 @@ export function ArchCanvas({ onFitViewRef, onStatsChange }: ArchCanvasProps) {
           <div className="font-mono text-[10.5px] uppercase tracking-widest text-sky-400">
             Quick Start · {activeView.name}
           </div>
-          <div className="mt-1.5 text-sm font-semibold">
-            {activeView.kind === 'er'
-              ? '当前 ER 视图尚无数据表，点击下方立即起草'
-              : '当前画布为空，点击下方放置首个架构节点'}
-          </div>
-          <div className="mt-4 flex flex-wrap items-center justify-center gap-2 font-mono text-[11px]">
-            {(activeView.kind === 'er'
-              ? [
-                  { kind: 'table' as EntityKind, label: '+ 数据表 (Table)', cls: 'border-amber-500/40 bg-amber-500/15 text-amber-400' },
-                ]
-              : [
-                  { kind: 'gateway' as EntityKind, label: '+ 网关', cls: 'border-cyan-500/40 bg-cyan-500/15 text-cyan-400' },
-                  { kind: 'service' as EntityKind, label: '+ 服务', cls: 'border-indigo-500/40 bg-indigo-500/15 text-indigo-400' },
-                  { kind: 'database' as EntityKind, label: '+ 数据库', cls: 'border-amber-500/40 bg-amber-500/15 text-amber-400' },
-                  { kind: 'queue' as EntityKind, label: '+ 消息队列', cls: 'border-emerald-500/40 bg-emerald-500/15 text-emerald-400' },
-                  { kind: 'cache' as EntityKind, label: '+ 缓存', cls: 'border-rose-500/40 bg-rose-500/15 text-rose-400' },
-                ]
-            ).map((btn) => (
-              <button
-                key={btn.kind}
-                type="button"
-                onClick={() => {
-                  const vw = typeof window !== 'undefined' ? window.innerWidth : 1280;
-                  const vh = typeof window !== 'undefined' ? window.innerHeight : 800;
-                  createEntityAtPosition(
-                    btn.kind,
-                    (vw / 2 - viewport.x) / viewport.zoom - 110,
-                    (vh / 2 - viewport.y) / viewport.zoom - 45,
-                  );
-                }}
-                className={`rounded-lg border px-3 py-1.5 font-semibold transition hover:brightness-110 ${btn.cls}`}
-              >
-                {btn.label}
-              </button>
-            ))}
-          </div>
+          {(() => {
+            const ctxKind = resolveViewContextKind(workspace.model, activeView);
+            const emptyHeading =
+              ctxKind === 'er_schema'
+                ? '当前 ER 视图尚无数据表，点击下方立即起草'
+                : ctxKind === 'cache_schema'
+                  ? '当前 Cache Key-Space 视图尚无缓存键，点击下方立即定义'
+                  : ctxKind === 'event_schema'
+                    ? '当前 Event 视图尚无事件契约，点击下方立即起草'
+                    : ctxKind === 'data_lineage'
+                      ? '当前跨存储数据流视图为空，点击下方组合表 / 缓存键 / 事件契约'
+                      : ctxKind === 'service_l3'
+                        ? '当前 L3 服务内部视图尚无模块，点击下方拆分内部组件'
+                        : '当前画布为空，点击下方放置首个架构节点';
+            const quickButtons: Array<{ kind: EntityKind; label: string; cls: string }> =
+              ctxKind === 'er_schema'
+                ? [{ kind: 'table', label: '+ 数据表 (Table)', cls: 'border-amber-500/40 bg-amber-500/15 text-amber-400' }]
+                : ctxKind === 'cache_schema'
+                  ? [{ kind: 'cache_key', label: '+ 缓存键 (Cache Key)', cls: 'border-rose-500/40 bg-rose-500/15 text-rose-400' }]
+                  : ctxKind === 'event_schema'
+                    ? [{ kind: 'event_schema', label: '+ 事件契约 (Event Schema)', cls: 'border-emerald-500/40 bg-emerald-500/15 text-emerald-400' }]
+                    : ctxKind === 'data_lineage'
+                      ? [
+                          { kind: 'table', label: '+ 关系表 (Table)', cls: 'border-amber-500/40 bg-amber-500/15 text-amber-400' },
+                          { kind: 'cache_key', label: '+ 缓存键 (Cache Key)', cls: 'border-rose-500/40 bg-rose-500/15 text-rose-400' },
+                          { kind: 'event_schema', label: '+ 事件契约 (Event)', cls: 'border-emerald-500/40 bg-emerald-500/15 text-emerald-400' },
+                        ]
+                      : ctxKind === 'service_l3'
+                        ? [{ kind: 'component', label: '+ 内部组件 (Component)', cls: 'border-indigo-500/40 bg-indigo-500/15 text-indigo-400' }]
+                        : [
+                            { kind: 'gateway', label: '+ 网关', cls: 'border-cyan-500/40 bg-cyan-500/15 text-cyan-400' },
+                            { kind: 'service', label: '+ 服务', cls: 'border-indigo-500/40 bg-indigo-500/15 text-indigo-400' },
+                            { kind: 'database', label: '+ 数据库', cls: 'border-amber-500/40 bg-amber-500/15 text-amber-400' },
+                            { kind: 'queue', label: '+ 消息队列', cls: 'border-emerald-500/40 bg-emerald-500/15 text-emerald-400' },
+                            { kind: 'cache', label: '+ 缓存', cls: 'border-rose-500/40 bg-rose-500/15 text-rose-400' },
+                          ];
+            return (
+              <>
+                <div className="mt-1.5 text-sm font-semibold">{emptyHeading}</div>
+                <div className="mt-4 flex flex-wrap items-center justify-center gap-2 font-mono text-[11px]">
+                  {quickButtons.map((btn) => (
+                    <button
+                      key={btn.kind}
+                      type="button"
+                      onClick={() => {
+                        const vw = typeof window !== 'undefined' ? window.innerWidth : 1280;
+                        const vh = typeof window !== 'undefined' ? window.innerHeight : 800;
+                        createEntityAtPosition(
+                          btn.kind,
+                          (vw / 2 - viewport.x) / viewport.zoom - 110,
+                          (vh / 2 - viewport.y) / viewport.zoom - 45,
+                        );
+                      }}
+                      className={`rounded-lg border px-3 py-1.5 font-semibold transition hover:brightness-110 ${btn.cls}`}
+                    >
+                      {btn.label}
+                    </button>
+                  ))}
+                </div>
+              </>
+            );
+          })()}
           <div className="mt-3.5 font-mono text-[10px] opacity-60">
             按 N 随时新建 · 拖拽卡片四边圆点拉线 · Tab 派生下游 · 双击/F2 改名 · ⌘D 复制
           </div>
@@ -2102,17 +2287,30 @@ export function ArchCanvas({ onFitViewRef, onStatsChange }: ArchCanvasProps) {
         const menuH = 260;
         const left = Math.max(56, Math.min(quickSpawnMenu.clientX, vw - menuW - 12));
         const top = Math.max(64, Math.min(quickSpawnMenu.clientY, vh - menuH - 40));
+        const ctxKind = resolveViewContextKind(workspace.model, activeView);
         const spawnOptions: Array<{ kind: EntityKind; label: string; icon: React.ReactNode }> =
-          activeView.kind === 'er'
+          ctxKind === 'er_schema'
             ? [{ kind: 'table', label: '数据表 (Table)', icon: <Table2 className="h-3.5 w-3.5 text-amber-400" /> }]
-            : [
-                { kind: 'service', label: '服务 (Service)', icon: <Server className="h-3.5 w-3.5 text-indigo-400" /> },
-                { kind: 'database', label: '数据库 (Database)', icon: <Database className="h-3.5 w-3.5 text-amber-400" /> },
-                { kind: 'queue', label: '消息队列 (Queue)', icon: <Radio className="h-3.5 w-3.5 text-emerald-400" /> },
-                { kind: 'cache', label: '缓存 (Cache)', icon: <HardDrive className="h-3.5 w-3.5 text-rose-400" /> },
-                { kind: 'gateway', label: '网关 (Gateway)', icon: <Shield className="h-3.5 w-3.5 text-cyan-400" /> },
-                { kind: 'external', label: '外部系统 (External)', icon: <Globe className="h-3.5 w-3.5 text-slate-400" /> },
-              ];
+            : ctxKind === 'cache_schema'
+              ? [{ kind: 'cache_key', label: '缓存键 (Cache Key)', icon: <KeyRound className="h-3.5 w-3.5 text-rose-400" /> }]
+              : ctxKind === 'event_schema'
+                ? [{ kind: 'event_schema', label: '事件契约 (Event Schema)', icon: <Send className="h-3.5 w-3.5 text-emerald-400" /> }]
+                : ctxKind === 'data_lineage'
+                  ? [
+                      { kind: 'table', label: '关系表 (Table)', icon: <Table2 className="h-3.5 w-3.5 text-amber-400" /> },
+                      { kind: 'cache_key', label: '缓存键 (Cache Key)', icon: <KeyRound className="h-3.5 w-3.5 text-rose-400" /> },
+                      { kind: 'event_schema', label: '事件契约 (Event Schema)', icon: <Send className="h-3.5 w-3.5 text-emerald-400" /> },
+                    ]
+                  : ctxKind === 'service_l3'
+                    ? [{ kind: 'component', label: '内部组件 (Component)', icon: <Boxes className="h-3.5 w-3.5 text-indigo-400" /> }]
+                    : [
+                        { kind: 'service', label: '服务 (Service)', icon: <Server className="h-3.5 w-3.5 text-indigo-400" /> },
+                        { kind: 'database', label: '数据库 (Database)', icon: <Database className="h-3.5 w-3.5 text-amber-400" /> },
+                        { kind: 'queue', label: '消息队列 (Queue)', icon: <Radio className="h-3.5 w-3.5 text-emerald-400" /> },
+                        { kind: 'cache', label: '缓存 (Cache)', icon: <HardDrive className="h-3.5 w-3.5 text-rose-400" /> },
+                        { kind: 'gateway', label: '网关 (Gateway)', icon: <Shield className="h-3.5 w-3.5 text-cyan-400" /> },
+                        { kind: 'external', label: '外部系统 (External)', icon: <Globe className="h-3.5 w-3.5 text-slate-400" /> },
+                      ];
         return (
           <div
             data-testid="quick-spawn-menu"
@@ -2197,6 +2395,19 @@ export function ArchCanvas({ onFitViewRef, onStatsChange }: ArchCanvasProps) {
             }`}
           >
             <div className="truncate px-2 py-1 text-[10px] opacity-60">分组 · {grp.title}</div>
+            <button
+              type="button"
+              onClick={() => {
+                openOrCreateDomainL2View(grp.id);
+                setGroupContextMenu(null);
+              }}
+              className={`flex w-full items-center gap-2 rounded-lg px-2.5 py-1.5 text-left text-violet-400 transition ${
+                isDark ? 'hover:bg-violet-500/15' : 'hover:bg-violet-50'
+              }`}
+            >
+              <ArrowDownRight className="h-3.5 w-3.5 text-violet-400" />
+              <span>进入 / 创建 L2 域架构视图</span>
+            </button>
             <button
               type="button"
               onClick={() => {

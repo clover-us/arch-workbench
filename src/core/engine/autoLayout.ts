@@ -17,6 +17,7 @@ import type {
 import { lintViewCanvas } from './canvasLint';
 import { projectView } from './projection';
 import { measureCardBounds } from './router';
+import { canPlaceEntityInView } from './viewRules';
 
 export type LayoutDirection = 'LR' | 'TB';
 export type SmartLayoutDirection = LayoutDirection | 'auto';
@@ -63,11 +64,12 @@ function snapToGrid(value: number, gridSize: number): number {
   return Math.round(value / gridSize) * gridSize;
 }
 
-function isEntityEligibleForViewKind(entity: Entity, viewKind: ViewDocument['kind']): boolean {
-  if (viewKind === 'er') {
-    return entity.kind === 'table';
-  }
-  return entity.kind !== 'table';
+function isEntityEligibleForView(
+  model: SemanticModel,
+  view: ViewDocument,
+  entity: Entity,
+): boolean {
+  return canPlaceEntityInView(model, view, entity.kind, entity).allowed;
 }
 
 function rolePriorityRank(kind: EntityKind): number {
@@ -88,6 +90,10 @@ function rolePriorityRank(kind: EntityKind): number {
       return 3;
     case 'table':
       return 1;
+    case 'cache_key':
+      return 2;
+    case 'event_schema':
+      return 2;
     case 'domain':
       return 0;
   }
@@ -137,7 +143,7 @@ export function computeAutoLayout(
     for (const eid of candidateIds) {
       const ent = model.entities[eid];
       if (ent === undefined || ent.kind === 'domain') continue;
-      if (!isEntityEligibleForViewKind(ent, view.kind)) continue;
+      if (!isEntityEligibleForView(model, view, ent)) continue;
       if (nextNodes[eid] === undefined) {
         nextNodes[eid] = { x: originX, y: originY };
         addedCount += 1;

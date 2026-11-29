@@ -1,4 +1,4 @@
-import { DEFAULT_ROUTER_OPTIONS } from '../schema/constants';
+import { DEFAULT_ROUTER_OPTIONS, isDataSchemaEntityKind } from '../schema/constants';
 import { buildManualOrthogonalPolyline } from './hybridRouting';
 import type {
   AnchorSide,
@@ -68,7 +68,7 @@ export function getMemberAnchorY(
   lod: LodLevel,
   collapsed = false,
 ): number | null {
-  if (entity.kind !== 'table' || memberId === undefined || collapsed || lod === 'macro') {
+  if (!isDataSchemaEntityKind(entity.kind) || memberId === undefined || collapsed || lod === 'macro') {
     return null;
   }
   const { columns } = getVisibleTableColumns(entity, lod, collapsed);
@@ -96,7 +96,7 @@ export function measureCardBounds(
   lod: LodLevel,
   collapsed = false,
 ): Rect {
-  if (entity.kind === 'table') {
+  if (isDataSchemaEntityKind(entity.kind)) {
     if (lod === 'macro') {
       return { x, y, width: 184, height: 52 };
     }

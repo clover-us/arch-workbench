@@ -1,5 +1,5 @@
 import React, { useEffect, useRef, useState } from 'react';
-import { ENTITY_ACCENT_COLORS } from '../../core/schema/constants';
+import { ENTITY_ACCENT_COLORS, isDataSchemaEntityKind } from '../../core/schema/constants';
 import type { Entity, EntityKind, LodLevel, NodeProjection } from '../../core/schema/types';
 import {
   ER_CARD_HEADER_HEIGHT,
@@ -51,6 +51,8 @@ const KIND_SHORT_LABELS: Record<EntityKind, string> = {
   cache: 'CACHE',
   queue: 'QUEUE',
   table: 'TABLE',
+  cache_key: 'CACHE KEY',
+  event_schema: 'EVENT',
   external: 'EXTERNAL',
 };
 
@@ -186,7 +188,24 @@ export const EntityCard = React.memo(function EntityCard({
   const clipId = `clip-card-${entity.id}`;
 
   const renderTableCard = (): React.ReactNode => {
-    const tableKind = entity.kind === 'table' ? (entity.spec?.tableKind ?? 'entity') : 'entity';
+    const isCacheKey = entity.kind === 'cache_key';
+    const isEventSchema = entity.kind === 'event_schema';
+    const headerTitle =
+      isCacheKey
+        ? (entity.spec?.keyPattern ?? entity.name)
+        : isEventSchema
+          ? (entity.spec?.topicName ?? entity.name)
+          : entity.name;
+    const headerBadge = isCacheKey
+      ? `${(entity.spec?.dataStructure ?? 'string').toUpperCase()}${entity.spec?.ttl !== undefined ? `·${entity.spec.ttl}` : ''}`
+      : isEventSchema
+        ? (entity.spec?.format ?? 'json').toUpperCase()
+        : (entity.kind === 'table' ? (entity.spec?.tableKind ?? 'entity') : 'entity');
+    const macroKindTag = isCacheKey
+      ? `CACHE · ${(entity.spec?.dataStructure ?? 'string').toUpperCase()}`
+      : isEventSchema
+        ? `EVENT · ${(entity.spec?.format ?? 'json').toUpperCase()}`
+        : `TABLE · ${entity.kind === 'table' ? (entity.spec?.tableKind ?? 'entity') : 'entity'}`;
 
     if (effectiveLod === 'macro') {
       return (
@@ -199,27 +218,30 @@ export const EntityCard = React.memo(function EntityCard({
             fontWeight={600}
             className="font-mono uppercase"
           >
-            TABLE · {tableKind}
+            {macroKindTag}
           </text>
           <text
             x={16}
             y={40}
             fill={textPrimary}
-            fontSize={14}
+            fontSize={13.5}
             fontWeight={600}
             className="font-mono"
           >
-            {truncate(entity.name, 18)}
+            {truncate(headerTitle, 19)}
           </text>
         </>
       );
     }
 
     const { columns, hiddenCount } = getVisibleTableColumns(entity, effectiveLod, collapsed);
+    const badgeWidth = Math.min(92, Math.max(54, headerBadge.length * 6.5 + 14));
+    const badgeX = width - badgeWidth - 10;
+    const titleMaxChars = Math.max(14, Math.floor((badgeX - 20) / 7.5));
 
     return (
       <>
-        {/* 表头背景 */}
+        {/* 表头 / 键空间 / Topic 契约头背景 */}
         <rect
           x={3}
           y={0}
@@ -229,18 +251,18 @@ export const EntityCard = React.memo(function EntityCard({
         />
         <text
           x={14}
-          y={24}
+          y={23.5}
           fill={textPrimary}
-          fontSize={13}
+          fontSize={isCacheKey || isEventSchema ? 12 : 13}
           fontWeight={600}
           className="font-mono"
         >
-          {truncate(entity.name, 20)}
+          {truncate(headerTitle, titleMaxChars)}
         </text>
         <rect
-          x={width - 66}
-          y={11}
-          width={54}
+          x={badgeX}
+          y={10}
+          width={badgeWidth}
           height={18}
           rx={4}
           fill={pillBg}
@@ -248,15 +270,15 @@ export const EntityCard = React.memo(function EntityCard({
           strokeWidth={0.75}
         />
         <text
-          x={width - 39}
-          y={23}
+          x={badgeX + badgeWidth / 2}
+          y={22}
           textAnchor="middle"
           fill={accent}
-          fontSize={9.5}
+          fontSize={9}
           fontWeight={600}
           className="font-mono"
         >
-          {tableKind}
+          {truncate(headerBadge, 13)}
         </text>
 
         {!collapsed && (
@@ -350,7 +372,7 @@ export const EntityCard = React.memo(function EntityCard({
                 fontSize={10}
                 className="font-mono"
               >
-                +{hiddenCount} more columns (zoom &gt; 125% for detail)
+                +{hiddenCount} more {isCacheKey || isEventSchema ? 'fields' : 'columns'} (zoom &gt; 125% for detail)
               </text>
             )}
           </>
@@ -462,31 +484,71 @@ export const EntityCard = React.memo(function EntityCard({
                 );
               })}
 
-              {hasDrillDown && (
-                <g transform={`translate(${width - 70}, 0)`}>
-                  <rect
-                    x={0}
-                    y={0}
-                    width={44}
-                    height={19}
-                    rx={4}
-                    fill={isDark ? 'rgba(56, 189, 248, 0.14)' : 'rgba(2, 132, 199, 0.1)'}
-                    stroke={selectedBorder}
-                    strokeWidth={0.75}
-                  />
-                  <text
-                    x={22}
-                    y={12.5}
-                    textAnchor="middle"
-                    fill={selectedBorder}
-                    fontSize={9}
-                    fontWeight={600}
-                    className="font-mono"
-                  >
-                    ↘ ER
-                  </text>
-                </g>
-              )}
+              {hasDrillDown && (() => {
+                const drillMeta =
+                  entity.kind === 'database'
+                    ? {
+                        label: '↘ ER',
+                        color: isDark ? '#FBBF24' : '#D97706',
+                        bg: isDark ? 'rgba(245, 158, 11, 0.14)' : 'rgba(245, 158, 11, 0.1)',
+                      }
+                    : entity.kind === 'cache'
+                      ? {
+                          label: '↘ KEY',
+                          color: isDark ? '#FB7185' : '#E11D48',
+                          bg: isDark ? 'rgba(244, 63, 94, 0.14)' : 'rgba(244, 63, 94, 0.1)',
+                        }
+                      : entity.kind === 'queue'
+                        ? {
+                            label: '↘ EVT',
+                            color: isDark ? '#34D399' : '#059669',
+                            bg: isDark ? 'rgba(16, 185, 129, 0.14)' : 'rgba(16, 185, 129, 0.1)',
+                          }
+                        : entity.kind === 'service' || entity.kind === 'gateway'
+                          ? {
+                              label: '↘ L3',
+                              color: isDark ? '#818CF8' : '#4F46E5',
+                              bg: isDark ? 'rgba(99, 102, 241, 0.15)' : 'rgba(99, 102, 241, 0.1)',
+                            }
+                          : entity.kind === 'domain'
+                            ? {
+                                label: '↘ L2',
+                                color: isDark ? '#C084FC' : '#7C3AED',
+                                bg: isDark ? 'rgba(139, 92, 246, 0.15)' : 'rgba(139, 92, 246, 0.1)',
+                              }
+                            : {
+                                label: '↘ SUB',
+                                color: selectedBorder,
+                                bg: isDark ? 'rgba(56, 189, 248, 0.14)' : 'rgba(2, 132, 199, 0.1)',
+                              };
+                const pillW = Math.max(44, drillMeta.label.length * 6.2 + 12);
+                const pillX = width - 26 - pillW;
+                return (
+                  <g transform={`translate(${pillX}, 0)`}>
+                    <rect
+                      x={0}
+                      y={0}
+                      width={pillW}
+                      height={19}
+                      rx={4}
+                      fill={drillMeta.bg}
+                      stroke={drillMeta.color}
+                      strokeWidth={0.75}
+                    />
+                    <text
+                      x={pillW / 2}
+                      y={12.5}
+                      textAnchor="middle"
+                      fill={drillMeta.color}
+                      fontSize={9}
+                      fontWeight={600}
+                      className="font-mono"
+                    >
+                      {drillMeta.label}
+                    </text>
+                  </g>
+                );
+              })()}
             </g>
           )}
         </>
@@ -749,14 +811,14 @@ export const EntityCard = React.memo(function EntityCard({
         ) : (
           <rect x={0} y={0} width={3} height={height} fill={accent} />
         )}
-        {entity.kind === 'table' ? renderTableCard() : renderArchitectureCard()}
+        {isDataSchemaEntityKind(entity.kind) ? renderTableCard() : renderArchitectureCard()}
       </g>
 
       {/* F2 原地重命名输入框 */}
       {isRenaming && (
         <foreignObject
           x={10}
-          y={entity.kind === 'table' ? 6 : 20}
+          y={isDataSchemaEntityKind(entity.kind) ? 6 : 20}
           width={Math.max(120, width - 20)}
           height={30}
           onPointerDown={(e) => e.stopPropagation()}

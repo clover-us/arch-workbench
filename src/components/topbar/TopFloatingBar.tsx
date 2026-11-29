@@ -23,7 +23,12 @@ import {
   Undo2,
   X,
 } from 'lucide-react';
-import type { Flow, RelationKind, ViewKind } from '../../core/schema/types';
+import {
+  buildViewBreadcrumbs,
+  resolveArchitectureViewLevel,
+  resolveDataModelKind,
+} from '../../core/engine/viewRules';
+import type { DataModelKind, Flow, RelationKind, ViewKind } from '../../core/schema/types';
 import { resolveLodFromZoom, useWorkspaceStore } from '../../store/useWorkspaceStore';
 import {
   downloadDualThemePng,
@@ -96,7 +101,9 @@ export function TopFloatingBar({ stats, onFitView }: TopFloatingBarProps) {
   const [flowMenuOpen, setFlowMenuOpen] = useState(false);
   const [exportMenuOpen, setExportMenuOpen] = useState(false);
   const [newViewName, setNewViewName] = useState('');
-  const [newViewKind, setNewViewKind] = useState<ViewKind>('architecture');
+  const [newViewTemplate, setNewViewTemplate] = useState<
+    'architecture' | 'er_relational' | 'er_cache' | 'er_event' | 'er_lineage' | 'flow'
+  >('architecture');
   const [newFlowName, setNewFlowName] = useState('');
   const [newFlowCrit, setNewFlowCrit] = useState<'P0' | 'P1' | 'P2'>('P1');
   const menuContainerRef = useRef<HTMLDivElement | null>(null);
@@ -125,21 +132,11 @@ export function TopFloatingBar({ stats, onFitView }: TopFloatingBarProps) {
   const isConsolidated =
     consolidateEdgesOverride ?? (activeView?.consolidateEdges !== false);
 
-  // 构建面包屑路径（如 L1 系统上下文 / Order DB · ER 模型）
-  const breadcrumbs = useMemo(() => {
-    const chain: Array<{ id: string; name: string }> = [];
-    if (activeView === undefined) return chain;
-    if (activeView.rootEntityId !== undefined) {
-      const parentView = Object.values(workspace.views).find(
-        (v) => v.id !== activeView.id && v.nodes[activeView.rootEntityId ?? ''] !== undefined,
-      );
-      if (parentView !== undefined) {
-        chain.push({ id: parentView.id, name: parentView.name });
-      }
-    }
-    chain.push({ id: activeView.id, name: activeView.name });
-    return chain;
-  }, [activeView, workspace.views]);
+  // 构建完整三级面包屑路径（如 L1 系统上下文 / Domain 3 / Order Service）
+  const breadcrumbs = useMemo(
+    () => buildViewBreadcrumbs(workspace.model, workspace.views, activeView),
+    [activeView, workspace.model, workspace.views],
+  );
 
   // 按 category 分组业务链路
   const groupedFlows = useMemo(() => {
@@ -384,7 +381,17 @@ export function TopFloatingBar({ stats, onFitView }: TopFloatingBarProps) {
                         >
                           <span className="truncate">{v.name}</span>
                           <span className="shrink-0 rounded bg-slate-500/15 px-1.5 py-0.5 font-mono text-[9.5px] uppercase opacity-75">
-                            {v.kind}
+                            {v.kind === 'er'
+                              ? resolveDataModelKind(workspace.model, v) === 'cache'
+                                ? 'CACHE'
+                                : resolveDataModelKind(workspace.model, v) === 'event'
+                                  ? 'EVENT'
+                                  : resolveDataModelKind(workspace.model, v) === 'lineage'
+                                    ? 'LINEAGE'
+                                    : 'ER'
+                              : v.kind === 'flow'
+                                ? 'SEQ'
+                                : resolveArchitectureViewLevel(workspace.model, v).toUpperCase()}
                           </span>
                         </button>
                         {canDelete && (
@@ -416,12 +423,16 @@ export function TopFloatingBar({ stats, onFitView }: TopFloatingBarProps) {
                     }`}
                   />
                   <select
-                    value={newViewKind}
+                    value={newViewTemplate}
                     onChange={(e) => {
-                      const k = e.target.value;
-                      if (k === 'architecture' || k === 'er' || k === 'flow') {
-                        setNewViewKind(k);
-                      }
+                      const k = e.target.value as
+                        | 'architecture'
+                        | 'er_relational'
+                        | 'er_cache'
+                        | 'er_event'
+                        | 'er_lineage'
+                        | 'flow';
+                      setNewViewTemplate(k);
                     }}
                     className={`rounded border px-1.5 py-1 font-mono text-[10px] outline-none ${
                       isDark
@@ -430,13 +441,34 @@ export function TopFloatingBar({ stats, onFitView }: TopFloatingBarProps) {
                     }`}
                   >
                     <option value="architecture">Arch</option>
-                    <option value="er">ER</option>
+                    <option value="er_relational">ER 表</option>
+                    <option value="er_cache">Cache</option>
+                    <option value="er_event">Event</option>
+                    <option value="er_lineage">Lineage</option>
+                    <option value="flow">Seq</option>
                   </select>
                   <button
                     type="button"
                     onClick={() => {
                       if (newViewName.trim() === '') return;
-                      createView({ name: newViewName.trim(), kind: newViewKind });
+                      const opts: {
+                        name: string;
+                        kind: ViewKind;
+                        dataModelKind?: DataModelKind;
+                      } = {
+                        name: newViewName.trim(),
+                        kind:
+                          newViewTemplate === 'architecture'
+                            ? 'architecture'
+                            : newViewTemplate === 'flow'
+                              ? 'flow'
+                              : 'er',
+                      };
+                      if (newViewTemplate === 'er_relational') opts.dataModelKind = 'relational';
+                      else if (newViewTemplate === 'er_cache') opts.dataModelKind = 'cache';
+                      else if (newViewTemplate === 'er_event') opts.dataModelKind = 'event';
+                      else if (newViewTemplate === 'er_lineage') opts.dataModelKind = 'lineage';
+                      createView(opts);
                       setNewViewName('');
                       setViewMenuOpen(false);
                     }}

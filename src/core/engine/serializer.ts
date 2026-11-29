@@ -1,5 +1,6 @@
 import yaml from 'js-yaml';
 import {
+  isDataSchemaEntityKind,
   SUPPORTED_SCHEMA_VERSION,
   WORKSPACE_FILE_PATHS,
 } from '../schema/constants';
@@ -8,12 +9,14 @@ import type {
   AnchorSide,
   ArchitectureDecisionRecord,
   BaseEntity,
+  CacheKeySpec,
   CacheSpec,
   Cardinality,
   ColumnConstraint,
   ComponentSpec,
   ContractField,
   DatabaseSpec,
+  DataModelKind,
   DiagnosticItem,
   DomainSpec,
   EdgeProjection,
@@ -23,6 +26,7 @@ import type {
   EntityMember,
   EntityOverlayPatch,
   EnvironmentOverlay,
+  EventSchemaSpec,
   ExternalLink,
   ExternalSpec,
   Flow,
@@ -474,6 +478,9 @@ function normalizeViewDocument(view: ViewDocument): Record<string, unknown> {
   if (view.defaultFlowId !== undefined && view.defaultFlowId !== '') {
     out['defaultFlowId'] = view.defaultFlowId;
   }
+  if (view.dataModelKind !== undefined) {
+    out['dataModelKind'] = view.dataModelKind;
+  }
   if (view.lifelineOrder !== undefined && view.lifelineOrder.length > 0) {
     out['lifelineOrder'] = [...view.lifelineOrder];
   }
@@ -549,7 +556,7 @@ export function serializeWorkspace(workspace: WorkspaceState): SerializedWorkspa
     const entity = workspace.model.entities[entityId];
     if (entity === undefined) continue;
     const body = normalizeEntityBody(entity);
-    if (entity.kind === 'table') {
+    if (isDataSchemaEntityKind(entity.kind)) {
       tableEntities[entityId] = body;
     } else {
       nonTableEntities[entityId] = body;
@@ -641,6 +648,8 @@ function isEntityKind(value: string): value is EntityKind {
     case 'cache':
     case 'queue':
     case 'table':
+    case 'cache_key':
+    case 'event_schema':
     case 'external':
       return true;
     default:
@@ -678,6 +687,12 @@ function isCardinality(value: string): value is Cardinality {
 
 function isViewKind(value: string): value is ViewKind {
   return value === 'architecture' || value === 'er' || value === 'flow';
+}
+
+function isDataModelKind(value: string): value is DataModelKind {
+  return (
+    value === 'relational' || value === 'cache' || value === 'event' || value === 'lineage'
+  );
 }
 
 function isNodeLodOverride(value: string): value is NodeLodOverride {
@@ -825,6 +840,7 @@ const ALLOWED_VIEW_KEYS = new Set([
   'id',
   'name',
   'kind',
+  'dataModelKind',
   'rootEntityId',
   'autoRollupEdges',
   'consolidateEdges',
@@ -1185,6 +1201,58 @@ function parseTableSpec(raw: Record<string, unknown>): Partial<TableSpec> {
   return out;
 }
 
+function parseCacheKeySpec(raw: Record<string, unknown>): Partial<CacheKeySpec> {
+  const out: Partial<CacheKeySpec> = {};
+  const keyPattern = readString(raw, 'keyPattern');
+  if (keyPattern !== undefined) out.keyPattern = keyPattern;
+  const ds = readString(raw, 'dataStructure');
+  if (
+    ds === 'string' ||
+    ds === 'hash' ||
+    ds === 'zset' ||
+    ds === 'list' ||
+    ds === 'set' ||
+    ds === 'stream' ||
+    ds === 'bitmap'
+  ) {
+    out.dataStructure = ds;
+  }
+  const ttl = readString(raw, 'ttl');
+  if (ttl !== undefined) out.ttl = ttl;
+  const cp = readString(raw, 'cachePattern');
+  if (
+    cp === 'cache_aside' ||
+    cp === 'write_through' ||
+    cp === 'write_behind' ||
+    cp === 'distributed_lock' ||
+    cp === 'rate_limit'
+  ) {
+    out.cachePattern = cp;
+  }
+  const evictionSafe = readBoolean(raw, 'evictionSafe');
+  if (evictionSafe !== undefined) out.evictionSafe = evictionSafe;
+  return out;
+}
+
+function parseEventSchemaSpec(raw: Record<string, unknown>): Partial<EventSchemaSpec> {
+  const out: Partial<EventSchemaSpec> = {};
+  const topicName = readString(raw, 'topicName');
+  if (topicName !== undefined) out.topicName = topicName;
+  const format = readString(raw, 'format');
+  if (format === 'json' || format === 'protobuf' || format === 'avro') {
+    out.format = format;
+  }
+  const partitionKey = readString(raw, 'partitionKey');
+  if (partitionKey !== undefined) out.partitionKey = partitionKey;
+  const idempotencyKey = readString(raw, 'idempotencyKey');
+  if (idempotencyKey !== undefined) out.idempotencyKey = idempotencyKey;
+  const dlqTopic = readString(raw, 'dlqTopic');
+  if (dlqTopic !== undefined) out.dlqTopic = dlqTopic;
+  const retention = readString(raw, 'retention');
+  if (retention !== undefined) out.retention = retention;
+  return out;
+}
+
 function parseExternalSpec(raw: Record<string, unknown>): Partial<ExternalSpec> {
   const out: Partial<ExternalSpec> = {};
   const vendor = readString(raw, 'vendor');
@@ -1322,6 +1390,22 @@ function parseEntity(
       const entity: BaseEntity<'table'> = { id, kind: 'table', name };
       if (rawSpec !== undefined) {
         const spec = parseTableSpec(rawSpec);
+        if (Object.keys(spec).length > 0) entity.spec = spec;
+      }
+      return applyCommonEntityFields(entity, raw, filePath, diagnostics);
+    }
+    case 'cache_key': {
+      const entity: BaseEntity<'cache_key'> = { id, kind: 'cache_key', name };
+      if (rawSpec !== undefined) {
+        const spec = parseCacheKeySpec(rawSpec);
+        if (Object.keys(spec).length > 0) entity.spec = spec;
+      }
+      return applyCommonEntityFields(entity, raw, filePath, diagnostics);
+    }
+    case 'event_schema': {
+      const entity: BaseEntity<'event_schema'> = { id, kind: 'event_schema', name };
+      if (rawSpec !== undefined) {
+        const spec = parseEventSchemaSpec(rawSpec);
         if (Object.keys(spec).length > 0) entity.spec = spec;
       }
       return applyCommonEntityFields(entity, raw, filePath, diagnostics);
@@ -1829,6 +1913,11 @@ function parseViewDocument(
 
   const defaultFlowId = readString(raw, 'defaultFlowId');
   if (defaultFlowId !== undefined) view.defaultFlowId = defaultFlowId;
+
+  const dataModelKind = readString(raw, 'dataModelKind');
+  if (dataModelKind !== undefined && isDataModelKind(dataModelKind)) {
+    view.dataModelKind = dataModelKind;
+  }
 
   const lifelineOrder = readStringArray(raw, 'lifelineOrder');
   if (lifelineOrder !== undefined && lifelineOrder.length > 0) {

@@ -1,5 +1,6 @@
 import {
   ID_PATTERN,
+  isDataSchemaEntityKind,
   SUPPORTED_SCHEMA_VERSION,
   WORKSPACE_FILE_PATHS,
 } from '../schema/constants';
@@ -265,7 +266,7 @@ export function validateWorkspace(
       if (actualSource === undefined || entity === undefined) continue;
 
       const expectedSource: 'entities.yaml' | 'schemas.yaml' =
-        entity.kind === 'table' ? 'schemas.yaml' : 'entities.yaml';
+        isDataSchemaEntityKind(entity.kind) ? 'schemas.yaml' : 'entities.yaml';
       if (actualSource !== expectedSource) {
         warnings.push({
           code: 'W_PARTITION_MISMATCH',
@@ -704,7 +705,7 @@ export function healWorkspace(
       const entity = entities[entityId];
       if (actualSource === undefined || entity === undefined) continue;
       const expectedSource: 'entities.yaml' | 'schemas.yaml' =
-        entity.kind === 'table' ? 'schemas.yaml' : 'entities.yaml';
+        isDataSchemaEntityKind(entity.kind) ? 'schemas.yaml' : 'entities.yaml';
       if (actualSource !== expectedSource) {
         fixedCount += 1;
         fixedSummary.push(

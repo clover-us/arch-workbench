@@ -187,6 +187,10 @@ function prefixForKind(kind: EntityKind): string {
       return 'mq_';
     case 'table':
       return 'tbl_';
+    case 'cache_key':
+      return 'ck_';
+    case 'event_schema':
+      return 'evt_';
     case 'external':
       return 'ext_';
     case 'domain':
@@ -304,6 +308,10 @@ function buildEntityObject(
       return { ...common, kind: 'queue', spec: { engine: tech[0] ?? 'Kafka' } };
     case 'table':
       return { ...common, kind: 'table', spec: { tableKind: 'entity' } };
+    case 'cache_key':
+      return { ...common, kind: 'cache_key', spec: { dataStructure: 'string', ttl: '30m' } };
+    case 'event_schema':
+      return { ...common, kind: 'event_schema', spec: { format: 'json' } };
     case 'external':
       return { ...common, kind: 'external', spec: { vendor: name } };
   }

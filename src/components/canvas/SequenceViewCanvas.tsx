@@ -1277,47 +1277,6 @@ export function SequenceViewCanvas({
                   strokeWidth={1}
                 />
               ))}
-
-              {/* 右侧「+ 添加参与者」直接画布按钮 */}
-              {!zenMode && layout.lifelines.length > 0 && (() => {
-                const lastLf = layout.lifelines[layout.lifelines.length - 1]!;
-                const addX = lastLf.headerRect.x + lastLf.headerRect.width + 28;
-                const addY = lastLf.headerRect.y + 9;
-                return (
-                  <g
-                    data-testid="seq-add-participant-btn"
-                    style={{ cursor: 'pointer' }}
-                    onPointerDown={(e) => e.stopPropagation()}
-                    onClick={(e) => {
-                      e.stopPropagation();
-                      setParticipantPickerOpen((open) => !open);
-                    }}
-                  >
-                    <rect
-                      x={addX}
-                      y={addY}
-                      width={132}
-                      height={38}
-                      rx={isSketch ? 11 : 8}
-                      fill={isDark ? 'rgba(56, 189, 248, 0.06)' : 'rgba(2, 132, 199, 0.05)'}
-                      stroke={isDark ? 'rgba(56, 189, 248, 0.4)' : 'rgba(2, 132, 199, 0.45)'}
-                      strokeWidth={1.2}
-                      strokeDasharray="5 4"
-                    />
-                    <text
-                      x={addX + 66}
-                      y={addY + 23}
-                      textAnchor="middle"
-                      fill={isDark ? '#38BDF8' : '#0284C7'}
-                      fontSize={11.5}
-                      fontWeight={600}
-                      className="font-sans"
-                    >
-                      + 添加参与者
-                    </text>
-                  </g>
-                );
-              })()}
             </g>
 
             {/* 3. 消息箭头、步骤号、调用点与备注 */}
@@ -2006,11 +1965,11 @@ export function SequenceViewCanvas({
         </div>
       )}
 
-      {/* 「+ 添加参与者」浮层选择器 */}
+      {/* 「+ 添加参与者」浮层选择器（贴靠右下角时序控制条弹出） */}
       {participantPickerOpen && (
         <div
           data-testid="seq-participant-picker"
-          className={`fixed right-6 top-20 z-40 w-[260px] rounded-xl border p-2.5 text-xs shadow-2xl backdrop-blur-xl ${
+          className={`fixed bottom-24 right-4 z-40 w-[260px] rounded-xl border p-2.5 text-xs shadow-2xl backdrop-blur-xl ${
             isDark
               ? 'border-[#1F2937] bg-[#111827]/95 text-slate-200'
               : 'border-slate-200 bg-white/95 text-slate-800'
@@ -2633,6 +2592,23 @@ export function SequenceViewCanvas({
                 </option>
               ))}
             </select>
+          )}
+
+          {resolvedFlow !== undefined && (
+            <button
+              type="button"
+              data-testid="seq-add-participant-btn"
+              onClick={() => setParticipantPickerOpen((open) => !open)}
+              className={`inline-flex items-center gap-1 rounded-full border px-2 py-0.5 font-mono text-[10.5px] transition ${
+                participantPickerOpen
+                  ? 'border-sky-400 bg-sky-500/25 text-sky-300'
+                  : 'border-sky-500/35 bg-sky-500/12 text-sky-400 hover:bg-sky-500/22'
+              }`}
+              title="向当前时序图添加参与者生命线（也可在画布右键菜单添加）"
+            >
+              <UserPlus className="h-3 w-3" />
+              <span>参与者</span>
+            </button>
           )}
 
           {resolvedFlow !== undefined && layout !== null && layout.lifelines.length > 0 && (

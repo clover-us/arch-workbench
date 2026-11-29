@@ -171,6 +171,10 @@ function prefixForKind(kind: EntityKind): string {
       return 'mq_';
     case 'table':
       return 'tbl_';
+    case 'cache_key':
+      return 'ck_';
+    case 'event_schema':
+      return 'evt_';
     case 'external':
       return 'ext_';
     case 'domain':

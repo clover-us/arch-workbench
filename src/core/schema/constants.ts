@@ -27,8 +27,15 @@ export const ENTITY_ACCENT_COLORS: Record<EntityKind, string> = {
   cache: '#F43F5E',
   queue: '#10B981',
   table: '#F59E0B',
+  cache_key: '#F43F5E',
+  event_schema: '#10B981',
   external: '#94A3B8',
 };
+
+/** 判定某实体类型是否归属于数据模型分区（model/schemas.yaml） */
+export function isDataSchemaEntityKind(kind: EntityKind): boolean {
+  return kind === 'table' || kind === 'cache_key' || kind === 'event_schema';
+}
 
 export const WORKSPACE_FILE_PATHS = {
   WORKSPACE: 'workspace.yaml',

@@ -10,9 +10,11 @@ import {
   Eye,
   EyeOff,
   GitCommitHorizontal,
+  GitMerge,
   Globe,
   GripVertical,
   Home,
+  KeyRound,
   Layers,
   LayoutGrid,
   Lock,
@@ -24,6 +26,7 @@ import {
   Route,
   Scale,
   Search,
+  Send,
   Server,
   Settings,
   Shapes,
@@ -34,30 +37,61 @@ import {
   Zap,
 } from 'lucide-react';
 import { ENTITY_ACCENT_COLORS } from '../../core/schema/constants';
-import { canPlaceEntityInView, getViewRuleProfile } from '../../core/engine/viewRules';
+import {
+  buildArchitectureViewTree,
+  canPlaceEntityInView,
+  getViewRuleProfile,
+  resolveArchitectureViewLevel,
+  resolveDataModelKind,
+} from '../../core/engine/viewRules';
 import type {
   AdrStatus,
   ArchitectureDecisionRecord,
+  CacheDataStructure,
+  CachePattern,
+  DataModelKind,
   Entity,
   EntityKind,
+  EventFormat,
   ViewDocument,
   ViewKind,
 } from '../../core/schema/types';
-import { useWorkspaceStore, type LeftNavTab } from '../../store/useWorkspaceStore';
+import {
+  useWorkspaceStore,
+  type EntityCreationPreset,
+  type LeftNavTab,
+} from '../../store/useWorkspaceStore';
 
 export const DND_ENTITY_KIND_MIME = 'application/x-arch-entity-kind';
 export const DND_EXISTING_ENTITY_MIME = 'application/x-arch-existing-entity';
 export const DND_COMPONENT_PRESET_MIME = 'application/x-arch-component-preset';
 
+type NewViewTemplateId =
+  | 'architecture'
+  | 'arch_l2'
+  | 'er_relational'
+  | 'er_cache'
+  | 'er_event'
+  | 'er_lineage'
+  | 'flow';
+
 interface ContextualPresetItem {
   id: string;
-  kind: 'component' | 'table';
+  kind: 'component' | 'table' | 'cache_key' | 'event_schema';
   title: string;
   name: string;
   badge: string;
   keywords: string;
   responsibility?: string;
   tableKind?: 'entity' | 'junction' | 'log' | 'partitioned';
+  keyPattern?: string;
+  dataStructure?: CacheDataStructure;
+  ttl?: string;
+  cachePattern?: CachePattern;
+  topicName?: string;
+  format?: EventFormat;
+  partitionKey?: string;
+  dlqTopic?: string;
   toneDark: PaletteTemplateItem['toneDark'];
   toneLight: PaletteTemplateItem['toneLight'];
 }
@@ -225,6 +259,192 @@ const ER_TABLE_PRESETS: ContextualPresetItem[] = [
       iconText: 'text-amber-600',
       badgeBg: 'bg-amber-100/80',
       badgeText: 'text-amber-700',
+    },
+  },
+];
+
+const CACHE_KEY_PRESETS: ContextualPresetItem[] = [
+  {
+    id: 'preset_cache_string',
+    kind: 'cache_key',
+    title: 'String 键值缓存',
+    name: 'Entity Cache',
+    badge: 'String',
+    keyPattern: 'app:item:{id}',
+    dataStructure: 'string',
+    ttl: '15m',
+    cachePattern: 'cache_aside',
+    keywords: 'redis cache key string ttl 键值 缓存',
+    toneDark: {
+      iconBg: 'bg-rose-500/12',
+      iconBorder: 'border-rose-500/35',
+      iconText: 'text-rose-400',
+      badgeBg: 'bg-rose-500/15',
+      badgeText: 'text-rose-300',
+    },
+    toneLight: {
+      iconBg: 'bg-rose-50',
+      iconBorder: 'border-rose-200',
+      iconText: 'text-rose-600',
+      badgeBg: 'bg-rose-100/80',
+      badgeText: 'text-rose-700',
+    },
+  },
+  {
+    id: 'preset_cache_hash',
+    kind: 'cache_key',
+    title: 'Hash 对象键',
+    name: 'Object Hash',
+    badge: 'Hash',
+    keyPattern: 'order:detail:{order_id}',
+    dataStructure: 'hash',
+    ttl: '30m',
+    cachePattern: 'cache_aside',
+    keywords: 'redis cache key hash object 对象 哈希 缓存',
+    toneDark: {
+      iconBg: 'bg-amber-500/12',
+      iconBorder: 'border-amber-500/35',
+      iconText: 'text-amber-400',
+      badgeBg: 'bg-amber-500/15',
+      badgeText: 'text-amber-300',
+    },
+    toneLight: {
+      iconBg: 'bg-amber-50',
+      iconBorder: 'border-amber-200',
+      iconText: 'text-amber-600',
+      badgeBg: 'bg-amber-100/80',
+      badgeText: 'text-amber-700',
+    },
+  },
+  {
+    id: 'preset_cache_zset',
+    kind: 'cache_key',
+    title: 'ZSet 排行 / 延迟队列键',
+    name: 'Delay ZSet',
+    badge: 'ZSet',
+    keyPattern: 'rank:hot:{biz_date}',
+    dataStructure: 'zset',
+    ttl: '24h',
+    cachePattern: 'write_through',
+    keywords: 'redis cache key zset sorted set rank delay 排行 延迟队列',
+    toneDark: {
+      iconBg: 'bg-violet-500/12',
+      iconBorder: 'border-violet-500/35',
+      iconText: 'text-violet-400',
+      badgeBg: 'bg-violet-500/15',
+      badgeText: 'text-violet-300',
+    },
+    toneLight: {
+      iconBg: 'bg-violet-50',
+      iconBorder: 'border-violet-200',
+      iconText: 'text-violet-600',
+      badgeBg: 'bg-violet-100/80',
+      badgeText: 'text-violet-700',
+    },
+  },
+  {
+    id: 'preset_cache_lock',
+    kind: 'cache_key',
+    title: '分布式锁 Key (Lock)',
+    name: 'Distributed Lock',
+    badge: 'Lock',
+    keyPattern: 'lock:order:{order_id}',
+    dataStructure: 'string',
+    ttl: '30s',
+    cachePattern: 'distributed_lock',
+    keywords: 'redis lock mutex redlock 分布式锁 防重 幂等锁',
+    toneDark: {
+      iconBg: 'bg-sky-500/12',
+      iconBorder: 'border-sky-500/35',
+      iconText: 'text-sky-400',
+      badgeBg: 'bg-sky-500/15',
+      badgeText: 'text-sky-300',
+    },
+    toneLight: {
+      iconBg: 'bg-sky-50',
+      iconBorder: 'border-sky-200',
+      iconText: 'text-sky-600',
+      badgeBg: 'bg-sky-100/80',
+      badgeText: 'text-sky-700',
+    },
+  },
+];
+
+const EVENT_SCHEMA_PRESETS: ContextualPresetItem[] = [
+  {
+    id: 'preset_event_domain',
+    kind: 'event_schema',
+    title: '领域事件 (Domain Event)',
+    name: 'OrderCreated',
+    badge: 'Event',
+    topicName: 'trade.order.created.v1',
+    format: 'json',
+    partitionKey: 'order_id',
+    dlqTopic: 'trade.order.created.dlq',
+    keywords: 'kafka mq event domain topic json 领域事件 消息契约',
+    toneDark: {
+      iconBg: 'bg-emerald-500/12',
+      iconBorder: 'border-emerald-500/35',
+      iconText: 'text-emerald-400',
+      badgeBg: 'bg-emerald-500/15',
+      badgeText: 'text-emerald-300',
+    },
+    toneLight: {
+      iconBg: 'bg-emerald-50',
+      iconBorder: 'border-emerald-200',
+      iconText: 'text-emerald-600',
+      badgeBg: 'bg-emerald-100/80',
+      badgeText: 'text-emerald-700',
+    },
+  },
+  {
+    id: 'preset_event_command',
+    kind: 'event_schema',
+    title: '异步命令 (Async Command)',
+    name: 'DispatchCommand',
+    badge: 'Cmd',
+    topicName: 'fulfillment.dispatch.cmd',
+    format: 'protobuf',
+    partitionKey: 'order_id',
+    keywords: 'kafka mq command async protobuf 异步命令 指令',
+    toneDark: {
+      iconBg: 'bg-sky-500/12',
+      iconBorder: 'border-sky-500/35',
+      iconText: 'text-sky-400',
+      badgeBg: 'bg-sky-500/15',
+      badgeText: 'text-sky-300',
+    },
+    toneLight: {
+      iconBg: 'bg-sky-50',
+      iconBorder: 'border-sky-200',
+      iconText: 'text-sky-600',
+      badgeBg: 'bg-sky-100/80',
+      badgeText: 'text-sky-700',
+    },
+  },
+  {
+    id: 'preset_event_dlq',
+    kind: 'event_schema',
+    title: '死信契约 (DLQ Schema)',
+    name: 'OrderDeadLetter',
+    badge: 'DLQ',
+    topicName: 'trade.order.dlq',
+    format: 'avro',
+    partitionKey: 'event_id',
+    keywords: 'kafka dlq dead letter retry avro 死信 补偿 重试',
+    toneDark: {
+      iconBg: 'bg-rose-500/12',
+      iconBorder: 'border-rose-500/35',
+      iconText: 'text-rose-400',
+      badgeBg: 'bg-rose-500/15',
+      badgeText: 'text-rose-300',
+    },
+    toneLight: {
+      iconBg: 'bg-rose-50',
+      iconBorder: 'border-rose-200',
+      iconText: 'text-rose-600',
+      badgeBg: 'bg-rose-100/80',
+      badgeText: 'text-rose-700',
     },
   },
 ];
@@ -450,6 +670,10 @@ function renderKindIcon(kind: EntityKind): React.ReactNode {
       return <Radio className={cls} />;
     case 'table':
       return <Table2 className={cls} />;
+    case 'cache_key':
+      return <KeyRound className={cls} />;
+    case 'event_schema':
+      return <Send className={cls} />;
     case 'domain':
       return <LayoutGrid className={cls} />;
     case 'external':
@@ -465,7 +689,9 @@ const ENTITY_KIND_LABELS: Record<EntityKind, string> = {
   database: 'Database 数据库',
   cache: 'Cache 缓存',
   queue: 'Queue 消息队列',
-  table: 'Table 数据表',
+  table: 'Table 关系表',
+  cache_key: 'Cache Key 缓存键',
+  event_schema: 'Event Schema 事件契约',
   external: 'External 外部系统',
 };
 
@@ -608,7 +834,8 @@ export function LeftNavRail() {
   const [entityDisplayMode, setEntityDisplayMode] = useState<'kind' | 'tree'>('kind');
   const [flowGroupMode, setFlowGroupMode] = useState<'endpoint' | 'category'>('endpoint');
   const [newViewName, setNewViewName] = useState('');
-  const [newViewKind, setNewViewKind] = useState<ViewKind>('architecture');
+  const [newViewTemplate, setNewViewTemplate] = useState<NewViewTemplateId>('architecture');
+  const [newL2DomainId, setNewL2DomainId] = useState<string>('');
   const [newFlowName, setNewFlowName] = useState('');
   const [newFlowCrit, setNewFlowCrit] = useState<'P0' | 'P1' | 'P2'>('P1');
   const [adrStatusFilter, setAdrStatusFilter] = useState<'all' | AdrStatus>('all');
@@ -664,6 +891,17 @@ export function LeftNavRail() {
 
   const activeView = workspace.views[activeViewId];
   const q = query.trim().toLowerCase();
+
+  const archViewRows = useMemo(() => {
+    const rows = buildArchitectureViewTree(workspace.model, workspace.views);
+    if (q === '') return rows;
+    return rows.filter(
+      (r) =>
+        r.view.name.toLowerCase().includes(q) ||
+        r.view.id.toLowerCase().includes(q) ||
+        r.level.includes(q),
+    );
+  }, [workspace.model, workspace.views, q]);
 
   const viewRows = useMemo(() => {
     const rows = buildViewTree(workspace.views, workspace.model.entities);
@@ -768,8 +1006,8 @@ export function LeftNavRail() {
     icon: React.ReactNode;
     dot?: boolean;
   }> = [
-    { id: 'palette', label: '实体模型组件库 (拖入画布)', icon: <Shapes className="h-4 w-4" /> },
     { id: 'views', label: '视图树 (Views)', icon: <Layers className="h-4 w-4" /> },
+    { id: 'palette', label: '实体模型组件库 (拖入画布)', icon: <Shapes className="h-4 w-4" /> },
     { id: 'entities', label: '已有模型实体 (Entities)', icon: <Boxes className="h-4 w-4" /> },
     { id: 'flows', label: '业务链路 (Flows)', icon: <Route className="h-4 w-4" /> },
     {
@@ -815,8 +1053,14 @@ export function LeftNavRail() {
       : activeRuleProfile?.contextKind === 'service_l3'
         ? `服务内部模块 (${SERVICE_COMPONENT_PRESETS.length + 1})`
         : activeRuleProfile?.contextKind === 'er_schema'
-          ? `ER 数据表原语 (${ER_TABLE_PRESETS.length})`
-          : `系统架构实体 (${activeRuleProfile?.allowedEntityKinds.length ?? PALETTE_TEMPLATES.length})`;
+          ? `ER 关系表原语 (${ER_TABLE_PRESETS.length})`
+          : activeRuleProfile?.contextKind === 'cache_schema'
+            ? `Cache 键空间原语 (${CACHE_KEY_PRESETS.length})`
+            : activeRuleProfile?.contextKind === 'event_schema'
+              ? `Event 契约原语 (${EVENT_SCHEMA_PRESETS.length})`
+              : activeRuleProfile?.contextKind === 'data_lineage'
+                ? `跨存储数据原语 (${ER_TABLE_PRESETS.length + CACHE_KEY_PRESETS.length + EVENT_SCHEMA_PRESETS.length})`
+                : `系统架构实体 (${activeRuleProfile?.allowedEntityKinds.length ?? PALETTE_TEMPLATES.length})`;
 
   const panelBottomPx = drawerOpen ? drawerHeight + 28 : 28;
   const tabHeaderLabel: Record<LeftNavTab, string> = {
@@ -967,7 +1211,18 @@ export function LeftNavRail() {
                     const vh = typeof window !== 'undefined' ? window.innerHeight : 800;
                     const wx = (vw / 2 - vp.x) / vp.zoom - 110;
                     const wy = (vh / 2 - vp.y) / vp.zoom - 45;
-                    createEntityAtPosition(activeView?.kind === 'er' ? 'table' : 'service', wx, wy);
+                    const quickKind: EntityKind =
+                      activeRuleProfile?.contextKind === 'cache_schema'
+                        ? 'cache_key'
+                        : activeRuleProfile?.contextKind === 'event_schema'
+                          ? 'event_schema'
+                          : activeRuleProfile?.contextKind === 'er_schema' ||
+                              activeRuleProfile?.contextKind === 'data_lineage'
+                            ? 'table'
+                            : activeRuleProfile?.contextKind === 'service_l3'
+                              ? 'component'
+                              : 'service';
+                    createEntityAtPosition(quickKind, wx, wy);
                   }}
                   className="inline-flex items-center gap-1 rounded border border-sky-500/40 bg-sky-500/15 px-1.5 py-0.5 font-mono text-[10px] text-sky-400 hover:bg-sky-500/25"
                   title="在画布中心快速新建实体（也可按 N 选择类型）"
@@ -1025,9 +1280,12 @@ export function LeftNavRail() {
 
           {/* 主列表 / 编辑器内容区 */}
           <div className="min-h-0 flex-1 overflow-y-auto p-2 text-xs">
-            {/* 1. 视图树（按「架构 / 数据 / 时序」三大核心维度清晰分区，并用真实语义徽章展示数量） */}
+            {/* 1. 视图树（按「架构 / 数据 / 时序」三大核心维度清晰分区，架构严格按 L1 -> L2 -> L3 语义三级缩进） */}
             {leftNavTab === 'views' && (() => {
-              const archRows = viewRows.filter((r) => r.view.kind === 'architecture');
+              const archRows: ViewTreeRow[] = archViewRows.map((r) => ({
+                view: r.view,
+                depth: r.depth,
+              }));
               const dataRows = viewRows.filter((r) => r.view.kind === 'er');
               const seqRows = viewRows.filter((r) => r.view.kind === 'flow');
               const firstFlow = Object.values(workspace.model.flows)[0];
@@ -1037,14 +1295,16 @@ export function LeftNavRail() {
                 preserveIndent: boolean,
               ) => {
                 const active = view.id === activeViewId;
-                const rootEnt =
-                  view.rootEntityId !== undefined
-                    ? workspace.model.entities[view.rootEntityId]
-                    : undefined;
-                const isL3 =
-                  view.kind === 'architecture' &&
-                  (rootEnt?.kind === 'service' || rootEnt?.kind === 'gateway');
-                const isEr = view.kind === 'er';
+                const archLevel =
+                  view.kind === 'architecture'
+                    ? resolveArchitectureViewLevel(workspace.model, view)
+                    : null;
+                const isL2 = archLevel === 'l2';
+                const isL3 = archLevel === 'l3';
+                const isData = view.kind === 'er';
+                const dataKind: DataModelKind | null = isData
+                  ? resolveDataModelKind(workspace.model, view)
+                  : null;
                 const isSeq = view.kind === 'flow';
 
                 const boundFlow = isSeq
@@ -1053,36 +1313,76 @@ export function LeftNavRail() {
                       : undefined) ?? firstFlow
                   : undefined;
 
+                const nodeCount = Object.keys(view.nodes).length;
                 const badgeLabel = isSeq
                   ? `SEQ · ${boundFlow?.steps.length ?? 0}步`
-                  : isEr
-                    ? `ER · ${Object.keys(view.nodes).length}表`
-                    : isL3
-                      ? `L3 · ${Object.keys(view.nodes).length}`
-                      : `ARCH · ${Object.keys(view.nodes).length}`;
+                  : dataKind === 'cache'
+                    ? `CACHE · ${nodeCount}键`
+                    : dataKind === 'event'
+                      ? `EVENT · ${nodeCount}契约`
+                      : dataKind === 'lineage'
+                        ? `LINEAGE · ${nodeCount}`
+                        : isData
+                          ? `ER · ${nodeCount}表`
+                          : isL3
+                            ? `L3 · ${nodeCount}`
+                            : isL2
+                              ? `L2 · ${nodeCount}`
+                              : `L1 · ${nodeCount}`;
+
+                // 树行展示名自动去除与右侧 L2/L3 徽章重复的旧后缀，释放 264px 面板有效可读宽度
+                const displayName = isL3
+                  ? view.name.replace(/\s*·\s*L3\s*内部组件$/, '')
+                  : isL2
+                    ? view.name.replace(/\s*·\s*(?:L2\s*域架构|内部架构)$/, '')
+                    : view.name;
 
                 const badgeTone = isSeq
                   ? isDark
                     ? 'bg-violet-500/18 text-violet-300'
                     : 'bg-violet-100 text-violet-700'
-                  : isEr
+                  : dataKind === 'cache'
                     ? isDark
-                      ? 'bg-orange-500/18 text-orange-300'
-                      : 'bg-orange-100 text-orange-700'
-                    : isL3
+                      ? 'bg-rose-500/18 text-rose-300'
+                      : 'bg-rose-100 text-rose-700'
+                    : dataKind === 'event'
                       ? isDark
-                        ? 'bg-indigo-500/18 text-indigo-300'
-                        : 'bg-indigo-100 text-indigo-700'
-                      : isDark
-                        ? 'bg-sky-500/15 text-sky-300'
-                        : 'bg-sky-100/90 text-sky-700';
+                        ? 'bg-emerald-500/18 text-emerald-300'
+                        : 'bg-emerald-100 text-emerald-700'
+                      : dataKind === 'lineage'
+                        ? isDark
+                          ? 'bg-teal-500/18 text-teal-300'
+                          : 'bg-teal-100 text-teal-700'
+                        : isData
+                          ? isDark
+                            ? 'bg-orange-500/18 text-orange-300'
+                            : 'bg-orange-100 text-orange-700'
+                          : isL3
+                            ? isDark
+                              ? 'bg-indigo-500/18 text-indigo-300'
+                              : 'bg-indigo-100 text-indigo-700'
+                            : isL2
+                              ? isDark
+                                ? 'bg-purple-500/18 text-purple-300'
+                                : 'bg-purple-100 text-purple-700'
+                              : isDark
+                                ? 'bg-sky-500/15 text-sky-300'
+                                : 'bg-sky-100/90 text-sky-700';
 
                 const rowIcon = isSeq ? (
                   <GitCommitHorizontal className="h-3.5 w-3.5 shrink-0 text-violet-400" />
-                ) : isEr ? (
+                ) : dataKind === 'cache' ? (
+                  <KeyRound className="h-3.5 w-3.5 shrink-0 text-rose-400" />
+                ) : dataKind === 'event' ? (
+                  <Send className="h-3.5 w-3.5 shrink-0 text-emerald-400" />
+                ) : dataKind === 'lineage' ? (
+                  <GitMerge className="h-3.5 w-3.5 shrink-0 text-teal-400" />
+                ) : isData ? (
                   <Table2 className="h-3.5 w-3.5 shrink-0 text-orange-400" />
                 ) : isL3 ? (
                   <Box className="h-3.5 w-3.5 shrink-0 text-indigo-400" />
+                ) : isL2 ? (
+                  <LayoutGrid className="h-3.5 w-3.5 shrink-0 text-purple-400" />
                 ) : (
                   <Layers className="h-3.5 w-3.5 shrink-0 text-sky-400" />
                 );
@@ -1109,7 +1409,9 @@ export function LeftNavRail() {
                         <span className="font-mono text-[10px] opacity-40">↳</span>
                       )}
                       {rowIcon}
-                      <span className="truncate text-[11.5px] font-medium">{view.name}</span>
+                      <span className="truncate text-[11.5px] font-medium" title={view.name}>
+                        {displayName}
+                      </span>
                     </button>
                     <div className="flex shrink-0 items-center gap-1">
                       <span
@@ -1171,54 +1473,135 @@ export function LeftNavRail() {
                   )}
 
                   {/* 内联新建视图 */}
-                  <div className={`space-y-1.5 border-t pt-2.5 ${borderClass}`}>
-                    <div className={`font-mono text-[10px] uppercase tracking-wider ${mutedText}`}>
-                      新建视图
-                    </div>
-                    <input
-                      type="text"
-                      value={newViewName}
-                      onChange={(e) => setNewViewName(e.target.value)}
-                      placeholder="视图名称…"
-                      className={`w-full rounded border px-2 py-1 text-[11px] outline-none ${inputClass}`}
-                    />
-                    <div className="flex items-center gap-1">
-                      <select
-                        value={newViewKind}
-                        onChange={(e) => {
-                          const v = e.target.value;
-                          if (v === 'architecture' || v === 'er' || v === 'flow') setNewViewKind(v);
-                        }}
-                        className={`flex-1 rounded border px-1.5 py-1 font-mono text-[10.5px] outline-none ${inputClass}`}
-                      >
-                        <option value="architecture">Architecture 架构图</option>
-                        <option value="er">ER Schema 数据模型</option>
-                        <option value="flow">Sequence 时序图</option>
-                      </select>
-                      <button
-                        type="button"
-                        onClick={() => {
-                          if (newViewName.trim() === '') return;
-                          const opts: { name: string; kind: ViewKind; defaultFlowId?: string } = {
-                            name: newViewName.trim(),
-                            kind: newViewKind,
-                          };
-                          if (newViewKind === 'flow') {
-                            const fallbackFlowId = activeFlowId ?? firstFlow?.id;
-                            if (fallbackFlowId !== undefined) {
-                              opts.defaultFlowId = fallbackFlowId;
-                            }
+                  {(() => {
+                    const domainEntities = Object.values(workspace.model.entities)
+                      .filter((e) => e.kind === 'domain')
+                      .sort((a, b) => a.name.localeCompare(b.name));
+                    const effectiveL2DomainId =
+                      newL2DomainId !== '' && workspace.model.entities[newL2DomainId]?.kind === 'domain'
+                        ? newL2DomainId
+                        : (domainEntities[0]?.id ?? '');
+                    return (
+                      <div className={`space-y-1.5 border-t pt-2.5 ${borderClass}`}>
+                        <div className={`font-mono text-[10px] uppercase tracking-wider ${mutedText}`}>
+                          新建视图
+                        </div>
+                        <input
+                          type="text"
+                          value={newViewName}
+                          onChange={(e) => setNewViewName(e.target.value)}
+                          placeholder={
+                            newViewTemplate === 'arch_l2'
+                              ? '视图名称（可留空自动命名）…'
+                              : '视图名称…'
                           }
-                          createView(opts);
-                          setNewViewName('');
-                        }}
-                        className="inline-flex items-center gap-1 rounded border border-sky-500/40 bg-sky-500/15 px-2.5 py-1 font-mono text-[10.5px] text-sky-400 hover:bg-sky-500/25"
-                      >
-                        <Plus className="h-3 w-3" />
-                        <span>创建</span>
-                      </button>
-                    </div>
-                  </div>
+                          className={`w-full rounded border px-2 py-1 text-[11px] outline-none ${inputClass}`}
+                        />
+                        {newViewTemplate === 'arch_l2' && domainEntities.length > 0 && (
+                          <select
+                            data-testid="left-nav-new-l2-domain"
+                            value={effectiveL2DomainId}
+                            onChange={(e) => setNewL2DomainId(e.target.value)}
+                            className={`w-full rounded border px-1.5 py-1 font-mono text-[10.5px] outline-none ${inputClass}`}
+                          >
+                            {domainEntities.map((dom) => (
+                              <option key={dom.id} value={dom.id}>
+                                所属业务域：{dom.name}
+                              </option>
+                            ))}
+                          </select>
+                        )}
+                        <div className="flex items-center gap-1">
+                          <select
+                            data-testid="left-nav-new-view-template"
+                            value={newViewTemplate}
+                            onChange={(e) => {
+                              const v = e.target.value as NewViewTemplateId;
+                              setNewViewTemplate(v);
+                            }}
+                            className={`min-w-0 flex-1 rounded border px-1.5 py-1 font-mono text-[10.5px] outline-none ${inputClass}`}
+                          >
+                            <option value="architecture">L1 / 专题架构图 (Arch)</option>
+                            <option value="arch_l2">L2 域架构视图 (Domain)</option>
+                            <option value="er_relational">ER 关系表模型</option>
+                            <option value="er_cache">Cache Key-Space 模型</option>
+                            <option value="er_event">Event Topic 契约模型</option>
+                            <option value="er_lineage">Data Lineage 跨存储数据流</option>
+                            <option value="flow">Sequence 时序图</option>
+                          </select>
+                          <button
+                            type="button"
+                            data-testid="left-nav-new-view-submit"
+                            onClick={() => {
+                              const trimmedName = newViewName.trim();
+                              if (newViewTemplate === 'arch_l2') {
+                                const domEnt =
+                                  effectiveL2DomainId !== ''
+                                    ? workspace.model.entities[effectiveL2DomainId]
+                                    : undefined;
+                                const resolvedName =
+                                  trimmedName !== ''
+                                    ? trimmedName
+                                    : domEnt !== undefined
+                                      ? domEnt.name
+                                      : 'L2 域架构';
+                                const opts: {
+                                  name: string;
+                                  kind: ViewKind;
+                                  rootEntityId?: string;
+                                } = {
+                                  name: resolvedName,
+                                  kind: 'architecture',
+                                };
+                                if (domEnt !== undefined) {
+                                  opts.rootEntityId = domEnt.id;
+                                }
+                                createView(opts);
+                                setNewViewName('');
+                                return;
+                              }
+                              if (trimmedName === '') return;
+                              const opts: {
+                                name: string;
+                                kind: ViewKind;
+                                dataModelKind?: DataModelKind;
+                                defaultFlowId?: string;
+                              } = {
+                                name: trimmedName,
+                                kind:
+                                  newViewTemplate === 'architecture'
+                                    ? 'architecture'
+                                    : newViewTemplate === 'flow'
+                                      ? 'flow'
+                                      : 'er',
+                              };
+                              if (newViewTemplate === 'er_relational') {
+                                opts.dataModelKind = 'relational';
+                              } else if (newViewTemplate === 'er_cache') {
+                                opts.dataModelKind = 'cache';
+                              } else if (newViewTemplate === 'er_event') {
+                                opts.dataModelKind = 'event';
+                              } else if (newViewTemplate === 'er_lineage') {
+                                opts.dataModelKind = 'lineage';
+                              }
+                              if (newViewTemplate === 'flow') {
+                                const fallbackFlowId = activeFlowId ?? firstFlow?.id;
+                                if (fallbackFlowId !== undefined) {
+                                  opts.defaultFlowId = fallbackFlowId;
+                                }
+                              }
+                              createView(opts);
+                              setNewViewName('');
+                            }}
+                            className="inline-flex shrink-0 items-center gap-1 rounded border border-sky-500/40 bg-sky-500/15 px-2.5 py-1 font-mono text-[10.5px] text-sky-400 hover:bg-sky-500/25"
+                          >
+                            <Plus className="h-3 w-3" />
+                            <span>创建</span>
+                          </button>
+                        </div>
+                      </div>
+                    );
+                  })()}
                 </div>
               );
             })()}
@@ -1233,26 +1616,71 @@ export function LeftNavRail() {
                 sequencePreviewMode || ruleProfile?.contextKind === 'flow_sequence';
               const isServiceL3 = !isSequenceContext && ruleProfile?.contextKind === 'service_l3';
               const isErContext = !isSequenceContext && ruleProfile?.contextKind === 'er_schema';
+              const isCacheContext = !isSequenceContext && ruleProfile?.contextKind === 'cache_schema';
+              const isEventContext = !isSequenceContext && ruleProfile?.contextKind === 'event_schema';
+              const isLineageContext = !isSequenceContext && ruleProfile?.contextKind === 'data_lineage';
+              const isAnyDataContext =
+                isErContext || isCacheContext || isEventContext || isLineageContext;
               const allowedSet = new Set<EntityKind>(
                 isSequenceContext ? [] : (ruleProfile?.allowedEntityKinds ?? []),
               );
 
-              const contextPresets = isServiceL3
-                ? SERVICE_COMPONENT_PRESETS
-                : isErContext
-                  ? ER_TABLE_PRESETS
-                  : [];
-              const filteredContextPresets = contextPresets.filter(
-                (p) =>
-                  q === '' ||
-                  p.title.toLowerCase().includes(q) ||
-                  p.name.toLowerCase().includes(q) ||
-                  p.badge.toLowerCase().includes(q) ||
-                  p.keywords.toLowerCase().includes(q),
-              );
+              const matchPreset = (p: ContextualPresetItem): boolean =>
+                q === '' ||
+                p.title.toLowerCase().includes(q) ||
+                p.name.toLowerCase().includes(q) ||
+                p.badge.toLowerCase().includes(q) ||
+                p.keywords.toLowerCase().includes(q);
 
-              // 严格按当前视图允许的实体类型过滤通用原语（ER 视图已有 3 种专用表预设，无需重复通用 Table）
-              const allowedGenericTemplates = isErContext
+              const presetGroups: Array<{ label: string; items: ContextualPresetItem[] }> =
+                isServiceL3
+                  ? [
+                      {
+                        label: `服务内部模块 · ${ruleProfile?.rootEntityName ?? ''}`,
+                        items: SERVICE_COMPONENT_PRESETS.filter(matchPreset),
+                      },
+                    ]
+                  : isErContext
+                    ? [
+                        {
+                          label: `ER 关系表原语${ruleProfile?.rootEntityName !== undefined ? ` · ${ruleProfile.rootEntityName}` : ''}`,
+                          items: ER_TABLE_PRESETS.filter(matchPreset),
+                        },
+                      ]
+                    : isCacheContext
+                      ? [
+                          {
+                            label: `Cache 键空间原语${ruleProfile?.rootEntityName !== undefined ? ` · ${ruleProfile.rootEntityName}` : ''}`,
+                            items: CACHE_KEY_PRESETS.filter(matchPreset),
+                          },
+                        ]
+                      : isEventContext
+                        ? [
+                            {
+                              label: `Event Topic 契约${ruleProfile?.rootEntityName !== undefined ? ` · ${ruleProfile.rootEntityName}` : ''}`,
+                              items: EVENT_SCHEMA_PRESETS.filter(matchPreset),
+                            },
+                          ]
+                        : isLineageContext
+                          ? [
+                              {
+                                label: '关系表 (Table)',
+                                items: ER_TABLE_PRESETS.filter(matchPreset),
+                              },
+                              {
+                                label: '缓存键空间 (Cache Key)',
+                                items: CACHE_KEY_PRESETS.filter(matchPreset),
+                              },
+                              {
+                                label: '事件契约 (Event Schema)',
+                                items: EVENT_SCHEMA_PRESETS.filter(matchPreset),
+                              },
+                            ]
+                          : [];
+              const hasContextPresets = presetGroups.some((g) => g.items.length > 0);
+
+              // 严格按当前视图允许的实体类型过滤通用原语（数据视图已有专用预设，无需重复通用原语）
+              const allowedGenericTemplates = isAnyDataContext
                 ? []
                 : PALETTE_TEMPLATES.filter((t) => allowedSet.has(t.kind));
 
@@ -1295,16 +1723,24 @@ export function LeftNavRail() {
                 createEntityAtPosition(kind, wx, wy);
               };
 
-              const handlePresetCreate = (preset: ContextualPresetItem): void => {
-                const { wx, wy } = getNextSpawnWorld();
-                const opts: {
-                  name?: string;
-                  responsibility?: string;
-                  tableKind?: 'entity' | 'junction' | 'log' | 'partitioned';
-                } = { name: preset.name };
+              const buildPresetPayload = (preset: ContextualPresetItem): EntityCreationPreset => {
+                const opts: EntityCreationPreset = { name: preset.name };
                 if (preset.responsibility !== undefined) opts.responsibility = preset.responsibility;
                 if (preset.tableKind !== undefined) opts.tableKind = preset.tableKind;
-                createEntityAtPosition(preset.kind, wx, wy, opts);
+                if (preset.keyPattern !== undefined) opts.keyPattern = preset.keyPattern;
+                if (preset.dataStructure !== undefined) opts.dataStructure = preset.dataStructure;
+                if (preset.ttl !== undefined) opts.ttl = preset.ttl;
+                if (preset.cachePattern !== undefined) opts.cachePattern = preset.cachePattern;
+                if (preset.topicName !== undefined) opts.topicName = preset.topicName;
+                if (preset.format !== undefined) opts.format = preset.format;
+                if (preset.partitionKey !== undefined) opts.partitionKey = preset.partitionKey;
+                if (preset.dlqTopic !== undefined) opts.dlqTopic = preset.dlqTopic;
+                return opts;
+              };
+
+              const handlePresetCreate = (preset: ContextualPresetItem): void => {
+                const { wx, wy } = getNextSpawnWorld();
+                createEntityAtPosition(preset.kind, wx, wy, buildPresetPayload(preset));
               };
 
               return (
@@ -1349,79 +1785,75 @@ export function LeftNavRail() {
                     </div>
                   ) : (
                     <>
-                      {contextPresets.length > 0 && (
-                        <div className="space-y-1.5" data-testid="palette-contextual-section">
-                          <div className="flex items-center justify-between px-1">
-                            <span
-                              className={`font-mono text-[10px] font-semibold tracking-wider uppercase ${
-                                isDark ? 'text-sky-400' : 'text-sky-600'
-                              }`}
-                            >
-                              {isServiceL3
-                                ? `服务内部模块 · ${ruleProfile?.rootEntityName ?? ''}`
-                                : `ER 数据表原语${ruleProfile?.rootEntityName !== undefined ? ` · ${ruleProfile.rootEntityName}` : ''}`}
-                            </span>
-                          </div>
-                          {filteredContextPresets.map((preset) => {
-                            const tone = isDark ? preset.toneDark : preset.toneLight;
-                            return (
-                              <div
-                                key={preset.id}
-                                data-testid={`palette-preset-${preset.id}`}
-                                draggable
-                                onDragStart={(e) => {
-                                  const payload: {
-                                    kind: 'component' | 'table';
-                                    name: string;
-                                    responsibility?: string;
-                                    tableKind?: 'entity' | 'junction' | 'log' | 'partitioned';
-                                  } = { kind: preset.kind, name: preset.name };
-                                  if (preset.responsibility !== undefined) {
-                                    payload.responsibility = preset.responsibility;
-                                  }
-                                  if (preset.tableKind !== undefined) {
-                                    payload.tableKind = preset.tableKind;
-                                  }
-                                  e.dataTransfer.setData(
-                                    DND_COMPONENT_PRESET_MIME,
-                                    JSON.stringify(payload),
-                                  );
-                                  e.dataTransfer.setData('text/plain', preset.name);
-                                  e.dataTransfer.effectAllowed = 'copy';
-                                }}
-                                onClick={() => handlePresetCreate(preset)}
-                                className={`group flex cursor-grab items-center justify-between gap-2 rounded-xl border px-2 py-2 transition active:cursor-grabbing ${
-                                  isDark
-                                    ? 'border-sky-500/20 bg-sky-500/[0.06] hover:border-sky-400/45 hover:bg-sky-500/[0.12]'
-                                    : 'border-sky-200/90 bg-sky-50/55 hover:border-sky-300 hover:bg-white hover:shadow-sm'
-                                }`}
-                                title={`拖拽「${preset.title}」到画布，或单击创建（自动归属当前上下文）`}
-                              >
-                                <div className="flex min-w-0 items-center gap-2">
-                                  <GripVertical className="h-3.5 w-3.5 shrink-0 opacity-30 transition group-hover:opacity-75" />
+                      {hasContextPresets && (
+                        <div className="space-y-2.5" data-testid="palette-contextual-section">
+                          {presetGroups
+                            .filter((g) => g.items.length > 0)
+                            .map((group) => (
+                              <div key={group.label} className="space-y-1.5">
+                                <div className="flex items-center justify-between px-1">
                                   <span
-                                    className={`flex h-7 w-7 shrink-0 items-center justify-center rounded-lg border ${tone.iconBg} ${tone.iconBorder} ${tone.iconText}`}
+                                    className={`font-mono text-[10px] font-semibold tracking-wider uppercase ${
+                                      isDark ? 'text-sky-400' : 'text-sky-600'
+                                    }`}
                                   >
-                                    {renderKindIcon(preset.kind)}
-                                  </span>
-                                  <span className="truncate text-[12px] font-medium">
-                                    {preset.title}
+                                    {group.label}
                                   </span>
                                 </div>
-                                <span
-                                  className={`shrink-0 rounded-md px-1.5 py-0.5 font-mono text-[10px] font-medium ${tone.badgeBg} ${tone.badgeText}`}
-                                >
-                                  {preset.badge}
-                                </span>
+                                {group.items.map((preset) => {
+                                  const tone = isDark ? preset.toneDark : preset.toneLight;
+                                  return (
+                                    <div
+                                      key={preset.id}
+                                      data-testid={`palette-preset-${preset.id}`}
+                                      draggable
+                                      onDragStart={(e) => {
+                                        const payload = {
+                                          kind: preset.kind,
+                                          ...buildPresetPayload(preset),
+                                        };
+                                        e.dataTransfer.setData(
+                                          DND_COMPONENT_PRESET_MIME,
+                                          JSON.stringify(payload),
+                                        );
+                                        e.dataTransfer.setData('text/plain', preset.name);
+                                        e.dataTransfer.effectAllowed = 'copy';
+                                      }}
+                                      onClick={() => handlePresetCreate(preset)}
+                                      className={`group flex cursor-grab items-center justify-between gap-2 rounded-xl border px-2 py-2 transition active:cursor-grabbing ${
+                                        isDark
+                                          ? 'border-sky-500/20 bg-sky-500/[0.06] hover:border-sky-400/45 hover:bg-sky-500/[0.12]'
+                                          : 'border-sky-200/90 bg-sky-50/55 hover:border-sky-300 hover:bg-white hover:shadow-sm'
+                                      }`}
+                                      title={`拖拽「${preset.title}」到画布，或单击创建（自动归属当前上下文）`}
+                                    >
+                                      <div className="flex min-w-0 items-center gap-2">
+                                        <GripVertical className="h-3.5 w-3.5 shrink-0 opacity-30 transition group-hover:opacity-75" />
+                                        <span
+                                          className={`flex h-7 w-7 shrink-0 items-center justify-center rounded-lg border ${tone.iconBg} ${tone.iconBorder} ${tone.iconText}`}
+                                        >
+                                          {renderKindIcon(preset.kind)}
+                                        </span>
+                                        <span className="truncate text-[12px] font-medium">
+                                          {preset.title}
+                                        </span>
+                                      </div>
+                                      <span
+                                        className={`shrink-0 rounded-md px-1.5 py-0.5 font-mono text-[10px] font-medium ${tone.badgeBg} ${tone.badgeText}`}
+                                      >
+                                        {preset.badge}
+                                      </span>
+                                    </div>
+                                  );
+                                })}
                               </div>
-                            );
-                          })}
+                            ))}
                         </div>
                       )}
 
                       {filteredTemplates.length > 0 && (
                         <div className="space-y-1.5">
-                          {contextPresets.length > 0 && (
+                          {hasContextPresets && (
                             <div className={`border-t pt-1.5 ${borderClass}`}>
                               <span className={`px-1 font-mono text-[10px] uppercase tracking-wider ${mutedText}`}>
                                 通用允许实体
@@ -1470,7 +1902,7 @@ export function LeftNavRail() {
                         </div>
                       )}
 
-                      {filteredTemplates.length === 0 && filteredContextPresets.length === 0 && (
+                      {filteredTemplates.length === 0 && !hasContextPresets && (
                         <div className={`py-6 text-center text-[11px] ${mutedText}`}>
                           未找到当前视图允许的实体原语
                         </div>

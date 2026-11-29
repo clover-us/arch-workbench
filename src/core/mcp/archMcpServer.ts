@@ -29,20 +29,37 @@ import {
   type SerializedWorkspaceFiles,
 } from '../engine/serializer';
 import { validateWorkspace } from '../engine/validator';
-import { ID_PATTERN, SUPPORTED_SCHEMA_VERSION, WORKSPACE_FILE_PATHS } from '../schema/constants';
+import {
+  canPlaceEntityInView,
+  resolveDataModelKind,
+  resolveViewContextKind,
+} from '../engine/viewRules';
+import {
+  ID_PATTERN,
+  SUPPORTED_SCHEMA_VERSION,
+  WORKSPACE_FILE_PATHS,
+  isDataSchemaEntityKind,
+} from '../schema/constants';
 import type {
   AdrStatus,
   ArchitectureDecisionRecord,
+  CacheDataStructure,
+  CacheKeySpec,
+  CachePattern,
   CacheSpec,
   Cardinality,
   ColumnConstraint,
   ComponentSpec,
   ContractField,
+  DataModelKind,
   DatabaseSpec,
   DomainSpec,
+  EndpointRef,
   Entity,
   EntityKind,
   EntityMember,
+  EventFormat,
+  EventSchemaSpec,
   ExternalSpec,
   Flow,
   FlowLoopKind,
@@ -100,6 +117,8 @@ const VALID_ENTITY_KINDS: ReadonlySet<string> = new Set([
   'cache',
   'queue',
   'table',
+  'cache_key',
+  'event_schema',
   'external',
 ]);
 
@@ -130,6 +149,37 @@ const VALID_COLUMN_CONSTRAINTS: ReadonlySet<string> = new Set([
   'NN',
   'UQ',
   'IDX',
+]);
+
+const VALID_CACHE_DATA_STRUCTURES: ReadonlySet<string> = new Set([
+  'string',
+  'hash',
+  'zset',
+  'list',
+  'set',
+  'stream',
+  'bitmap',
+]);
+
+const VALID_CACHE_PATTERNS: ReadonlySet<string> = new Set([
+  'cache_aside',
+  'write_through',
+  'write_behind',
+  'distributed_lock',
+  'rate_limit',
+]);
+
+const VALID_EVENT_FORMATS: ReadonlySet<string> = new Set([
+  'json',
+  'protobuf',
+  'avro',
+]);
+
+const VALID_DATA_MODEL_KINDS: ReadonlySet<string> = new Set([
+  'relational',
+  'cache',
+  'event',
+  'lineage',
 ]);
 
 function compareAscii(a: string, b: string): number {
@@ -176,6 +226,10 @@ function createEmptyEntity(id: string, kind: EntityKind, name: string): Entity {
       return { id, kind: 'queue', name };
     case 'table':
       return { id, kind: 'table', name };
+    case 'cache_key':
+      return { id, kind: 'cache_key', name };
+    case 'event_schema':
+      return { id, kind: 'event_schema', name };
     case 'external':
       return { id, kind: 'external', name };
   }
@@ -253,6 +307,7 @@ const RELATION_UPSERT_ALLOWED_KEYS = new Set([
 const FLOW_UPSERT_ALLOWED_KEYS = new Set([
   'id',
   'name',
+  'entryPoint',
   'category',
   'criticality',
   'trigger',
@@ -653,6 +708,78 @@ function applySpecToEntityStrict(
       else delete target.spec;
       return {};
     }
+    case 'cache_key': {
+      const err = checkAllowed(['keyPattern', 'dataStructure', 'ttl', 'cachePattern', 'evictionSafe']);
+      if (err !== undefined) return { error: err };
+      const next: Partial<CacheKeySpec> = { ...(target.spec ?? {}) };
+      for (const k of ['keyPattern', 'ttl'] as const) {
+        if (rawSpec[k] !== undefined) {
+          if (typeof rawSpec[k] !== 'string') return { error: `spec.${k} must be a string` };
+          if (rawSpec[k].trim() === '') delete next[k];
+          else next[k] = rawSpec[k].trim();
+        }
+      }
+      if (rawSpec['dataStructure'] !== undefined) {
+        const v = rawSpec['dataStructure'];
+        if (v === '') {
+          delete next.dataStructure;
+        } else if (typeof v === 'string' && VALID_CACHE_DATA_STRUCTURES.has(v)) {
+          next.dataStructure = v as CacheDataStructure;
+        } else {
+          return {
+            error: `spec.dataStructure "${String(v)}" is invalid; expected string | hash | zset | list | set | stream | bitmap`,
+          };
+        }
+      }
+      if (rawSpec['cachePattern'] !== undefined) {
+        const v = rawSpec['cachePattern'];
+        if (v === '') {
+          delete next.cachePattern;
+        } else if (typeof v === 'string' && VALID_CACHE_PATTERNS.has(v)) {
+          next.cachePattern = v as CachePattern;
+        } else {
+          return {
+            error: `spec.cachePattern "${String(v)}" is invalid; expected cache_aside | write_through | write_behind | distributed_lock | rate_limit`,
+          };
+        }
+      }
+      if (rawSpec['evictionSafe'] !== undefined) {
+        if (typeof rawSpec['evictionSafe'] !== 'boolean') {
+          return { error: 'spec.evictionSafe must be a boolean' };
+        }
+        next.evictionSafe = rawSpec['evictionSafe'];
+      }
+      if (Object.keys(next).length > 0) target.spec = next;
+      else delete target.spec;
+      return {};
+    }
+    case 'event_schema': {
+      const err = checkAllowed(['topicName', 'format', 'partitionKey', 'idempotencyKey', 'dlqTopic', 'retention']);
+      if (err !== undefined) return { error: err };
+      const next: Partial<EventSchemaSpec> = { ...(target.spec ?? {}) };
+      for (const k of ['topicName', 'partitionKey', 'idempotencyKey', 'dlqTopic', 'retention'] as const) {
+        if (rawSpec[k] !== undefined) {
+          if (typeof rawSpec[k] !== 'string') return { error: `spec.${k} must be a string` };
+          if (rawSpec[k].trim() === '') delete next[k];
+          else next[k] = rawSpec[k].trim();
+        }
+      }
+      if (rawSpec['format'] !== undefined) {
+        const v = rawSpec['format'];
+        if (v === '') {
+          delete next.format;
+        } else if (typeof v === 'string' && VALID_EVENT_FORMATS.has(v)) {
+          next.format = v as EventFormat;
+        } else {
+          return {
+            error: `spec.format "${String(v)}" is invalid; expected json | protobuf | avro`,
+          };
+        }
+      }
+      if (Object.keys(next).length > 0) target.spec = next;
+      else delete target.spec;
+      return {};
+    }
     case 'external': {
       const err = checkAllowed(['vendor', 'degradable', 'rateLimit']);
       if (err !== undefined) return { error: err };
@@ -1038,6 +1165,53 @@ function applyFlowUpsertToWorkspace(
   const action: 'created' | 'updated' = existing !== undefined ? 'updated' : 'created';
   const flow: Flow = { id, name, steps };
 
+  if (args['entryPoint'] !== undefined) {
+    const rawEp = args['entryPoint'];
+    if (rawEp === null) {
+      // explicitly cleared
+    } else if (!isPlainObject(rawEp)) {
+      return {
+        action,
+        flowId: id,
+        error: `flow "${id}".entryPoint must be an object { entityId, memberId? } or null`,
+      };
+    } else {
+      const unknownEp = findUnknownKeys(rawEp, new Set(['entityId', 'memberId']));
+      if (unknownEp.length > 0) {
+        return {
+          action,
+          flowId: id,
+          error: `flow "${id}".entryPoint has unknown field(s): ${unknownEp.join(', ')}`,
+        };
+      }
+      const epEntityId = readOptionalString(rawEp, 'entityId')?.trim() ?? '';
+      if (epEntityId === '' || workspace.model.entities[epEntityId] === undefined) {
+        return {
+          action,
+          flowId: id,
+          error: `flow "${id}".entryPoint references unknown entityId "${epEntityId}"`,
+        };
+      }
+      const ep: EndpointRef = { entityId: epEntityId };
+      const epMemberId = readOptionalString(rawEp, 'memberId')?.trim();
+      if (epMemberId !== undefined && epMemberId !== '') {
+        const hostEnt = workspace.model.entities[epEntityId];
+        const hasMember = hostEnt?.members?.some((m) => m.id === epMemberId) ?? false;
+        if (!hasMember) {
+          return {
+            action,
+            flowId: id,
+            error: `flow "${id}".entryPoint.memberId "${epMemberId}" does not exist on entity "${epEntityId}"`,
+          };
+        }
+        ep.memberId = epMemberId;
+      }
+      flow.entryPoint = ep;
+    }
+  } else if (existing?.entryPoint !== undefined) {
+    flow.entryPoint = { ...existing.entryPoint };
+  }
+
   const category = readOptionalString(args, 'category')?.trim();
   if (category !== undefined && category !== '') flow.category = category;
   if (args['criticality'] !== undefined) {
@@ -1236,7 +1410,10 @@ const MANAGE_VIEW_ALLOWED_KEYS: ReadonlySet<string> = new Set([
   'viewId',
   'name',
   'kind',
+  'dataModelKind',
   'rootEntityId',
+  'defaultFlowId',
+  'lifelineOrder',
   'autoRollupEdges',
   'consolidateEdges',
   'addNodeIds',
@@ -1322,6 +1499,45 @@ function applyManageViewToWorkspace(
   if (nameRaw !== undefined && nameRaw !== '') view.name = nameRaw;
   if (kindRaw !== undefined) view.kind = kindRaw as ViewKind;
 
+  if (args['dataModelKind'] !== undefined) {
+    const rawDmk = readOptionalString(args, 'dataModelKind')?.trim();
+    if (rawDmk === undefined) {
+      return {
+        action,
+        viewId,
+        addedNodes: [],
+        removedNodes: [],
+        movedNodes: [],
+        error: 'dataModelKind must be a string: relational | cache | event | lineage (or "" to clear)',
+      };
+    }
+    if (rawDmk === '') {
+      delete view.dataModelKind;
+    } else if (!VALID_DATA_MODEL_KINDS.has(rawDmk)) {
+      return {
+        action,
+        viewId,
+        addedNodes: [],
+        removedNodes: [],
+        movedNodes: [],
+        error: `Invalid dataModelKind "${rawDmk}"; expected relational | cache | event | lineage`,
+      };
+    } else if (view.kind !== 'er') {
+      return {
+        action,
+        viewId,
+        addedNodes: [],
+        removedNodes: [],
+        movedNodes: [],
+        error: `dataModelKind "${rawDmk}" is only valid for views with kind "er" (got "${view.kind}")`,
+      };
+    } else {
+      view.dataModelKind = rawDmk as DataModelKind;
+    }
+  } else if (view.kind !== 'er') {
+    delete view.dataModelKind;
+  }
+
   if (args['rootEntityId'] !== undefined) {
     const rootId = readOptionalString(args, 'rootEntityId')?.trim() ?? '';
     if (rootId === '') {
@@ -1338,6 +1554,65 @@ function applyManageViewToWorkspace(
         };
       }
       view.rootEntityId = rootId;
+    }
+  }
+
+  if (args['defaultFlowId'] !== undefined) {
+    const flowIdRaw = readOptionalString(args, 'defaultFlowId')?.trim();
+    if (flowIdRaw === undefined) {
+      return {
+        action,
+        viewId,
+        addedNodes: [],
+        removedNodes: [],
+        movedNodes: [],
+        error: 'defaultFlowId must be a string (or "" to clear)',
+      };
+    }
+    if (flowIdRaw === '') {
+      delete view.defaultFlowId;
+    } else if (workspace.model.flows[flowIdRaw] === undefined) {
+      return {
+        action,
+        viewId,
+        addedNodes: [],
+        removedNodes: [],
+        movedNodes: [],
+        error: `Unknown defaultFlowId "${flowIdRaw}"`,
+      };
+    } else {
+      view.defaultFlowId = flowIdRaw;
+    }
+  }
+
+  if (args['lifelineOrder'] !== undefined) {
+    const rawOrder = readStringArray(args['lifelineOrder']);
+    if (rawOrder === undefined) {
+      return {
+        action,
+        viewId,
+        addedNodes: [],
+        removedNodes: [],
+        movedNodes: [],
+        error: 'lifelineOrder must be an array of Entity.id strings (pass [] to clear)',
+      };
+    }
+    for (const eid of rawOrder) {
+      if (workspace.model.entities[eid] === undefined) {
+        return {
+          action,
+          viewId,
+          addedNodes: [],
+          removedNodes: [],
+          movedNodes: [],
+          error: `lifelineOrder references unknown entityId "${eid}"`,
+        };
+      }
+    }
+    if (rawOrder.length === 0) {
+      delete view.lifelineOrder;
+    } else {
+      view.lifelineOrder = Array.from(new Set(rawOrder));
     }
   }
 
@@ -1384,7 +1659,8 @@ function applyManageViewToWorkspace(
     }
     let slotIdx = Object.keys(view.nodes).length;
     for (const aid of aids) {
-      if (workspace.model.entities[aid] === undefined) {
+      const entity = workspace.model.entities[aid];
+      if (entity === undefined) {
         return {
           action,
           viewId,
@@ -1392,6 +1668,18 @@ function applyManageViewToWorkspace(
           removedNodes,
           movedNodes,
           error: `Cannot add unknown entityId "${aid}" to view "${viewId}"`,
+        };
+      }
+      const placement = canPlaceEntityInView(workspace.model, view, entity.kind, entity);
+      if (!placement.allowed) {
+        const hint = placement.suggestedAction !== undefined ? ` (${placement.suggestedAction})` : '';
+        return {
+          action,
+          viewId,
+          addedNodes,
+          removedNodes,
+          movedNodes,
+          error: `View governance rule blocked placing "${aid}" (${entity.kind}) into view "${viewId}": ${placement.reason ?? 'disallowed entity kind'}${hint}`,
         };
       }
       if (view.nodes[aid] === undefined) {
@@ -1419,7 +1707,8 @@ function applyManageViewToWorkspace(
       };
     }
     for (const [eid, rawPos] of Object.entries(args['nodePositions'])) {
-      if (workspace.model.entities[eid] === undefined) {
+      const entity = workspace.model.entities[eid];
+      if (entity === undefined) {
         return {
           action,
           viewId,
@@ -1428,6 +1717,21 @@ function applyManageViewToWorkspace(
           movedNodes,
           error: `nodePositions references unknown entityId "${eid}"`,
         };
+      }
+      const prevNode = view.nodes[eid];
+      if (prevNode === undefined) {
+        const placement = canPlaceEntityInView(workspace.model, view, entity.kind, entity);
+        if (!placement.allowed) {
+          const hint = placement.suggestedAction !== undefined ? ` (${placement.suggestedAction})` : '';
+          return {
+            action,
+            viewId,
+            addedNodes,
+            removedNodes,
+            movedNodes,
+            error: `View governance rule blocked placing "${eid}" (${entity.kind}) into view "${viewId}": ${placement.reason ?? 'disallowed entity kind'}${hint}`,
+          };
+        }
       }
       if (!isPlainObject(rawPos)) {
         return {
@@ -1451,7 +1755,6 @@ function applyManageViewToWorkspace(
           error: `nodePositions["${eid}"] requires numeric x and y`,
         };
       }
-      const prevNode = view.nodes[eid];
       const nextNode: NodeProjection = {
         ...(prevNode ?? {}),
         x: Math.round(x),
@@ -1537,6 +1840,8 @@ function buildToolDefinitions(readOnly: boolean): McpToolDefinition[] {
               'cache',
               'queue',
               'table',
+              'cache_key',
+              'event_schema',
               'external',
             ],
             description: 'Optional EntityKind filter.',
@@ -1591,6 +1896,30 @@ function buildToolDefinitions(readOnly: boolean): McpToolDefinition[] {
           tableName: {
             type: 'string',
             description: 'Optional case-insensitive substring filter on table name or id.',
+          },
+        },
+        additionalProperties: false,
+      },
+    },
+    {
+      name: 'arch_get_data_models',
+      description:
+        'Read all multi-model data schemas in .arch/model/schemas.yaml (relational tables, Redis cache_key specs/TTLs, and MQ event_schema topic contracts) plus cross-storage data lineage relations (foreign_key, Redis cache-aside data_rw, CDC/Outbox async).',
+      inputSchema: {
+        type: 'object',
+        properties: {
+          kind: {
+            type: 'string',
+            enum: ['table', 'cache_key', 'event_schema'],
+            description: 'Optional filter by data schema entity kind.',
+          },
+          parentId: {
+            type: 'string',
+            description: 'Optional parent storage Entity.id (database, cache, or queue).',
+          },
+          query: {
+            type: 'string',
+            description: 'Optional case-insensitive substring matching id, name, keyPattern, or topicName.',
           },
         },
         additionalProperties: false,
@@ -1696,6 +2025,8 @@ function buildToolDefinitions(readOnly: boolean): McpToolDefinition[] {
               'cache',
               'queue',
               'table',
+              'cache_key',
+              'event_schema',
               'external',
             ],
           },
@@ -1723,7 +2054,7 @@ function buildToolDefinitions(readOnly: boolean): McpToolDefinition[] {
           spec: {
             type: 'object',
             description:
-              'Optional kind-specific spec object (merged into existing spec; unknown keys or invalid enums return an error).',
+              'Optional kind-specific spec object (merged into existing spec; unknown keys or invalid enums return an error). For cache_key: { keyPattern?, dataStructure?: string|hash|zset|list|set|stream|bitmap, ttl?, cachePattern?: cache_aside|write_through|write_behind|distributed_lock|rate_limit, evictionSafe? }. For event_schema: { topicName?, format?: json|protobuf|avro, partitionKey?, idempotencyKey?, dlqTopic?, retention? }.',
           },
           meta: {
             type: 'object',
@@ -1858,7 +2189,7 @@ function buildToolDefinitions(readOnly: boolean): McpToolDefinition[] {
           flows: {
             type: 'array',
             items: { type: 'object' },
-            description: 'Array of flow upsert payloads ({ id, name, category?, criticality?, trigger?, description?, steps: [{ order, relationId, memberId?, branch?: main|fallback|async, loop?, condition?, payloadSummary?, note? }] }).',
+            description: 'Array of flow upsert payloads ({ id, name, entryPoint?: { entityId, memberId? } | null, category?, criticality?, trigger?, description?, steps: [{ order, relationId, memberId?, branch?: main|fallback|async, loop?, condition?, payloadSummary?, note? }] }).',
           },
           adrs: {
             type: 'array',
@@ -1882,6 +2213,15 @@ function buildToolDefinitions(readOnly: boolean): McpToolDefinition[] {
         properties: {
           id: { type: 'string', description: 'Canonical flow ID (e.g. flow_place_order).' },
           name: { type: 'string', description: 'Display name of the business flow.' },
+          entryPoint: {
+            type: ['object', 'null'],
+            description: 'Optional entry endpoint binding ({ entityId, memberId? }) to associate this sequence flow with a specific service/gateway API endpoint. Pass null to clear.',
+            properties: {
+              entityId: { type: 'string' },
+              memberId: { type: 'string' },
+            },
+            required: ['entityId'],
+          },
           category: { type: 'string', description: 'Optional flow category grouping.' },
           criticality: { type: 'string', enum: ['P0', 'P1', 'P2'] },
           trigger: { type: 'string', description: 'Optional trigger entry point (e.g. POST /v1/orders).' },
@@ -1935,16 +2275,30 @@ function buildToolDefinitions(readOnly: boolean): McpToolDefinition[] {
     {
       name: 'arch_manage_view',
       description:
-        'Create or update a canvas view document (.arch/views/<viewId>.view.yaml): manage metadata, rootEntityId drill-down binding, and add/remove/position node projections. Strictly writes ONLY views/*.view.yaml and NEVER touches model/*.yaml.',
+        'Create or update a canvas view document (.arch/views/<viewId>.view.yaml): manage metadata, dataModelKind (relational|cache|event|lineage for kind=er), rootEntityId drill-down binding, defaultFlowId/lifelineOrder (for kind=flow), and add/remove/position node projections. Enforces 7-context View-Entity Governance rules (viewRules) and strictly writes ONLY views/*.view.yaml without touching model/*.yaml.',
       inputSchema: {
         type: 'object',
         properties: {
-          viewId: { type: 'string', description: 'Canonical view ID (e.g. view_l1_system).' },
+          viewId: { type: 'string', description: 'Canonical view ID (e.g. view_l1_system, view_cache_redis, view_lineage_order, view_seq_checkout).' },
           name: { type: 'string', description: 'View display name (required when creating a new view).' },
           kind: { type: 'string', enum: ['architecture', 'er', 'flow'] },
+          dataModelKind: {
+            type: 'string',
+            enum: ['relational', 'cache', 'event', 'lineage', ''],
+            description: 'Optional data view subtype (valid when kind="er"): relational | cache | event | lineage. Pass "" to clear.',
+          },
           rootEntityId: {
             type: 'string',
-            description: 'Optional drill-down root entity ID (pass empty string to clear).',
+            description: 'Optional drill-down root entity ID (service/gateway for L3, database for ER, cache for Cache Key-Space, queue for Event Schema; pass "" to clear).',
+          },
+          defaultFlowId: {
+            type: 'string',
+            description: 'Optional Flow.id bound to a sequence view (kind="flow"). Pass "" to clear.',
+          },
+          lifelineOrder: {
+            type: 'array',
+            items: { type: 'string' },
+            description: 'Optional custom left-to-right participant Entity.id order for a sequence view (kind="flow"). Pass [] to clear.',
           },
           autoRollupEdges: { type: 'boolean' },
           consolidateEdges: { type: 'boolean' },
@@ -2144,8 +2498,8 @@ const RESOURCE_DEFINITIONS: McpResourceDefinition[] = [
   },
   {
     uri: 'arch://model/schemas.yaml',
-    name: 'Canonical ER Table Schemas (model/schemas.yaml)',
-    description: 'Database table entities, columns, data types, constraints, and composite indexes.',
+    name: 'Canonical Multi-Model Data Schemas (model/schemas.yaml)',
+    description: 'Relational ER tables (table), Redis cache key-space specs (cache_key), and MQ event/topic payload contracts (event_schema).',
     mimeType: 'text/yaml',
   },
   {
@@ -2325,6 +2679,10 @@ export class ArchMcpServer {
         id: v.id,
         name: v.name,
         kind: v.kind,
+        contextKind: resolveViewContextKind(ctx.workspace.model, v),
+        dataModelKind: v.kind === 'er' ? resolveDataModelKind(ctx.workspace.model, v) : null,
+        rootEntityId: v.rootEntityId ?? null,
+        defaultFlowId: v.defaultFlowId ?? null,
         nodeCount: Object.keys(v.nodes).length,
       }));
 
@@ -2334,6 +2692,7 @@ export class ArchMcpServer {
         id: f.id,
         name: f.name,
         criticality: f.criticality ?? null,
+        entryPoint: f.entryPoint ?? null,
         stepCount: f.steps.length,
       }));
 
@@ -2422,6 +2781,8 @@ export class ArchMcpServer {
         return this.toolGetEntityContext(args);
       case 'arch_get_er_schema':
         return this.toolGetErSchema(args);
+      case 'arch_get_data_models':
+        return this.toolGetDataModels(args);
       case 'arch_get_flow_trace':
         return this.toolGetFlowTrace(args);
       case 'arch_validate_and_drift':
@@ -2676,6 +3037,120 @@ export class ArchMcpServer {
     });
   }
 
+  private async toolGetDataModels(args: Record<string, unknown>): Promise<McpToolCallResult> {
+    const ctx = await this.loadContext();
+    const kindRaw = readOptionalString(args, 'kind')?.trim();
+    if (
+      kindRaw !== undefined &&
+      kindRaw !== '' &&
+      kindRaw !== 'table' &&
+      kindRaw !== 'cache_key' &&
+      kindRaw !== 'event_schema'
+    ) {
+      return makeToolJsonResult(
+        { error: `Invalid kind "${kindRaw}"; expected table | cache_key | event_schema` },
+        true,
+      );
+    }
+    const parentIdFilter = readOptionalString(args, 'parentId')?.trim();
+    const queryFilter = readOptionalString(args, 'query')?.trim().toLowerCase();
+
+    const matched = Object.values(ctx.workspace.model.entities)
+      .filter((ent) => {
+        if (!isDataSchemaEntityKind(ent.kind)) return false;
+        if (kindRaw !== undefined && kindRaw !== '' && ent.kind !== kindRaw) return false;
+        if (parentIdFilter !== undefined && parentIdFilter !== '' && ent.parentId !== parentIdFilter) {
+          return false;
+        }
+        if (queryFilter !== undefined && queryFilter !== '') {
+          const extra =
+            ent.kind === 'cache_key'
+              ? (ent.spec?.keyPattern ?? '')
+              : ent.kind === 'event_schema'
+                ? (ent.spec?.topicName ?? '')
+                : ent.kind === 'table'
+                  ? (ent.spec?.schemaName ?? '')
+                  : '';
+          const hay = `${ent.id} ${ent.name} ${extra} ${ent.summary ?? ''}`.toLowerCase();
+          if (!hay.includes(queryFilter)) return false;
+        }
+        return true;
+      })
+      .sort((a, b) => compareAscii(a.id, b.id));
+
+    const matchedIds = new Set(matched.map((e) => e.id));
+    const tables = matched
+      .filter((e) => e.kind === 'table')
+      .map((t) => ({
+        id: t.id,
+        name: t.name,
+        parentId: t.parentId ?? null,
+        summary: t.summary ?? null,
+        spec: t.spec ?? {},
+        columns: (t.members ?? []).filter((m) => m.kind === 'column'),
+      }));
+    const cacheKeys = matched
+      .filter((e) => e.kind === 'cache_key')
+      .map((c) => ({
+        id: c.id,
+        name: c.name,
+        parentId: c.parentId ?? null,
+        summary: c.summary ?? null,
+        spec: c.spec ?? {},
+        fields: (c.members ?? []).filter((m) => m.kind === 'column'),
+      }));
+    const eventSchemas = matched
+      .filter((e) => e.kind === 'event_schema')
+      .map((ev) => ({
+        id: ev.id,
+        name: ev.name,
+        parentId: ev.parentId ?? null,
+        summary: ev.summary ?? null,
+        spec: ev.spec ?? {},
+        fields: (ev.members ?? []).filter((m) => m.kind === 'column'),
+      }));
+
+    const lineageRelations = Object.values(ctx.workspace.model.relations)
+      .filter((r) => {
+        const src = ctx.workspace.model.entities[r.source.entityId];
+        const tgt = ctx.workspace.model.entities[r.target.entityId];
+        if (src === undefined || tgt === undefined) return false;
+        if (!isDataSchemaEntityKind(src.kind) || !isDataSchemaEntityKind(tgt.kind)) return false;
+        return matchedIds.has(src.id) || matchedIds.has(tgt.id);
+      })
+      .sort((a, b) => compareAscii(a.id, b.id))
+      .map((r) => {
+        const src = ctx.workspace.model.entities[r.source.entityId];
+        const tgt = ctx.workspace.model.entities[r.target.entityId];
+        return {
+          relationId: r.id,
+          kind: r.kind,
+          sourceId: r.source.entityId,
+          sourceKind: src?.kind ?? null,
+          sourceName: src?.name ?? r.source.entityId,
+          targetId: r.target.entityId,
+          targetKind: tgt?.kind ?? null,
+          targetName: tgt?.name ?? r.target.entityId,
+          protocol: r.protocol ?? null,
+          label: r.label ?? null,
+          cardinality: r.cardinality ?? null,
+        };
+      });
+
+    return makeToolJsonResult({
+      counts: {
+        tables: tables.length,
+        cacheKeys: cacheKeys.length,
+        eventSchemas: eventSchemas.length,
+        lineageRelations: lineageRelations.length,
+      },
+      tables,
+      cacheKeys,
+      eventSchemas,
+      lineageRelations,
+    });
+  }
+
   private async toolGetFlowTrace(args: Record<string, unknown>): Promise<McpToolCallResult> {
     const ctx = await this.loadContext();
     const flowId = readOptionalString(args, 'flowId')?.trim();
@@ -2700,6 +3175,7 @@ export class ArchMcpServer {
     const traces = flows.map((flow) => ({
       id: flow.id,
       name: flow.name,
+      entryPoint: flow.entryPoint ?? null,
       category: flow.category ?? null,
       criticality: flow.criticality ?? null,
       trigger: flow.trigger ?? null,

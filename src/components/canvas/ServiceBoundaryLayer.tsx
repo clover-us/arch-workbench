@@ -34,11 +34,42 @@ export const ServiceBoundaryLayer = React.memo(function ServiceBoundaryLayer({
 }: ServiceBoundaryLayerProps) {
   const isDark = theme === 'dark';
   const isSketch = styleMode === 'sketch';
-  const { hostEntity, scopeRect, exposedEndpoints, upstreamStubs, downstreamStubs } = context;
+  const { boundaryLevel, hostEntity, scopeRect, exposedEndpoints, upstreamStubs, downstreamStubs } =
+    context;
+  const isL2Domain = boundaryLevel === 'l2_domain';
   const hostAccent = ENTITY_ACCENT_COLORS[hostEntity.kind];
 
-  const scopeFill = isDark ? 'rgba(56, 189, 248, 0.035)' : 'rgba(2, 132, 199, 0.035)';
-  const scopeStroke = isDark ? 'rgba(56, 189, 248, 0.35)' : 'rgba(2, 132, 199, 0.35)';
+  const scopeFill = isL2Domain
+    ? isDark
+      ? 'rgba(139, 92, 246, 0.04)'
+      : 'rgba(124, 58, 237, 0.035)'
+    : isDark
+      ? 'rgba(56, 189, 248, 0.035)'
+      : 'rgba(2, 132, 199, 0.035)';
+  const scopeStroke = isL2Domain
+    ? isDark
+      ? 'rgba(167, 139, 250, 0.42)'
+      : 'rgba(124, 58, 237, 0.36)'
+    : isDark
+      ? 'rgba(56, 189, 248, 0.35)'
+      : 'rgba(2, 132, 199, 0.35)';
+  const headerTitleColor = isL2Domain
+    ? isDark
+      ? '#C4B5FD'
+      : '#6D28D9'
+    : isDark
+      ? '#7DD3FC'
+      : '#0369A1';
+  const domainMetaSummary =
+    hostEntity.kind === 'domain' && hostEntity.spec !== undefined
+      ? [
+          hostEntity.spec.boundaryType,
+          hostEntity.spec.securityZone !== undefined ? `zone: ${hostEntity.spec.securityZone}` : undefined,
+          hostEntity.spec.owner !== undefined ? `owner: ${hostEntity.spec.owner}` : undefined,
+        ]
+          .filter((s): s is string => s !== undefined && s !== '')
+          .join(' · ')
+      : '';
   const headerBg = isDark ? 'rgba(15, 23, 42, 0.94)' : 'rgba(248, 250, 252, 0.96)';
   const stubBg = isDark ? 'rgba(17, 24, 39, 0.72)' : 'rgba(255, 255, 255, 0.85)';
   const stubBorder = isDark ? '#334155' : '#94A3B8';
@@ -80,15 +111,23 @@ export const ServiceBoundaryLayer = React.memo(function ServiceBoundaryLayer({
         <text
           x={scopeRect.x + 40}
           y={scopeRect.y + 3}
-          fill={isDark ? '#7DD3FC' : '#0369A1'}
+          fill={headerTitleColor}
           fontSize={11}
           fontWeight={600}
           className="font-mono"
         >
-          {hostEntity.name} · L3 内部组件边界
+          {hostEntity.name} · {isL2Domain ? 'L2 业务域边界' : 'L3 内部组件边界'}
         </text>
 
-        {exposedEndpoints.length > 0 && (
+        {isL2Domain && domainMetaSummary !== '' && (
+          <g transform={`translate(${scopeRect.x + 18}, ${scopeRect.y + 20})`}>
+            <text x={0} y={10} fill={textMuted} fontSize={9.5} className="font-mono">
+              域边界属性：{domainMetaSummary}
+            </text>
+          </g>
+        )}
+
+        {!isL2Domain && exposedEndpoints.length > 0 && (
           <g transform={`translate(${scopeRect.x + 18}, ${scopeRect.y + 20})`}>
             <text x={0} y={10} fill={textMuted} fontSize={9.5} className="font-mono">
               API 入口：{exposedEndpoints.slice(0, 4).map((ep) => ep.name).join(' · ')}
@@ -261,7 +300,7 @@ export const ServiceBoundaryLayer = React.memo(function ServiceBoundaryLayer({
                   onStartStubConnect(e, stub.entityId, stubPortX, stubPortY);
                 }}
               >
-                <title>{`从「${stub.name}」拖线连接至服务内部组件`}</title>
+                <title>{`从「${stub.name}」拖线连接至${isL2Domain ? '域内节点' : '服务内部组件'}`}</title>
               </circle>
             )}
           </g>

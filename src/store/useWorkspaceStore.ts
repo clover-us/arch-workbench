@@ -38,10 +38,14 @@ import {
 import type {
   ArchitectureDecisionRecord,
   BaseEntity,
+  CacheDataStructure,
+  CachePattern,
+  DataModelKind,
   EdgeProjection,
   EndpointRef,
   Entity,
   EntityKind,
+  EventFormat,
   Flow,
   FlowStep,
   LodLevel,
@@ -160,6 +164,20 @@ export type WorkspaceOpenPromptState =
       rootDir: string;
       detail: string;
     };
+
+export interface EntityCreationPreset {
+  name?: string;
+  responsibility?: string;
+  tableKind?: 'entity' | 'junction' | 'log' | 'partitioned';
+  keyPattern?: string;
+  dataStructure?: CacheDataStructure;
+  ttl?: string;
+  cachePattern?: CachePattern;
+  topicName?: string;
+  format?: EventFormat;
+  partitionKey?: string;
+  dlqTopic?: string;
+}
 
 export interface DragTransientState {
   entityId: string;
@@ -340,6 +358,7 @@ export interface WorkspaceStoreState {
   createView: (input: {
     name: string;
     kind: ViewKind;
+    dataModelKind?: DataModelKind;
     rootEntityId?: string;
     defaultFlowId?: string;
   }) => string;
@@ -355,7 +374,7 @@ export interface WorkspaceStoreState {
     kind: EntityKind,
     worldX: number,
     worldY: number,
-    preset?: { name?: string; responsibility?: string; tableKind?: 'entity' | 'junction' | 'log' | 'partitioned' },
+    preset?: EntityCreationPreset,
   ) => string | null;
   createEntityAndConnectFrom: (
     sourceEntityId: string,
@@ -377,6 +396,7 @@ export interface WorkspaceStoreState {
     moveContainedNodes?: boolean,
   ) => void;
   deleteVisualGroup: (groupId: string) => void;
+  openOrCreateDomainL2View: (groupId: string) => string | null;
   spawnDownstreamEntity: (sourceEntityId: string) => string | null;
   groupSelectedEntities: (mode: 'visual_group' | 'domain') => boolean;
   dispatchCommand: (envelope: CommandEnvelope) => void;
@@ -586,7 +606,7 @@ export const useWorkspaceStore = create<WorkspaceStoreState>((set, get) => {
     drawerHeight: 280,
 
     leftNavOpen: false,
-    leftNavTab: 'palette',
+    leftNavTab: 'views',
     editingAdrId: null,
     pendingAdrLinkEntityId: null,
     activeAdrHighlightId: null,
@@ -666,6 +686,11 @@ export const useWorkspaceStore = create<WorkspaceStoreState>((set, get) => {
         );
         if (rootMatch !== undefined) {
           state.setActiveView(rootMatch.id);
+          return true;
+        }
+        // 即便实体尚未投影至任何视图（例如模型中的 Domain 实体），也打开右侧检查器以便一键创建 L2 下钻视图
+        if (state.workspace.model.entities[entityId] !== undefined) {
+          get().selectEntity(entityId);
           return true;
         }
         return false;
@@ -1101,6 +1126,31 @@ export const useWorkspaceStore = create<WorkspaceStoreState>((set, get) => {
         newRelId = `rel_link_${seq}`;
       }
 
+      const defaultProtocol =
+        isDataRw
+          ? src.kind === 'cache_key' || tgt.kind === 'cache_key' || src.kind === 'cache' || tgt.kind === 'cache'
+            ? 'Redis'
+            : 'SQL'
+          : isAsync
+            ? src.kind === 'table' && tgt.kind === 'event_schema'
+              ? 'CDC / Outbox'
+              : 'Kafka'
+            : 'gRPC';
+      const defaultLabel =
+        isDataRw
+          ? src.kind === 'cache_key' || tgt.kind === 'cache_key'
+            ? '缓存回源'
+            : '读写数据'
+          : isAsync
+            ? src.kind === 'table' && tgt.kind === 'event_schema'
+              ? '变更事件'
+              : src.kind === 'event_schema' && tgt.kind === 'cache_key'
+                ? '失效/预热'
+                : src.kind === 'event_schema' && tgt.kind === 'event_schema'
+                  ? '事件路由'
+                  : '异步事件'
+            : '调用';
+
       const newRelation: Relation = isFk
         ? {
             id: newRelId,
@@ -1120,8 +1170,8 @@ export const useWorkspaceStore = create<WorkspaceStoreState>((set, get) => {
             kind: relKind,
             source: { entityId: sourceEntityId },
             target: { entityId: targetEntityId },
-            protocol: isDataRw ? 'SQL' : isAsync ? 'Kafka' : 'gRPC',
-            label: isDataRw ? '读写数据' : isAsync ? '异步事件' : '调用',
+            protocol: defaultProtocol,
+            label: defaultLabel,
           };
 
       get().dispatchCommand({
@@ -1768,7 +1818,18 @@ export const useWorkspaceStore = create<WorkspaceStoreState>((set, get) => {
         ...Object.keys(state.workspace.model.flows),
         ...Object.keys(state.workspace.views),
       ]);
-      const prefix = input.kind === 'er' ? 'view_er_' : 'view_l2_';
+      const prefix =
+        input.kind === 'er'
+          ? input.dataModelKind === 'cache'
+            ? 'view_cache_'
+            : input.dataModelKind === 'event'
+              ? 'view_event_'
+              : input.dataModelKind === 'lineage'
+                ? 'view_lineage_'
+                : 'view_er_'
+          : input.kind === 'flow'
+            ? 'view_seq_'
+            : 'view_l2_';
       let seq = 1;
       let viewId = `${prefix}custom_${seq}`;
       while (usedIds.has(viewId)) {
@@ -1802,6 +1863,9 @@ export const useWorkspaceStore = create<WorkspaceStoreState>((set, get) => {
         consolidateEdges: input.kind !== 'er',
         nodes,
       };
+      if (input.kind === 'er' && input.dataModelKind !== undefined) {
+        newView.dataModelKind = input.dataModelKind;
+      }
       if (input.rootEntityId !== undefined) {
         newView.rootEntityId = input.rootEntityId;
       }
@@ -2109,6 +2173,8 @@ export const useWorkspaceStore = create<WorkspaceStoreState>((set, get) => {
         cache: { prefix: 'cache_', label: 'Redis Cache' },
         queue: { prefix: 'mq_', label: 'Message Queue' },
         table: { prefix: 'tbl_', label: 'table' },
+        cache_key: { prefix: 'ck_', label: 'Cache Key' },
+        event_schema: { prefix: 'evt_', label: 'Event Schema' },
         external: { prefix: 'ext_', label: 'External API' },
       };
 
@@ -2123,7 +2189,12 @@ export const useWorkspaceStore = create<WorkspaceStoreState>((set, get) => {
       let newEntity: Entity;
       switch (kind) {
         case 'table': {
-          const tableParentId = autoParentId ?? view.rootEntityId;
+          const rootEnt =
+            view.rootEntityId !== undefined
+              ? state.workspace.model.entities[view.rootEntityId]
+              : undefined;
+          const tableParentId =
+            autoParentId ?? (rootEnt?.kind === 'database' ? rootEnt.id : undefined);
           const tableName =
             preset?.name !== undefined && preset.name.trim() !== ''
               ? `${preset.name.trim()}_${seq}`
@@ -2139,6 +2210,99 @@ export const useWorkspaceStore = create<WorkspaceStoreState>((set, get) => {
               { id: `col_n${seq}_created_at`, name: 'created_at', kind: 'column', dataType: 'timestamptz', constraints: ['NN'], defaultValue: 'now()' },
             ],
           } satisfies BaseEntity<'table'>;
+          break;
+        }
+        case 'cache_key': {
+          const rootEnt =
+            view.rootEntityId !== undefined
+              ? state.workspace.model.entities[view.rootEntityId]
+              : undefined;
+          const cacheParentId =
+            autoParentId ?? (rootEnt?.kind === 'cache' ? rootEnt.id : undefined);
+          const dataStructure: CacheDataStructure = preset?.dataStructure ?? 'hash';
+          const keyName =
+            preset?.name !== undefined && preset.name.trim() !== ''
+              ? `${preset.name.trim()} ${seq}`
+              : `${label} ${seq}`;
+          const keyPattern =
+            preset?.keyPattern !== undefined && preset.keyPattern.trim() !== ''
+              ? preset.keyPattern.trim()
+              : `app:entity:{id}:${seq}`;
+          const ttl = preset?.ttl ?? '30m';
+          const cachePattern: CachePattern = preset?.cachePattern ?? 'cache_aside';
+          const starterMembers: BaseEntity<'cache_key'>['members'] =
+            cachePattern === 'distributed_lock'
+              ? [
+                  { id: `col_ck${seq}_owner`, name: 'owner_token', kind: 'column', dataType: 'string', constraints: ['PK'] },
+                  { id: `col_ck${seq}_lease`, name: 'lease_ms', kind: 'column', dataType: 'int', constraints: ['NN'] },
+                ]
+              : dataStructure === 'zset'
+                ? [
+                    { id: `col_ck${seq}_member`, name: 'member_id', kind: 'column', dataType: 'string', constraints: ['PK'] },
+                    { id: `col_ck${seq}_score`, name: 'score', kind: 'column', dataType: 'float64', constraints: ['IDX'] },
+                  ]
+                : dataStructure === 'string'
+                  ? [
+                      { id: `col_ck${seq}_val`, name: 'value', kind: 'column', dataType: 'json', constraints: ['NN'] },
+                    ]
+                  : [
+                      { id: `col_ck${seq}_id`, name: 'id', kind: 'column', dataType: 'string', constraints: ['PK'] },
+                      { id: `col_ck${seq}_status`, name: 'status', kind: 'column', dataType: 'string', constraints: ['NN'] },
+                      { id: `col_ck${seq}_updated`, name: 'updated_at', kind: 'column', dataType: 'int64' },
+                    ];
+          newEntity = {
+            id: newId,
+            kind: 'cache_key',
+            name: keyName,
+            ...(cacheParentId !== undefined ? { parentId: cacheParentId } : {}),
+            spec: {
+              keyPattern,
+              dataStructure,
+              ttl,
+              cachePattern,
+              evictionSafe: cachePattern !== 'distributed_lock',
+            },
+            members: starterMembers,
+          } satisfies BaseEntity<'cache_key'>;
+          break;
+        }
+        case 'event_schema': {
+          const rootEnt =
+            view.rootEntityId !== undefined
+              ? state.workspace.model.entities[view.rootEntityId]
+              : undefined;
+          const mqParentId =
+            autoParentId ?? (rootEnt?.kind === 'queue' ? rootEnt.id : undefined);
+          const evtName =
+            preset?.name !== undefined && preset.name.trim() !== ''
+              ? `${preset.name.trim()} ${seq}`
+              : `${label} ${seq}`;
+          const topicName =
+            preset?.topicName !== undefined && preset.topicName.trim() !== ''
+              ? preset.topicName.trim()
+              : `domain.entity.event_${seq}`;
+          const evtSpec: NonNullable<BaseEntity<'event_schema'>['spec']> = {
+            topicName,
+            format: preset?.format ?? 'json',
+            partitionKey: preset?.partitionKey ?? 'aggregate_id',
+            idempotencyKey: 'event_id',
+            retention: '7d',
+          };
+          if (preset?.dlqTopic !== undefined && preset.dlqTopic.trim() !== '') {
+            evtSpec.dlqTopic = preset.dlqTopic.trim();
+          }
+          newEntity = {
+            id: newId,
+            kind: 'event_schema',
+            name: evtName,
+            ...(mqParentId !== undefined ? { parentId: mqParentId } : {}),
+            spec: evtSpec,
+            members: [
+              { id: `col_ev${seq}_id`, name: 'event_id', kind: 'column', dataType: 'uuid', constraints: ['PK'] },
+              { id: `col_ev${seq}_agg`, name: 'aggregate_id', kind: 'column', dataType: 'string', constraints: ['NN', 'IDX'] },
+              { id: `col_ev${seq}_ts`, name: 'occurred_at', kind: 'column', dataType: 'timestamptz', constraints: ['NN'] },
+            ],
+          } satisfies BaseEntity<'event_schema'>;
           break;
         }
         case 'database':
@@ -2508,6 +2672,7 @@ export const useWorkspaceStore = create<WorkspaceStoreState>((set, get) => {
 
       if (moveContainedNodes) {
         const lod: LodLevel = view.kind === 'er' ? 'detail' : 'standard';
+        const movedNodeIds = new Set<string>();
         for (const [nid, node] of Object.entries(view.nodes)) {
           const ent = state.workspace.model.entities[nid];
           const bounds =
@@ -2524,6 +2689,34 @@ export const useWorkspaceStore = create<WorkspaceStoreState>((set, get) => {
           ) {
             nextView.nodes[nid]!.x = Math.round(node.x + dx);
             nextView.nodes[nid]!.y = Math.round(node.y + dy);
+            movedNodeIds.add(nid);
+          }
+        }
+        // 若分组内两端的连线有手动拐点，则同步平移拐点坐标，避免落点后内部折线错位
+        if (movedNodeIds.size > 0 && nextView.edges !== undefined) {
+          for (const [edgeKey, edgeProj] of Object.entries(nextView.edges)) {
+            if (edgeProj.waypoints === undefined || edgeProj.waypoints.length === 0) continue;
+            const rel = state.workspace.model.relations[edgeKey];
+            let srcId: string | undefined = rel?.source.entityId;
+            let tgtId: string | undefined = rel?.target.entityId;
+            if (srcId === undefined || tgtId === undefined) {
+              const m = /^(?:rollup|consolidated):([^->]+)->([^:]+):/.exec(edgeKey);
+              if (m !== null) {
+                srcId = m[1];
+                tgtId = m[2];
+              }
+            }
+            if (
+              srcId !== undefined &&
+              tgtId !== undefined &&
+              movedNodeIds.has(srcId) &&
+              movedNodeIds.has(tgtId)
+            ) {
+              edgeProj.waypoints = edgeProj.waypoints.map((pt) => ({
+                x: Math.round(pt.x + dx),
+                y: Math.round(pt.y + dy),
+              }));
+            }
           }
         }
       }
@@ -2549,6 +2742,163 @@ export const useWorkspaceStore = create<WorkspaceStoreState>((set, get) => {
       get().dispatchCommand(
         createViewMutationCommand(view.id, `删除分组 ${target.title}`, view, nextView),
       );
+    },
+
+    openOrCreateDomainL2View: (groupId) => {
+      const state = get();
+      const view = state.workspace.views[state.activeViewId];
+      if (view === undefined || view.visualGroups === undefined) return null;
+      const grp = view.visualGroups.find((g) => g.id === groupId);
+      if (grp === undefined) return null;
+
+      const lod: LodLevel = view.kind === 'er' ? 'detail' : 'standard';
+      const containedIds: string[] = [];
+      for (const [nid, node] of Object.entries(view.nodes)) {
+        const ent = state.workspace.model.entities[nid];
+        if (ent === undefined) continue;
+        const bounds = measureCardBounds(ent, node.x, node.y, lod, node.collapsed === true);
+        const cx = node.x + (node.width ?? bounds.width) / 2;
+        const cy = node.y + (node.height ?? bounds.height) / 2;
+        if (
+          cx >= grp.x &&
+          cx <= grp.x + grp.width &&
+          cy >= grp.y &&
+          cy <= grp.y + grp.height
+        ) {
+          containedIds.push(nid);
+        }
+      }
+
+      let domainId: string | undefined;
+      for (const cid of containedIds) {
+        const pId = state.workspace.model.entities[cid]?.parentId;
+        if (pId !== undefined && state.workspace.model.entities[pId]?.kind === 'domain') {
+          domainId = pId;
+          break;
+        }
+      }
+      if (domainId === undefined) {
+        const lowerTitle = grp.title.trim().toLowerCase();
+        const nameMatch = Object.values(state.workspace.model.entities).find(
+          (e) => e.kind === 'domain' && e.name.trim().toLowerCase() === lowerTitle,
+        );
+        if (nameMatch !== undefined) {
+          domainId = nameMatch.id;
+        }
+      }
+
+      if (domainId !== undefined) {
+        const existingL2 = Object.values(state.workspace.views).find(
+          (v) => v.kind === 'architecture' && v.rootEntityId === domainId,
+        );
+        if (existingL2 !== undefined) {
+          get().setActiveView(existingL2.id);
+          return existingL2.id;
+        }
+      }
+
+      const usedIds = new Set<string>([
+        state.workspace.config.id,
+        ...Object.keys(state.workspace.model.entities),
+        ...Object.keys(state.workspace.model.relations),
+        ...Object.keys(state.workspace.model.flows),
+        ...Object.keys(state.workspace.views),
+      ]);
+
+      const doOps: PatchOp[] = [];
+      const undoOps: PatchOp[] = [];
+      let domainName = grp.title.trim() || 'Domain';
+
+      if (domainId === undefined) {
+        let dSeq = 1;
+        let candidateDomId = `dom_group_${dSeq}`;
+        while (usedIds.has(candidateDomId)) {
+          dSeq += 1;
+          candidateDomId = `dom_group_${dSeq}`;
+        }
+        domainId = candidateDomId;
+        usedIds.add(domainId);
+        const newDomain: BaseEntity<'domain'> = {
+          id: domainId,
+          kind: 'domain',
+          name: domainName,
+          summary: `由分组「${domainName}」提升创建的业务域`,
+          spec: { boundaryType: 'business_domain', securityZone: 'internal' },
+        };
+        doOps.push({ target: 'entity', action: 'upsert', id: domainId, value: structuredClone(newDomain) });
+        for (const cid of containedIds) {
+          const prevEnt = state.workspace.model.entities[cid];
+          if (prevEnt === undefined || prevEnt.kind === 'domain') continue;
+          const nextEnt = structuredClone(prevEnt);
+          nextEnt.parentId = domainId;
+          doOps.push({ target: 'entity', action: 'upsert', id: cid, value: nextEnt });
+          undoOps.push({ target: 'entity', action: 'upsert', id: cid, value: structuredClone(prevEnt) });
+        }
+        undoOps.push({ target: 'entity', action: 'delete', id: domainId });
+      } else {
+        domainName = state.workspace.model.entities[domainId]?.name ?? domainName;
+      }
+
+      let vSeq = 1;
+      let newViewId = `view_l2_${domainId.replace(/^dom_/, '')}`;
+      if (usedIds.has(newViewId)) {
+        newViewId = `view_l2_custom_${vSeq}`;
+        while (usedIds.has(newViewId)) {
+          vSeq += 1;
+          newViewId = `view_l2_custom_${vSeq}`;
+        }
+      }
+
+      const l2Nodes: ViewDocument['nodes'] = {};
+      const memberIds = Array.from(
+        new Set<string>([
+          ...containedIds,
+          ...Object.values(state.workspace.model.entities)
+            .filter((e) => e.parentId === domainId)
+            .map((e) => e.id),
+        ]),
+      );
+      memberIds.forEach((mid, idx) => {
+        const srcNode = view.nodes[mid];
+        if (srcNode !== undefined) {
+          l2Nodes[mid] = {
+            x: Math.max(100, Math.round(srcNode.x - grp.x + 120)),
+            y: Math.max(100, Math.round(srcNode.y - grp.y + 120)),
+            pinned: true,
+          };
+        } else {
+          const col = idx % 3;
+          const row = Math.floor(idx / 3);
+          l2Nodes[mid] = { x: 140 + col * 320, y: 140 + row * 180, pinned: true };
+        }
+      });
+
+      const l2View: ViewDocument = {
+        schemaVersion: SUPPORTED_SCHEMA_VERSION,
+        id: newViewId,
+        name: domainName,
+        kind: 'architecture',
+        rootEntityId: domainId,
+        autoRollupEdges: true,
+        consolidateEdges: true,
+        nodes: l2Nodes,
+      };
+
+      const hasModelOps = doOps.some((op) => op.target === 'entity');
+      doOps.push({ target: 'view', action: 'upsert', id: newViewId, value: structuredClone(l2View) });
+      undoOps.unshift({ target: 'view', action: 'delete', id: newViewId });
+
+      get().dispatchCommand({
+        commandId: nextCommandId(hasModelOps ? 'model' : 'view'),
+        timestamp: Date.now(),
+        track: hasModelOps ? 'model' : 'view',
+        viewId: newViewId,
+        label: `创建 L2 域架构视图 ${l2View.name}`,
+        doOps,
+        undoOps,
+      });
+      get().setActiveView(newViewId);
+      return newViewId;
     },
 
     spawnDownstreamEntity: (sourceEntityId) => {
@@ -2776,7 +3126,39 @@ export const useWorkspaceStore = create<WorkspaceStoreState>((set, get) => {
         doOps.push({ target: 'entity', action: 'upsert', id, value: nextEnt });
         undoOps.push({ target: 'entity', action: 'upsert', id, value: structuredClone(prevEnt) });
       }
+
+      // 同步自动创建该业务域的 L2 下钻视图（保留所选实体相对排布，不强切当前画布，立即显示在视图树「架构」下）
+      let l2ViewId = `view_l2_${domainId.replace(/^dom_/, '')}`;
+      let l2Seq = 1;
+      while (usedIds.has(l2ViewId)) {
+        l2Seq += 1;
+        l2ViewId = `view_l2_${domainId.replace(/^dom_/, '')}_${l2Seq}`;
+      }
+      const l2Nodes: ViewDocument['nodes'] = {};
+      for (const id of ids) {
+        const origNode = view.nodes[id];
+        if (origNode !== undefined) {
+          l2Nodes[id] = {
+            x: Math.round(origNode.x - (minX - pad) + 120),
+            y: Math.round(origNode.y - (minY - pad) + 120),
+            pinned: true,
+          };
+        }
+      }
+      const l2View: ViewDocument = {
+        schemaVersion: SUPPORTED_SCHEMA_VERSION,
+        id: l2ViewId,
+        name: newDomain.name,
+        kind: 'architecture',
+        rootEntityId: domainId,
+        autoRollupEdges: true,
+        consolidateEdges: true,
+        nodes: l2Nodes,
+      };
+
       doOps.push({ target: 'view', action: 'upsert', id: view.id, value: nextView });
+      doOps.push({ target: 'view', action: 'upsert', id: l2ViewId, value: structuredClone(l2View) });
+      undoOps.push({ target: 'view', action: 'delete', id: l2ViewId });
       undoOps.push({ target: 'view', action: 'upsert', id: view.id, value: structuredClone(view) });
       undoOps.push({ target: 'entity', action: 'delete', id: domainId });
 
@@ -2785,7 +3167,7 @@ export const useWorkspaceStore = create<WorkspaceStoreState>((set, get) => {
         timestamp: Date.now(),
         track: 'model',
         viewId: view.id,
-        label: `创建语义 Domain ${newDomain.name}`,
+        label: `创建语义 Domain ${newDomain.name} 及 L2 视图`,
         doOps,
         undoOps,
       });
