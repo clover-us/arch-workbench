@@ -225,12 +225,14 @@ export function analyzeEntityImpact(
       queue.push({ id: sid, hop: 0 });
     }
 
-    while (queue.length > 0) {
-      const curr = queue.shift()!;
+    let head = 0;
+    while (head < queue.length) {
+      const curr = queue[head]!;
+      head += 1;
       if (curr.hop >= maxDepth) continue;
       const neighbors = adj.get(curr.id) ?? [];
       for (const { neighborId, edge } of neighbors) {
-        if (seedIds.has(neighborId)) {
+        if (seedIds.has(neighborId) || startSet.has(neighborId)) {
           impactedRelationIds.add(edge.relationId);
           continue;
         }

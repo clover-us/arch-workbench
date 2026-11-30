@@ -203,6 +203,12 @@ function diffEntity(prev: Entity, next: Entity): string[] {
   if (stableJson(prev.tags ?? []) !== stableJson(next.tags ?? [])) {
     changes.push(`tags: [${(prev.tags ?? []).join(', ')}] -> [${(next.tags ?? []).join(', ')}]`);
   }
+  if (stableJson(prev.links ?? []) !== stableJson(next.links ?? [])) {
+    changes.push('links updated');
+  }
+  if (stableJson(prev.meta ?? {}) !== stableJson(next.meta ?? {})) {
+    changes.push('meta updated');
+  }
   changes.push(...diffMembers(prev.members, next.members));
   return changes;
 }
@@ -231,6 +237,9 @@ function diffRelation(prev: Relation, next: Relation): string[] {
   if (prev.retryable !== next.retryable) {
     changes.push(`retryable: ${String(prev.retryable ?? false)} -> ${String(next.retryable ?? false)}`);
   }
+  if (prev.bidirectional !== next.bidirectional) {
+    changes.push(`bidirectional: ${String(prev.bidirectional ?? false)} -> ${String(next.bidirectional ?? false)}`);
+  }
   if ((prev.description ?? '') !== (next.description ?? '')) {
     changes.push('description updated');
   }
@@ -240,11 +249,20 @@ function diffRelation(prev: Relation, next: Relation): string[] {
 function diffFlow(prev: Flow, next: Flow): string[] {
   const changes: string[] = [];
   if (prev.name !== next.name) changes.push(`name: "${prev.name}" -> "${next.name}"`);
+  if (stableJson(prev.entryPoint ?? null) !== stableJson(next.entryPoint ?? null)) {
+    changes.push('entryPoint updated');
+  }
+  if ((prev.category ?? '') !== (next.category ?? '')) {
+    changes.push(`category: ${prev.category ?? '-'} -> ${next.category ?? '-'}`);
+  }
   if ((prev.criticality ?? '') !== (next.criticality ?? '')) {
     changes.push(`criticality: ${prev.criticality ?? '-'} -> ${next.criticality ?? '-'}`);
   }
   if ((prev.trigger ?? '') !== (next.trigger ?? '')) {
     changes.push(`trigger: ${prev.trigger ?? '-'} -> ${next.trigger ?? '-'}`);
+  }
+  if ((prev.description ?? '') !== (next.description ?? '')) {
+    changes.push('description updated');
   }
   if (stableJson(prev.steps) !== stableJson(next.steps)) {
     changes.push(`steps: ${prev.steps.length} -> ${next.steps.length} (sequence updated)`);
@@ -256,6 +274,24 @@ function diffView(prev: ViewDocument, next: ViewDocument): string[] {
   const changes: string[] = [];
   if (prev.name !== next.name) changes.push(`name: "${prev.name}" -> "${next.name}"`);
   if (prev.kind !== next.kind) changes.push(`kind: ${prev.kind} -> ${next.kind}`);
+  if ((prev.dataModelKind ?? '') !== (next.dataModelKind ?? '')) {
+    changes.push(`dataModelKind: ${prev.dataModelKind ?? '-'} -> ${next.dataModelKind ?? '-'}`);
+  }
+  if ((prev.rootEntityId ?? '') !== (next.rootEntityId ?? '')) {
+    changes.push(`rootEntityId: ${prev.rootEntityId ?? '-'} -> ${next.rootEntityId ?? '-'}`);
+  }
+  if ((prev.defaultFlowId ?? '') !== (next.defaultFlowId ?? '')) {
+    changes.push(`defaultFlowId: ${prev.defaultFlowId ?? '-'} -> ${next.defaultFlowId ?? '-'}`);
+  }
+  if (stableJson(prev.lifelineOrder ?? []) !== stableJson(next.lifelineOrder ?? [])) {
+    changes.push('lifelineOrder updated');
+  }
+  if (prev.autoRollupEdges !== next.autoRollupEdges) {
+    changes.push(`autoRollupEdges: ${String(prev.autoRollupEdges ?? true)} -> ${String(next.autoRollupEdges ?? true)}`);
+  }
+  if (prev.consolidateEdges !== next.consolidateEdges) {
+    changes.push(`consolidateEdges: ${String(prev.consolidateEdges ?? true)} -> ${String(next.consolidateEdges ?? true)}`);
+  }
   const prevNodes = Object.keys(prev.nodes).sort(compareAscii);
   const nextNodes = Object.keys(next.nodes).sort(compareAscii);
   const addedNodes = nextNodes.filter((id) => prev.nodes[id] === undefined);
@@ -492,6 +528,8 @@ export function formatSemanticDiffText(report: SemanticDiffReport, baseLabel: st
     `  Entities: +${s.entitiesAdded} -${s.entitiesRemoved} ~${s.entitiesModified} | ` +
       `Relations: +${s.relationsAdded} -${s.relationsRemoved} ~${s.relationsModified} | ` +
       `Flows: +${s.flowsAdded} -${s.flowsRemoved} ~${s.flowsModified} | ` +
+      `ADRs: +${s.adrsAdded} -${s.adrsRemoved} ~${s.adrsModified} | ` +
+      `Overlays: +${s.overlaysAdded} -${s.overlaysRemoved} ~${s.overlaysModified} | ` +
       `Views: +${s.viewsAdded} -${s.viewsRemoved} ~${s.viewsModified}`,
   );
 
@@ -534,6 +572,32 @@ export function formatSemanticDiffText(report: SemanticDiffReport, baseLabel: st
     }
   }
 
+  if (s.adrsAdded + s.adrsRemoved + s.adrsModified > 0) {
+    lines.push('', 'ADRs:');
+    for (const a of report.adrs.added) {
+      lines.push(`  + [${a.status}] ${a.id} (${a.title})`);
+    }
+    for (const a of report.adrs.removed) {
+      lines.push(`  - [${a.status}] ${a.id} (${a.title})`);
+    }
+    for (const a of report.adrs.modified) {
+      lines.push(`  ~ [${a.status}] ${a.id} (${a.title}): ${(a.changes ?? []).join('; ')}`);
+    }
+  }
+
+  if (s.overlaysAdded + s.overlaysRemoved + s.overlaysModified > 0) {
+    lines.push('', 'Overlays:');
+    for (const o of report.overlays.added) {
+      lines.push(`  + ${o.id} (${o.name})`);
+    }
+    for (const o of report.overlays.removed) {
+      lines.push(`  - ${o.id} (${o.name})`);
+    }
+    for (const o of report.overlays.modified) {
+      lines.push(`  ~ ${o.id} (${o.name}): ${(o.changes ?? []).join('; ')}`);
+    }
+  }
+
   if (s.viewsAdded + s.viewsRemoved + s.viewsModified > 0) {
     lines.push('', 'Views (Projection Layer):');
     for (const v of report.views.added) {
@@ -570,6 +634,8 @@ export function formatSemanticDiffMarkdown(report: SemanticDiffReport, baseLabel
     `| **Entities** | +${s.entitiesAdded} | -${s.entitiesRemoved} | ~${s.entitiesModified} |`,
     `| **Relations** | +${s.relationsAdded} | -${s.relationsRemoved} | ~${s.relationsModified} |`,
     `| **Flows** | +${s.flowsAdded} | -${s.flowsRemoved} | ~${s.flowsModified} |`,
+    `| **ADRs** | +${s.adrsAdded} | -${s.adrsRemoved} | ~${s.adrsModified} |`,
+    `| **Overlays** | +${s.overlaysAdded} | -${s.overlaysRemoved} | ~${s.overlaysModified} |`,
     `| **Views** | +${s.viewsAdded} | -${s.viewsRemoved} | ~${s.viewsModified} |`,
   );
 
@@ -609,6 +675,32 @@ export function formatSemanticDiffMarkdown(report: SemanticDiffReport, baseLabel
     }
     for (const f of report.flows.modified) {
       lines.push(`| \`~\` | \`${escapeMd(f.id)}\` | ${escapeMd(f.name)} | ${escapeMd((f.changes ?? []).join('; '))} |`);
+    }
+  }
+
+  if (s.adrsAdded + s.adrsRemoved + s.adrsModified > 0) {
+    lines.push('', '### ADRs', '', '| Op | ID | Status | Title | Details |', '| :---: | :--- | :--- | :--- | :--- |');
+    for (const a of report.adrs.added) {
+      lines.push(`| \`+\` | \`${escapeMd(a.id)}\` | \`${a.status}\` | ${escapeMd(a.title)} | added |`);
+    }
+    for (const a of report.adrs.removed) {
+      lines.push(`| \`-\` | \`${escapeMd(a.id)}\` | \`${a.status}\` | ${escapeMd(a.title)} | removed |`);
+    }
+    for (const a of report.adrs.modified) {
+      lines.push(`| \`~\` | \`${escapeMd(a.id)}\` | \`${a.status}\` | ${escapeMd(a.title)} | ${escapeMd((a.changes ?? []).join('; '))} |`);
+    }
+  }
+
+  if (s.overlaysAdded + s.overlaysRemoved + s.overlaysModified > 0) {
+    lines.push('', '### Overlays', '', '| Op | ID | Name | Details |', '| :---: | :--- | :--- | :--- |');
+    for (const o of report.overlays.added) {
+      lines.push(`| \`+\` | \`${escapeMd(o.id)}\` | ${escapeMd(o.name)} | added |`);
+    }
+    for (const o of report.overlays.removed) {
+      lines.push(`| \`-\` | \`${escapeMd(o.id)}\` | ${escapeMd(o.name)} | removed |`);
+    }
+    for (const o of report.overlays.modified) {
+      lines.push(`| \`~\` | \`${escapeMd(o.id)}\` | ${escapeMd(o.name)} | ${escapeMd((o.changes ?? []).join('; '))} |`);
     }
   }
 

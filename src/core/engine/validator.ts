@@ -39,7 +39,7 @@ function sortedKeys(record: Record<string, unknown>): string[] {
 }
 
 function entityFilePath(entity: Entity): string {
-  return entity.kind === 'table'
+  return isDataSchemaEntityKind(entity.kind)
     ? WORKSPACE_FILE_PATHS.SCHEMAS
     : WORKSPACE_FILE_PATHS.ENTITIES;
 }
@@ -367,6 +367,32 @@ export function validateWorkspace(
     }
     registerGlobalId(flow.id, WORKSPACE_FILE_PATHS.FLOWS, 'flow');
 
+    // v0.11 接口级入口点校验（entryPoint.entityId & entryPoint.memberId）
+    if (flow.entryPoint !== undefined) {
+      const epEntity = entities[flow.entryPoint.entityId];
+      if (epEntity === undefined) {
+        warnings.push({
+          code: 'W_DANGLING_REL_REF',
+          severity: 'warning',
+          message: `链路 "${flow.id}" 的 entryPoint 引用了不存在的实体 "${flow.entryPoint.entityId}"`,
+          filePath: WORKSPACE_FILE_PATHS.FLOWS,
+          targetId: flow.id,
+        });
+      } else if (
+        flow.entryPoint.memberId !== undefined &&
+        flow.entryPoint.memberId !== '' &&
+        !(epEntity.members?.some((m) => m.id === flow.entryPoint?.memberId) ?? false)
+      ) {
+        warnings.push({
+          code: 'W_DANGLING_REL_REF',
+          severity: 'warning',
+          message: `链路 "${flow.id}" 的 entryPoint 引用了不存在的成员 "${flow.entryPoint.entityId}.${flow.entryPoint.memberId}"`,
+          filePath: WORKSPACE_FILE_PATHS.FLOWS,
+          targetId: flow.id,
+        });
+      }
+    }
+
     for (const step of flow.steps) {
       const rel = relations[step.relationId];
       if (rel === undefined) {
@@ -392,6 +418,25 @@ export function validateWorkspace(
           });
         }
       }
+      if (step.subFlowId !== undefined && step.subFlowId !== '') {
+        if (step.subFlowId === flow.id) {
+          warnings.push({
+            code: 'W_DANGLING_REL_REF',
+            severity: 'warning',
+            message: `链路 "${flow.id}" 的步骤 #${step.order} 的 subFlowId 指向自身（自递归引用）`,
+            filePath: WORKSPACE_FILE_PATHS.FLOWS,
+            targetId: flow.id,
+          });
+        } else if (flows[step.subFlowId] === undefined) {
+          warnings.push({
+            code: 'W_DANGLING_REL_REF',
+            severity: 'warning',
+            message: `链路 "${flow.id}" 的步骤 #${step.order} 引用的子链路 subFlowId "${step.subFlowId}" 不存在`,
+            filePath: WORKSPACE_FILE_PATHS.FLOWS,
+            targetId: flow.id,
+          });
+        }
+      }
     }
   }
 
@@ -402,6 +447,7 @@ export function validateWorkspace(
     if (adr === undefined) continue;
     checkIdFormat(adr.id, WORKSPACE_FILE_PATHS.ADRS, 'ADR.id');
     if (key !== adr.id) {
+      checkIdFormat(key, WORKSPACE_FILE_PATHS.ADRS, 'ADR map key');
       errors.push({
         code: 'E_INVALID_ID',
         severity: 'error',
@@ -452,6 +498,7 @@ export function validateWorkspace(
     const ovPath = WORKSPACE_FILE_PATHS.overlayPath(key);
     checkIdFormat(overlay.id, ovPath, 'Overlay.id');
     if (key !== overlay.id) {
+      checkIdFormat(key, ovPath, 'Overlay file stem');
       errors.push({
         code: 'E_INVALID_ID',
         severity: 'error',
@@ -460,6 +507,7 @@ export function validateWorkspace(
         targetId: key,
       });
     }
+    registerGlobalId(overlay.id, ovPath, 'overlay');
     for (const eid of sortedKeys(overlay.entityOverrides)) {
       if (entities[eid] === undefined) {
         warnings.push({
@@ -473,8 +521,22 @@ export function validateWorkspace(
     }
   }
 
-  // 8. Views 校验（schemaVersion、ID、VisualGroup ID、悬空节点与边投影）
+  // 8. Views 校验（schemaVersion、ID、VisualGroup ID、悬空节点、默认链路、生命线顺序与边投影）
   const viewIds = sortedKeys(workspace.views);
+  if (
+    workspace.config.defaultViewId !== '' &&
+    viewIds.length > 0 &&
+    workspace.views[workspace.config.defaultViewId] === undefined
+  ) {
+    warnings.push({
+      code: 'W_DANGLING_VIEW_NODE',
+      severity: 'warning',
+      message: `工作区 defaultViewId "${workspace.config.defaultViewId}" 指向不存在的视图`,
+      filePath: WORKSPACE_FILE_PATHS.WORKSPACE,
+      targetId: workspace.config.defaultViewId,
+    });
+  }
+
   for (const key of viewIds) {
     const view = workspace.views[key];
     if (view === undefined) continue;
@@ -511,6 +573,30 @@ export function validateWorkspace(
         filePath,
         targetId: view.rootEntityId,
       });
+    }
+
+    if (view.defaultFlowId !== undefined && flows[view.defaultFlowId] === undefined) {
+      warnings.push({
+        code: 'W_DANGLING_REL_REF',
+        severity: 'warning',
+        message: `视图 "${view.id}" 的 defaultFlowId "${view.defaultFlowId}" 指向不存在的链路`,
+        filePath,
+        targetId: view.defaultFlowId,
+      });
+    }
+
+    if (view.lifelineOrder !== undefined) {
+      for (const lifelineEntityId of view.lifelineOrder) {
+        if (entities[lifelineEntityId] === undefined) {
+          warnings.push({
+            code: 'W_DANGLING_VIEW_NODE',
+            severity: 'warning',
+            message: `时序视图 "${view.id}" 的 lifelineOrder 引用了不存在的实体 "${lifelineEntityId}"`,
+            filePath,
+            targetId: lifelineEntityId,
+          });
+        }
+      }
     }
 
     if (view.visualGroups !== undefined) {
@@ -639,22 +725,115 @@ export function healWorkspace(
     }
   }
 
-  // 3. 清理链路中引用已不存在关系的步骤（W_DANGLING_REL_REF）
+  // 3. 清理链路中引用已不存在关系/成员/入口点的步骤（W_DANGLING_REL_REF）
   for (const flowId of sortedKeys(flows)) {
     const flow: Flow | undefined = flows[flowId];
     if (flow === undefined) continue;
 
+    if (flow.entryPoint !== undefined) {
+      const epEnt = entities[flow.entryPoint.entityId];
+      if (epEnt === undefined) {
+        delete flow.entryPoint;
+        fixedCount += 1;
+        fixedSummary.push(`清理链路 ${flowId} 的悬空入口实体引用`);
+      } else if (
+        flow.entryPoint.memberId !== undefined &&
+        !(epEnt.members?.some((m) => m.id === flow.entryPoint?.memberId) ?? false)
+      ) {
+        const missingEpMember = flow.entryPoint.memberId;
+        delete flow.entryPoint.memberId;
+        fixedCount += 1;
+        fixedSummary.push(
+          `清理链路 ${flowId} 入口点的悬空成员引用 ${epEnt.id}.${missingEpMember}`,
+        );
+      }
+    }
+
     const validSteps = flow.steps.filter((step) => {
-      if (relations[step.relationId] === undefined) {
+      const rel = relations[step.relationId];
+      if (rel === undefined) {
         fixedCount += 1;
         fixedSummary.push(
           `移除链路 ${flowId} 步骤 #${step.order} 中的悬空关系引用 ${step.relationId}`,
         );
         return false;
       }
+      if (step.memberId !== undefined) {
+        const srcEnt = entities[rel.source.entityId];
+        const tgtEnt = entities[rel.target.entityId];
+        const hasMember =
+          (srcEnt?.members?.some((m) => m.id === step.memberId) ?? false) ||
+          (tgtEnt?.members?.some((m) => m.id === step.memberId) ?? false);
+        if (!hasMember) {
+          const missingMid = step.memberId;
+          delete step.memberId;
+          fixedCount += 1;
+          fixedSummary.push(
+            `清理链路 ${flowId} 步骤 #${step.order} 中的悬空成员引用 ${missingMid}`,
+          );
+        }
+      }
+      if (
+        step.subFlowId !== undefined &&
+        (flows[step.subFlowId] === undefined || step.subFlowId === flowId)
+      ) {
+        const missingSub = step.subFlowId;
+        delete step.subFlowId;
+        fixedCount += 1;
+        fixedSummary.push(
+          `清理链路 ${flowId} 步骤 #${step.order} 中的失效子链路引用 ${missingSub}`,
+        );
+      }
       return true;
     });
     flow.steps = validSteps;
+  }
+
+  // 3.5 清理 ADR 中的悬空实体/关系/替代引用
+  if (healed.model.adrs !== undefined) {
+    for (const adrId of sortedKeys(healed.model.adrs)) {
+      const adr = healed.model.adrs[adrId];
+      if (adr === undefined) continue;
+      if (adr.entityIds !== undefined) {
+        const nextEids = adr.entityIds.filter((eid) => entities[eid] !== undefined);
+        if (nextEids.length !== adr.entityIds.length) {
+          fixedCount += adr.entityIds.length - nextEids.length;
+          fixedSummary.push(`清理 ADR ${adrId} 中的悬空实体引用`);
+          if (nextEids.length > 0) adr.entityIds = nextEids;
+          else delete adr.entityIds;
+        }
+      }
+      if (adr.relationIds !== undefined) {
+        const nextRids = adr.relationIds.filter((rid) => relations[rid] !== undefined);
+        if (nextRids.length !== adr.relationIds.length) {
+          fixedCount += adr.relationIds.length - nextRids.length;
+          fixedSummary.push(`清理 ADR ${adrId} 中的悬空关系引用`);
+          if (nextRids.length > 0) adr.relationIds = nextRids;
+          else delete adr.relationIds;
+        }
+      }
+      if (adr.supersededBy !== undefined && healed.model.adrs[adr.supersededBy] === undefined) {
+        const missingSup = adr.supersededBy;
+        delete adr.supersededBy;
+        fixedCount += 1;
+        fixedSummary.push(`清理 ADR ${adrId} 的悬空替代引用 supersededBy=${missingSup}`);
+      }
+    }
+  }
+
+  // 3.6 清理环境叠加层中的悬空实体覆盖键
+  if (healed.model.overlays !== undefined) {
+    for (const envId of sortedKeys(healed.model.overlays)) {
+      const overlay = healed.model.overlays[envId];
+      if (overlay === undefined) continue;
+      for (const eid of sortedKeys(overlay.entityOverrides)) {
+        if (entities[eid] === undefined) {
+          delete overlay.entityOverrides[eid];
+          fixedCount += 1;
+          fixedSummary.push(`清理环境叠加层 ${envId} 中的悬空实体覆盖 ${eid}`);
+        }
+      }
+    }
   }
 
   // 4. 清理悬空视图节点、rootEntityId 与悬空边投影（W_DANGLING_VIEW_NODE / W_DANGLING_VIEW_EDGE）
@@ -667,6 +846,23 @@ export function healWorkspace(
       delete view.rootEntityId;
       fixedCount += 1;
       fixedSummary.push(`清理视图 ${viewId} 的悬空 rootEntityId=${missingRoot}`);
+    }
+
+    if (view.defaultFlowId !== undefined && flows[view.defaultFlowId] === undefined) {
+      const missingFlow = view.defaultFlowId;
+      delete view.defaultFlowId;
+      fixedCount += 1;
+      fixedSummary.push(`清理视图 ${viewId} 的悬空 defaultFlowId=${missingFlow}`);
+    }
+
+    if (view.lifelineOrder !== undefined) {
+      const nextLifelines = view.lifelineOrder.filter((eid) => entities[eid] !== undefined);
+      if (nextLifelines.length !== view.lifelineOrder.length) {
+        fixedCount += view.lifelineOrder.length - nextLifelines.length;
+        fixedSummary.push(`清理时序视图 ${viewId} 中失效的 lifelineOrder 实体引用`);
+        if (nextLifelines.length > 0) view.lifelineOrder = nextLifelines;
+        else delete view.lifelineOrder;
+      }
     }
 
     for (const nodeId of sortedKeys(view.nodes)) {

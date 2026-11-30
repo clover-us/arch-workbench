@@ -178,6 +178,10 @@ const GROUP_STROKE_LIGHT: Record<GroupTone, string> = {
   violet: 'rgba(124,58,237,0.30)',
 };
 
+function toSafeSvgDomId(raw: string): string {
+  return raw.replace(/[^a-zA-Z0-9_-]/g, '_');
+}
+
 function renderEntityCardSvg(
   entity: Entity,
   x: number,
@@ -187,6 +191,7 @@ function renderEntityCardSvg(
   lod: LodLevel,
   collapsed: boolean,
   theme: ExportTheme,
+  idScope: string,
 ): string {
   const isDark = theme === 'dark';
   const accent = ENTITY_ACCENT_COLORS[entity.kind];
@@ -198,7 +203,7 @@ function renderEntityCardSvg(
   const textMuted = isDark ? '#64748B' : '#94A3B8';
   const pillBg = isDark ? '#1E293B' : '#F1F5F9';
   const pillBorder = isDark ? '#334155' : '#CBD5E1';
-  const clipId = `exp-clip-${entity.id}`;
+  const clipId = `exp-clip-${toSafeSvgDomId(idScope)}-${toSafeSvgDomId(entity.id)}`;
 
   const inner: string[] = [
     `<rect x="0" y="0" width="3" height="${h}" fill="${accent}" />`,
@@ -378,13 +383,14 @@ export function generateSequenceSvg(
     })
     .join('');
 
+  const gridId = `export-grid-seq-${toSafeSvgDomId(flowId)}-${theme}`;
   const gridDef =
     options?.includeGrid !== false
-      ? `<pattern id="export-grid" width="20" height="20" patternUnits="userSpaceOnUse"><circle cx="1" cy="1" r="1" fill="${dotColor}" /></pattern>`
+      ? `<pattern id="${gridId}" width="20" height="20" patternUnits="userSpaceOnUse"><circle cx="1" cy="1" r="1" fill="${dotColor}" /></pattern>`
       : '';
   const gridRect =
     options?.includeGrid !== false
-      ? `<rect x="0" y="0" width="${width}" height="${height}" fill="url(#export-grid)" />`
+      ? `<rect x="0" y="0" width="${width}" height="${height}" fill="url(#${gridId})" />`
       : '';
 
   const svg = [
@@ -450,6 +456,7 @@ export function generateStandaloneSvg(
     projection.edges,
     lod,
     options?.routerOptions,
+    projection.visibleNodeIds,
   );
 
   // 计算精确包围盒
@@ -469,7 +476,13 @@ export function generateStandaloneSvg(
     const entity = workspace.model.entities[entityId];
     const node = view.nodes[entityId];
     if (entity === undefined || node === undefined) continue;
-    const bounds = measureCardBounds(entity, node.x, node.y, lod, node.collapsed === true);
+    const effectiveLod: LodLevel =
+      node.lodOverride === 'compact'
+        ? 'macro'
+        : node.lodOverride === 'detail'
+          ? 'detail'
+          : lod;
+    const bounds = measureCardBounds(entity, node.x, node.y, effectiveLod, node.collapsed === true);
     includeRect(node.x, node.y, node.width ?? bounds.width, node.height ?? bounds.height);
   }
   for (const g of view.visualGroups ?? []) {
@@ -540,33 +553,42 @@ export function generateStandaloneSvg(
     .join('');
 
   // 节点层
+  const idScope = `${viewId}-${theme}`;
   const nodeSvgs = projection.visibleNodeIds
     .map((entityId) => {
       const entity = workspace.model.entities[entityId];
       const node = view.nodes[entityId];
       if (entity === undefined || node === undefined) return '';
       const collapsed = node.collapsed === true;
-      const bounds = measureCardBounds(entity, node.x, node.y, lod, collapsed);
+      const effectiveLod: LodLevel =
+        node.lodOverride === 'compact'
+          ? 'macro'
+          : node.lodOverride === 'detail'
+            ? 'detail'
+            : lod;
+      const bounds = measureCardBounds(entity, node.x, node.y, effectiveLod, collapsed);
       return renderEntityCardSvg(
         entity,
         node.x,
         node.y,
         node.width ?? bounds.width,
         node.height ?? bounds.height,
-        lod,
+        effectiveLod,
         collapsed,
         theme,
+        idScope,
       );
     })
     .join('');
 
+  const gridId = `export-grid-${toSafeSvgDomId(idScope)}`;
   const gridDef =
     options?.includeGrid !== false
-      ? `<pattern id="export-grid" width="20" height="20" patternUnits="userSpaceOnUse"><circle cx="1" cy="1" r="1" fill="${dotColor}" /></pattern>`
+      ? `<pattern id="${gridId}" width="20" height="20" patternUnits="userSpaceOnUse"><circle cx="1" cy="1" r="1" fill="${dotColor}" /></pattern>`
       : '';
   const gridRect =
     options?.includeGrid !== false
-      ? `<rect x="0" y="0" width="${width}" height="${height}" fill="url(#export-grid)" />`
+      ? `<rect x="0" y="0" width="${width}" height="${height}" fill="url(#${gridId})" />`
       : '';
 
   const svg = [

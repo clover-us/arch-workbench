@@ -256,14 +256,42 @@ export function parseK8sManifests(rawYaml: string): ParsedK8sManifest {
     throw new Error(`Kubernetes Manifest YAML 解析失败：${msg}`);
   }
 
-  const namespaceSet = new Set<string>();
-  const workloadMap = new Map<string, ParsedK8sWorkload>();
-  const serviceToWorkload = new Map<string, string>();
-  const envByWorkload = new Map<string, Array<{ name: string; value: string }>>();
-  const dependencies: ParsedK8sDependency[] = [];
-
+  // 解包 kubectl get all -o yaml 产出的 kind: List（items: [...]）
+  const flatDocs: Record<string, unknown>[] = [];
   for (const rawDoc of docs) {
     if (!isPlainRecord(rawDoc)) continue;
+    if (readString(rawDoc, 'kind') === 'List' && Array.isArray(rawDoc['items'])) {
+      for (const item of rawDoc['items']) {
+        if (isPlainRecord(item)) flatDocs.push(item);
+      }
+    } else {
+      flatDocs.push(rawDoc);
+    }
+  }
+
+  const namespaceSet = new Set<string>();
+  // 以 `${namespace}/${name}` 为主索引，彻底防止跨 Namespace 同名 Workload/ConfigMap/ServiceAccount 互相覆盖
+  const workloadMap = new Map<string, ParsedK8sWorkload>();
+  const labelToWorkload = new Map<string, string>(); // key: `${ns}/${labelVal}` -> `${ns}/${workloadName}`
+  const serviceToWorkload = new Map<string, string>(); // key: `${ns}/${svcName}` -> `${ns}/${workloadName}`
+  const envByWorkload = new Map<string, { ns: string; name: string; pairs: Array<{ name: string; value: string }> }>();
+  const dependencies: ParsedK8sDependency[] = [];
+
+  const pendingServices: Array<{
+    name: string;
+    namespace: string;
+    selectorApp?: string;
+    targetWorkload: string;
+    ports: string[];
+  }> = [];
+  const pendingIngresses: Array<{
+    name: string;
+    namespace: string;
+    routes: Array<{ pathStr: string; backendName: string }>;
+  }> = [];
+
+  // Pass 1：先收集全部 Namespace / Deployment / StatefulSet / DaemonSet / CronJob / ConfigMap / ServiceAccount，并暂存 Service 与 Ingress
+  for (const rawDoc of flatDocs) {
     const kind = readString(rawDoc, 'kind');
     const apiVersion = readString(rawDoc, 'apiVersion');
     if (kind === undefined || apiVersion === undefined) continue;
@@ -290,6 +318,8 @@ export function parseK8sManifests(rawYaml: string): ParsedK8sManifest {
     if (namespace !== 'default') {
       namespaceSet.add(namespace);
     }
+
+    const nsKey = `${namespace}/${name}`;
 
     if (
       kind === 'Deployment' ||
@@ -318,8 +348,22 @@ export function parseK8sManifests(rawYaml: string): ParsedK8sManifest {
       if (primaryImage !== undefined) entry.image = primaryImage;
       if (replicas !== undefined) entry.replicas = replicas;
 
-      workloadMap.set(name, entry);
-      envByWorkload.set(name, extractEnvPairs(containers));
+      workloadMap.set(nsKey, entry);
+      envByWorkload.set(nsKey, { ns: namespace, name, pairs: extractEnvPairs(containers) });
+
+      // 记录 Pod Template 标签（app / app.kubernetes.io/name）到 Workload 的反向索引，确保 Service selector 命中别名 Deployment
+      const podTemplate = spec !== undefined && isPlainRecord(spec['template']) ? spec['template'] : undefined;
+      const podMeta =
+        podTemplate !== undefined && isPlainRecord(podTemplate['metadata'])
+          ? podTemplate['metadata']
+          : undefined;
+      const podLabels =
+        podMeta !== undefined && isPlainRecord(podMeta['labels']) ? podMeta['labels'] : undefined;
+      const podAppLabel =
+        readString(podLabels, 'app') ?? readString(podLabels, 'app.kubernetes.io/name');
+      if (podAppLabel !== undefined) {
+        labelToWorkload.set(`${namespace}/${podAppLabel}`, nsKey);
+      }
 
       // 提取 ConfigMap 引用（envFrom / configMapKeyRef / volumes）
       for (const cmRef of extractConfigMapRefs(rawDoc, containers)) {
@@ -353,7 +397,7 @@ export function parseK8sManifests(rawYaml: string): ParsedK8sManifest {
     }
 
     if (kind === 'ConfigMap') {
-      workloadMap.set(`cm:${name}`, {
+      workloadMap.set(`cm:${nsKey}`, {
         name,
         namespace,
         k8sKind: 'ConfigMap',
@@ -366,7 +410,7 @@ export function parseK8sManifests(rawYaml: string): ParsedK8sManifest {
     }
 
     if (kind === 'ServiceAccount') {
-      workloadMap.set(`sa:${name}`, {
+      workloadMap.set(`sa:${nsKey}`, {
         name,
         namespace,
         k8sKind: 'ServiceAccount',
@@ -380,12 +424,11 @@ export function parseK8sManifests(rawYaml: string): ParsedK8sManifest {
 
     if (kind === 'Service') {
       const spec = isPlainRecord(rawDoc['spec']) ? rawDoc['spec'] : undefined;
-      const selector = spec !== undefined && isPlainRecord(spec['selector']) ? spec['selector'] : undefined;
+      const selector =
+        spec !== undefined && isPlainRecord(spec['selector']) ? spec['selector'] : undefined;
       const appLabel = readString(selector, 'app') ?? readString(selector, 'app.kubernetes.io/name');
       const targetWorkload = appLabel ?? name;
-      serviceToWorkload.set(name, targetWorkload);
 
-      // 补充端口或登记独立 Service（若 Manifest 中未包含对应 Deployment）
       const svcPorts: string[] = [];
       if (spec !== undefined && Array.isArray(spec['ports'])) {
         for (const p of spec['ports']) {
@@ -394,25 +437,18 @@ export function parseK8sManifests(rawYaml: string): ParsedK8sManifest {
           if (portNum !== undefined) svcPorts.push(String(portNum));
         }
       }
-      const existing = workloadMap.get(targetWorkload);
-      if (existing !== undefined) {
-        existing.ports = Array.from(new Set([...existing.ports, ...svcPorts]));
-      } else if (!workloadMap.has(name)) {
-        workloadMap.set(name, {
-          name,
-          namespace,
-          k8sKind: 'Service',
-          inferredKind: inferEntityKindFromK8s(name, undefined, 'Service'),
-          ports: svcPorts,
-          confidence: 'medium',
-          rule: 'k8s.Service (standalone)',
-        });
-      }
+      pendingServices.push({
+        name,
+        namespace,
+        ...(appLabel !== undefined ? { selectorApp: appLabel } : {}),
+        targetWorkload,
+        ports: svcPorts,
+      });
       continue;
     }
 
     if (kind === 'Ingress') {
-      workloadMap.set(name, {
+      workloadMap.set(`ing:${nsKey}`, {
         name,
         namespace,
         k8sKind: 'Ingress',
@@ -422,6 +458,7 @@ export function parseK8sManifests(rawYaml: string): ParsedK8sManifest {
         rule: 'k8s.Ingress',
       });
 
+      const routes: Array<{ pathStr: string; backendName: string }> = [];
       const spec = isPlainRecord(rawDoc['spec']) ? rawDoc['spec'] : undefined;
       const rules = spec !== undefined && Array.isArray(spec['rules']) ? spec['rules'] : [];
       for (const ruleObj of rules) {
@@ -432,54 +469,106 @@ export function parseK8sManifests(rawYaml: string): ParsedK8sManifest {
           if (!isPlainRecord(p)) continue;
           const pathStr = readString(p, 'path') ?? '/';
           const backend = isPlainRecord(p['backend']) ? p['backend'] : undefined;
-          const svc = backend !== undefined && isPlainRecord(backend['service']) ? backend['service'] : undefined;
+          const svc =
+            backend !== undefined && isPlainRecord(backend['service'])
+              ? backend['service']
+              : undefined;
           const backendName = readString(svc, 'name') ?? readString(backend, 'serviceName');
           if (backendName !== undefined) {
-            const resolvedTarget = serviceToWorkload.get(backendName) ?? backendName;
-            dependencies.push({
-              sourceName: name,
-              targetName: resolvedTarget,
-              protocol: 'HTTP',
-              label: `route ${pathStr}`,
-              confidence: 'high',
-              rule: 'k8s.Ingress.backend',
-              evidenceSnippet: `${pathStr} -> ${backendName}`,
-            });
+            routes.push({ pathStr, backendName });
           }
         }
       }
+      pendingIngresses.push({ name, namespace, routes });
     }
   }
 
-  // 解析 Deployment/StatefulSet 环境变量中指向其他 K8s Service / Workload 的依赖关系
-  const knownTargets = new Map<string, { canonical: string; kind: EntityKind }>();
+  // Pass 2A：绑定全部 Service 端口与目标 Workload（彻底消除 Helm Manifest 中 Service 排在 Deployment 之前的顺序依赖）
+  for (const svc of pendingServices) {
+    const svcNsKey = `${svc.namespace}/${svc.name}`;
+    const targetNsKey =
+      (svc.selectorApp !== undefined
+        ? labelToWorkload.get(`${svc.namespace}/${svc.selectorApp}`)
+        : undefined) ?? `${svc.namespace}/${svc.targetWorkload}`;
+    serviceToWorkload.set(svcNsKey, targetNsKey);
+
+    const existing = workloadMap.get(targetNsKey);
+    if (existing !== undefined) {
+      existing.ports = Array.from(new Set([...existing.ports, ...svc.ports]));
+    } else if (!workloadMap.has(svcNsKey)) {
+      workloadMap.set(svcNsKey, {
+        name: svc.name,
+        namespace: svc.namespace,
+        k8sKind: 'Service',
+        inferredKind: inferEntityKindFromK8s(svc.name, undefined, 'Service'),
+        ports: svc.ports,
+        confidence: 'medium',
+        rule: 'k8s.Service (standalone)',
+      });
+    }
+  }
+
+  // Pass 2B：绑定全部 Ingress 路由后端（彻底消除 Ingress 排在 Service 之前的映射遗漏）
+  for (const ing of pendingIngresses) {
+    for (const r of ing.routes) {
+      const targetNsKey = serviceToWorkload.get(`${ing.namespace}/${r.backendName}`);
+      const resolvedWorkload =
+        targetNsKey !== undefined ? workloadMap.get(targetNsKey) : undefined;
+      const resolvedTarget =
+        resolvedWorkload?.name ??
+        (targetNsKey !== undefined ? targetNsKey.slice(targetNsKey.indexOf('/') + 1) : r.backendName);
+      dependencies.push({
+        sourceName: ing.name,
+        targetName: resolvedTarget,
+        protocol: 'HTTP',
+        label: `route ${r.pathStr}`,
+        confidence: 'high',
+        rule: 'k8s.Ingress.backend',
+        evidenceSnippet: `${r.pathStr} -> ${r.backendName}`,
+      });
+    }
+  }
+
+  // Pass 3：解析 Deployment/StatefulSet 环境变量中指向其他 K8s Service / Workload 的依赖关系（外层预编译正则）
+  const knownTargets = new Map<string, { canonical: string; kind: EntityKind; re: RegExp }>();
+  const registerTarget = (alias: string, canonical: string, kind: EntityKind): void => {
+    const aliasLower = alias.toLowerCase();
+    if (aliasLower.length < 3 || knownTargets.has(aliasLower)) return;
+    const escaped = aliasLower.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
+    knownTargets.set(aliasLower, {
+      canonical,
+      kind,
+      re: new RegExp(`(^|[^a-z0-9_-])${escaped}([:./]|$|[^a-z0-9_-])`),
+    });
+  };
+
   for (const w of workloadMap.values()) {
     if (w.k8sKind === 'Namespace' || w.k8sKind === 'ConfigMap' || w.k8sKind === 'ServiceAccount') {
       continue;
     }
-    knownTargets.set(w.name.toLowerCase(), { canonical: w.name, kind: w.inferredKind });
+    registerTarget(w.name, w.name, w.inferredKind);
   }
-  for (const [svcName, targetW] of serviceToWorkload.entries()) {
-    const resolved = workloadMap.get(targetW);
-    knownTargets.set(svcName.toLowerCase(), {
-      canonical: resolved?.name ?? targetW,
-      kind: resolved?.inferredKind ?? inferEntityKindFromK8s(svcName),
-    });
+  for (const [svcNsKey, targetNsKey] of serviceToWorkload.entries()) {
+    const svcName = svcNsKey.slice(svcNsKey.indexOf('/') + 1);
+    const resolved = workloadMap.get(targetNsKey);
+    const fallbackName = targetNsKey.slice(targetNsKey.indexOf('/') + 1);
+    registerTarget(
+      svcName,
+      resolved?.name ?? fallbackName,
+      resolved?.inferredKind ?? inferEntityKindFromK8s(svcName),
+    );
   }
 
   const seenDepKey = new Set<string>(
     dependencies.map((d) => `${d.sourceName}->${d.targetName}`),
   );
 
-  for (const [sourceName, envPairs] of envByWorkload.entries()) {
+  for (const { name: sourceName, pairs: envPairs } of envByWorkload.values()) {
     for (const pair of envPairs) {
       const valLower = pair.value.toLowerCase();
-      for (const [aliasLower, targetInfo] of knownTargets.entries()) {
+      for (const targetInfo of knownTargets.values()) {
         if (targetInfo.canonical === sourceName) continue;
-        if (aliasLower.length < 3) continue;
-        const escaped = aliasLower.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
-        const re = new RegExp(`(^|[^a-z0-9_-])${escaped}([:./]|$|[^a-z0-9_-])`);
-        if (!re.test(valLower)) continue;
+        if (!targetInfo.re.test(valLower)) continue;
 
         const depKey = `${sourceName}->${targetInfo.canonical}`;
         if (seenDepKey.has(depKey)) continue;

@@ -94,13 +94,14 @@ function makeUniqueValidId(
 }
 
 /**
- * 剥离 PostgreSQL 单行注释（--）与块注释（/* ... *\/），同时保护单引号字符串字面量
+ * 剥离 PostgreSQL/MySQL 单行注释（--）与块注释（/* ... *\/），同时保护单引号、双引号与反引号内容
  */
 function stripSqlComments(sql: string): string {
   let out = '';
   let i = 0;
   let inSingleQuote = false;
   let inDoubleQuote = false;
+  let inBacktick = false;
 
   while (i < sql.length) {
     const ch = sql[i] ?? '';
@@ -125,6 +126,13 @@ function stripSqlComments(sql: string): string {
       continue;
     }
 
+    if (inBacktick) {
+      out += ch;
+      if (ch === '`') inBacktick = false;
+      i += 1;
+      continue;
+    }
+
     if (ch === "'") {
       inSingleQuote = true;
       out += ch;
@@ -134,6 +142,13 @@ function stripSqlComments(sql: string): string {
 
     if (ch === '"') {
       inDoubleQuote = true;
+      out += ch;
+      i += 1;
+      continue;
+    }
+
+    if (ch === '`') {
+      inBacktick = true;
       out += ch;
       i += 1;
       continue;
@@ -164,12 +179,51 @@ function stripSqlComments(sql: string): string {
   return out;
 }
 
+/**
+ * 将 SQL 单引号字符串字面量内部替换为空格（保持原字符串长度不变），
+ * 防止如 `DEFAULT 'NOT NULL'` 或 `DEFAULT 'UNIQUE'` 误触约束关键字正则。
+ */
+function maskSqlStringLiterals(input: string): string {
+  let out = '';
+  let i = 0;
+  let inSingleQuote = false;
+  while (i < input.length) {
+    const ch = input[i] ?? '';
+    const next = input[i + 1] ?? '';
+    if (inSingleQuote) {
+      if (ch === "'" && next === "'") {
+        out += '  ';
+        i += 2;
+        continue;
+      }
+      if (ch === "'") {
+        inSingleQuote = false;
+        out += "'";
+      } else {
+        out += ' ';
+      }
+      i += 1;
+      continue;
+    }
+    if (ch === "'") {
+      inSingleQuote = true;
+      out += "'";
+      i += 1;
+      continue;
+    }
+    out += ch;
+    i += 1;
+  }
+  return out;
+}
+
 function splitTopLevel(input: string, delimiter: string): string[] {
   const parts: string[] = [];
   let current = '';
   let depth = 0;
   let inSingleQuote = false;
   let inDoubleQuote = false;
+  let inBacktick = false;
 
   for (let i = 0; i < input.length; i += 1) {
     const ch = input[i] ?? '';
@@ -192,6 +246,12 @@ function splitTopLevel(input: string, delimiter: string): string[] {
       continue;
     }
 
+    if (inBacktick) {
+      current += ch;
+      if (ch === '`') inBacktick = false;
+      continue;
+    }
+
     if (ch === "'") {
       inSingleQuote = true;
       current += ch;
@@ -200,6 +260,12 @@ function splitTopLevel(input: string, delimiter: string): string[] {
 
     if (ch === '"') {
       inDoubleQuote = true;
+      current += ch;
+      continue;
+    }
+
+    if (ch === '`') {
+      inBacktick = true;
       current += ch;
       continue;
     }
@@ -303,8 +369,8 @@ function parseColumnDefinition(
   const trimmed = clause.trim();
   if (trimmed === '') return null;
 
-  // 提取列名（支持双引号标识符）
-  const colMatch = /^("[^"]+"|[a-zA-Z_][a-zA-Z0-9_$]*)\s+([\s\S]+)$/.exec(trimmed);
+  // 提取列名（支持双引号与 MySQL 反引号标识符）
+  const colMatch = /^("[^"]+"|`[^`]+`|[a-zA-Z_][a-zA-Z0-9_$]*)\s+([\s\S]+)$/.exec(trimmed);
   if (colMatch === null) return null;
 
   const colName = stripQuotes(colMatch[1] ?? '');
@@ -340,22 +406,24 @@ function parseColumnDefinition(
 
   const dataType = rest.slice(0, typeEnd).trim().replace(/\s+/g, ' ');
   const tail = rest.slice(typeEnd).trim();
+  // 在屏蔽字符串字面量后的视图上做约束关键字匹配，避免 DEFAULT 'NOT NULL' / 'UNIQUE' 误判
+  const maskedTail = maskSqlStringLiterals(tail);
   const constraints: ColumnConstraint[] = [];
 
-  if (/\bPRIMARY\s+KEY\b/i.test(tail)) {
+  if (/\bPRIMARY\s+KEY\b/i.test(maskedTail)) {
     addConstraintUnique(constraints, 'PK');
   }
-  if (/\bNOT\s+NULL\b/i.test(tail)) {
+  if (/\bNOT\s+NULL\b/i.test(maskedTail)) {
     addConstraintUnique(constraints, 'NN');
   }
-  if (/\bUNIQUE\b/i.test(tail)) {
+  if (/\bUNIQUE\b/i.test(maskedTail)) {
     addConstraintUnique(constraints, 'UQ');
   }
 
-  // 解析行内 REFERENCES
+  // 解析行内 REFERENCES（支持双引号与反引号标识符）
   const refMatch =
-    /\bREFERENCES\s+((?:"[^"]+"|[a-zA-Z_][a-zA-Z0-9_$]*)(?:\.(?:"[^"]+"|[a-zA-Z_][a-zA-Z0-9_$]*))?)\s*(?:\(\s*("[^"]+"|[a-zA-Z_][a-zA-Z0-9_$]*)\s*\))?/i.exec(
-      tail,
+    /\bREFERENCES\s+((?:"[^"]+"|`[^`]+`|[a-zA-Z_][a-zA-Z0-9_$]*)(?:\.(?:"[^"]+"|`[^`]+`|[a-zA-Z_][a-zA-Z0-9_$]*))?)\s*(?:\(\s*("[^"]+"|`[^`]+`|[a-zA-Z_][a-zA-Z0-9_$]*)\s*\))?/i.exec(
+      maskedTail,
     );
   if (refMatch !== null) {
     addConstraintUnique(constraints, 'FK');
@@ -371,11 +439,16 @@ function parseColumnDefinition(
     }
   }
 
-  // 解析 DEFAULT 表达式
+  // 解析 DEFAULT 表达式：屏蔽 ON DELETE/UPDATE SET DEFAULT 后再定位列级 DEFAULT 索引，
+  // 再从原始 tail 中提取字面量或函数表达式，保证字符串默认值不被掩码破坏
   let defaultValue: string | undefined;
-  const defMatch = /\bDEFAULT\s+([\s\S]+)$/i.exec(tail);
+  const maskedForDefault = maskedTail.replace(
+    /\bON\s+(?:DELETE|UPDATE)\s+SET\s+DEFAULT\b/gi,
+    (m) => ' '.repeat(m.length),
+  );
+  const defMatch = /\bDEFAULT\s+/i.exec(maskedForDefault);
   if (defMatch !== null) {
-    const expr = extractDefaultExpression(defMatch[1] ?? '');
+    const expr = extractDefaultExpression(tail.slice(defMatch.index + defMatch[0].length));
     if (expr !== '') {
       defaultValue = expr;
     }
@@ -397,7 +470,7 @@ function parseCreateTableStatement(
   foreignKeys: ParsedForeignKey[],
 ): ParsedTable | null {
   const headerMatch =
-    /^CREATE\s+(?:TEMP\s+|TEMPORARY\s+|UNLOGGED\s+)?TABLE\s+(?:IF\s+NOT\s+EXISTS\s+)?((?:"[^"]+"|[a-zA-Z_][a-zA-Z0-9_$]*)(?:\.(?:"[^"]+"|[a-zA-Z_][a-zA-Z0-9_$]*))?)\s*\(/i.exec(
+    /^CREATE\s+(?:TEMP\s+|TEMPORARY\s+|UNLOGGED\s+)?TABLE\s+(?:IF\s+NOT\s+EXISTS\s+)?((?:"[^"]+"|`[^`]+`|[a-zA-Z_][a-zA-Z0-9_$]*)(?:\.(?:"[^"]+"|`[^`]+`|[a-zA-Z_][a-zA-Z0-9_$]*))?)\s*\(/i.exec(
       stmt,
     );
   if (headerMatch === null) return null;
@@ -408,10 +481,12 @@ function parseCreateTableStatement(
   const openParenIdx = stmt.indexOf('(', headerMatch[0].length - 1);
   if (openParenIdx < 0) return null;
 
-  // 匹配外层括号闭合位置
+  // 匹配外层括号闭合位置（跳过单引号、双引号与反引号内容）
   let depth = 0;
   let closeParenIdx = -1;
   let inSingle = false;
+  let inDouble = false;
+  let inBacktick = false;
   for (let i = openParenIdx; i < stmt.length; i += 1) {
     const ch = stmt[i] ?? '';
     if (inSingle) {
@@ -422,8 +497,24 @@ function parseCreateTableStatement(
       if (ch === "'") inSingle = false;
       continue;
     }
+    if (inDouble) {
+      if (ch === '"') inDouble = false;
+      continue;
+    }
+    if (inBacktick) {
+      if (ch === '`') inBacktick = false;
+      continue;
+    }
     if (ch === "'") {
       inSingle = true;
+      continue;
+    }
+    if (ch === '"') {
+      inDouble = true;
+      continue;
+    }
+    if (ch === '`') {
+      inBacktick = true;
       continue;
     }
     if (ch === '(') depth += 1;
@@ -451,7 +542,7 @@ function parseCreateTableStatement(
 
     // 剥离可选表级 CONSTRAINT <name> 前缀
     const strippedConstraint = clause.replace(
-      /^CONSTRAINT\s+(?:"[^"]+"|[a-zA-Z_][a-zA-Z0-9_$]*)\s+/i,
+      /^CONSTRAINT\s+(?:"[^"]+"|`[^`]+`|[a-zA-Z_][a-zA-Z0-9_$]*)\s+/i,
       '',
     );
 
@@ -468,7 +559,7 @@ function parseCreateTableStatement(
 
     // 表级 FOREIGN KEY (...) REFERENCES ...
     const fkMatch =
-      /^FOREIGN\s+KEY\s*\(([^)]+)\)\s*REFERENCES\s+((?:"[^"]+"|[a-zA-Z_][a-zA-Z0-9_$]*)(?:\.(?:"[^"]+"|[a-zA-Z_][a-zA-Z0-9_$]*))?)\s*(?:\(([^)]+)\))?/i.exec(
+      /^FOREIGN\s+KEY\s*\(([^)]+)\)\s*REFERENCES\s+((?:"[^"]+"|`[^`]+`|[a-zA-Z_][a-zA-Z0-9_$]*)(?:\.(?:"[^"]+"|`[^`]+`|[a-zA-Z_][a-zA-Z0-9_$]*))?)\s*(?:\(([^)]+)\))?/i.exec(
         strippedConstraint,
       );
     if (fkMatch !== null) {
@@ -542,9 +633,52 @@ function parseCreateTableStatement(
   return { schemaName, name: tableName, columns, compositeIndexes };
 }
 
+function parseAlterTableForeignKeys(
+  stmt: string,
+  foreignKeys: ParsedForeignKey[],
+): void {
+  const headerMatch =
+    /^ALTER\s+TABLE\s+(?:IF\s+EXISTS\s+)?(?:ONLY\s+)?((?:"[^"]+"|`[^`]+`|[a-zA-Z_][a-zA-Z0-9_$]*)(?:\.(?:"[^"]+"|`[^`]+`|[a-zA-Z_][a-zA-Z0-9_$]*))?)\s+([\s\S]+)$/i.exec(
+      stmt,
+    );
+  if (headerMatch === null) return;
+  const { tableName } = splitQualifiedName(headerMatch[1] ?? '');
+  if (tableName === '') return;
+
+  const actions = splitTopLevel(headerMatch[2] ?? '', ',');
+  for (const action of actions) {
+    const addMatch =
+      /^ADD\s+(?:CONSTRAINT\s+(?:"[^"]+"|`[^`]+`|[a-zA-Z_][a-zA-Z0-9_$]*)\s+)?FOREIGN\s+KEY\s*\(([^)]+)\)\s*REFERENCES\s+((?:"[^"]+"|`[^`]+`|[a-zA-Z_][a-zA-Z0-9_$]*)(?:\.(?:"[^"]+"|`[^`]+`|[a-zA-Z_][a-zA-Z0-9_$]*))?)\s*(?:\(([^)]+)\))?/i.exec(
+        action.trim(),
+      );
+    if (addMatch === null) continue;
+    const srcCols = (addMatch[1] ?? '')
+      .split(',')
+      .map((c) => stripQuotes(c))
+      .filter((c) => c !== '');
+    const { tableName: tgtTable } = splitQualifiedName(addMatch[2] ?? '');
+    const tgtCols = (addMatch[3] ?? 'id')
+      .split(',')
+      .map((c) => stripQuotes(c))
+      .filter((c) => c !== '');
+    for (let k = 0; k < srcCols.length; k += 1) {
+      const sc = srcCols[k];
+      const tc = tgtCols[k] ?? tgtCols[0] ?? 'id';
+      if (sc !== undefined && tgtTable !== '') {
+        foreignKeys.push({
+          sourceTable: tableName,
+          sourceColumn: sc,
+          targetTable: tgtTable,
+          targetColumn: tc,
+        });
+      }
+    }
+  }
+}
+
 function parseCreateIndexStatement(stmt: string): ParsedIndex | null {
   const match =
-    /^CREATE\s+(UNIQUE\s+)?INDEX\s+(?:CONCURRENTLY\s+)?(?:IF\s+NOT\s+EXISTS\s+)?(?:"[^"]+"|[a-zA-Z_][a-zA-Z0-9_$]*)\s+ON\s+(?:ONLY\s+)?((?:"[^"]+"|[a-zA-Z_][a-zA-Z0-9_$]*)(?:\.(?:"[^"]+"|[a-zA-Z_][a-zA-Z0-9_$]*))?)\s*(?:USING\s+[a-zA-Z_][a-zA-Z0-9_]*\s*)?\(([^)]+)\)/i.exec(
+    /^CREATE\s+(UNIQUE\s+)?INDEX\s+(?:CONCURRENTLY\s+)?(?:IF\s+NOT\s+EXISTS\s+)?(?:"[^"]+"|`[^`]+`|[a-zA-Z_][a-zA-Z0-9_$]*)\s+ON\s+(?:ONLY\s+)?((?:"[^"]+"|`[^`]+`|[a-zA-Z_][a-zA-Z0-9_$]*)(?:\.(?:"[^"]+"|`[^`]+`|[a-zA-Z_][a-zA-Z0-9_$]*))?)\s*(?:USING\s+[a-zA-Z_][a-zA-Z0-9_]*\s*)?\(([^)]+)\)/i.exec(
       stmt,
     );
   if (match === null) return null;
@@ -647,6 +781,8 @@ export function syncSqlDdlToWorkspace(
     } else if (/^CREATE\s+(?:UNIQUE\s+)?INDEX\b/i.test(stmt)) {
       const idx = parseCreateIndexStatement(stmt);
       if (idx !== null) parsedIndexes.push(idx);
+    } else if (/^ALTER\s+TABLE\b/i.test(stmt)) {
+      parseAlterTableForeignKeys(stmt, parsedForeignKeys);
     }
   }
 
@@ -656,6 +792,8 @@ export function syncSqlDdlToWorkspace(
     ...Object.keys(nextWorkspace.model.entities),
     ...Object.keys(nextWorkspace.model.relations),
     ...Object.keys(nextWorkspace.model.flows),
+    ...Object.keys(nextWorkspace.model.adrs ?? {}),
+    ...Object.keys(nextWorkspace.model.overlays ?? {}),
     ...Object.keys(nextWorkspace.views),
   ]);
 
@@ -928,6 +1066,14 @@ export function exportDatabaseToSqlDdl(
     dependents.set(tbl.id, new Set<string>());
   }
 
+  const formatQualifiedTable = (tbl: TableEntity): string => {
+    const schema = tbl.spec?.schemaName?.trim();
+    if (schema !== undefined && schema !== '' && schema !== 'public') {
+      return `${schema}.${tbl.name}`;
+    }
+    return tbl.name;
+  };
+
   for (const relId of Object.keys(workspace.model.relations).sort(compareAscii)) {
     const rel = workspace.model.relations[relId];
     if (rel === undefined || rel.kind !== 'foreign_key') continue;
@@ -939,7 +1085,7 @@ export function exportDatabaseToSqlDdl(
       const targetCol = parent.members?.find((m) => m.id === rel.target.memberId);
       if (targetCol !== undefined) {
         fkBySourceCol.set(`${child.id}:${rel.source.memberId}`, {
-          targetTableName: parent.name,
+          targetTableName: formatQualifiedTable(parent),
           targetColName: targetCol.name,
         });
       }
@@ -1000,6 +1146,8 @@ export function exportDatabaseToSqlDdl(
     const colLines: string[] = [];
     const indexStatements: string[] = [];
 
+    const qualifiedTableName = formatQualifiedTable(tbl);
+
     for (const col of columns) {
       const tokens: string[] = [col.name, col.dataType ?? 'text'];
       const cons = col.constraints ?? [];
@@ -1025,8 +1173,9 @@ export function exportDatabaseToSqlDdl(
       colLines.push(`  ${tokens.join(' ')}`);
 
       if (cons.includes('IDX')) {
+        const uniqueKw = cons.includes('UQ') ? 'UNIQUE ' : '';
         indexStatements.push(
-          `CREATE INDEX idx_${sanitizeSlug(tbl.name)}_${sanitizeSlug(col.name)} ON ${tbl.name} (${col.name});`,
+          `CREATE ${uniqueKw}INDEX idx_${sanitizeSlug(tbl.name)}_${sanitizeSlug(col.name)} ON ${qualifiedTableName} (${col.name});`,
         );
       }
     }
@@ -1040,12 +1189,12 @@ export function exportDatabaseToSqlDdl(
       if (cols.length >= 2) {
         const slugCols = cols.map(sanitizeSlug).join('_');
         indexStatements.push(
-          `CREATE INDEX idx_${sanitizeSlug(tbl.name)}_${slugCols} ON ${tbl.name} (${cols.join(', ')});`,
+          `CREATE INDEX idx_${sanitizeSlug(tbl.name)}_${slugCols} ON ${qualifiedTableName} (${cols.join(', ')});`,
         );
       }
     }
 
-    const tableSql = `CREATE TABLE ${tbl.name} (\n${colLines.join(',\n')}\n);`;
+    const tableSql = `CREATE TABLE ${qualifiedTableName} (\n${colLines.join(',\n')}\n);`;
     blocks.push(
       indexStatements.length > 0
         ? `${tableSql}\n\n${indexStatements.join('\n')}`

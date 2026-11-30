@@ -482,6 +482,7 @@ export function canPlaceEntityInView(
         };
       }
     }
+
     if (profile.contextKind === 'service_l3') {
       return {
         allowed: false,
@@ -521,6 +522,26 @@ export function canPlaceEntityInView(
 
   // 对已有模型实体执行跨作用域归属约束检查
   if (existingEntity !== undefined && view.rootEntityId !== undefined) {
+    if (profile.contextKind === 'system_arch') {
+      const rootEnt = model.entities[view.rootEntityId];
+      if (rootEnt !== undefined && rootEnt.kind === 'domain') {
+        const ownedByDomain =
+          existingEntity.id === rootEnt.id ||
+          existingEntity.parentId === undefined ||
+          existingEntity.parentId === rootEnt.id ||
+          hasAncestor(existingEntity, rootEnt.id, model.entities);
+        if (!ownedByDomain && existingEntity.parentId !== undefined) {
+          const ownerName =
+            model.entities[existingEntity.parentId]?.name ?? existingEntity.parentId;
+          return {
+            allowed: false,
+            reason: `实体「${existingEntity.name}」归属于「${ownerName}」，不可直接放入「${rootEnt.name}」L2 域视图`,
+            suggestedAction: `请前往「${ownerName}」视图查看，或在 L1 系统全局视图维护跨域调用`,
+          };
+        }
+      }
+    }
+
     if (profile.contextKind === 'service_l3') {
       const parentId = existingEntity.parentId;
       const ownedByThisService =

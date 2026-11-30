@@ -1318,7 +1318,7 @@ function parseEntity(
         `实体 "${id}"`,
         'kind',
         kindRaw,
-        ['domain', 'gateway', 'service', 'component', 'database', 'cache', 'queue', 'table', 'external'],
+        ['domain', 'gateway', 'service', 'component', 'database', 'cache', 'queue', 'table', 'cache_key', 'event_schema', 'external'],
         diagnostics,
         id,
       );
@@ -1646,7 +1646,13 @@ function parseAdr(
   }
   const title = readString(raw, 'title');
   const statusRaw = raw['status'];
-  const date = readString(raw, 'date');
+  const rawDate = raw['date'];
+  const date =
+    typeof rawDate === 'string'
+      ? rawDate
+      : rawDate instanceof Date && !Number.isNaN(rawDate.getTime())
+        ? rawDate.toISOString().slice(0, 10)
+        : undefined;
   const context = readString(raw, 'context');
   const decision = readString(raw, 'decision');
   if (
@@ -1857,7 +1863,7 @@ function parseViewDocument(
       `视图 "${id}"`,
       'kind',
       rawKind,
-      ['architecture', 'er', 'flow', 'deployment'],
+      ['architecture', 'er', 'flow'],
       diagnostics,
       id,
     );
@@ -2136,6 +2142,16 @@ export function deserializeWorkspaceWithDiagnostics(
     warnUnknownKeys(loaded, ALLOWED_FLOW_FILE_KEYS, filePath, filePath, diagnostics);
     if (isPlainRecord(loaded['flows'])) {
       for (const key of sortedKeys(loaded['flows'])) {
+        if (flows[key] !== undefined) {
+          diagnostics.push({
+            code: 'E_DUPLICATE_ID',
+            severity: 'error',
+            message: `重复的链路 ID "${key}"（已在前序流文件中定义）`,
+            filePath,
+            targetId: key,
+          });
+          continue;
+        }
         const parsed = parseFlow(key, loaded['flows'][key], filePath, diagnostics);
         if (parsed !== undefined) {
           flows[key] = parsed;

@@ -7,7 +7,11 @@
 // ============================================================================
 
 import yaml from 'js-yaml';
-import { ID_PATTERN, SUPPORTED_SCHEMA_VERSION } from '../schema/constants';
+import {
+  ID_PATTERN,
+  isDataSchemaEntityKind,
+  SUPPORTED_SCHEMA_VERSION,
+} from '../schema/constants';
 import type {
   Entity,
   EntityKind,
@@ -15,6 +19,7 @@ import type {
   Rect,
   Relation,
   RelationKind,
+  SemanticModel,
   ViewDocument,
   WorkspaceState,
 } from '../schema/types';
@@ -28,6 +33,7 @@ import {
 import { syncSqlDdlToWorkspace } from './ddlSync';
 import { parseK8sManifests } from './k8sImport';
 import { measureCardBounds } from './router';
+import { canPlaceEntityInView } from './viewRules';
 
 export type AssetSourceKind =
   | 'docker_compose'
@@ -202,10 +208,27 @@ function prefixForKind(kind: EntityKind): string {
   }
 }
 
+function shortStableHash(input: string): string {
+  let hash = 0x811c9dc5;
+  for (let i = 0; i < input.length; i += 1) {
+    hash ^= input.charCodeAt(i);
+    hash = Math.imul(hash, 0x01000193);
+  }
+  return (hash >>> 0).toString(16).padStart(8, '0').slice(0, 6);
+}
+
+function makeBoundedId(rawId: string, maxLen: number, fallback: string): string {
+  const candidate =
+    rawId.length <= maxLen
+      ? rawId
+      : `${rawId.slice(0, Math.max(8, maxLen - 7))}_${shortStableHash(rawId)}`;
+  return ID_PATTERN.test(candidate) ? candidate : fallback;
+}
+
 function makeEntityId(kind: EntityKind, rawName: string): string {
+  const prefix = prefixForKind(kind);
   const slug = sanitizeSlug(rawName);
-  const candidate = `${prefixForKind(kind)}${slug}`.slice(0, 60);
-  return ID_PATTERN.test(candidate) ? candidate : `${prefixForKind(kind)}item`;
+  return makeBoundedId(`${prefix}${slug}`, 60, `${prefix}item`);
 }
 
 function findEntityByNameOrMeta(
@@ -381,7 +404,7 @@ export function classifyRepoAssetFile(
     if (
       (base.endsWith('.yaml') || base.endsWith('.yml')) &&
       /(?:^|\n)apiVersion\s*:/m.test(content) &&
-      /(?:^|\n)kind\s*:\s*(Deployment|StatefulSet|DaemonSet|CronJob|Service|Ingress|Namespace)\b/m.test(content)
+      /(?:^|\n)kind\s*:\s*(Deployment|StatefulSet|DaemonSet|CronJob|Service|Ingress|Namespace|ConfigMap|ServiceAccount|List)\b/m.test(content)
     ) {
       return 'kubernetes';
     }
@@ -391,7 +414,12 @@ export function classifyRepoAssetFile(
 }
 
 export function parseSourcesConfig(rawYaml: string): SourcesConfig {
-  const loaded = yaml.load(rawYaml);
+  let loaded: unknown;
+  try {
+    loaded = yaml.load(rawYaml);
+  } catch {
+    return { schemaVersion: SUPPORTED_SCHEMA_VERSION, sources: [] };
+  }
   if (!isPlainRecord(loaded) || !Array.isArray(loaded['sources'])) {
     return { schemaVersion: SUPPORTED_SCHEMA_VERSION, sources: [] };
   }
@@ -451,8 +479,18 @@ export function parseStagingDocument(rawYaml: string): StagingDocument | null {
   const scannedFiles = Array.isArray(loaded['scannedFiles'])
     ? loaded['scannedFiles'].filter((f): f is string => typeof f === 'string')
     : [];
+  const rawGenAt = loaded['generatedAt'];
   const generatedAt =
-    typeof loaded['generatedAt'] === 'string' ? loaded['generatedAt'] : new Date().toISOString();
+    typeof rawGenAt === 'string'
+      ? rawGenAt
+      : rawGenAt instanceof Date && !Number.isNaN(rawGenAt.getTime())
+        ? rawGenAt.toISOString()
+        : new Date().toISOString();
+
+  const validItemKinds = new Set<string>(['entity', 'relation', 'member']);
+  const validActions = new Set<string>(['create', 'update']);
+  const validConfidences = new Set<string>(['high', 'medium', 'low']);
+  const validStatuses = new Set<string>(['pending', 'accepted', 'rejected']);
 
   const candidates: CandidateItem[] = [];
   for (const rawItem of loaded['candidates']) {
@@ -460,9 +498,13 @@ export function parseStagingDocument(rawYaml: string): StagingDocument | null {
     if (
       typeof rawItem['id'] !== 'string' ||
       typeof rawItem['itemKind'] !== 'string' ||
+      !validItemKinds.has(rawItem['itemKind']) ||
       typeof rawItem['action'] !== 'string' ||
+      !validActions.has(rawItem['action']) ||
       typeof rawItem['confidence'] !== 'string' ||
+      !validConfidences.has(rawItem['confidence']) ||
       typeof rawItem['status'] !== 'string' ||
+      !validStatuses.has(rawItem['status']) ||
       typeof rawItem['title'] !== 'string' ||
       typeof rawItem['summary'] !== 'string' ||
       !isPlainRecord(rawItem['evidence'])
@@ -656,17 +698,21 @@ export function scanAssetsToStaging(
         if (dstInfo === undefined || srcInfo.id === dstInfo.id) continue;
         if (hasFormalRelation(srcInfo.id, dstInfo.id)) continue;
 
-        const relId = `rel_${sanitizeSlug(srcInfo.id)}_${sanitizeSlug(dstInfo.id)}`.slice(0, 60);
+        const relId = makeBoundedId(
+          `rel_${sanitizeSlug(srcInfo.id)}_${sanitizeSlug(dstInfo.id)}`,
+          60,
+          `rel_dep_${sanitizeSlug(depName)}`,
+        );
         const relKind = inferRelationKind(dstInfo.kind);
         const relation: Relation = {
-          id: ID_PATTERN.test(relId) ? relId : `rel_dep_${sanitizeSlug(depName)}`,
+          id: relId,
           kind: relKind,
           source: { entityId: srcInfo.id },
           target: { entityId: dstInfo.id },
           protocol: relKind === 'data_rw' ? 'TCP/DB' : relKind === 'async' ? 'Async' : 'HTTP/gRPC',
           label: `${svc.serviceName} -> ${depName}`,
         };
-        const candId = `cand_rel_${relation.id}`;
+        const candId = makeBoundedId(`cand_rel_${relation.id}`, 64, `cand_rel_${shortStableHash(relation.id)}`);
         registerCandidate({
           id: candId,
           itemKind: 'relation',
@@ -706,27 +752,17 @@ export function scanAssetsToStaging(
     }
   }
 
-  // 合并全仓 K8s YAML 为一次联合解析，以捕获跨文件的环境变量服务引用（如 frontend.yaml 引用 ledgerwriter.yaml 的 Service）
-  const combinedK8sDeps: Array<{
-    filePath: string;
-    dep: ReturnType<typeof parseK8sManifests>['dependencies'][number];
-  }> = [];
-  if (k8sAssets.length > 1) {
-    try {
-      const mergedK8s = parseK8sManifests(k8sAssets.map((a) => a.content).join('\n---\n'));
-      const fallbackPath = k8sAssets[0]?.filePath ?? 'kubernetes';
-      for (const dep of mergedK8s.dependencies) {
-        combinedK8sDeps.push({ filePath: fallbackPath, dep });
-      }
-    } catch {
-      // 单文件解析结果兜底
-    }
-  }
-
   const nsToDomainId = new Map<string, string>();
   const workloadToEntityId = new Map<string, { id: string; kind: EntityKind }>();
   const configMapToEntityId = new Map<string, { id: string; kind: EntityKind }>();
   const serviceAccountToEntityId = new Map<string, { id: string; kind: EntityKind }>();
+  const workloadSourceFile = new Map<string, string>();
+
+  // 优先收集单文件精确证据依赖，再补充跨文件联合解析发现的跨文件依赖，避免跨文件 fallback 路径覆盖单文件精确证据
+  const combinedK8sDeps: Array<{
+    filePath: string;
+    dep: ReturnType<typeof parseK8sManifests>['dependencies'][number];
+  }> = [];
 
   for (const { filePath, parsed: parsedK8s } of k8sParsedEntries) {
     for (const ns of parsedK8s.namespaces) {
@@ -772,6 +808,10 @@ export function scanAssetsToStaging(
           : w.k8sKind === 'ServiceAccount'
             ? serviceAccountToEntityId
             : workloadToEntityId;
+
+      if (w.k8sKind !== 'ConfigMap' && w.k8sKind !== 'ServiceAccount' && !workloadSourceFile.has(w.name)) {
+        workloadSourceFile.set(w.name, filePath);
+      }
 
       if (targetMap.has(w.name)) continue;
 
@@ -845,6 +885,22 @@ export function scanAssetsToStaging(
     }
   }
 
+  // 合并全仓 K8s YAML 为一次联合解析，以捕获跨文件的环境变量/Service/Ingress 引用（追加在单文件之后）
+  if (k8sAssets.length > 1) {
+    try {
+      const mergedK8s = parseK8sManifests(k8sAssets.map((a) => a.content).join('\n---\n'));
+      const fallbackPath = k8sAssets[0]?.filePath ?? 'kubernetes';
+      for (const dep of mergedK8s.dependencies) {
+        combinedK8sDeps.push({
+          filePath: workloadSourceFile.get(dep.sourceName) ?? fallbackPath,
+          dep,
+        });
+      }
+    } catch {
+      // 单文件解析结果兜底
+    }
+  }
+
   const seenK8sRelPair = new Set<string>();
   for (const { filePath, dep } of combinedK8sDeps) {
     const src = workloadToEntityId.get(dep.sourceName);
@@ -860,20 +916,24 @@ export function scanAssetsToStaging(
     seenK8sRelPair.add(pairKey);
     if (hasFormalRelation(src.id, dst.id)) continue;
 
-    const relId = `rel_${sanitizeSlug(src.id)}_${sanitizeSlug(dst.id)}`.slice(0, 60);
+    const relId = makeBoundedId(
+      `rel_${sanitizeSlug(src.id)}_${sanitizeSlug(dst.id)}`,
+      60,
+      `rel_k8s_${sanitizeSlug(dep.targetName)}`,
+    );
     const relKind: RelationKind =
       dep.targetK8sKind === 'ConfigMap' || dep.targetK8sKind === 'ServiceAccount'
         ? 'depends'
         : inferRelationKind(dst.kind);
     const relation: Relation = {
-      id: ID_PATTERN.test(relId) ? relId : `rel_k8s_${sanitizeSlug(dep.targetName)}`,
+      id: relId,
       kind: relKind,
       source: { entityId: src.id },
       target: { entityId: dst.id },
       protocol: dep.protocol,
       label: dep.label,
     };
-    const candId = `cand_rel_${relation.id}`;
+    const candId = makeBoundedId(`cand_rel_${relation.id}`, 64, `cand_rel_${shortStableHash(relation.id)}`);
     registerCandidate({
       id: candId,
       itemKind: 'relation',
@@ -977,9 +1037,9 @@ export function scanAssetsToStaging(
       if (targetEnt === undefined) continue;
       const existingNames = new Set((targetEnt.members ?? []).map((m) => m.name.toLowerCase()));
       if (existingNames.has(ep.name.toLowerCase())) continue;
-      const memberId = `ep_${sanitizeSlug(ep.name)}`.slice(0, 60);
+      const memberId = makeBoundedId(`ep_${sanitizeSlug(ep.name)}`, 60, 'ep_item');
       const member: EntityMember = {
-        id: ID_PATTERN.test(memberId) ? memberId : `ep_item`,
+        id: memberId,
         name: ep.name,
         kind: 'endpoint',
         ...(ep.dataType !== undefined ? { dataType: ep.dataType } : {}),
@@ -988,7 +1048,11 @@ export function scanAssetsToStaging(
         ...(ep.requestFields !== undefined ? { requestFields: ep.requestFields } : {}),
         ...(ep.responseFields !== undefined ? { responseFields: ep.responseFields } : {}),
       };
-      const candId = `cand_mem_${targetEnt.id}_${member.id}`.slice(0, 64);
+      const candId = makeBoundedId(
+        `cand_mem_${targetEnt.id}_${member.id}`,
+        64,
+        `cand_mem_${shortStableHash(`${targetEnt.id}_${member.id}`)}`,
+      );
       registerCandidate({
         id: candId,
         itemKind: 'member',
@@ -1020,7 +1084,8 @@ export function scanAssetsToStaging(
     }
   }
 
-  // 4. SQL DDL 扫描 -> 发现未登记表或外键并生成候选实体/关系（不修改原 workspace）
+  // 4. SQL DDL 扫描 -> 按目标库累积上下文以支持跨文件外键，同时保留单文件精确证据（不修改原 workspace）
+  const sqlWsByDb = new Map<string, WorkspaceState>();
   for (const asset of assets.filter((a) => a.kind === 'sql_ddl')) {
     const dbEnt =
       (asset.targetDatabaseId !== undefined
@@ -1031,17 +1096,21 @@ export function scanAssetsToStaging(
     // 若当前正式模型中尚无 database 实体，传空字符串以避免硬塞不存在的 db_main 制造 W_DANGLING_PARENT
     const dbId = dbEnt?.id ?? '';
     const erViewId = erView?.id ?? Object.keys(workspace.views)[0] ?? 'view_er';
+    const baseSqlWs = sqlWsByDb.get(dbId) ?? workspace;
+    const beforeEntityIds = new Set(Object.keys(baseSqlWs.model.entities));
+    const beforeRelationIds = new Set(Object.keys(baseSqlWs.model.relations));
 
     let synced;
     try {
-      synced = syncSqlDdlToWorkspace(workspace, dbId, erViewId, asset.content);
+      synced = syncSqlDdlToWorkspace(baseSqlWs, dbId, erViewId, asset.content);
     } catch {
       continue;
     }
+    sqlWsByDb.set(dbId, synced.workspace);
 
     for (const [tableId, tbl] of Object.entries(synced.workspace.model.entities)) {
-      if (workspace.model.entities[tableId] !== undefined || tbl.kind !== 'table') continue;
-      const candId = `cand_ent_${tableId}`;
+      if (beforeEntityIds.has(tableId) || tbl.kind !== 'table') continue;
+      const candId = makeBoundedId(`cand_ent_${tableId}`, 64, `cand_ent_${shortStableHash(tableId)}`);
       registerCandidate({
         id: candId,
         itemKind: 'entity',
@@ -1069,9 +1138,9 @@ export function scanAssetsToStaging(
     }
 
     for (const [relId, rel] of Object.entries(synced.workspace.model.relations)) {
-      if (workspace.model.relations[relId] !== undefined) continue;
+      if (beforeRelationIds.has(relId)) continue;
       if (rel.kind !== 'foreign_key') continue;
-      const candId = `cand_rel_${relId}`;
+      const candId = makeBoundedId(`cand_rel_${relId}`, 64, `cand_rel_${shortStableHash(relId)}`);
       registerCandidate({
         id: candId,
         itemKind: 'relation',
@@ -1224,16 +1293,35 @@ export function applyCandidateDecisions(
       nextEntities[ent.id] = { ...ent };
       appliedEntityIds.push(ent.id);
 
-      // 若指定了目标视图且实体尚不在视图中，分配非重叠坐标（保持 Model/View 隔离）
+      const nextModel: SemanticModel = {
+        ...workspace.model,
+        entities: nextEntities,
+        relations: nextRelations,
+      };
+
+      // 若指定了目标视图且实体尚不在视图中，校验视图准入规则后再分配非重叠坐标（保持 Model/View 隔离）
       const resolvedViewId =
         targetViewId !== undefined && nextViews[targetViewId] !== undefined
           ? targetViewId
-          : ent.kind === 'table'
-            ? Object.values(nextViews).find((v) => v.kind === 'er')?.id
-            : Object.values(nextViews).find((v) => v.kind === 'architecture')?.id;
+          : isDataSchemaEntityKind(ent.kind)
+            ? Object.values(nextViews).find(
+                (v) =>
+                  v.kind === 'er' &&
+                  canPlaceEntityInView(nextModel, v, ent.kind, ent).allowed,
+              )?.id
+            : Object.values(nextViews).find(
+                (v) =>
+                  v.kind === 'architecture' &&
+                  canPlaceEntityInView(nextModel, v, ent.kind, ent).allowed,
+              )?.id;
       if (resolvedViewId !== undefined) {
         const view = nextViews[resolvedViewId];
-        if (view !== undefined && view.nodes[ent.id] === undefined && ent.kind !== 'domain') {
+        if (
+          view !== undefined &&
+          view.nodes[ent.id] === undefined &&
+          ent.kind !== 'domain' &&
+          canPlaceEntityInView(nextModel, view, ent.kind, ent).allowed
+        ) {
           const pos = findNonOverlappingSlot(view, nextEntities, ent);
           view.nodes[ent.id] = { x: pos.x, y: pos.y };
         }

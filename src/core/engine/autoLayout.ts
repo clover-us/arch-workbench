@@ -16,7 +16,7 @@ import type {
 } from '../schema/types';
 import { lintViewCanvas } from './canvasLint';
 import { projectView } from './projection';
-import { measureCardBounds } from './router';
+import { measureCardBounds, resolveEffectiveLod } from './utils/cardMetrics';
 import { canPlaceEntityInView } from './viewRules';
 
 export type LayoutDirection = 'LR' | 'TB';
@@ -227,11 +227,11 @@ export function computeAutoLayout(
     layerOf.set(id, initialLayer);
   }
 
+  let queueHead = 0;
   const processQueue = (): void => {
-    let head = 0;
-    while (head < queue.length) {
-      const u = queue[head];
-      head += 1;
+    while (queueHead < queue.length) {
+      const u = queue[queueHead];
+      queueHead += 1;
       if (u === undefined || processed.has(u)) continue;
       processed.add(u);
       const uLayer = layerOf.get(u) ?? 0;
@@ -380,7 +380,8 @@ export function computeAutoLayout(
     const ent = model.entities[id];
     const np = nextNodes[id];
     if (ent === undefined || np === undefined) continue;
-    const measured = measureCardBounds(ent, 0, 0, lod, np.collapsed ?? false);
+    const effLod = resolveEffectiveLod(lod, np.lodOverride);
+    const measured = measureCardBounds(ent, 0, 0, effLod, np.collapsed ?? false);
     sizeById.set(id, {
       width: np.width ?? measured.width,
       height: np.height ?? measured.height,
@@ -567,7 +568,13 @@ export function computeAutoLayout(
         const ent = model.entities[nid];
         const b =
           ent !== undefined
-            ? measureCardBounds(ent, origNode.x, origNode.y, lod, origNode.collapsed === true)
+            ? measureCardBounds(
+                ent,
+                origNode.x,
+                origNode.y,
+                resolveEffectiveLod(lod, origNode.lodOverride),
+                origNode.collapsed === true,
+              )
             : { x: origNode.x, y: origNode.y, width: origNode.width ?? 230, height: origNode.height ?? 100 };
         const cx = origNode.x + (origNode.width ?? b.width) / 2;
         const cy = origNode.y + (origNode.height ?? b.height) / 2;
@@ -592,7 +599,13 @@ export function computeAutoLayout(
         const ent = model.entities[mid];
         const b =
           ent !== undefined
-            ? measureCardBounds(ent, np.x, np.y, lod, np.collapsed === true)
+            ? measureCardBounds(
+                ent,
+                np.x,
+                np.y,
+                resolveEffectiveLod(lod, np.lodOverride),
+                np.collapsed === true,
+              )
             : { x: np.x, y: np.y, width: np.width ?? 230, height: np.height ?? 100 };
         const w = np.width ?? b.width;
         const h = np.height ?? b.height;

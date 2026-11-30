@@ -137,7 +137,9 @@ function inferEntityKindFromCompose(serviceName: string, image?: string): Entity
 
 function inferEngineLabel(image: string | undefined, kind: EntityKind): string {
   if (image !== undefined && image.trim() !== '') {
-    const base = image.split('/').pop() ?? image;
+    // 先剥离 @sha256:... digest，避免把 64 位哈希误当成版本标签
+    const withoutDigest = image.split('@')[0] ?? image;
+    const base = withoutDigest.split('/').pop() ?? withoutDigest;
     const [repo, tag] = base.split(':');
     const cleanRepo = repo ?? base;
     const prettyRepo = cleanRepo.charAt(0).toUpperCase() + cleanRepo.slice(1);
@@ -297,7 +299,14 @@ function findMatchingEntity(
   const targetTokens = normalizeMatchTokens(service.serviceName);
 
   for (const ent of Object.values(entities)) {
-    if (ent.kind === 'table' || ent.kind === 'domain') continue;
+    if (
+      ent.kind === 'table' ||
+      ent.kind === 'cache_key' ||
+      ent.kind === 'event_schema' ||
+      ent.kind === 'domain'
+    ) {
+      continue;
+    }
     if (ent.meta?.['composeService']?.toLowerCase() === service.serviceName.toLowerCase()) {
       return ent;
     }
@@ -461,6 +470,8 @@ export function importDockerComposeToWorkspace(
     ...Object.keys(next.model.entities),
     ...Object.keys(next.model.relations),
     ...Object.keys(next.model.flows),
+    ...Object.keys(next.model.adrs ?? {}),
+    ...Object.keys(next.model.overlays ?? {}),
     ...Object.keys(next.views),
   ]);
 
@@ -569,33 +580,89 @@ export interface ParsedEndpointSpec {
   responseFields?: ContractField[];
 }
 
+/**
+ * 使用括号深度扫描解析 Protobuf message 块（正确兼容嵌套 message / enum / oneof，不再在首个 '}' 截断）
+ */
 function parseProtoMessages(cleanedProto: string): Map<string, ContractField[]> {
   const messages = new Map<string, ContractField[]>();
-  const msgRegex = /\bmessage\s+([A-Za-z_][A-Za-z0-9_]*)\s*\{([^}]*)\}/g;
-  let match = msgRegex.exec(cleanedProto);
+  const headerRegex = /\bmessage\s+([A-Za-z_][A-Za-z0-9_]*)\s*\{/g;
+  let match = headerRegex.exec(cleanedProto);
   while (match !== null) {
     const msgName = match[1] ?? '';
-    const body = match[2] ?? '';
+    const openBraceIdx = match.index + match[0].length - 1;
+    let depth = 0;
+    let closeIdx = -1;
+    for (let i = openBraceIdx; i < cleanedProto.length; i += 1) {
+      const ch = cleanedProto[i];
+      if (ch === '{') depth += 1;
+      else if (ch === '}') {
+        depth -= 1;
+        if (depth === 0) {
+          closeIdx = i;
+          break;
+        }
+      }
+    }
+    if (closeIdx < 0) break;
+
+    // 提取仅属于本 message 顶层（含 oneof 内字段、排除嵌套 message/enum 子块）的声明体
+    const rawBody = cleanedProto.slice(openBraceIdx + 1, closeIdx);
+    let topLevelBody = '';
+    let subDepth = 0;
+    let inOneOf = false;
+    for (let i = 0; i < rawBody.length; i += 1) {
+      const ch = rawBody[i] ?? '';
+      if (subDepth === 0 && ch === '{') {
+        const prefix = rawBody.slice(Math.max(0, i - 48), i);
+        inOneOf = /\boneof\s+[A-Za-z_][A-Za-z0-9_]*\s*$/.test(prefix);
+        subDepth = 1;
+        topLevelBody += inOneOf ? '\n' : ' ';
+        continue;
+      }
+      if (subDepth > 0) {
+        if (ch === '{') subDepth += 1;
+        else if (ch === '}') {
+          subDepth -= 1;
+          if (subDepth === 0) {
+            inOneOf = false;
+            topLevelBody += '\n';
+          }
+        } else if (inOneOf && subDepth === 1) {
+          topLevelBody += ch;
+        }
+        continue;
+      }
+      topLevelBody += ch;
+    }
+
     const fields: ContractField[] = [];
     const fieldRegex =
       /(?:^|[;\n])\s*(repeated|optional|required)?\s*(map\s*<[^>]+>|[A-Za-z0-9_.]+)\s+([A-Za-z_][A-Za-z0-9_]*)\s*=\s*\d+/g;
-    let fMatch = fieldRegex.exec(body);
+    let fMatch = fieldRegex.exec(topLevelBody);
     while (fMatch !== null) {
       const qualifier = (fMatch[1] ?? '').trim();
       const fieldType = (fMatch[2] ?? '').replace(/\s+/g, '');
       const fieldName = (fMatch[3] ?? '').trim();
-      if (fieldName !== '' && fieldType !== '' && fieldType !== 'reserved' && fieldType !== 'option') {
+      if (
+        fieldName !== '' &&
+        fieldType !== '' &&
+        fieldType !== 'reserved' &&
+        fieldType !== 'option' &&
+        fieldType !== 'oneof'
+      ) {
         const cf: ContractField = { name: fieldName, type: fieldType };
         if (qualifier === 'repeated') cf.repeated = true;
         if (qualifier === 'required') cf.required = true;
         fields.push(cf);
       }
-      fMatch = fieldRegex.exec(body);
+      fMatch = fieldRegex.exec(topLevelBody);
     }
-    if (msgName !== '' && fields.length > 0) {
+    if (msgName !== '' && fields.length > 0 && !messages.has(msgName)) {
       messages.set(msgName, fields);
     }
-    match = msgRegex.exec(cleanedProto);
+    // 继续扫描（允许同时解析内部嵌套 message）
+    headerRegex.lastIndex = openBraceIdx + 1;
+    match = headerRegex.exec(cleanedProto);
   }
   return messages;
 }
@@ -613,10 +680,48 @@ export function detectApiContractFormat(raw: string): ApiContractFormat {
   return 'openapi';
 }
 
+/**
+ * 词法安全地剥离 Protobuf 注释，完整保护字符串字面量内的 `//` 与 `/*`（例如 https:// URL option）
+ */
 function stripProtoComments(src: string): string {
-  return src
-    .replace(/\/\*[\s\S]*?\*\//g, ' ')
-    .replace(/\/\/[^\n]*/g, '');
+  let out = '';
+  let i = 0;
+  let quote: '"' | "'" | null = null;
+  while (i < src.length) {
+    const ch = src[i] ?? '';
+    const next = src[i + 1] ?? '';
+    if (quote !== null) {
+      out += ch;
+      if (ch === '\\' && i + 1 < src.length) {
+        out += next;
+        i += 2;
+        continue;
+      }
+      if (ch === quote) quote = null;
+      i += 1;
+      continue;
+    }
+    if (ch === '"' || ch === "'") {
+      quote = ch;
+      out += ch;
+      i += 1;
+      continue;
+    }
+    if (ch === '/' && next === '/') {
+      while (i < src.length && src[i] !== '\n') i += 1;
+      continue;
+    }
+    if (ch === '/' && next === '*') {
+      i += 2;
+      while (i < src.length && !(src[i] === '*' && src[i + 1] === '/')) i += 1;
+      i += 2;
+      out += ' ';
+      continue;
+    }
+    out += ch;
+    i += 1;
+  }
+  return out;
 }
 
 function extractProtoServiceBlocks(
@@ -877,9 +982,16 @@ export function detectArchitectureDrift(
       }
     }
 
-    // 检查模型中有但 Compose 中已移除的服务/中间件
+    // 检查模型中有但 Compose 中已移除的服务/中间件（排除逻辑域、外部系统、内部组件与多形态数据模型）
     for (const ent of Object.values(workspace.model.entities)) {
-      if (ent.kind === 'domain' || ent.kind === 'table' || ent.kind === 'external' || ent.kind === 'component') {
+      if (
+        ent.kind === 'domain' ||
+        ent.kind === 'table' ||
+        ent.kind === 'cache_key' ||
+        ent.kind === 'event_schema' ||
+        ent.kind === 'external' ||
+        ent.kind === 'component'
+      ) {
         continue;
       }
       if (!matchedEntityIds.has(ent.id)) {

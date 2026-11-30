@@ -136,7 +136,9 @@ export function generateArchitectureRfcBundle(
   const renderViewAsset = (viewId: string): { relPath: string; svg: string } => {
     const res = generateStandaloneSvg(workspace, viewId, theme, svgOpts);
     const relPath = `${svgDir}/${viewId}-${theme}.svg`;
-    assets[relPath] = res.svg;
+    if (svgMode !== 'none') {
+      assets[relPath] = res.svg;
+    }
     svgByKey.set(viewId, res.svg);
     return { relPath, svg: res.svg };
   };
@@ -152,7 +154,9 @@ export function generateArchitectureRfcBundle(
         : undefined,
     );
     const relPath = `${svgDir}/flow-${flow.id}-${theme}.svg`;
-    assets[relPath] = res.svg;
+    if (svgMode !== 'none') {
+      assets[relPath] = res.svg;
+    }
     svgByKey.set(`flow:${flow.id}`, res.svg);
     return { relPath, svg: res.svg };
   };

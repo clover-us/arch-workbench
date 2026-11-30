@@ -16,7 +16,7 @@ import type {
   WorkspaceState,
 } from '../schema/types';
 import { projectView } from './projection';
-import { measureCardBounds, routeViewEdges } from './router';
+import { measureCardBounds, resolveEffectiveLod, routeViewEdges } from './router';
 
 export interface CanvasLintOptions {
   /** 检查使用的目标 LOD（默认 architecture 用 standard，er 用 detail） */
@@ -146,16 +146,17 @@ export function lintViewCanvas(
 
   const warnings: DiagnosticItem[] = [];
   const proj = projectView(model, view);
-  const routed = routeViewEdges(model, view, proj.edges, lod);
+  const routed = routeViewEdges(model, view, proj.edges, lod, undefined, proj.visibleNodeIds);
 
-  // 1. 构建全部可见卡片的精确包围盒（排除 domain 分组标签以防误报）
+  // 1. 构建全部可见卡片的精确包围盒（排除 domain 分组标签以防误报，并统一遵守 node.lodOverride）
   const cardRects = new Map<string, Rect>();
   const orderedNodeIds = [...proj.visibleNodeIds].sort(compareAscii);
   for (const nid of orderedNodeIds) {
     const ent = model.entities[nid];
     const np = view.nodes[nid];
     if (ent === undefined || np === undefined || ent.kind === 'domain') continue;
-    const measured = measureCardBounds(ent, np.x, np.y, lod, np.collapsed ?? false);
+    const effLod = resolveEffectiveLod(lod, np.lodOverride);
+    const measured = measureCardBounds(ent, np.x, np.y, effLod, np.collapsed ?? false);
     cardRects.set(nid, {
       x: np.x,
       y: np.y,
@@ -223,9 +224,8 @@ export function lintViewCanvas(
       }
     }
 
-    const labelText = [edge.protocols.join('/'), edge.badgeText]
-      .filter((s) => s !== undefined && s !== '')
-      .join(' · ');
+    const labelText =
+      edge.badgeText !== '' ? edge.badgeText : edge.protocols.join('/');
     if (labelText !== '') {
       labelBoxes.push({
         edgeId: edge.id,

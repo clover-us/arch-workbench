@@ -31,7 +31,7 @@ export interface ExternalFileChangeEvent {
 }
 
 /**
- * 底层传输契约（供 Tauri 2.0 + Go fsnotify 侧车桥接或本地集成测试实现）：
+ * 底层传输契约（供 Tauri 2.0 纯 Rust notify 宿主或本地集成测试实现）：
  * 保持 src/core/storage/nativeFs.ts 100% 纯 TypeScript，零 DOM/Window/框架依赖。
  */
 export interface NativeFsTransport {
@@ -93,6 +93,7 @@ export class NativeFsAdapter implements WorkspaceStorageAdapter {
   /** 记录各文件最近一次已知状态的确定性序列化快照，确保未改动文件绝不因手工排版差异被误重写 */
   private canonicalFiles = new Map<string, string>();
   private readonly lastWrittenHash = new Map<string, string>();
+  private readonly selfDeletedAt = new Map<string, number>();
   private readonly externalHandlers = new Set<(changedPath: string, content: string) => void>();
   private unsubscribeTransport: (() => void) | null = null;
   private cachedGitStatus: GitStatusInfo = {
@@ -129,6 +130,12 @@ export class NativeFsAdapter implements WorkspaceStorageAdapter {
     this.baselineFiles = new Map();
     this.currentFiles = new Map();
     this.lastWrittenHash.clear();
+    this.selfDeletedAt.clear();
+
+    // 紧接 openWorkspace 注册外部变更监听，消除等待 getGitStatus 窗口期漏收事件
+    this.unsubscribeTransport = this.transport.subscribeExternalChange((event) => {
+      this.handleTransportExternalChange(event);
+    });
 
     const normalizedFiles: SerializedWorkspaceFiles = {};
     for (const rawPath of Object.keys(opened.files).sort(compareAscii)) {
@@ -141,11 +148,6 @@ export class NativeFsAdapter implements WorkspaceStorageAdapter {
     }
 
     this.cachedGitStatus = await this.transport.getGitStatus();
-
-    // 订阅 Go fsnotify 外部变更事件并执行 SHA-256 防回声过滤
-    this.unsubscribeTransport = this.transport.subscribeExternalChange((event) => {
-      this.handleTransportExternalChange(event);
-    });
 
     const { workspace, rawEntityFileSource, diagnostics } =
       deserializeWorkspaceWithDiagnostics(normalizedFiles);
@@ -173,6 +175,11 @@ export class NativeFsAdapter implements WorkspaceStorageAdapter {
     }
 
     if (event.deleted === true) {
+      const deletedTs = this.selfDeletedAt.get(normPath);
+      if (deletedTs !== undefined && Date.now() - deletedTs < 1500) {
+        this.selfDeletedAt.delete(normPath);
+        return;
+      }
       this.lastWrittenHash.delete(normPath);
       this.currentFiles.delete(normPath);
       this.canonicalFiles.delete(normPath);
@@ -190,6 +197,8 @@ export class NativeFsAdapter implements WorkspaceStorageAdapter {
       return;
     }
 
+    // 同步刷新为外部最新哈希，防止外部 git restore / Ctrl+Z 回滚至先前自写版本时被误判为自身回声
+    this.lastWrittenHash.set(normPath, incomingHash);
     this.currentFiles.set(normPath, event.content);
     // 同步刷新规范化基线，避免下一次保存其他文件时误写此外部文件
     const currentSnapshot: SerializedWorkspaceFiles = {};
@@ -261,14 +270,29 @@ export class NativeFsAdapter implements WorkspaceStorageAdapter {
     // 原子落盘：先登记 SHA-256 防回声表，再调用原子写盘
     for (const [normPath, content] of changedEntries) {
       const hash = sha256Hex(content);
+      const prevHash = this.lastWrittenHash.get(normPath);
       this.lastWrittenHash.set(normPath, hash);
+      this.selfDeletedAt.delete(normPath);
       try {
         const res = await this.transport.writeFileAtomic(normPath, content);
         this.lastWrittenHash.set(normPath, res.sha256 || hash);
         this.currentFiles.set(normPath, content);
       } catch (err) {
-        this.lastWrittenHash.delete(normPath);
+        if (prevHash !== undefined) this.lastWrittenHash.set(normPath, prevHash);
+        else this.lastWrittenHash.delete(normPath);
         throw err;
+      }
+    }
+
+    // 同步更新 canonicalFiles，避免后续 writeWorkspace 比对过期规范化快照
+    if (candidateFiles[WORKSPACE_FILE_PATHS.WORKSPACE] !== undefined) {
+      const reparsed = deserializeWorkspaceWithDiagnostics(candidateFiles);
+      const nextCanonical = serializeWorkspace(reparsed.workspace);
+      for (const [normPath] of changedEntries) {
+        const canonical = nextCanonical[normPath];
+        if (canonical !== undefined) {
+          this.canonicalFiles.set(normPath, canonical);
+        }
       }
     }
   }
@@ -317,7 +341,13 @@ export class NativeFsAdapter implements WorkspaceStorageAdapter {
 
     for (const existingPath of Array.from(this.currentFiles.keys()).sort(compareAscii)) {
       if (serialized[existingPath] === undefined) {
-        await this.transport.deleteFile(existingPath);
+        this.selfDeletedAt.set(existingPath, Date.now());
+        try {
+          await this.transport.deleteFile(existingPath);
+        } catch (err) {
+          this.selfDeletedAt.delete(existingPath);
+          throw err;
+        }
         this.currentFiles.delete(existingPath);
         this.canonicalFiles.delete(existingPath);
         this.lastWrittenHash.delete(existingPath);
@@ -338,29 +368,37 @@ export class NativeFsAdapter implements WorkspaceStorageAdapter {
     ]);
     const sorted = Array.from(allPaths).sort(compareAscii);
 
-    const statuses: FileStatus[] = [];
-    for (const path of sorted) {
-      const currentContent = this.currentFiles.get(path) ?? '';
-      let baselineContent = this.baselineFiles.get(path) ?? '';
+    // 仅对 Git 脏文件或与会话基线有差异的文件并发拉取 Git HEAD 基线，消除 N+1 串行 git 进程风暴
+    const statuses = await Promise.all(
+      sorted.map(async (path): Promise<FileStatus> => {
+        const currentContent = this.currentFiles.get(path) ?? '';
+        let baselineContent = this.baselineFiles.get(path) ?? '';
+        const gitDirtyKind = this.cachedGitStatus.dirtyFiles[path];
 
-      if (this.cachedGitStatus.isGitRepo) {
-        const gitHeadContent = await this.transport.getGitBaseline(path);
-        if (gitHeadContent !== null) {
-          baselineContent = gitHeadContent;
-        } else if (this.cachedGitStatus.dirtyFiles[path] === 'untracked') {
-          baselineContent = '';
+        if (this.cachedGitStatus.isGitRepo) {
+          if (gitDirtyKind === 'untracked') {
+            baselineContent = '';
+          } else if (gitDirtyKind !== undefined || baselineContent !== currentContent) {
+            const gitHeadContent = await this.transport.getGitBaseline(path);
+            if (gitHeadContent !== null) {
+              baselineContent = gitHeadContent;
+            }
+          } else {
+            // Git 报告该文件干净且会话内无修改，HEAD 基线即当前内容
+            baselineContent = currentContent;
+          }
         }
-      }
 
-      const dirty = baselineContent !== currentContent;
-      statuses.push({
-        path,
-        dirty,
-        baselineContent,
-        currentContent,
-        diff: dirty ? computeLineDiff(baselineContent, currentContent) : [],
-      });
-    }
+        const dirty = baselineContent !== currentContent;
+        return {
+          path,
+          dirty,
+          baselineContent,
+          currentContent,
+          diff: dirty ? computeLineDiff(baselineContent, currentContent) : [],
+        };
+      }),
+    );
 
     return statuses;
   }

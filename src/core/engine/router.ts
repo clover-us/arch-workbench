@@ -1,12 +1,19 @@
-import { DEFAULT_ROUTER_OPTIONS, isDataSchemaEntityKind } from '../schema/constants';
+import { DEFAULT_ROUTER_OPTIONS } from '../schema/constants';
 import { buildManualOrthogonalPolyline } from './hybridRouting';
+import {
+  ER_CARD_FOOTER_HEIGHT,
+  ER_CARD_HEADER_HEIGHT,
+  ER_CARD_ROW_HEIGHT,
+  getMemberAnchorY,
+  getVisibleTableColumns,
+  measureCardBounds,
+  resolveEffectiveLod,
+} from './utils/cardMetrics';
+import { compareAscii } from './utils/common';
 import type {
   AnchorSide,
   BundledTrunkSegment,
-  Entity,
-  EntityMember,
   LodLevel,
-  NodeLodOverride,
   Point,
   Rect,
   RenderedEdge,
@@ -18,134 +25,17 @@ import type {
   ViewDocument,
 } from '../schema/types';
 
-export const ER_CARD_HEADER_HEIGHT = 40;
-export const ER_CARD_ROW_HEIGHT = 24;
-export const ER_CARD_FOOTER_HEIGHT = 24;
+export {
+  ER_CARD_FOOTER_HEIGHT,
+  ER_CARD_HEADER_HEIGHT,
+  ER_CARD_ROW_HEIGHT,
+  getMemberAnchorY,
+  getVisibleTableColumns,
+  measureCardBounds,
+  resolveEffectiveLod,
+};
 
 type CardinalSide = 'top' | 'right' | 'bottom' | 'left';
-
-function compareAscii(a: string, b: string): number {
-  if (a < b) return -1;
-  if (a > b) return 1;
-  return 0;
-}
-
-/**
- * 计算 ER 表卡片在不同 LOD 下可见的字段列表（供 EntityCard 与路由器共享，确保字段端口零偏差）
- */
-export function getVisibleTableColumns(
-  entity: Entity,
-  lod: LodLevel,
-  collapsed = false,
-): { columns: EntityMember[]; hiddenCount: number } {
-  const allColumns = (entity.members ?? []).filter((m) => m.kind === 'column');
-  if (collapsed || lod === 'macro') {
-    return { columns: [], hiddenCount: allColumns.length };
-  }
-  if (lod === 'detail') {
-    return { columns: allColumns, hiddenCount: 0 };
-  }
-  // Standard LOD: 仅展示 PK / FK 关键字段；若均无则展示前 2 列
-  const keyCols = allColumns.filter(
-    (col) =>
-      col.constraints !== undefined &&
-      (col.constraints.includes('PK') || col.constraints.includes('FK')),
-  );
-  const visible = keyCols.length > 0 ? keyCols : allColumns.slice(0, 2);
-  return {
-    columns: visible,
-    hiddenCount: Math.max(0, allColumns.length - visible.length),
-  };
-}
-
-/**
- * 计算 ER 表中指定字段行的中心 Y 坐标（若该字段在当前 LOD 下不可见，则回落到卡片垂直中心）
- */
-export function getMemberAnchorY(
-  entity: Entity,
-  rect: Rect,
-  memberId: string | undefined,
-  lod: LodLevel,
-  collapsed = false,
-): number | null {
-  if (!isDataSchemaEntityKind(entity.kind) || memberId === undefined || collapsed || lod === 'macro') {
-    return null;
-  }
-  const { columns } = getVisibleTableColumns(entity, lod, collapsed);
-  const rowIndex = columns.findIndex((col) => col.id === memberId);
-  if (rowIndex < 0) {
-    return null;
-  }
-  const rawY = rect.y + ER_CARD_HEADER_HEIGHT + rowIndex * ER_CARD_ROW_HEIGHT + ER_CARD_ROW_HEIGHT / 2;
-  return Math.max(rect.y + 12, Math.min(rect.y + rect.height - 12, rawY));
-}
-
-function resolveEffectiveLod(viewLod: LodLevel, override?: NodeLodOverride): LodLevel {
-  if (override === 'compact') return 'macro';
-  if (override === 'detail') return 'detail';
-  return viewLod;
-}
-
-/**
- * 零 DOM 测量的确定性卡片包围盒计算（供 SVG 渲染与路由端口共享）
- */
-export function measureCardBounds(
-  entity: Entity,
-  x: number,
-  y: number,
-  lod: LodLevel,
-  collapsed = false,
-): Rect {
-  if (isDataSchemaEntityKind(entity.kind)) {
-    if (lod === 'macro') {
-      return { x, y, width: 184, height: 52 };
-    }
-    if (collapsed) {
-      return { x, y, width: lod === 'detail' ? 288 : 248, height: 44 };
-    }
-    const { columns, hiddenCount } = getVisibleTableColumns(entity, lod, false);
-    const width = lod === 'detail' ? 288 : 248;
-    const rowsHeight = columns.length * ER_CARD_ROW_HEIGHT;
-    const footerHeight = hiddenCount > 0 ? ER_CARD_FOOTER_HEIGHT : 0;
-    const height = ER_CARD_HEADER_HEIGHT + rowsHeight + footerHeight + 12;
-    return { x, y, width, height };
-  }
-
-  // 架构实体卡片（gateway / service / component / database / cache / queue / domain / external）
-  if (lod === 'macro') {
-    return { x, y, width: 180, height: 56 };
-  }
-  if (lod === 'standard') {
-    if (collapsed) {
-      return { x, y, width: 216, height: 58 };
-    }
-    return { x, y, width: 224, height: 84 };
-  }
-
-  // Detail LOD
-  if (collapsed) {
-    return { x, y, width: 244, height: 62 };
-  }
-  const width = 264;
-  let height = 74;
-  if (entity.summary !== undefined && entity.summary.trim() !== '') {
-    height += 30;
-  }
-  const specCount = entity.spec !== undefined ? Object.keys(entity.spec).length : 0;
-  if (specCount > 0) {
-    height += 10 + Math.min(specCount, 4) * 18;
-  }
-  const memberCount = entity.members?.length ?? 0;
-  if (memberCount > 0) {
-    height += 20 + Math.min(memberCount, 6) * 20;
-  }
-  if (entity.links !== undefined && entity.links.length > 0) {
-    height += 26;
-  }
-  height += 12;
-
-  return { x, y, width, height };
-}
 
 // ----------------------------------------------------------------------------
 // Binary Min-Heap (Zero-Allocation Parallel Typed/Number Arrays)
@@ -576,7 +466,7 @@ function runAStar(
   const hCols = nx - 1;
   const goalX = gridX[goalIx] ?? 0;
   const goalY = gridY[goalIy] ?? 0;
-  const hWeight = trunk !== undefined ? 0.85 : 1;
+  const hWeight = trunk !== undefined ? trunk.discount : 1;
 
   scratch.stamp += 1;
   const stamp = scratch.stamp;
@@ -968,14 +858,23 @@ function computeSmartLabelPoint(
   obstacleRects: readonly Rect[],
   placedLabelRects: Rect[],
 ): Point {
-  const defaultPt = computeLabelPoint(points, explicitRatio ?? 0.5);
-  if (explicitRatio !== undefined || points.length < 2) {
-    return defaultPt;
-  }
-
   const charCount = Math.max(2, Math.min(36, labelText.length || 4));
   const pillW = Math.round(charCount * 6.8 + 14);
   const pillH = 20;
+
+  const defaultPt = computeLabelPoint(points, explicitRatio ?? 0.5);
+  if (explicitRatio !== undefined || points.length < 2) {
+    // 显式指定比例的标签同样向 placedLabelRects 注册占位，防止后续自动标签叠压
+    if (labelText !== '') {
+      placedLabelRects.push({
+        x: defaultPt.x - pillW / 2,
+        y: defaultPt.y - pillH / 2,
+        width: pillW,
+        height: pillH,
+      });
+    }
+    return defaultPt;
+  }
 
   let totalLen = 0;
   const segLens: number[] = [];
@@ -1204,6 +1103,7 @@ export function routeViewEdges(
   edges: RenderedEdge[],
   lod: LodLevel,
   options?: Partial<RouterOptions>,
+  visibleNodeIds?: readonly string[],
 ): RoutingResult {
   const opts: RouterOptions = {
     clearance: options?.clearance ?? DEFAULT_ROUTER_OPTIONS.clearance,
@@ -1214,15 +1114,19 @@ export function routeViewEdges(
     trunkBundling: options?.trunkBundling ?? DEFAULT_ROUTER_OPTIONS.trunkBundling ?? true,
   };
 
-  // 1. 计算全部可见节点包围盒与膨胀障碍
+  // 1. 计算全部可见节点包围盒与膨胀障碍（若传入 visibleNodeIds 则严格跳过 Domain Summary 折叠隐藏的子节点，消除隐形障碍墙）
   const nodeRects = new Map<string, Rect>();
   const nodeEffectiveLods = new Map<string, LodLevel>();
   const nodeCollapsed = new Map<string, boolean>();
   const rawRects: Rect[] = [];
   const inflatedRects: Rect[] = [];
   const inflatedObstacles: Array<{ entityId: string; rect: Rect }> = [];
+  const obstacleIds =
+    visibleNodeIds !== undefined
+      ? [...new Set(visibleNodeIds)].sort(compareAscii)
+      : Object.keys(view.nodes).sort(compareAscii);
 
-  for (const entityId of Object.keys(view.nodes).sort(compareAscii)) {
+  for (const entityId of obstacleIds) {
     const node = view.nodes[entityId];
     const entity = model.entities[entityId];
     if (node === undefined || entity === undefined) continue;
@@ -1416,13 +1320,10 @@ export function routeViewEdges(
       sourceStub,
       targetStub,
     });
-    extraGridPoints.push(sourceStub, targetStub);
-
+    // 手工 waypoints 边跳过 A*，不再向稀疏网格注入多余拐点坐标，减少建网开销
     const manualWaypoints = view.edges?.[edge.id]?.waypoints;
-    if (manualWaypoints !== undefined) {
-      for (const wp of manualWaypoints) {
-        extraGridPoints.push(wp);
-      }
+    if (manualWaypoints === undefined || manualWaypoints.length === 0) {
+      extraGridPoints.push(sourceStub, targetStub);
     }
   }
 
@@ -1539,9 +1440,11 @@ export function routeViewEdges(
     const routedPath = paths[item.edge.id];
     if (routedPath === undefined) continue;
     const explicitLabelRatio = view.edges?.[item.edge.id]?.labelRatio;
-    const labelText = [item.edge.protocols.join('/'), item.edge.badgeText]
-      .filter((s) => s !== undefined && s !== '')
-      .join(' · ');
+    // badgeText 已在 projection.ts 内部整合 protocols，避免重复拼接成 "gRPC · gRPC" 导致宽度翻倍误判
+    const labelText =
+      item.edge.badgeText !== ''
+        ? item.edge.badgeText
+        : item.edge.protocols.join('/');
     routedPath.labelPoint = computeSmartLabelPoint(
       routedPath.points,
       explicitLabelRatio,
