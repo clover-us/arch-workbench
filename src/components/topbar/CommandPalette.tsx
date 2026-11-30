@@ -33,8 +33,38 @@ const CATEGORY_LABELS: Record<CommandItemCategory, string> = {
   member: '字段 / 成员',
 };
 
+/**
+ * 外层薄壳：仅挂全局 Cmd/Ctrl+K 监听，关闭态不订阅 workspace、不构建全量命令列表。
+ */
 export function CommandPalette({ onFitView }: CommandPaletteProps) {
   const open = useWorkspaceStore((s) => s.commandPaletteOpen);
+  const toggleCommandPalette = useWorkspaceStore((s) => s.toggleCommandPalette);
+
+  // 全局监听 Cmd/Ctrl + K 唤起或关闭命令面板（避免叠加穿透 Settings / MCP 弹窗）
+  useEffect(() => {
+    const onKeyDown = (e: KeyboardEvent): void => {
+      const isMod = e.metaKey || e.ctrlKey;
+      if (isMod && e.key.toLowerCase() === 'k') {
+        const snap = useWorkspaceStore.getState();
+        if (
+          !snap.commandPaletteOpen &&
+          (snap.settingsOpen || snap.mcpConfigOpen || snap.workspaceOpenPrompt !== null)
+        ) {
+          return;
+        }
+        e.preventDefault();
+        toggleCommandPalette();
+      }
+    };
+    window.addEventListener('keydown', onKeyDown);
+    return () => window.removeEventListener('keydown', onKeyDown);
+  }, [toggleCommandPalette]);
+
+  if (!open) return null;
+  return <CommandPaletteDialog onFitView={onFitView} />;
+}
+
+function CommandPaletteDialog({ onFitView }: CommandPaletteProps) {
   const workspace = useWorkspaceStore((s) => s.workspace);
   const activeViewId = useWorkspaceStore((s) => s.activeViewId);
   const activeFlowId = useWorkspaceStore((s) => s.activeFlowId);
@@ -42,7 +72,6 @@ export function CommandPalette({ onFitView }: CommandPaletteProps) {
   const theme = useWorkspaceStore((s) => s.theme);
 
   const closeCommandPalette = useWorkspaceStore((s) => s.closeCommandPalette);
-  const toggleCommandPalette = useWorkspaceStore((s) => s.toggleCommandPalette);
   const focusEntityInWorkspace = useWorkspaceStore((s) => s.focusEntityInWorkspace);
   const setActiveView = useWorkspaceStore((s) => s.setActiveView);
   const setActiveFlow = useWorkspaceStore((s) => s.setActiveFlow);
@@ -65,29 +94,13 @@ export function CommandPalette({ onFitView }: CommandPaletteProps) {
   const [activeIndex, setActiveIndex] = useState(0);
   const inputRef = useRef<HTMLInputElement | null>(null);
 
-  // 全局监听 Cmd/Ctrl + K 唤起或关闭命令面板
+  // 挂载即自动聚焦
   useEffect(() => {
-    const onKeyDown = (e: KeyboardEvent): void => {
-      const isMod = e.metaKey || e.ctrlKey;
-      if (isMod && e.key.toLowerCase() === 'k') {
-        e.preventDefault();
-        toggleCommandPalette();
-      }
-    };
-    window.addEventListener('keydown', onKeyDown);
-    return () => window.removeEventListener('keydown', onKeyDown);
-  }, [toggleCommandPalette]);
-
-  // 打开时重置输入并自动聚焦
-  useEffect(() => {
-    if (open) {
-      setQuery('');
-      setActiveIndex(0);
-      requestAnimationFrame(() => {
-        inputRef.current?.focus();
-      });
-    }
-  }, [open]);
+    const raf = requestAnimationFrame(() => {
+      inputRef.current?.focus();
+    });
+    return () => cancelAnimationFrame(raf);
+  }, []);
 
   const allItems = useMemo(
     () => buildCommandPaletteItems(workspace, activeFlowId, routingXRayEnabled),
@@ -235,8 +248,6 @@ export function CommandPalette({ onFitView }: CommandPaletteProps) {
       workspace,
     ],
   );
-
-  if (!open) return null;
 
   const isDark = theme === 'dark';
   const modalClass = isDark

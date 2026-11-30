@@ -110,9 +110,11 @@ export const EntityCard = React.memo(function EntityCard({
   const [hovered, setHovered] = useState(false);
   const [draftName, setDraftName] = useState(entity.name);
   const renameInputRef = useRef<HTMLInputElement | null>(null);
+  const renameCommittedRef = useRef(false);
 
   useEffect(() => {
     if (isRenaming) {
+      renameCommittedRef.current = false;
       setDraftName(entity.name);
       requestAnimationFrame(() => {
         renameInputRef.current?.focus();
@@ -833,15 +835,23 @@ export const EntityCard = React.memo(function EntityCard({
               e.stopPropagation();
               if (e.key === 'Enter') {
                 e.preventDefault();
+                if (renameCommittedRef.current) return;
+                renameCommittedRef.current = true;
                 const trimmed = draftName.trim();
-                if (trimmed !== '') onCommitRename?.(entity.id, trimmed);
-                else onCancelRename?.();
+                if (trimmed !== '' && trimmed !== entity.name) {
+                  onCommitRename?.(entity.id, trimmed);
+                } else {
+                  onCancelRename?.();
+                }
               } else if (e.key === 'Escape') {
                 e.preventDefault();
+                renameCommittedRef.current = true;
                 onCancelRename?.();
               }
             }}
             onBlur={() => {
+              if (renameCommittedRef.current) return;
+              renameCommittedRef.current = true;
               const trimmed = draftName.trim();
               if (trimmed !== '' && trimmed !== entity.name) {
                 onCommitRename?.(entity.id, trimmed);

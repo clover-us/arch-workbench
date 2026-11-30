@@ -1,8 +1,8 @@
 import { useMemo, useState } from 'react';
 import { AlertCircle, AlertTriangle, Check, CheckCircle2, Code2, Container, Database, FileCode2, FolderOpen, GitBranch, ShieldCheck } from 'lucide-react';
-import { lintViewCanvas } from '../../core/engine/canvasLint';
 import { applyEnvironmentOverlayToModel } from '../../core/engine/overlays';
 import { useWorkspaceStore, type DrawerTab } from '../../store/useWorkspaceStore';
+import { getCachedViewCanvasLint } from '../../utils/canvasLintCache';
 import type { ArchCanvasStats } from '../canvas/ArchCanvas';
 
 interface BottomStatusBarProps {
@@ -30,10 +30,10 @@ export function BottomStatusBar({ stats }: BottomStatusBarProps) {
     () => applyEnvironmentOverlayToModel(workspace.model, activeEnvOverlayId),
     [workspace.model, activeEnvOverlayId],
   );
-  const canvasLintCount = useMemo(() => {
-    if (activeView === undefined) return 0;
-    return lintViewCanvas(effectiveModel, activeView).warnings.length;
-  }, [effectiveModel, activeView]);
+  const canvasLintCount = useMemo(
+    () => getCachedViewCanvasLint(effectiveModel, activeView)?.warnings.length ?? 0,
+    [effectiveModel, activeView],
+  );
 
   const dirtyCount = fileStatuses.filter((f) => f.dirty).length;
   const errorCount = validationReport.errors.length;

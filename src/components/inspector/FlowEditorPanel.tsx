@@ -1,4 +1,4 @@
-import { useMemo, useState } from 'react';
+import { useEffect, useMemo, useRef, useState } from 'react';
 import {
   ArrowDown,
   ArrowUp,
@@ -17,15 +17,27 @@ import type {
 } from '../../core/schema/types';
 import { useWorkspaceStore } from '../../store/useWorkspaceStore';
 
+/**
+ * 外层薄壳：未打开链路编辑器或处于 Zen 模式时零订阅 workspace、零重算关系列表。
+ */
 export function FlowEditorPanel() {
-  const workspace = useWorkspaceStore((s) => s.workspace);
-  const activeFlowId = useWorkspaceStore((s) => s.activeFlowId);
   const flowEditorOpen = useWorkspaceStore((s) => s.flowEditorOpen);
+  const activeFlowId = useWorkspaceStore((s) => s.activeFlowId);
+  const zenMode = useWorkspaceStore((s) => s.zenMode);
+
+  if (zenMode || !flowEditorOpen || activeFlowId === null) {
+    return null;
+  }
+
+  return <FlowEditorPanelContent activeFlowId={activeFlowId} />;
+}
+
+function FlowEditorPanelContent({ activeFlowId }: { activeFlowId: string }) {
+  const workspace = useWorkspaceStore((s) => s.workspace);
   const flowRecordingMode = useWorkspaceStore((s) => s.flowRecordingMode);
   const drawerOpen = useWorkspaceStore((s) => s.drawerOpen);
   const drawerHeight = useWorkspaceStore((s) => s.drawerHeight);
   const theme = useWorkspaceStore((s) => s.theme);
-  const zenMode = useWorkspaceStore((s) => s.zenMode);
 
   const setFlowEditorOpen = useWorkspaceStore((s) => s.setFlowEditorOpen);
   const setFlowRecordingMode = useWorkspaceStore((s) => s.setFlowRecordingMode);
@@ -41,7 +53,15 @@ export function FlowEditorPanel() {
   const [draggingStepIdx, setDraggingStepIdx] = useState<number | null>(null);
   const [dragOverStepIdx, setDragOverStepIdx] = useState<number | null>(null);
 
-  const flow = activeFlowId !== null ? workspace.model.flows[activeFlowId] : undefined;
+  const flow = workspace.model.flows[activeFlowId];
+  const [nameDraft, setNameDraft] = useState<string>(flow?.name ?? '');
+  const nameInputFocusedRef = useRef(false);
+
+  useEffect(() => {
+    if (!nameInputFocusedRef.current && flow !== undefined) {
+      setNameDraft(flow.name);
+    }
+  }, [flow?.id, flow?.name]);
 
   const relationOptions = useMemo(() => {
     return Object.values(workspace.model.relations)
@@ -59,7 +79,7 @@ export function FlowEditorPanel() {
       .sort((a, b) => a.label.localeCompare(b.label));
   }, [workspace.model.entities, workspace.model.relations]);
 
-  if (zenMode || !flowEditorOpen || flow === undefined) {
+  if (flow === undefined) {
     return null;
   }
 
@@ -150,8 +170,34 @@ export function FlowEditorPanel() {
           </div>
           <input
             type="text"
-            value={flow.name}
-            onChange={(e) => updateFlowMeta(flow.id, { name: e.target.value })}
+            value={nameDraft}
+            onFocus={() => {
+              nameInputFocusedRef.current = true;
+            }}
+            onChange={(e) => {
+              const v = e.target.value;
+              setNameDraft(v);
+              if (v.trim() !== '') {
+                updateFlowMeta(flow.id, { name: v });
+              }
+            }}
+            onBlur={() => {
+              nameInputFocusedRef.current = false;
+              const trimmed = nameDraft.trim();
+              if (trimmed === '') {
+                setNameDraft(flow.name);
+              } else if (trimmed !== flow.name) {
+                updateFlowMeta(flow.id, { name: trimmed });
+              }
+            }}
+            onKeyDown={(e) => {
+              if (e.key === 'Enter') {
+                e.currentTarget.blur();
+              } else if (e.key === 'Escape') {
+                setNameDraft(flow.name);
+                e.currentTarget.blur();
+              }
+            }}
             placeholder="业务链路名称"
             className={`w-full rounded-md border px-2 py-1 text-xs outline-none ${inputClass}`}
           />

@@ -54,7 +54,15 @@ const CHANNEL_BUTTONS: Array<{ kind: RelationKind; label: string; dotClass: stri
 export function TopFloatingBar({ stats, onFitView }: TopFloatingBarProps) {
   const workspace = useWorkspaceStore((s) => s.workspace);
   const activeViewId = useWorkspaceStore((s) => s.activeViewId);
-  const viewports = useWorkspaceStore((s) => s.viewports);
+  // 细粒度原子订阅 zoom 数值：画布 60fps 平移（Pan）不改变 zoom，顶栏实现零重渲染
+  const activeViewportZoom = useWorkspaceStore((s) => {
+    const view = s.workspace.views[s.activeViewId];
+    const vpKey =
+      view?.kind !== 'flow' && s.sequencePreviewMode && s.activeFlowId !== null
+        ? `__seq_${s.activeFlowId}`
+        : s.activeViewId;
+    return s.viewports[vpKey]?.zoom ?? 1;
+  });
   const enabledChannels = useWorkspaceStore((s) => s.enabledChannels);
   const consolidateEdgesOverride = useWorkspaceStore((s) => s.consolidateEdgesOverride);
   const activeFlowId = useWorkspaceStore((s) => s.activeFlowId);
@@ -127,9 +135,8 @@ export function TopFloatingBar({ stats, onFitView }: TopFloatingBarProps) {
   }, []);
 
   const activeView = workspace.views[activeViewId];
-  const viewport = viewports[activeViewId] ?? { x: 100, y: 80, zoom: 1 };
-  const currentLod = resolveLodFromZoom(viewport.zoom);
-  const zoomPercent = Math.round(viewport.zoom * 100);
+  const currentLod = resolveLodFromZoom(activeViewportZoom);
+  const zoomPercent = Math.round(activeViewportZoom * 100);
 
   const isConsolidated =
     consolidateEdgesOverride ?? (activeView?.consolidateEdges !== false);
@@ -210,13 +217,19 @@ export function TopFloatingBar({ stats, onFitView }: TopFloatingBarProps) {
     : 'bg-white/95 border-slate-200 text-slate-800 shadow-xl shadow-slate-900/10';
 
   const applyZoomPreset = (targetZoom: number): void => {
+    const store = useWorkspaceStore.getState();
+    const vpKey =
+      activeView?.kind !== 'flow' && sequencePreviewMode && activeFlowId !== null
+        ? `__seq_${activeFlowId}`
+        : activeViewId;
+    const viewport = store.viewports[vpKey] ?? { x: 100, y: 80, zoom: 1 };
     const vw = typeof window !== 'undefined' ? window.innerWidth : 1280;
     const vh = typeof window !== 'undefined' ? window.innerHeight : 800;
     const cx = vw / 2;
     const cy = vh / 2;
     const worldX = (cx - viewport.x) / viewport.zoom;
     const worldY = (cy - viewport.y) / viewport.zoom;
-    setViewport(activeViewId, {
+    setViewport(vpKey, {
       x: Math.round(cx - worldX * targetZoom),
       y: Math.round(cy - worldY * targetZoom),
       zoom: targetZoom,

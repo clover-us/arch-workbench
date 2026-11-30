@@ -23,14 +23,17 @@ export default function App() {
   });
 
   const appRoute = useWorkspaceStore((s) => s.appRoute);
-  const workspace = useWorkspaceStore((s) => s.workspace);
-  const activeViewId = useWorkspaceStore((s) => s.activeViewId);
+  // 细粒度原子订阅：仅订阅当前激活视图是否为时序图，避免任意模型/节点编辑触发整个 App 重渲染
+  const isSequenceView = useWorkspaceStore(
+    (s) => s.workspace.views[s.activeViewId]?.kind === 'flow',
+  );
   const activeFlowId = useWorkspaceStore((s) => s.activeFlowId);
   const sequencePreviewMode = useWorkspaceStore((s) => s.sequencePreviewMode);
   const lastRuleNotice = useWorkspaceStore((s) => s.lastRuleNotice);
   const clearRuleNotice = useWorkspaceStore((s) => s.clearRuleNotice);
   const theme = useWorkspaceStore((s) => s.theme);
-  const appPreferences = useWorkspaceStore((s) => s.appPreferences);
+  const autoUpdate = useWorkspaceStore((s) => s.appPreferences.autoUpdate);
+  const themePreference = useWorkspaceStore((s) => s.appPreferences.themePreference);
   const discoverDefaultLocalProject = useWorkspaceStore(
     (s) => s.discoverDefaultLocalProject,
   );
@@ -49,17 +52,17 @@ export default function App() {
 
   // 开启「自动更新」时，应用启动后延迟静默检查 GitHub Releases 最新版本
   useEffect(() => {
-    if (!appPreferences.autoUpdate) return;
+    if (!autoUpdate) return;
     const timer = window.setTimeout(() => {
       void checkForUpdates({ silent: true });
     }, 1800);
     return () => window.clearTimeout(timer);
-  }, [appPreferences.autoUpdate, checkForUpdates]);
+  }, [autoUpdate, checkForUpdates]);
 
   // 跟随系统主题时监听操作系统深浅色切换
   useEffect(() => {
     if (
-      appPreferences.themePreference !== 'system' ||
+      themePreference !== 'system' ||
       typeof window === 'undefined' ||
       typeof window.matchMedia !== 'function'
     ) {
@@ -71,17 +74,20 @@ export default function App() {
     };
     mq.addEventListener('change', onChange);
     return () => mq.removeEventListener('change', onChange);
-  }, [appPreferences.themePreference, syncSystemTheme]);
+  }, [themePreference, syncSystemTheme]);
 
-  // 启动时：桌面端自动探测并登记当前仓库 `.arch/`；若用户设置为「自动恢复上次画布」则直接进入最近项目
+  // 仅在应用首次启动时执行一次（严禁依赖 startupRoute 导致修改设置项瞬间强制跳走当前工作区）
+  const hasBootstrappedRef = useRef(false);
   useEffect(() => {
+    if (hasBootstrappedRef.current) return;
+    hasBootstrappedRef.current = true;
     let cancelled = false;
     void (async () => {
       if (isTauriDesktopRuntime()) {
         await discoverDefaultLocalProject();
       }
       if (cancelled) return;
-      if (appPreferences.startupRoute === 'last_workspace') {
+      if (useWorkspaceStore.getState().appPreferences.startupRoute === 'last_workspace') {
         const latest = useWorkspaceStore
           .getState()
           .projects.find((p) => !p.archived);
@@ -93,7 +99,7 @@ export default function App() {
     return () => {
       cancelled = true;
     };
-  }, [appPreferences.startupRoute, discoverDefaultLocalProject, openProject]);
+  }, [discoverDefaultLocalProject, openProject]);
 
   const handleFitView = useCallback(() => {
     fitViewRef.current?.();
@@ -110,8 +116,6 @@ export default function App() {
     );
   }
 
-  const activeView = workspace.views[activeViewId];
-  const isSequenceView = activeView?.kind === 'flow';
   const showSequenceCanvas = isSequenceView || (sequencePreviewMode && activeFlowId !== null);
 
   return (

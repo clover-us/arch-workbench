@@ -320,6 +320,7 @@ export function SequenceViewCanvas({
     screenX: number;
     screenY: number;
   } | null>(null);
+  const editingMsgCommittedRef = useRef(false);
 
   // 快速插入消息步骤弹窗态
   const [quickStepDraft, setQuickStepDraft] = useState<{
@@ -359,13 +360,51 @@ export function SequenceViewCanvas({
     setContextMenu(null);
   }, [resolvedFlowId]);
 
-  // Esc 关闭右键菜单 / 弹窗
+  // 时序画布快捷键（含 Undo/Redo/Zen/Esc，严格遵守输入框焦点与模态弹窗静音）
   useEffect(() => {
     const onKeyDown = (e: KeyboardEvent): void => {
+      const target = e.target;
+      if (
+        target instanceof HTMLElement &&
+        (target.tagName === 'INPUT' ||
+          target.tagName === 'TEXTAREA' ||
+          target.tagName === 'SELECT' ||
+          target.isContentEditable)
+      ) {
+        return;
+      }
+      const snap = useWorkspaceStore.getState();
+      if (
+        snap.commandPaletteOpen ||
+        snap.settingsOpen ||
+        snap.mcpConfigOpen ||
+        snap.workspaceOpenPrompt !== null
+      ) {
+        return;
+      }
+      const isMod = e.metaKey || e.ctrlKey;
+      if (isMod && e.key.toLowerCase() === 'z') {
+        e.preventDefault();
+        if (e.shiftKey) snap.redo();
+        else snap.undo();
+        return;
+      }
+      if (isMod && e.key.toLowerCase() === 'y') {
+        e.preventDefault();
+        snap.redo();
+        return;
+      }
+      if ((e.key === 'z' || e.key === 'Z') && !isMod && !e.altKey && !e.shiftKey) {
+        e.preventDefault();
+        snap.toggleZenMode();
+        return;
+      }
       if (e.key === 'Escape') {
         setContextMenu(null);
         setParticipantPickerOpen(false);
         setPostDropEdit(null);
+        setQuickStepDraft(null);
+        setEditingMsg(null);
       }
     };
     window.addEventListener('keydown', onKeyDown);
@@ -821,28 +860,54 @@ export function SequenceViewCanvas({
     ],
   );
 
-  const handleWheel = useCallback(
-    (e: React.WheelEvent<SVGSVGElement>) => {
+  const handlePointerCancel = useCallback(() => {
+    panRef.current = null;
+    connectRef.current = null;
+    setConnectGhost(null);
+    reorderRef.current = null;
+    setReorderGhost(null);
+    lifelineDragRef.current = null;
+    setLifelineReorderGhost(null);
+  }, []);
+
+  // 原生 non-passive wheel 监听，消除 Chromium/WebView2 passive listener 控制台警告
+  const seqWheelStateRef = useRef({
+    zoomSensitivity: appPreferences.zoomSensitivity,
+    viewport,
+    viewportKey,
+  });
+  seqWheelStateRef.current = {
+    zoomSensitivity: appPreferences.zoomSensitivity,
+    viewport,
+    viewportKey,
+  };
+
+  useEffect(() => {
+    const svgEl = svgRef.current;
+    if (svgEl === null) return;
+    const onNativeWheel = (e: WheelEvent): void => {
       e.preventDefault();
-      const factor =
-        e.deltaY < 0
-          ? getZoomFactorForSensitivity(appPreferences.zoomSensitivity)
-          : 1 / getZoomFactorForSensitivity(appPreferences.zoomSensitivity);
+      const { zoomSensitivity, viewport: vp, viewportKey: vpKey } = seqWheelStateRef.current;
+      const stepFactor = getZoomFactorForSensitivity(zoomSensitivity);
+      const factor = e.deltaY < 0 ? stepFactor : 1 / stepFactor;
       const nextZoom = Math.max(
         MIN_ZOOM,
-        Math.min(MAX_ZOOM, Math.round(viewport.zoom * factor * 100) / 100),
+        Math.min(MAX_ZOOM, Math.round(vp.zoom * factor * 100) / 100),
       );
-      if (nextZoom === viewport.zoom) return;
-      const worldX = (e.clientX - viewport.x) / viewport.zoom;
-      const worldY = (e.clientY - viewport.y) / viewport.zoom;
-      setViewport(viewportKey, {
+      if (nextZoom === vp.zoom) return;
+      const worldX = (e.clientX - vp.x) / vp.zoom;
+      const worldY = (e.clientY - vp.y) / vp.zoom;
+      setViewport(vpKey, {
         x: e.clientX - worldX * nextZoom,
         y: e.clientY - worldY * nextZoom,
         zoom: nextZoom,
       });
-    },
-    [appPreferences.zoomSensitivity, setViewport, viewport, viewportKey],
-  );
+    };
+    svgEl.addEventListener('wheel', onNativeWheel, { passive: false });
+    return () => {
+      svgEl.removeEventListener('wheel', onNativeWheel);
+    };
+  }, [setViewport]);
 
   const isDark = theme === 'dark';
   const isSketch = styleMode === 'sketch';
@@ -889,11 +954,15 @@ export function SequenceViewCanvas({
       kind: 'flow',
       defaultFlowId: resolvedFlow.id,
     });
+    const customOrder = transientLifelineOrder[resolvedFlow.id];
+    if (newViewId !== '' && customOrder !== undefined && customOrder.length > 0) {
+      updateActiveView(
+        (prev) => ({ ...prev, lifelineOrder: [...customOrder] }),
+        `保存时序生命线列顺序`,
+      );
+    }
     setSequencePreviewMode(false);
     setActiveFlow(resolvedFlow.id);
-    if (newViewId !== '') {
-      // 视角已在 createView 中自动切换至新时序视图
-    }
   };
 
   return (
@@ -917,13 +986,12 @@ export function SequenceViewCanvas({
         onPointerDown={handlePointerDown}
         onPointerMove={handlePointerMove}
         onPointerUp={handlePointerUp}
-        onPointerCancel={handlePointerUp}
+        onPointerCancel={handlePointerCancel}
         onContextMenu={(e) => {
           e.preventDefault();
           setParticipantPickerOpen(false);
           setContextMenu({ kind: 'canvas', x: e.clientX, y: e.clientY });
         }}
-        onWheel={handleWheel}
       >
         <defs>
           <pattern
@@ -1798,7 +1866,7 @@ export function SequenceViewCanvas({
             data-testid="seq-post-drop-popover"
             style={{ left: `${left}px`, top: `${top}px` }}
             onPointerDown={(e) => e.stopPropagation()}
-            className={`fixed z-45 w-[280px] rounded-xl border p-3 text-xs shadow-2xl backdrop-blur-xl ${
+            className={`fixed z-[45] w-[280px] rounded-xl border p-3 text-xs shadow-2xl backdrop-blur-xl ${
               isDark
                 ? 'border-sky-500/45 bg-[#111827]/96 text-slate-200'
                 : 'border-sky-400/60 bg-white/96 text-slate-800'
@@ -1929,11 +1997,18 @@ export function SequenceViewCanvas({
             type="text"
             autoFocus
             value={editingMsg.value}
+            onFocus={() => {
+              editingMsgCommittedRef.current = false;
+            }}
             onChange={(e) => setEditingMsg((prev) => (prev ? { ...prev, value: e.target.value } : null))}
             onKeyDown={(e) => {
               if (e.key === 'Enter') {
+                if (editingMsgCommittedRef.current) return;
+                editingMsgCommittedRef.current = true;
                 const nextVal = editingMsg.value.trim();
-                if (nextVal !== '') {
+                const currentLabel =
+                  (workspace.model.relations[editingMsg.relationId]?.label ?? '').trim();
+                if (nextVal !== '' && nextVal !== currentLabel) {
                   updateRelation(
                     editingMsg.relationId,
                     (prev) => ({ ...prev, label: nextVal }),
@@ -1942,12 +2017,17 @@ export function SequenceViewCanvas({
                 }
                 setEditingMsg(null);
               } else if (e.key === 'Escape') {
+                editingMsgCommittedRef.current = true;
                 setEditingMsg(null);
               }
             }}
             onBlur={() => {
+              if (editingMsgCommittedRef.current) return;
+              editingMsgCommittedRef.current = true;
               const nextVal = editingMsg.value.trim();
-              if (nextVal !== '') {
+              const currentLabel =
+                (workspace.model.relations[editingMsg.relationId]?.label ?? '').trim();
+              if (nextVal !== '' && nextVal !== currentLabel) {
                 updateRelation(
                   editingMsg.relationId,
                   (prev) => ({ ...prev, label: nextVal }),
@@ -2279,10 +2359,45 @@ export function SequenceViewCanvas({
                       data-testid="seq-ctx-toggle-par"
                       className={itemBtnClass}
                       onClick={() => {
-                        updateFlowStep(resolvedFlow.id, contextMenu.stepIndex, (prev) => ({
-                          ...prev,
-                          order: isParallelWithPrev ? prevStep.order + 1 : prevStep.order,
-                        }));
+                        if (isParallelWithPrev) {
+                          const targetOrder = prevStep.order + 1;
+                          const nextFlow = structuredClone(resolvedFlow);
+                          const hasCollision = nextFlow.steps.some(
+                            (s, idx) => idx > contextMenu.stepIndex && s.order === targetOrder,
+                          );
+                          nextFlow.steps[contextMenu.stepIndex] = {
+                            ...nextFlow.steps[contextMenu.stepIndex]!,
+                            order: targetOrder,
+                          };
+                          if (hasCollision) {
+                            for (let idx = contextMenu.stepIndex + 1; idx < nextFlow.steps.length; idx += 1) {
+                              const step = nextFlow.steps[idx];
+                              if (step !== undefined && step.order >= targetOrder) {
+                                step.order += 1;
+                              }
+                            }
+                          }
+                          useWorkspaceStore.getState().dispatchCommand({
+                            commandId: `cmd_flow_unpar_${Date.now()}`,
+                            timestamp: Date.now(),
+                            track: 'model',
+                            label: `取消步骤 #${contextMenu.order} 并发`,
+                            doOps: [{ target: 'flow', action: 'upsert', id: resolvedFlow.id, value: nextFlow }],
+                            undoOps: [
+                              {
+                                target: 'flow',
+                                action: 'upsert',
+                                id: resolvedFlow.id,
+                                value: structuredClone(resolvedFlow),
+                              },
+                            ],
+                          });
+                        } else {
+                          updateFlowStep(resolvedFlow.id, contextMenu.stepIndex, (prev) => ({
+                            ...prev,
+                            order: prevStep.order,
+                          }));
+                        }
                         setContextMenu(null);
                       }}
                     >
@@ -2514,7 +2629,7 @@ export function SequenceViewCanvas({
       {!zenMode && flowCallStack.length > 0 && resolvedFlow !== undefined && (
         <div
           data-testid="sequence-callstack-breadcrumb"
-          className={`fixed bottom-[90px] right-4 z-25 flex items-center gap-1 rounded-full border px-3 py-1 font-mono text-[10.5px] backdrop-blur-xl shadow-md ${
+          className={`fixed bottom-[90px] right-4 z-[25] flex items-center gap-1 rounded-full border px-3 py-1 font-mono text-[10.5px] backdrop-blur-xl shadow-md ${
             isDark
               ? 'border-teal-500/35 bg-[#111827]/92 text-slate-200'
               : 'border-teal-500/35 bg-white/95 text-slate-800'
@@ -2544,7 +2659,7 @@ export function SequenceViewCanvas({
       {!zenMode && (
         <div
           data-testid="sequence-mode-bar"
-          className={`fixed bottom-11 right-4 z-25 flex items-center gap-2 rounded-full border px-3 py-1.5 text-xs backdrop-blur-xl shadow-lg ${
+          className={`fixed bottom-11 right-4 z-[25] flex items-center gap-2 rounded-full border px-3 py-1.5 text-xs backdrop-blur-xl shadow-lg ${
             isDark
               ? 'border-sky-500/35 bg-[#111827]/92 text-slate-200'
               : 'border-sky-500/35 bg-white/95 text-slate-800'

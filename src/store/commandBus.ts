@@ -1,11 +1,14 @@
 import type {
   ArchitectureDecisionRecord,
+  EdgeProjection,
   Entity,
   EnvironmentOverlay,
   Flow,
+  NodeProjection,
   Relation,
   SemanticModel,
   ViewDocument,
+  VisualGroup,
   WorkspaceConfig,
   WorkspaceState,
 } from '../core/schema/types';
@@ -13,9 +16,21 @@ import type {
 export type CommandTrack = 'model' | 'view';
 
 export interface PatchOp {
-  target: 'workspace' | 'entity' | 'relation' | 'flow' | 'adr' | 'overlay' | 'view';
+  target:
+    | 'workspace'
+    | 'entity'
+    | 'relation'
+    | 'flow'
+    | 'adr'
+    | 'overlay'
+    | 'view'
+    | 'view_node'
+    | 'view_edge'
+    | 'view_group';
   action: 'upsert' | 'delete';
   id: string;
+  /** 当 target 为 view_node / view_edge / view_group 时指定所属视图 ID，避免整份覆盖 ViewDocument */
+  viewId?: string;
   value?:
     | WorkspaceConfig
     | Entity
@@ -23,12 +38,19 @@ export interface PatchOp {
     | Flow
     | ArchitectureDecisionRecord
     | EnvironmentOverlay
-    | ViewDocument;
+    | ViewDocument
+    | NodeProjection
+    | EdgeProjection
+    | VisualGroup;
 }
 
 export interface CommandEnvelope {
   commandId: string;
   timestamp: number;
+  /** 单调递增全局序列号，确保同毫秒内跨轨 Undo/Redo 顺序严格确定 */
+  seq?: number;
+  /** 同 mergeKey 且 600ms 内的连续命令自动合并为单条历史记录，防止文本输入逐键冲刷 Undo 栈 */
+  mergeKey?: string;
   track: CommandTrack;
   label: string;
   viewId?: string;
@@ -79,6 +101,24 @@ function isOverlay(value: PatchOp['value']): value is EnvironmentOverlay {
 
 function isViewDocument(value: PatchOp['value']): value is ViewDocument {
   return value !== undefined && 'nodes' in value;
+}
+
+function isNodeProjection(value: PatchOp['value']): value is NodeProjection {
+  return value !== undefined && 'x' in value && 'y' in value && !('nodes' in value) && !('title' in value);
+}
+
+function isVisualGroup(value: PatchOp['value']): value is VisualGroup {
+  return value !== undefined && 'x' in value && 'y' in value && 'width' in value && 'title' in value;
+}
+
+function isEdgeProjection(value: PatchOp['value']): value is EdgeProjection {
+  return (
+    value !== undefined &&
+    !('nodes' in value) &&
+    !('x' in value) &&
+    !('kind' in value) &&
+    !('source' in value)
+  );
 }
 
 /**
@@ -186,6 +226,93 @@ export function applyPatchOps(
         }
         break;
       }
+      case 'view_node': {
+        if (op.viewId === undefined) break;
+        const baseView = nextViews[op.viewId];
+        if (baseView === undefined) break;
+        if (!viewsCloned) {
+          nextViews = { ...nextViews };
+          viewsCloned = true;
+        }
+        const clonedView =
+          nextViews[op.viewId] === workspace.views[op.viewId]
+            ? { ...baseView, nodes: { ...baseView.nodes } }
+            : baseView;
+        if (op.action === 'upsert' && isNodeProjection(op.value)) {
+          clonedView.nodes[op.id] = structuredClone(op.value);
+        } else if (op.action === 'delete') {
+          delete clonedView.nodes[op.id];
+        }
+        nextViews[op.viewId] = clonedView;
+        break;
+      }
+      case 'view_edge': {
+        if (op.viewId === undefined) break;
+        const baseView = nextViews[op.viewId];
+        if (baseView === undefined) break;
+        if (!viewsCloned) {
+          nextViews = { ...nextViews };
+          viewsCloned = true;
+        }
+        const clonedView =
+          nextViews[op.viewId] === workspace.views[op.viewId]
+            ? {
+                ...baseView,
+                ...(baseView.edges !== undefined ? { edges: { ...baseView.edges } } : {}),
+              }
+            : baseView;
+        if (op.action === 'upsert' && isEdgeProjection(op.value)) {
+          if (clonedView.edges === undefined) {
+            clonedView.edges = {};
+          }
+          clonedView.edges[op.id] = structuredClone(op.value);
+        } else if (op.action === 'delete' && clonedView.edges !== undefined) {
+          delete clonedView.edges[op.id];
+          if (Object.keys(clonedView.edges).length === 0) {
+            delete clonedView.edges;
+          }
+        }
+        nextViews[op.viewId] = clonedView;
+        break;
+      }
+      case 'view_group': {
+        if (op.viewId === undefined) break;
+        const baseView = nextViews[op.viewId];
+        if (baseView === undefined) break;
+        if (!viewsCloned) {
+          nextViews = { ...nextViews };
+          viewsCloned = true;
+        }
+        const clonedView =
+          nextViews[op.viewId] === workspace.views[op.viewId]
+            ? {
+                ...baseView,
+                ...(baseView.visualGroups !== undefined
+                  ? { visualGroups: [...baseView.visualGroups] }
+                  : {}),
+              }
+            : baseView;
+        const groups = clonedView.visualGroups ?? [];
+        if (op.action === 'upsert' && isVisualGroup(op.value)) {
+          const idx = groups.findIndex((g) => g.id === op.id);
+          const nextGroup = structuredClone(op.value);
+          if (idx >= 0) {
+            groups[idx] = nextGroup;
+          } else {
+            groups.push(nextGroup);
+          }
+          clonedView.visualGroups = groups;
+        } else if (op.action === 'delete') {
+          const filtered = groups.filter((g) => g.id !== op.id);
+          if (filtered.length > 0) {
+            clonedView.visualGroups = filtered;
+          } else {
+            delete clonedView.visualGroups;
+          }
+        }
+        nextViews[op.viewId] = clonedView;
+        break;
+      }
     }
   }
 
@@ -220,6 +347,7 @@ interface TrackStack {
 }
 
 const MAX_HISTORY_DEPTH = 100;
+const COMMAND_MERGE_WINDOW_MS = 600;
 let commandSeq = 0;
 
 export function nextCommandId(prefix: CommandTrack): string {
@@ -233,9 +361,17 @@ export function nextCommandId(prefix: CommandTrack): string {
  * - View 轨按 viewId 严格隔离各视图的排版 Undo/Redo 栈
  * - 严禁 ViewCommand 携带 model target，严禁 ModelCommand 携带 view target（除非跨层显式批处理）
  */
+function compareCommandOrder(a: CommandEnvelope, b: CommandEnvelope): number {
+  if (a.seq !== undefined && b.seq !== undefined && a.seq !== b.seq) {
+    return a.seq - b.seq;
+  }
+  return a.timestamp - b.timestamp;
+}
+
 export class CommandDispatcher {
   private readonly modelStack: TrackStack = { undo: [], redo: [] };
   private readonly viewStacks = new Map<string, TrackStack>();
+  private dispatchSeq = 0;
 
   private getViewStack(viewId: string): TrackStack {
     let stack = this.viewStacks.get(viewId);
@@ -251,17 +387,48 @@ export class CommandDispatcher {
     envelope: CommandEnvelope,
   ): WorkspaceState {
     const nextWorkspace = applyPatchOps(workspace, envelope.doOps);
+    this.dispatchSeq += 1;
+    const stamped: CommandEnvelope = {
+      ...envelope,
+      seq: this.dispatchSeq,
+    };
 
     const stack =
-      envelope.track === 'view' && envelope.viewId !== undefined
-        ? this.getViewStack(envelope.viewId)
+      stamped.track === 'view' && stamped.viewId !== undefined
+        ? this.getViewStack(stamped.viewId)
         : this.modelStack;
 
-    stack.undo.push(envelope);
-    if (stack.undo.length > MAX_HISTORY_DEPTH) {
-      stack.undo.shift();
+    const top = stack.undo[stack.undo.length - 1];
+    if (
+      top !== undefined &&
+      stamped.mergeKey !== undefined &&
+      top.mergeKey === stamped.mergeKey &&
+      stamped.timestamp - top.timestamp <= COMMAND_MERGE_WINDOW_MS
+    ) {
+      // 合并连续高频输入（保留最早的 undoOps，更新最新的 doOps / timestamp / seq / label）
+      stack.undo[stack.undo.length - 1] = {
+        ...top,
+        commandId: stamped.commandId,
+        timestamp: stamped.timestamp,
+        seq: this.dispatchSeq,
+        label: stamped.label,
+        doOps: stamped.doOps,
+      };
+    } else {
+      stack.undo.push(stamped);
+      if (stack.undo.length > MAX_HISTORY_DEPTH) {
+        stack.undo.shift();
+      }
     }
+    // 派发新命令后清空当前轨道与模型轨道的 redo 栈，防止跨轨重做分支冲突
     stack.redo.length = 0;
+    if (stamped.track === 'model') {
+      for (const vs of this.viewStacks.values()) {
+        vs.redo.length = 0;
+      }
+    } else {
+      this.modelStack.redo.length = 0;
+    }
 
     return nextWorkspace;
   }
@@ -276,7 +443,8 @@ export class CommandDispatcher {
 
     let targetStack: TrackStack | null = null;
     if (viewTop !== undefined && modelTop !== undefined) {
-      targetStack = viewTop.timestamp >= modelTop.timestamp ? (viewStack ?? null) : this.modelStack;
+      // Undo 优先撤销较晚（seq 更大）执行的命令
+      targetStack = compareCommandOrder(viewTop, modelTop) >= 0 ? (viewStack ?? null) : this.modelStack;
     } else if (viewTop !== undefined) {
       targetStack = viewStack ?? null;
     } else if (modelTop !== undefined) {
@@ -307,7 +475,8 @@ export class CommandDispatcher {
 
     let targetStack: TrackStack | null = null;
     if (viewTop !== undefined && modelTop !== undefined) {
-      targetStack = viewTop.timestamp >= modelTop.timestamp ? (viewStack ?? null) : this.modelStack;
+      // Redo 必须按原执行正序重做：优先重做较早（seq 更小，即最后被撤销）的命令！
+      targetStack = compareCommandOrder(viewTop, modelTop) <= 0 ? (viewStack ?? null) : this.modelStack;
     } else if (viewTop !== undefined) {
       targetStack = viewStack ?? null;
     } else if (modelTop !== undefined) {
@@ -334,7 +503,7 @@ export class CommandDispatcher {
     const modelUndo = this.modelStack.undo[this.modelStack.undo.length - 1];
     const nextUndo =
       viewUndo !== undefined && modelUndo !== undefined
-        ? viewUndo.timestamp >= modelUndo.timestamp
+        ? compareCommandOrder(viewUndo, modelUndo) >= 0
           ? viewUndo
           : modelUndo
         : (viewUndo ?? modelUndo);
@@ -343,7 +512,7 @@ export class CommandDispatcher {
     const modelRedo = this.modelStack.redo[this.modelStack.redo.length - 1];
     const nextRedo =
       viewRedo !== undefined && modelRedo !== undefined
-        ? viewRedo.timestamp >= modelRedo.timestamp
+        ? compareCommandOrder(viewRedo, modelRedo) <= 0
           ? viewRedo
           : modelRedo
         : (viewRedo ?? modelRedo);
@@ -359,6 +528,10 @@ export class CommandDispatcher {
       snapshot.lastRedoLabel = nextRedo.label;
     }
     return snapshot;
+  }
+
+  public clearViewStack(viewId: string): void {
+    this.viewStacks.delete(viewId);
   }
 
   public clear(): void {

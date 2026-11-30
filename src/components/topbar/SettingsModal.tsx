@@ -114,8 +114,16 @@ const SHORTCUT_GROUPS: ReadonlyArray<{
   },
 ];
 
+/**
+ * 外层薄壳：未打开设置弹窗时零订阅 workspace/projects/routerOptions，彻底消除后台重渲染。
+ */
 export function SettingsModal() {
   const open = useWorkspaceStore((s) => s.settingsOpen);
+  if (!open) return null;
+  return <SettingsModalDialog />;
+}
+
+function SettingsModalDialog() {
   const activeTab = useWorkspaceStore((s) => s.settingsTab);
   const setActiveTab = useWorkspaceStore((s) => s.setSettingsTab);
   const closeSettings = useWorkspaceStore((s) => s.closeSettings);
@@ -148,7 +156,7 @@ export function SettingsModal() {
   const [bundledMcp, setBundledMcp] = useState<BundledMcpInfo | null>(null);
 
   useEffect(() => {
-    if (!open || !isTauriDesktopRuntime()) return;
+    if (!isTauriDesktopRuntime()) return;
     let cancelled = false;
     void (async () => {
       try {
@@ -165,15 +173,9 @@ export function SettingsModal() {
     return () => {
       cancelled = true;
     };
-  }, [open]);
+  }, []);
 
   useEffect(() => {
-    if (!open) {
-      setConfirmClear(false);
-      setMcpCopied(false);
-      setResetNotice(false);
-      return;
-    }
     const onKeyDown = (e: KeyboardEvent): void => {
       if (e.key === 'Escape') {
         e.preventDefault();
@@ -182,7 +184,7 @@ export function SettingsModal() {
     };
     window.addEventListener('keydown', onKeyDown);
     return () => window.removeEventListener('keydown', onKeyDown);
-  }, [closeSettings, open]);
+  }, [closeSettings]);
 
   const workspacePath = useMemo(() => {
     if (nativeRootDir !== null && nativeRootDir.trim() !== '') {
@@ -219,8 +221,6 @@ export function SettingsModal() {
       2,
     );
   }, [appPreferences.mcpDefaultReadOnly, mcpClientTab, resolvedMcpScriptPath, workspacePath]);
-
-  if (!open) return null;
 
   const isDark = theme === 'dark';
   const isDesktop = isTauriDesktopRuntime();

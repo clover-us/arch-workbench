@@ -148,9 +148,11 @@ export const VisualGroupLayer = React.memo(function VisualGroupLayer({
   const [hoveredGroupId, setHoveredGroupId] = useState<string | null>(null);
   const [draftTitle, setDraftTitle] = useState('');
   const inputRef = useRef<HTMLInputElement | null>(null);
+  const renameCommittedRef = useRef(false);
 
   useEffect(() => {
     if (renamingGroupId !== null) {
+      renameCommittedRef.current = false;
       const target = groups.find((g) => g.id === renamingGroupId);
       setDraftTitle(target?.title ?? '');
       requestAnimationFrame(() => {
@@ -302,15 +304,23 @@ export const VisualGroupLayer = React.memo(function VisualGroupLayer({
                     e.stopPropagation();
                     if (e.key === 'Enter') {
                       e.preventDefault();
+                      if (renameCommittedRef.current) return;
+                      renameCommittedRef.current = true;
                       const trimmed = draftTitle.trim();
-                      if (trimmed !== '') onCommitRenameGroup?.(group.id, trimmed);
-                      else onCancelRenameGroup?.();
+                      if (trimmed !== '' && trimmed !== group.title) {
+                        onCommitRenameGroup?.(group.id, trimmed);
+                      } else {
+                        onCancelRenameGroup?.();
+                      }
                     } else if (e.key === 'Escape') {
                       e.preventDefault();
+                      renameCommittedRef.current = true;
                       onCancelRenameGroup?.();
                     }
                   }}
                   onBlur={() => {
+                    if (renameCommittedRef.current) return;
+                    renameCommittedRef.current = true;
                     const trimmed = draftTitle.trim();
                     if (trimmed !== '' && trimmed !== group.title) {
                       onCommitRenameGroup?.(group.id, trimmed);

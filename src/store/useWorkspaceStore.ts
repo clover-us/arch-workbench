@@ -49,6 +49,7 @@ import type {
   Flow,
   FlowStep,
   LodLevel,
+  NodeProjection,
   Point,
   Relation,
   RelationKind,
@@ -216,6 +217,43 @@ const initialProjects = loadInitialProjects();
 const initialAppPrefs = loadAppPreferences();
 
 let persistTimer: ReturnType<typeof setTimeout> | null = null;
+let persistInFlight: Promise<void> | null = null;
+let persistPendingFollowup = false;
+let externalReloadTimer: ReturnType<typeof setTimeout> | null = null;
+let externalReloadToken = 0;
+
+function cancelScheduledPersist(): void {
+  if (persistTimer !== null) {
+    clearTimeout(persistTimer);
+    persistTimer = null;
+  }
+}
+
+function cancelPendingExternalReload(): void {
+  if (externalReloadTimer !== null) {
+    clearTimeout(externalReloadTimer);
+    externalReloadTimer = null;
+  }
+  externalReloadToken += 1;
+}
+
+/**
+ * 精确判定边投影键是否引用指定实体 ID（兼容 rollup:/consolidated: 合成键，杜绝 key.includes(entityId) 子串误删）
+ */
+function isEdgeKeyReferencingEntity(edgeKey: string, entityId: string): boolean {
+  for (const prefix of ['rollup:', 'consolidated:']) {
+    if (!edgeKey.startsWith(prefix)) continue;
+    const rest = edgeKey.slice(prefix.length);
+    const arrowIdx = rest.indexOf('->');
+    if (arrowIdx <= 0) return false;
+    const srcId = rest.slice(0, arrowIdx);
+    const afterArrow = rest.slice(arrowIdx + 2);
+    const colonIdx = afterArrow.indexOf(':');
+    const tgtId = colonIdx >= 0 ? afterArrow.slice(0, colonIdx) : afterArrow;
+    return srcId === entityId || tgtId === entityId;
+  }
+  return false;
+}
 
 export interface WorkspaceStoreState {
   // 导航与多项目管理（Projects Hub）
@@ -1061,30 +1099,111 @@ export const useWorkspaceStore = create<WorkspaceStoreState>((set, get) => {
         }
       }
 
-      // 清理全部视图中的该节点与对应边投影
+      // 清理链路入口点与 ADR / Overlay 中的引用
+      for (const flow of Object.values(state.workspace.model.flows)) {
+        if (flow.entryPoint?.entityId === entityId) {
+          const existingOpIdx = doOps.findIndex(
+            (op) => op.target === 'flow' && op.id === flow.id,
+          );
+          if (existingOpIdx >= 0) {
+            const existingOp = doOps[existingOpIdx];
+            if (existingOp?.value !== undefined && 'steps' in existingOp.value) {
+              delete existingOp.value.entryPoint;
+            }
+          } else {
+            const nextFlow = structuredClone(flow);
+            delete nextFlow.entryPoint;
+            doOps.push({ target: 'flow', action: 'upsert', id: flow.id, value: nextFlow });
+            undoOps.push({
+              target: 'flow',
+              action: 'upsert',
+              id: flow.id,
+              value: structuredClone(flow),
+            });
+          }
+        }
+      }
+
+      if (state.workspace.model.adrs !== undefined) {
+        for (const adr of Object.values(state.workspace.model.adrs)) {
+          const nextEids = adr.entityIds?.filter((id) => id !== entityId);
+          const nextRids = adr.relationIds?.filter((id) => !deletedRelIds.has(id));
+          const eidsChanged =
+            adr.entityIds !== undefined && nextEids?.length !== adr.entityIds.length;
+          const ridsChanged =
+            adr.relationIds !== undefined && nextRids?.length !== adr.relationIds.length;
+          if (eidsChanged || ridsChanged) {
+            const nextAdr = structuredClone(adr);
+            if (nextEids !== undefined && nextEids.length > 0) nextAdr.entityIds = nextEids;
+            else delete nextAdr.entityIds;
+            if (nextRids !== undefined && nextRids.length > 0) nextAdr.relationIds = nextRids;
+            else delete nextAdr.relationIds;
+            doOps.push({ target: 'adr', action: 'upsert', id: adr.id, value: nextAdr });
+            undoOps.push({
+              target: 'adr',
+              action: 'upsert',
+              id: adr.id,
+              value: structuredClone(adr),
+            });
+          }
+        }
+      }
+
+      if (state.workspace.model.overlays !== undefined) {
+        for (const overlay of Object.values(state.workspace.model.overlays)) {
+          if (overlay.entityOverrides[entityId] !== undefined) {
+            const nextOverlay = structuredClone(overlay);
+            delete nextOverlay.entityOverrides[entityId];
+            doOps.push({
+              target: 'overlay',
+              action: 'upsert',
+              id: overlay.id,
+              value: nextOverlay,
+            });
+            undoOps.push({
+              target: 'overlay',
+              action: 'upsert',
+              id: overlay.id,
+              value: structuredClone(overlay),
+            });
+          }
+        }
+      }
+
+      // 使用节点级/边级原子 PatchOp 清理视图投影，避免跨视图 Undo 用整份旧 ViewDocument 覆写后续排版
       for (const view of Object.values(state.workspace.views)) {
-        let changed = false;
-        const nextView = structuredClone(view);
-        if (nextView.nodes[entityId] !== undefined) {
-          delete nextView.nodes[entityId];
-          changed = true;
+        const prevNode = view.nodes[entityId];
+        if (prevNode !== undefined) {
+          doOps.push({ target: 'view_node', action: 'delete', viewId: view.id, id: entityId });
+          undoOps.push({
+            target: 'view_node',
+            action: 'upsert',
+            viewId: view.id,
+            id: entityId,
+            value: structuredClone(prevNode),
+          });
         }
-        if (nextView.rootEntityId === entityId) {
-          delete nextView.rootEntityId;
-          changed = true;
-        }
-        if (nextView.edges !== undefined) {
-          for (const key of Object.keys(nextView.edges)) {
-            if (deletedRelIds.has(key) || key.includes(entityId)) {
-              delete nextView.edges[key];
-              changed = true;
+        if (view.edges !== undefined) {
+          for (const key of Object.keys(view.edges)) {
+            if (deletedRelIds.has(key) || isEdgeKeyReferencingEntity(key, entityId)) {
+              const prevEdgeProj = view.edges[key];
+              doOps.push({ target: 'view_edge', action: 'delete', viewId: view.id, id: key });
+              if (prevEdgeProj !== undefined) {
+                undoOps.push({
+                  target: 'view_edge',
+                  action: 'upsert',
+                  viewId: view.id,
+                  id: key,
+                  value: structuredClone(prevEdgeProj),
+                });
+              }
             }
           }
-          if (Object.keys(nextView.edges).length === 0) {
-            delete nextView.edges;
-          }
         }
-        if (changed) {
+        if (view.rootEntityId === entityId) {
+          const nextView = structuredClone(view);
+          delete nextView.rootEntityId;
+          delete nextView.nodes[entityId];
           doOps.push({ target: 'view', action: 'upsert', id: view.id, value: nextView });
           undoOps.push({ target: 'view', action: 'upsert', id: view.id, value: structuredClone(view) });
         }
@@ -1203,6 +1322,7 @@ export const useWorkspaceStore = create<WorkspaceStoreState>((set, get) => {
       get().dispatchCommand({
         commandId: nextCommandId('model'),
         timestamp: Date.now(),
+        mergeKey: `rel:${relationId}`,
         track: 'model',
         label: label ?? `更新关系 ${relationId}`,
         doOps: [{ target: 'relation', action: 'upsert', id: relationId, value: next }],
@@ -1354,6 +1474,7 @@ export const useWorkspaceStore = create<WorkspaceStoreState>((set, get) => {
       get().dispatchCommand({
         commandId: nextCommandId('model'),
         timestamp: Date.now(),
+        mergeKey: `flow_meta:${flowId}`,
         track: 'model',
         label: `更新链路信息 ${next.name}`,
         doOps: [{ target: 'flow', action: 'upsert', id: flowId, value: next }],
@@ -1903,15 +2024,33 @@ export const useWorkspaceStore = create<WorkspaceStoreState>((set, get) => {
       const prev = state.workspace.views[viewId];
       if (prev === undefined) return false;
 
-      const fallbackId = viewKeys.find((id) => id !== viewId) ?? state.activeViewId;
+      const fallbackId =
+        state.activeViewId !== viewId
+          ? state.activeViewId
+          : (viewKeys.find((id) => id !== viewId) ?? state.activeViewId);
+      const doOps: PatchOp[] = [{ target: 'view', action: 'delete', id: viewId }];
+      const undoOps: PatchOp[] = [
+        { target: 'view', action: 'upsert', id: viewId, value: structuredClone(prev) },
+      ];
+      if (state.workspace.config.defaultViewId === viewId) {
+        const nextConfig = { ...structuredClone(state.workspace.config), defaultViewId: fallbackId };
+        doOps.push({ target: 'workspace', action: 'upsert', id: 'config', value: nextConfig });
+        undoOps.push({
+          target: 'workspace',
+          action: 'upsert',
+          id: 'config',
+          value: structuredClone(state.workspace.config),
+        });
+      }
+      dispatcher.clearViewStack(viewId);
       get().dispatchCommand({
         commandId: nextCommandId('view'),
         timestamp: Date.now(),
         track: 'view',
         viewId: fallbackId,
         label: `删除视图 ${prev.name}`,
-        doOps: [{ target: 'view', action: 'delete', id: viewId }],
-        undoOps: [{ target: 'view', action: 'upsert', id: viewId, value: structuredClone(prev) }],
+        doOps,
+        undoOps,
       });
       if (state.activeViewId === viewId) {
         get().setActiveView(fallbackId);
@@ -2392,8 +2531,7 @@ export const useWorkspaceStore = create<WorkspaceStoreState>((set, get) => {
       const snappedX = Math.round(worldX / grid) * grid;
       const snappedY = Math.round(worldY / grid) * grid;
 
-      const nextView = structuredClone(view);
-      nextView.nodes[newId] = { x: snappedX, y: snappedY, pinned: true };
+      const nodeProj: NodeProjection = { x: snappedX, y: snappedY, pinned: true };
 
       get().dispatchCommand({
         commandId: nextCommandId('model'),
@@ -2403,10 +2541,10 @@ export const useWorkspaceStore = create<WorkspaceStoreState>((set, get) => {
         label: `新建 ${newEntity.name}`,
         doOps: [
           { target: 'entity', action: 'upsert', id: newId, value: structuredClone(newEntity) },
-          { target: 'view', action: 'upsert', id: view.id, value: structuredClone(nextView) },
+          { target: 'view_node', action: 'upsert', viewId: view.id, id: newId, value: nodeProj },
         ],
         undoOps: [
-          { target: 'view', action: 'upsert', id: view.id, value: structuredClone(view) },
+          { target: 'view_node', action: 'delete', viewId: view.id, id: newId },
           { target: 'entity', action: 'delete', id: newId },
         ],
       });
@@ -2451,7 +2589,6 @@ export const useWorkspaceStore = create<WorkspaceStoreState>((set, get) => {
 
       const doOps: PatchOp[] = [];
       const undoOps: PatchOp[] = [];
-      const nextView = structuredClone(view);
       const createdIds: string[] = [];
 
       for (const srcId of entityIds) {
@@ -2479,21 +2616,20 @@ export const useWorkspaceStore = create<WorkspaceStoreState>((set, get) => {
           }));
         }
 
-        doOps.push({ target: 'entity', action: 'upsert', id: nextId, value: cloned });
-        undoOps.push({ target: 'entity', action: 'delete', id: nextId });
-
-        nextView.nodes[nextId] = {
+        const nextNode: NodeProjection = {
           ...structuredClone(srcNode),
           x: snap(srcNode.x + 40),
           y: snap(srcNode.y + 40),
         };
+        doOps.push({ target: 'entity', action: 'upsert', id: nextId, value: cloned });
+        doOps.push({ target: 'view_node', action: 'upsert', viewId: view.id, id: nextId, value: nextNode });
+        undoOps.unshift({ target: 'view_node', action: 'delete', viewId: view.id, id: nextId });
+        undoOps.push({ target: 'entity', action: 'delete', id: nextId });
+
         createdIds.push(nextId);
       }
 
       if (createdIds.length === 0) return [];
-
-      doOps.push({ target: 'view', action: 'upsert', id: view.id, value: nextView });
-      undoOps.unshift({ target: 'view', action: 'upsert', id: view.id, value: structuredClone(view) });
 
       get().dispatchCommand({
         commandId: nextCommandId('model'),
@@ -3007,8 +3143,7 @@ export const useWorkspaceStore = create<WorkspaceStoreState>((set, get) => {
             label: '调用下游',
           };
 
-      const nextView = structuredClone(view);
-      nextView.nodes[newEntityId] = { x: targetX, y: targetY, pinned: true };
+      const nextNode: NodeProjection = { x: targetX, y: targetY, pinned: true };
 
       const envelope: CommandEnvelope = {
         commandId: nextCommandId('model'),
@@ -3019,10 +3154,10 @@ export const useWorkspaceStore = create<WorkspaceStoreState>((set, get) => {
         doOps: [
           { target: 'entity', action: 'upsert', id: newEntityId, value: structuredClone(newEntity) },
           { target: 'relation', action: 'upsert', id: newRelId, value: structuredClone(newRelation) },
-          { target: 'view', action: 'upsert', id: view.id, value: structuredClone(nextView) },
+          { target: 'view_node', action: 'upsert', viewId: view.id, id: newEntityId, value: nextNode },
         ],
         undoOps: [
-          { target: 'view', action: 'upsert', id: view.id, value: structuredClone(view) },
+          { target: 'view_node', action: 'delete', viewId: view.id, id: newEntityId },
           { target: 'relation', action: 'delete', id: newRelId },
           { target: 'entity', action: 'delete', id: newEntityId },
         ],
@@ -3166,10 +3301,21 @@ export const useWorkspaceStore = create<WorkspaceStoreState>((set, get) => {
         nodes: l2Nodes,
       };
 
-      doOps.push({ target: 'view', action: 'upsert', id: view.id, value: nextView });
+      doOps.push({
+        target: 'view_group',
+        action: 'upsert',
+        viewId: view.id,
+        id: newGroup.id,
+        value: structuredClone(newGroup),
+      });
       doOps.push({ target: 'view', action: 'upsert', id: l2ViewId, value: structuredClone(l2View) });
       undoOps.push({ target: 'view', action: 'delete', id: l2ViewId });
-      undoOps.push({ target: 'view', action: 'upsert', id: view.id, value: structuredClone(view) });
+      undoOps.push({
+        target: 'view_group',
+        action: 'delete',
+        viewId: view.id,
+        id: newGroup.id,
+      });
       undoOps.push({ target: 'entity', action: 'delete', id: domainId });
 
       get().dispatchCommand({
@@ -3210,6 +3356,7 @@ export const useWorkspaceStore = create<WorkspaceStoreState>((set, get) => {
         prev,
         next,
       );
+      envelope.mergeKey = `ent:${entityId}`;
       get().dispatchCommand(envelope);
     },
 
@@ -3449,9 +3596,11 @@ export const useWorkspaceStore = create<WorkspaceStoreState>((set, get) => {
         result.workspace,
         buildValidateOptions(state.rawEntityFileSource),
       );
+      dispatcher.clear();
       set({
         workspace: result.workspace,
         validationReport: report,
+        history: dispatcher.getSnapshot(state.activeViewId),
       });
       await get().flushPersistNow();
       return result;
@@ -3468,9 +3617,11 @@ export const useWorkspaceStore = create<WorkspaceStoreState>((set, get) => {
         result.workspace,
         buildValidateOptions(state.rawEntityFileSource),
       );
+      dispatcher.clear();
       set({
         workspace: result.workspace,
         validationReport: report,
+        history: dispatcher.getSnapshot(state.activeViewId),
       });
       await get().flushPersistNow();
       return result;
@@ -3487,9 +3638,11 @@ export const useWorkspaceStore = create<WorkspaceStoreState>((set, get) => {
         result.workspace,
         buildValidateOptions(state.rawEntityFileSource),
       );
+      dispatcher.clear();
       set({
         workspace: result.workspace,
         validationReport: report,
+        history: dispatcher.getSnapshot(state.activeViewId),
       });
       await get().flushPersistNow();
       return result;
@@ -3537,10 +3690,12 @@ export const useWorkspaceStore = create<WorkspaceStoreState>((set, get) => {
         });
         return null;
       }
+      dispatcher.clear();
       set({
         workspace: applied.workspace,
         stagingDoc: applied.staging,
         validationReport: report,
+        history: dispatcher.getSnapshot(state.activeViewId),
         lastPersistError: null,
       });
       await get().flushPersistNow();
@@ -3563,10 +3718,12 @@ export const useWorkspaceStore = create<WorkspaceStoreState>((set, get) => {
         buildValidateOptions(state.rawEntityFileSource),
       );
       const report = validateWorkspace(healed.workspace);
+      dispatcher.clear();
       set({
         workspace: healed.workspace,
         rawEntityFileSource: undefined,
         validationReport: report,
+        history: dispatcher.getSnapshot(state.activeViewId),
       });
       await get().flushPersistNow();
       return healed;
@@ -3831,7 +3988,13 @@ export const useWorkspaceStore = create<WorkspaceStoreState>((set, get) => {
         if (info?.downloadUrl !== null && info?.downloadUrl !== undefined) {
           set({ updateCheckStatus: 'downloading', updateError: null });
           try {
-            await transport.downloadAndRunInstaller(info.downloadUrl, assetName);
+            // 安装器拉起后宿主将立即 exit(0)，先刷盘防止 400ms 防抖内的编辑丢失
+            await get().flushPersistNow();
+            await transport.downloadAndRunInstaller(
+              info.downloadUrl,
+              assetName,
+              info.expectedSha256,
+            );
             return;
           } catch (err) {
             set({
@@ -3886,62 +4049,103 @@ export const useWorkspaceStore = create<WorkspaceStoreState>((set, get) => {
     },
 
     flushPersistNow: async () => {
-      const state = get();
-      const adapter = state.storageMode === 'native' && state.nativeFs !== null
-        ? state.nativeFs
-        : state.vfs;
-      try {
-        const result = await adapter.writeWorkspace(
-          state.workspace,
-          buildValidateOptions(state.rawEntityFileSource),
-        );
-        const statuses = await adapter.getFileStatuses();
-        const gitBranch =
+      cancelScheduledPersist();
+      // Single-flight 串行锁：避免并发 writeWorkspace 互相竞态覆盖
+      if (persistInFlight !== null) {
+        persistPendingFollowup = true;
+        await persistInFlight;
+        return;
+      }
+
+      const runOnce = async (): Promise<void> => {
+        const state = get();
+        const adapter =
           state.storageMode === 'native' && state.nativeFs !== null
-            ? state.nativeFs.getCachedGitStatus().branch
-            : null;
-        if (state.storageMode === 'virtual' && state.activeProjectId !== null) {
-          saveSandboxWorkspaceFiles(
-            state.activeProjectId,
-            serializeWorkspace(state.workspace),
+            ? state.nativeFs
+            : state.vfs;
+        const snapshotWorkspace = state.workspace;
+        const snapshotProjectId = state.activeProjectId;
+        const snapshotStorageMode = state.storageMode;
+        try {
+          const result = await adapter.writeWorkspace(
+            snapshotWorkspace,
+            buildValidateOptions(state.rawEntityFileSource),
           );
+          const statuses = await adapter.getFileStatuses();
+          const gitBranch =
+            snapshotStorageMode === 'native' && state.nativeFs !== null
+              ? state.nativeFs.getCachedGitStatus().branch
+              : null;
+          if (snapshotStorageMode === 'virtual' && snapshotProjectId !== null) {
+            saveSandboxWorkspaceFiles(
+              snapshotProjectId,
+              serializeWorkspace(snapshotWorkspace),
+            );
+          }
+          const metrics = extractWorkspaceMetrics(snapshotWorkspace);
+          // 在 await 之后重新读取最新 projects，避免覆盖并发发生的新建/重命名项目变更
+          const latestProjects = get().projects;
+          const updatedProjects =
+            snapshotProjectId !== null
+              ? sortProjectSummaries(
+                  latestProjects.map((p) =>
+                    p.id === snapshotProjectId
+                      ? {
+                          ...p,
+                          ...metrics,
+                          gitBranch,
+                          lastOpenedAt: Date.now(),
+                        }
+                      : p,
+                  ),
+                )
+              : latestProjects;
+          if (snapshotProjectId !== null) {
+            saveProjectRegistry(updatedProjects);
+          }
+          // 仅在仍处于同一挂载适配器时更新界面状态，避免切换项目后写脏新项目状态
+          const cur = get();
+          if (
+            (snapshotStorageMode === 'native' && cur.nativeFs === adapter) ||
+            (snapshotStorageMode === 'virtual' && cur.vfs === adapter)
+          ) {
+            set({
+              fileStatuses: statuses,
+              validationReport: result.report,
+              gitBranch,
+              projects: updatedProjects,
+              lastPersistError: null,
+            });
+          } else {
+            set({ projects: updatedProjects });
+          }
+        } catch (err) {
+          if (err instanceof HardValidationError) {
+            set({
+              validationReport: err.report,
+              lastPersistError: err.message,
+            });
+          } else {
+            set({
+              lastPersistError: err instanceof Error ? err.message : String(err),
+            });
+          }
         }
-        const metrics = extractWorkspaceMetrics(state.workspace);
-        const updatedProjects =
-          state.activeProjectId !== null
-            ? sortProjectSummaries(
-                state.projects.map((p) =>
-                  p.id === state.activeProjectId
-                    ? {
-                        ...p,
-                        ...metrics,
-                        gitBranch,
-                        lastOpenedAt: Date.now(),
-                      }
-                    : p,
-                ),
-              )
-            : state.projects;
-        if (state.activeProjectId !== null) {
-          saveProjectRegistry(updatedProjects);
-        }
-        set({
-          fileStatuses: statuses,
-          validationReport: result.report,
-          gitBranch,
-          projects: updatedProjects,
-          lastPersistError: null,
-        });
-      } catch (err) {
-        if (err instanceof HardValidationError) {
-          set({
-            validationReport: err.report,
-            lastPersistError: err.message,
-          });
-        } else {
-          set({
-            lastPersistError: err instanceof Error ? err.message : String(err),
-          });
+      };
+
+      const loop = (async () => {
+        do {
+          persistPendingFollowup = false;
+          await runOnce();
+        } while (persistPendingFollowup);
+      })();
+
+      persistInFlight = loop;
+      try {
+        await loop;
+      } finally {
+        if (persistInFlight === loop) {
+          persistInFlight = null;
         }
       }
     },
@@ -3957,6 +4161,11 @@ export const useWorkspaceStore = create<WorkspaceStoreState>((set, get) => {
     },
 
     mountNativeWorkspace: async (rootDir, transport) => {
+      // 切换工作区前先冲刷待持久化防抖队列，防止最后一次编辑静默丢失
+      if (persistTimer !== null) {
+        await get().flushPersistNow();
+      }
+      cancelPendingExternalReload();
       const prevNative = get().nativeFs;
       prevNative?.dispose();
 
@@ -3967,41 +4176,76 @@ export const useWorkspaceStore = create<WorkspaceStoreState>((set, get) => {
       const initialStaging =
         initialStagingRaw !== null ? parseStagingDocument(initialStagingRaw) : null;
 
-      // 监听外部磁盘热重载（经 SHA-256 防回声后仅真正外部变更才触发）
+      // 监听外部磁盘热重载：100ms 防抖 + 版本令牌防乱序 + 校验 adapter 归属 + 清空过期 Undo 栈 + 清理悬空选中态
       adapter.onExternalChange(() => {
-        void (async () => {
-          const paths = await adapter.listFiles();
-          const files: Record<string, string> = {};
-          for (const p of paths) {
-            const content = await adapter.readFile(p);
-            if (content !== null) {
-              files[p] = content;
+        if (get().nativeFs !== adapter) return;
+        cancelScheduledPersist();
+        if (externalReloadTimer !== null) {
+          clearTimeout(externalReloadTimer);
+        }
+        const token = ++externalReloadToken;
+        externalReloadTimer = setTimeout(() => {
+          externalReloadTimer = null;
+          void (async () => {
+            if (token !== externalReloadToken || get().nativeFs !== adapter) return;
+            const paths = await adapter.listFiles();
+            const files: Record<string, string> = {};
+            for (const p of paths) {
+              const content = await adapter.readFile(p);
+              if (content !== null) {
+                files[p] = content;
+              }
             }
-          }
-          const parsed = deserializeWorkspaceWithDiagnostics(files);
-          const report = validateWorkspace(parsed.workspace, {
-            rawEntityFileSource: parsed.rawEntityFileSource,
-            extraDiagnostics: parsed.diagnostics,
-          });
-          const nextStatuses = await adapter.getFileStatuses();
-          const stagingRaw = files[WORKSPACE_FILE_PATHS.STAGING_CANDIDATES];
-          const curActiveViewId = get().activeViewId;
-          const nextActiveViewId =
-            parsed.workspace.views[curActiveViewId] !== undefined
-              ? curActiveViewId
-              : parsed.workspace.views[parsed.workspace.config.defaultViewId] !== undefined
-                ? parsed.workspace.config.defaultViewId
-                : (Object.keys(parsed.workspace.views)[0] ?? curActiveViewId);
-          set({
-            workspace: parsed.workspace,
-            activeViewId: nextActiveViewId,
-            rawEntityFileSource: parsed.rawEntityFileSource,
-            validationReport: report,
-            stagingDoc: stagingRaw !== undefined ? parseStagingDocument(stagingRaw) : null,
-            fileStatuses: nextStatuses,
-            gitBranch: adapter.getCachedGitStatus().branch,
-          });
-        })();
+            if (token !== externalReloadToken || get().nativeFs !== adapter) return;
+            const parsed = deserializeWorkspaceWithDiagnostics(files);
+            const report = validateWorkspace(parsed.workspace, {
+              rawEntityFileSource: parsed.rawEntityFileSource,
+              extraDiagnostics: parsed.diagnostics,
+            });
+            const nextStatuses = await adapter.getFileStatuses();
+            if (token !== externalReloadToken || get().nativeFs !== adapter) return;
+            const stagingRaw = files[WORKSPACE_FILE_PATHS.STAGING_CANDIDATES];
+            const cur = get();
+            const curActiveViewId = cur.activeViewId;
+            const nextActiveViewId =
+              parsed.workspace.views[curActiveViewId] !== undefined
+                ? curActiveViewId
+                : parsed.workspace.views[parsed.workspace.config.defaultViewId] !== undefined
+                  ? parsed.workspace.config.defaultViewId
+                  : (Object.keys(parsed.workspace.views)[0] ?? curActiveViewId);
+
+            // 外部磁盘已变更：清空旧 Undo/Redo 历史栈，防止按 Cmd+Z 用旧内存快照覆盖外部修改
+            dispatcher.clear();
+            const nextSelectedEntityId =
+              cur.selectedEntityId !== null &&
+              parsed.workspace.model.entities[cur.selectedEntityId] !== undefined
+                ? cur.selectedEntityId
+                : null;
+            const nextSelectedEntityIds = cur.selectedEntityIds.filter(
+              (id) => parsed.workspace.model.entities[id] !== undefined,
+            );
+            const nextActiveFlowId =
+              cur.activeFlowId !== null &&
+              parsed.workspace.model.flows[cur.activeFlowId] !== undefined
+                ? cur.activeFlowId
+                : null;
+
+            set({
+              workspace: parsed.workspace,
+              activeViewId: nextActiveViewId,
+              rawEntityFileSource: parsed.rawEntityFileSource,
+              validationReport: report,
+              stagingDoc: stagingRaw !== undefined ? parseStagingDocument(stagingRaw) : null,
+              fileStatuses: nextStatuses,
+              gitBranch: adapter.getCachedGitStatus().branch,
+              history: dispatcher.getSnapshot(nextActiveViewId),
+              selectedEntityId: nextSelectedEntityId,
+              selectedEntityIds: nextSelectedEntityIds,
+              selectedEdgeId: null,
+              activeFlowId: nextActiveFlowId,
+            });
+          })();
+        }, 100);
       });
 
       const defaultViewId =
@@ -4207,6 +4451,9 @@ export const useWorkspaceStore = create<WorkspaceStoreState>((set, get) => {
     },
 
     goHome: () => {
+      if (persistTimer !== null) {
+        void get().flushPersistNow();
+      }
       const state = get();
       if (state.storageMode === 'virtual' && state.activeProjectId !== null) {
         saveSandboxWorkspaceFiles(
@@ -4282,7 +4529,11 @@ export const useWorkspaceStore = create<WorkspaceStoreState>((set, get) => {
         }
       }
 
-      // 沙盒项目：从 localStorage 恢复 .arch/ 快照，若无则按模板生成
+      // 沙盒项目：切出本地项目前先冲刷未落盘防抖队列，再断开本地监听
+      if (persistTimer !== null) {
+        await get().flushPersistNow();
+      }
+      cancelPendingExternalReload();
       state.nativeFs?.dispose();
       const savedFiles = loadSandboxWorkspaceFiles(target.id);
       let ws: WorkspaceState;

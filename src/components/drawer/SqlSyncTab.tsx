@@ -1,4 +1,4 @@
-import { useMemo, useState } from 'react';
+import { useEffect, useMemo, useState } from 'react';
 import { ArrowDownLeft, ArrowUpRight, PlusCircle, Zap } from 'lucide-react';
 import { exportDatabaseToSqlDdl } from '../../core/engine/ddlSync';
 import { SAMPLE_APPEND_DDL } from '../../core/schema/seedWorkspace';
@@ -19,12 +19,36 @@ export function SqlSyncTab() {
     [workspace.views],
   );
 
-  const [targetDbId, setTargetDbId] = useState<string>(databases[0]?.id ?? 'db_order');
-  const [targetErViewId, setTargetErViewId] = useState<string>(erViews[0]?.id ?? 'view_er_order_db');
+  const [targetDbId, setTargetDbId] = useState<string>(databases[0]?.id ?? '');
+  const [targetErViewId, setTargetErViewId] = useState<string>(erViews[0]?.id ?? '');
   const [sqlText, setSqlText] = useState<string>(() =>
-    exportDatabaseToSqlDdl(workspace, databases[0]?.id ?? 'db_order'),
+    databases[0]?.id !== undefined ? exportDatabaseToSqlDdl(workspace, databases[0].id) : '',
   );
   const [statusMsg, setStatusMsg] = useState<string | null>(null);
+
+  useEffect(() => {
+    if (databases.length === 0) {
+      if (targetDbId !== '') setTargetDbId('');
+      return;
+    }
+    if (!databases.some((db) => db.id === targetDbId)) {
+      const nextDbId = databases[0]?.id ?? '';
+      setTargetDbId(nextDbId);
+      if (nextDbId !== '') {
+        setSqlText(exportDatabaseToSqlDdl(workspace, nextDbId));
+      }
+    }
+  }, [databases, targetDbId, workspace]);
+
+  useEffect(() => {
+    if (erViews.length === 0) {
+      if (targetErViewId !== '') setTargetErViewId('');
+      return;
+    }
+    if (!erViews.some((v) => v.id === targetErViewId)) {
+      setTargetErViewId(erViews[0]?.id ?? '');
+    }
+  }, [erViews, targetErViewId]);
 
   const isDark = theme === 'dark';
   const borderClass = isDark ? 'border-[#1F2937]' : 'border-slate-200';

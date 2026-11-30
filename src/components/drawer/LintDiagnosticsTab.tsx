@@ -9,9 +9,9 @@ import {
   Sparkles,
   Undo2,
 } from 'lucide-react';
-import { lintViewCanvas } from '../../core/engine/canvasLint';
 import { applyEnvironmentOverlayToModel } from '../../core/engine/overlays';
 import { useWorkspaceStore } from '../../store/useWorkspaceStore';
+import { getCachedViewCanvasLint } from '../../utils/canvasLintCache';
 
 type LintFilterTab = 'all' | 'contract' | 'canvas';
 
@@ -39,11 +39,11 @@ export function LintDiagnosticsTab() {
     () => applyEnvironmentOverlayToModel(workspace.model, activeEnvOverlayId),
     [workspace.model, activeEnvOverlayId],
   );
-  // 仅依赖已提交的 model 与 activeView，拖拽 pointermove 期间绝不触发重算
-  const canvasLint = useMemo(() => {
-    if (activeView === undefined) return null;
-    return lintViewCanvas(effectiveModel, activeView);
-  }, [effectiveModel, activeView]);
+  // 仅依赖已提交的 model 与 activeView，并与 BottomStatusBar 共享 WeakMap 缓存，避免重复 A* 路由
+  const canvasLint = useMemo(
+    () => getCachedViewCanvasLint(effectiveModel, activeView),
+    [effectiveModel, activeView],
+  );
 
   const canvasWarnings = canvasLint?.warnings ?? [];
   const contractCount = validationReport.errors.length + validationReport.warnings.length;
@@ -138,7 +138,8 @@ export function LintDiagnosticsTab() {
           )}
         </div>
 
-        {/* 角落测试工具 */}
+        {/* 角落测试工具（仅开发态可见，避免生产环境误点污染真实 .arch/ 工作区） */}
+        {import.meta.env?.DEV === true && (
         <div className="flex items-center gap-1.5">
           <span className={`flex items-center gap-1 text-[10px] ${mutedText}`}>
             <FlaskConical className="h-3 w-3" />
@@ -176,6 +177,7 @@ export function LintDiagnosticsTab() {
             测试确定性清洗
           </button>
         </div>
+        )}
       </div>
 
       {lastPersistError !== null && (

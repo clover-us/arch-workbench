@@ -1,4 +1,4 @@
-import { useMemo, useState } from 'react';
+import { useEffect, useMemo, useState } from 'react';
 import {
   ArrowDownRight,
   Check,
@@ -21,6 +21,7 @@ import {
   formatImpactReportMarkdown,
   type ImpactRiskLevel,
 } from '../../core/engine/impactAnalysis';
+import { applyEnvironmentOverlayToModel } from '../../core/engine/overlays';
 import { ENTITY_ACCENT_COLORS, ID_PATTERN, isDataSchemaEntityKind } from '../../core/schema/constants';
 import type {
   CacheDataStructure,
@@ -85,19 +86,46 @@ function collectEntityFamily(
   return family;
 }
 
+/**
+ * 外层薄壳：未选中任何节点/连线或处于 Zen 模式时直接卸载内层面板，
+ * 避免平时拖拽、平移、缩放时订阅整个 workspace 或重跑 projectView/impactAnalysis。
+ */
 export function FloatingInspector() {
-  const workspace = useWorkspaceStore((s) => s.workspace);
-  const activeViewId = useWorkspaceStore((s) => s.activeViewId);
   const selectedEntityId = useWorkspaceStore((s) => s.selectedEntityId);
   const selectedEdgeId = useWorkspaceStore((s) => s.selectedEdgeId);
+  const zenMode = useWorkspaceStore((s) => s.zenMode);
+
+  if (zenMode || (selectedEntityId === null && selectedEdgeId === null)) {
+    return null;
+  }
+
+  return (
+    <FloatingInspectorContent
+      selectedEntityId={selectedEntityId}
+      selectedEdgeId={selectedEdgeId}
+    />
+  );
+}
+
+function FloatingInspectorContent({
+  selectedEntityId,
+  selectedEdgeId,
+}: {
+  selectedEntityId: string | null;
+  selectedEdgeId: string | null;
+}) {
+  const workspace = useWorkspaceStore((s) => s.workspace);
+  const activeViewId = useWorkspaceStore((s) => s.activeViewId);
   const lockedEntityIds = useWorkspaceStore((s) => s.lockedEntityIds);
   const egoFocus = useWorkspaceStore((s) => s.egoFocus);
   const impactFocus = useWorkspaceStore((s) => s.impactFocus);
   const activeFlowId = useWorkspaceStore((s) => s.activeFlowId);
+  const activeFlowStepOrder = useWorkspaceStore((s) => s.activeFlowStepOrder);
+  const activeEnvOverlayId = useWorkspaceStore((s) => s.activeEnvOverlayId);
+  const domainSummaryMode = useWorkspaceStore((s) => s.domainSummaryMode);
   const enabledChannels = useWorkspaceStore((s) => s.enabledChannels);
   const consolidateEdgesOverride = useWorkspaceStore((s) => s.consolidateEdgesOverride);
   const theme = useWorkspaceStore((s) => s.theme);
-  const zenMode = useWorkspaceStore((s) => s.zenMode);
   const drawerOpen = useWorkspaceStore((s) => s.drawerOpen);
   const drawerHeight = useWorkspaceStore((s) => s.drawerHeight);
 
@@ -126,16 +154,50 @@ export function FloatingInspector() {
   const selectedEntity =
     selectedEntityId !== null ? workspace.model.entities[selectedEntityId] : undefined;
 
-  // 若选中边，按当前视图投影解析对应的 RenderedEdge
+  // tech 输入框本地草稿态，防止输入逗号时被 .split(',').filter(Boolean) 瞬间吞掉
+  const techSerialized = (selectedEntity?.tech ?? []).join(', ');
+  const [techDraft, setTechDraft] = useState(techSerialized);
+  useEffect(() => {
+    setTechDraft(techSerialized);
+  }, [selectedEntity?.id, techSerialized]);
+
+  const effectiveModel = useMemo(
+    () => applyEnvironmentOverlayToModel(workspace.model, activeEnvOverlayId),
+    [workspace.model, activeEnvOverlayId],
+  );
+
+  // 若选中边，按与画布完全一致的投影参数解析对应的 RenderedEdge（兼容域摘要与环境叠加层）
   const selectedEdge: RenderedEdge | undefined = useMemo(() => {
     if (selectedEdgeId === null || activeView === undefined) return undefined;
-    const opts: ProjectionFilterOptions = { enabledChannels };
+    const opts: ProjectionFilterOptions = {
+      enabledChannels,
+      domainSummaryMode,
+    };
     if (consolidateEdgesOverride !== null) {
       opts.consolidateEdgesOverride = consolidateEdgesOverride;
     }
-    const proj = projectView(workspace.model, activeView, opts);
+    if (activeFlowId !== null) {
+      opts.activeFlowId = activeFlowId;
+      if (activeFlowStepOrder !== null) {
+        opts.activeFlowStepOrder = activeFlowStepOrder;
+      }
+    }
+    if (egoFocus !== null) {
+      opts.egoFocus = egoFocus;
+    }
+    const proj = projectView(effectiveModel, activeView, opts);
     return proj.edges.find((e) => e.id === selectedEdgeId);
-  }, [selectedEdgeId, activeView, workspace.model, enabledChannels, consolidateEdgesOverride]);
+  }, [
+    selectedEdgeId,
+    activeView,
+    effectiveModel,
+    enabledChannels,
+    domainSummaryMode,
+    consolidateEdgesOverride,
+    activeFlowId,
+    activeFlowStepOrder,
+    egoFocus,
+  ]);
 
   // 反向链路索引（Reverse Flow Index）
   const participatingFlows = useMemo(() => {
@@ -177,8 +239,8 @@ export function FloatingInspector() {
     });
   }, [workspace, selectedEntity, impactFocus]);
 
-  // 未选中或 Zen 模式时不渲染任何 DOM（零占位）
-  if (zenMode || (selectedEntity === undefined && selectedEdge === undefined)) {
+  // 若选中实体或边已失效，不渲染
+  if (selectedEntity === undefined && selectedEdge === undefined) {
     return null;
   }
 
@@ -1589,21 +1651,31 @@ export function FloatingInspector() {
           </label>
           {!isDataSchemaEntityKind(selectedEntity.kind) && (
             <label className="block">
-              <span className={`text-[10px] font-mono ${mutedText}`}>tech（逗号分隔）</span>
+              <span className={`text-[10px] font-mono ${mutedText}`}>tech（逗号分隔，回车或失焦生效）</span>
               <input
                 type="text"
-                value={(selectedEntity.tech ?? []).join(', ')}
-                onChange={(e) => {
-                  const list = e.target.value
-                    .split(',')
+                value={techDraft}
+                onChange={(e) => setTechDraft(e.target.value)}
+                onBlur={() => {
+                  const list = techDraft
+                    .split(/[,，]/)
                     .map((s) => s.trim())
                     .filter((s) => s !== '');
+                  const prevSerialized = (selectedEntity.tech ?? []).join(', ');
+                  const nextSerialized = list.join(', ');
+                  setTechDraft(nextSerialized);
+                  if (nextSerialized === prevSerialized) return;
                   updateEntity(selectedEntity.id, (prev) => {
                     const next = { ...prev };
                     if (list.length > 0) next.tech = list;
                     else delete next.tech;
                     return next;
                   });
+                }}
+                onKeyDown={(e) => {
+                  if (e.key === 'Enter') {
+                    e.currentTarget.blur();
+                  }
                 }}
                 className={`mt-1 w-full rounded border px-2 py-1 font-mono text-xs outline-none ${inputClass}`}
               />

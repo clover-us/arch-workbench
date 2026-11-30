@@ -1,4 +1,4 @@
-import { useMemo, useState } from 'react';
+import { useEffect, useMemo, useState } from 'react';
 import {
   AlertTriangle,
   Boxes,
@@ -47,7 +47,7 @@ export function AssetDriftTab() {
   const openMcpConfig = useWorkspaceStore((s) => s.openMcpConfig);
 
   const archViews = useMemo(
-    () => Object.values(workspace.views).filter((v) => v.kind !== 'er'),
+    () => Object.values(workspace.views).filter((v) => v.kind === 'architecture'),
     [workspace.views],
   );
   const apiEntities = useMemo(
@@ -61,15 +61,37 @@ export function AssetDriftTab() {
   const [subMode, setSubMode] = useState<AssetSubMode>('compose');
   const [rightTab, setRightTab] = useState<RightPaneTab>('drift');
   const [targetViewId, setTargetViewId] = useState<string>(
-    archViews.find((v) => v.id === activeViewId)?.id ?? archViews[0]?.id ?? 'view_l1_system',
+    archViews.find((v) => v.id === activeViewId)?.id ?? archViews[0]?.id ?? '',
   );
   const [targetEntityId, setTargetEntityId] = useState<string>(
-    apiEntities.find((e) => e.id === 'svc_order')?.id ?? apiEntities[0]?.id ?? 'svc_order',
+    apiEntities.find((e) => e.kind === 'service')?.id ?? apiEntities[0]?.id ?? '',
   );
   const [composeText, setComposeText] = useState<string>(SAMPLE_DOCKER_COMPOSE);
   const [k8sText, setK8sText] = useState<string>(SAMPLE_K8S_MANIFEST);
   const [apiText, setApiText] = useState<string>(SAMPLE_PROTOBUF_CONTRACT);
   const [banner, setBanner] = useState<{ type: 'ok' | 'err'; text: string } | null>(null);
+
+  useEffect(() => {
+    if (archViews.length === 0) {
+      if (targetViewId !== '') setTargetViewId('');
+      return;
+    }
+    if (!archViews.some((v) => v.id === targetViewId)) {
+      setTargetViewId(archViews.find((v) => v.id === activeViewId)?.id ?? archViews[0]?.id ?? '');
+    }
+  }, [archViews, activeViewId, targetViewId]);
+
+  useEffect(() => {
+    if (apiEntities.length === 0) {
+      if (targetEntityId !== '') setTargetEntityId('');
+      return;
+    }
+    if (!apiEntities.some((e) => e.id === targetEntityId)) {
+      setTargetEntityId(
+        apiEntities.find((e) => e.kind === 'service')?.id ?? apiEntities[0]?.id ?? '',
+      );
+    }
+  }, [apiEntities, targetEntityId]);
 
   const pendingCandidates = useMemo(
     () => (stagingDoc?.candidates ?? []).filter((c) => c.status === 'pending'),
@@ -317,7 +339,12 @@ export function AssetDriftTab() {
                 <button
                   type="button"
                   onClick={() => {
-                    setTargetEntityId('svc_order');
+                    const fallbackService =
+                      apiEntities.find((e) => e.id === 'svc_order')?.id ??
+                      apiEntities.find((e) => e.kind === 'service')?.id ??
+                      apiEntities[0]?.id ??
+                      '';
+                    if (fallbackService !== '') setTargetEntityId(fallbackService);
                     setApiText(SAMPLE_PROTOBUF_CONTRACT);
                   }}
                   className={`rounded border px-2 py-0.5 text-[10px] ${borderClass} hover:bg-slate-500/15`}
@@ -327,7 +354,12 @@ export function AssetDriftTab() {
                 <button
                   type="button"
                   onClick={() => {
-                    setTargetEntityId('gw_api');
+                    const fallbackGateway =
+                      apiEntities.find((e) => e.id === 'gw_api')?.id ??
+                      apiEntities.find((e) => e.kind === 'gateway')?.id ??
+                      apiEntities[0]?.id ??
+                      '';
+                    if (fallbackGateway !== '') setTargetEntityId(fallbackGateway);
                     setApiText(SAMPLE_OPENAPI_CONTRACT);
                   }}
                   className={`rounded border px-2 py-0.5 text-[10px] ${borderClass} hover:bg-slate-500/15`}
@@ -472,7 +504,7 @@ export function AssetDriftTab() {
                         <div className="min-w-0">
                           <div className="flex flex-wrap items-center gap-1.5">
                             <span
-                              className={`rounded border px-1 py-0.2 text-[9px] font-semibold ${conf.badge}`}
+                              className={`rounded border px-1 py-0.5 text-[9px] font-semibold ${conf.badge}`}
                             >
                               {conf.label}
                             </span>

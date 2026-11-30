@@ -63,6 +63,7 @@ import { applyEnvironmentOverlayToModel } from '../../core/engine/overlays';
 import { projectView, resolveVisibleAncestor } from '../../core/engine/projection';
 import { measureCardBounds, routeViewEdges } from '../../core/engine/router';
 import { resolveViewContextKind } from '../../core/engine/viewRules';
+import { computeGroupL2BadgeMap } from './canvasHelpers';
 import type {
   EntityKind,
   GroupTone,
@@ -471,7 +472,7 @@ export function ArchCanvas({ onFitViewRef, onStatsChange }: ArchCanvasProps) {
     });
   }, [projection.edges, impactVisual]);
 
-  // 稀疏可见性网格 A* 路由（选中绝不重跑）
+  // 稀疏可见性网格 A* 路由（选中绝不重跑；统一使用 effectiveModel 与 visibleNodeIds 避免环境叠加错位与域摘要隐形墙）
   const baseRouting = useMemo(() => {
     if (activeView === undefined) {
       return {
@@ -481,15 +482,18 @@ export function ArchCanvas({ onFitViewRef, onStatsChange }: ArchCanvasProps) {
       };
     }
     return routeViewEdges(
-      workspace.model,
+      effectiveModel,
       activeView,
       projection.edges,
       lod,
       routerOptions,
+      projection.visibleNodeIds,
     );
-  }, [workspace.model, activeView, projection.edges, lod, routerOptions]);
+  }, [effectiveModel, activeView, projection.edges, projection.visibleNodeIds, lod, routerOptions]);
 
-  // 拖拽实体或域/视觉分组期间：实时平移内部边并针对跨边界连线做轻量瞬态动态路由（不入栈 ViewCommand、不序列化、不写盘）
+  // 拖拽实体或域/视觉分组期间（严格遵守 AGENTS.md 2.4）：
+  // - 内部连线 O(1) 整体平移（零 A*）
+  // - 跨边界连线使用 O(1) 轻量 3 段正交橡皮筋预览（杜绝 pointermove 逐帧重建稀疏网格跑 A*，确保稳定 60fps），pointerup 落位后自动触发精确避障路由
   const routing = useMemo(() => {
     if (activeView === undefined) {
       return baseRouting;
@@ -522,84 +526,74 @@ export function ArchCanvas({ onFitViewRef, onStatsChange }: ArchCanvasProps) {
     }
 
     const movedSet = new Set<string>(movedIds);
-    const translatedPaths: typeof baseRouting.paths = {};
-    const crossingEdges: typeof projection.edges = [];
+    const updatedPaths: typeof baseRouting.paths = {};
 
     for (const edge of projection.edges) {
       if (edge.hidden) continue;
+      const prevPath = baseRouting.paths[edge.id];
+      if (prevPath === undefined) continue;
       const srcMoved = movedSet.has(edge.sourceEntityId);
       const tgtMoved = movedSet.has(edge.targetEntityId);
       if (srcMoved && tgtMoved) {
         // 域/分组内部连线：直接随内部卡片整体平移（零 A* 开销，60fps 且完全保形）
-        const prevPath = baseRouting.paths[edge.id];
-        if (prevPath !== undefined) {
-          translatedPaths[edge.id] = {
-            ...prevPath,
-            points: prevPath.points.map((pt) => ({
-              x: pt.x + moveDx,
-              y: pt.y + moveDy,
-            })),
-          };
-        }
+        updatedPaths[edge.id] = {
+          ...prevPath,
+          sourcePort: { x: prevPath.sourcePort.x + moveDx, y: prevPath.sourcePort.y + moveDy },
+          targetPort: { x: prevPath.targetPort.x + moveDx, y: prevPath.targetPort.y + moveDy },
+          sourceStub: { x: prevPath.sourceStub.x + moveDx, y: prevPath.sourceStub.y + moveDy },
+          targetStub: { x: prevPath.targetStub.x + moveDx, y: prevPath.targetStub.y + moveDy },
+          labelPoint: { x: prevPath.labelPoint.x + moveDx, y: prevPath.labelPoint.y + moveDy },
+          points: prevPath.points.map((pt) => ({
+            x: pt.x + moveDx,
+            y: pt.y + moveDy,
+          })),
+        };
       } else if (srcMoved || tgtMoved) {
-        crossingEdges.push(edge);
-      }
-    }
-
-    if (crossingEdges.length === 0) {
-      if (Object.keys(translatedPaths).length === 0) return baseRouting;
-      return {
-        paths: {
-          ...baseRouting.paths,
-          ...translatedPaths,
-        },
-        crossings: baseRouting.crossings,
-        debug: baseRouting.debug,
-      };
-    }
-
-    const nextTransientNodes = { ...activeView.nodes };
-    for (const mid of movedSet) {
-      const prevNode = activeView.nodes[mid];
-      if (prevNode !== undefined) {
-        nextTransientNodes[mid] = {
-          ...prevNode,
-          x: prevNode.x + moveDx,
-          y: prevNode.y + moveDy,
+        const sPort = srcMoved
+          ? { x: prevPath.sourcePort.x + moveDx, y: prevPath.sourcePort.y + moveDy }
+          : prevPath.sourcePort;
+        const tPort = tgtMoved
+          ? { x: prevPath.targetPort.x + moveDx, y: prevPath.targetPort.y + moveDy }
+          : prevPath.targetPort;
+        const sStub = srcMoved
+          ? { x: prevPath.sourceStub.x + moveDx, y: prevPath.sourceStub.y + moveDy }
+          : prevPath.sourceStub;
+        const tStub = tgtMoved
+          ? { x: prevPath.targetStub.x + moveDx, y: prevPath.targetStub.y + moveDy }
+          : prevPath.targetStub;
+        const horizontalBias = Math.abs(tStub.x - sStub.x) >= Math.abs(tStub.y - sStub.y);
+        const midX = Math.round((sStub.x + tStub.x) / 2);
+        const midY = Math.round((sStub.y + tStub.y) / 2);
+        const previewPoints = horizontalBias
+          ? [sPort, sStub, { x: midX, y: sStub.y }, { x: midX, y: tStub.y }, tStub, tPort]
+          : [sPort, sStub, { x: sStub.x, y: midY }, { x: tStub.x, y: midY }, tStub, tPort];
+        updatedPaths[edge.id] = {
+          ...prevPath,
+          sourcePort: sPort,
+          targetPort: tPort,
+          sourceStub: sStub,
+          targetStub: tStub,
+          points: previewPoints,
+          labelPoint: { x: midX, y: midY },
         };
       }
     }
-    const transientView = {
-      ...activeView,
-      nodes: nextTransientNodes,
-    };
 
-    const crossingRouting = routeViewEdges(
-      workspace.model,
-      transientView,
-      crossingEdges,
-      lod,
-      routerOptions,
-    );
-
+    if (Object.keys(updatedPaths).length === 0) return baseRouting;
     return {
       paths: {
         ...baseRouting.paths,
-        ...translatedPaths,
-        ...crossingRouting.paths,
+        ...updatedPaths,
       },
-      crossings: crossingRouting.crossings,
-      debug: crossingRouting.debug,
+      crossings: baseRouting.crossings,
+      debug: baseRouting.debug,
     };
   }, [
     activeView,
     baseRouting,
     dragTransient,
     groupDragTransient,
-    lod,
     projection.edges,
-    routerOptions,
-    workspace.model,
   ]);
 
   useEffect(() => {
@@ -678,11 +672,19 @@ export function ArchCanvas({ onFitViewRef, onStatsChange }: ArchCanvasProps) {
     }
   }, [onFitViewRef, fitToView]);
 
-  // 全局快捷键（含 v0.4 Tab 派生下游节点 & Cmd/Ctrl+G 框选分组，严格遵守输入框焦点静音）
+  // 全局快捷键（含 v0.4 Tab 派生下游节点 & Cmd/Ctrl+G 框选分组，严格遵守输入框焦点与全弹窗静音）
   useEffect(() => {
     const handleKeyDown = (e: KeyboardEvent): void => {
       if (isEditableEventTarget(e.target)) return;
-      if (useWorkspaceStore.getState().commandPaletteOpen) return;
+      const storeSnap = useWorkspaceStore.getState();
+      if (
+        storeSnap.commandPaletteOpen ||
+        storeSnap.settingsOpen ||
+        storeSnap.mcpConfigOpen ||
+        storeSnap.workspaceOpenPrompt !== null
+      ) {
+        return;
+      }
 
       const isMod = e.metaKey || e.ctrlKey;
       if (isMod && e.key.toLowerCase() === 'z') {
@@ -702,7 +704,8 @@ export function ArchCanvas({ onFitViewRef, onStatsChange }: ArchCanvasProps) {
 
       // Cmd/Ctrl + G：将多选节点一键生成 VisualGroup
       if (isMod && e.key.toLowerCase() === 'g') {
-        const count = useWorkspaceStore.getState().selectedEntityIds.length;
+        if (e.repeat) return;
+        const count = storeSnap.selectedEntityIds.length;
         if (count >= 2) {
           e.preventDefault();
           groupSelectedEntities('visual_group');
@@ -710,9 +713,10 @@ export function ArchCanvas({ onFitViewRef, onStatsChange }: ArchCanvasProps) {
         return;
       }
 
-      // Cmd/Ctrl + D：快速复制当前选中节点
+      // Cmd/Ctrl + D：快速复制当前选中节点（防长按连发）
       if (isMod && e.key.toLowerCase() === 'd') {
-        const selIds = useWorkspaceStore.getState().selectedEntityIds;
+        if (e.repeat) return;
+        const selIds = storeSnap.selectedEntityIds;
         if (selIds.length > 0) {
           e.preventDefault();
           duplicateEntities(selIds);
@@ -722,7 +726,7 @@ export function ArchCanvas({ onFitViewRef, onStatsChange }: ArchCanvasProps) {
 
       // F2：原地重命名当前选中节点
       if (e.key === 'F2' && !isMod && !e.altKey) {
-        const selId = useWorkspaceStore.getState().selectedEntityId;
+        const selId = storeSnap.selectedEntityId;
         if (selId !== null) {
           e.preventDefault();
           setRenamingEntityId(selId);
@@ -732,12 +736,11 @@ export function ArchCanvas({ onFitViewRef, onStatsChange }: ArchCanvasProps) {
 
       // N：在画布视口中心快捷呼出新建节点菜单
       if ((e.key === 'n' || e.key === 'N') && !isMod && !e.altKey && !e.shiftKey) {
+        if (e.repeat) return;
         e.preventDefault();
         const vw = typeof window !== 'undefined' ? window.innerWidth : 1280;
         const vh = typeof window !== 'undefined' ? window.innerHeight : 800;
-        const vp = useWorkspaceStore.getState().viewports[
-          useWorkspaceStore.getState().activeViewId
-        ] ?? { x: 100, y: 80, zoom: 1 };
+        const vp = storeSnap.viewports[storeSnap.activeViewId] ?? { x: 100, y: 80, zoom: 1 };
         setQuickSpawnMenu({
           clientX: Math.round(vw / 2),
           clientY: Math.round(vh / 2),
@@ -747,9 +750,10 @@ export function ArchCanvas({ onFitViewRef, onStatsChange }: ArchCanvasProps) {
         return;
       }
 
-      // Tab：选中单节点时极速派生下游节点并自动连线
+      // Tab：选中单节点时极速派生下游节点并自动连线（防长按连发）
       if (e.key === 'Tab' && !isMod && !e.altKey) {
-        const selId = useWorkspaceStore.getState().selectedEntityId;
+        if (e.repeat) return;
+        const selId = storeSnap.selectedEntityId;
         if (selId !== null) {
           e.preventDefault();
           spawnDownstreamEntity(selId);
@@ -886,7 +890,7 @@ export function ArchCanvas({ onFitViewRef, onStatsChange }: ArchCanvasProps) {
         moved: false,
       };
     },
-    [viewport.x, viewport.y, viewport.zoom],
+    [connectSourceId, viewport.x, viewport.y, viewport.zoom],
   );
 
   // 实体卡片拖拽（支持 Shift+Click 多选、Shift+Drag 轴向网格锁、智能磁吸对齐）
@@ -1604,36 +1608,162 @@ export function ArchCanvas({ onFitViewRef, onStatsChange }: ArchCanvasProps) {
       setEdgeWaypoints,
       setSelectedEntityIds,
       updateVisualGroup,
-      workspace.model.entities,
+      effectiveModel.entities,
     ],
   );
 
-  const handleWheel = useCallback(
-    (e: React.WheelEvent<SVGSVGElement>) => {
+  // 系统中断拖拽（pointercancel）：直接取消并回滚全部瞬态 ref 与预览，绝不误提交半途位移
+  const handleCanvasPointerCancel = useCallback(() => {
+    portDragRef.current = null;
+    setPortDragPreview(null);
+    groupDragRef.current = null;
+    setGroupDragTransient(null);
+    edgeDragRef.current = null;
+    setEdgeDragPreview(null);
+    marqueeSessionRef.current = null;
+    setMarqueeBox(null);
+    panSessionRef.current = null;
+    dragSessionRef.current = null;
+    setSnapGuides([]);
+    setDragTransient(null);
+  }, [setDragTransient]);
+
+  // 原生 non-passive wheel 监听：避免 React 合成 onWheel 在 Chromium/WebView2 触发 passive listener 警告
+  const wheelStateRef = useRef({
+    activeViewId,
+    zoomSensitivity: appPreferences.zoomSensitivity,
+    viewport,
+  });
+  wheelStateRef.current = {
+    activeViewId,
+    zoomSensitivity: appPreferences.zoomSensitivity,
+    viewport,
+  };
+
+  useEffect(() => {
+    const svgEl = svgRef.current;
+    if (svgEl === null) return;
+    const onNativeWheel = (e: WheelEvent): void => {
       e.preventDefault();
-      const stepFactor = getZoomFactorForSensitivity(appPreferences.zoomSensitivity);
+      const { activeViewId: vid, zoomSensitivity, viewport: vp } = wheelStateRef.current;
+      const stepFactor = getZoomFactorForSensitivity(zoomSensitivity);
       const factor = e.deltaY < 0 ? stepFactor : 1 / stepFactor;
       const nextZoom = Math.max(
         MIN_ZOOM,
-        Math.min(MAX_ZOOM, Math.round(viewport.zoom * factor * 100) / 100),
+        Math.min(MAX_ZOOM, Math.round(vp.zoom * factor * 100) / 100),
       );
-      if (nextZoom === viewport.zoom) return;
+      if (nextZoom === vp.zoom) return;
 
       const cursorX = e.clientX;
       const cursorY = e.clientY;
-      const worldX = (cursorX - viewport.x) / viewport.zoom;
-      const worldY = (cursorY - viewport.y) / viewport.zoom;
+      const worldX = (cursorX - vp.x) / vp.zoom;
+      const worldY = (cursorY - vp.y) / vp.zoom;
       const nextX = cursorX - worldX * nextZoom;
       const nextY = cursorY - worldY * nextZoom;
 
-      setViewport(activeViewId, {
+      setViewport(vid, {
         x: nextX,
         y: nextY,
         zoom: nextZoom,
       });
-    },
-    [activeViewId, appPreferences.zoomSensitivity, setViewport, viewport],
+    };
+    svgEl.addEventListener('wheel', onNativeWheel, { passive: false });
+    return () => {
+      svgEl.removeEventListener('wheel', onNativeWheel);
+    };
+  }, [setViewport]);
+
+  // 稳定子层回调与 memo 化 L2 徽章映射，确保 VisualGroupLayer / EdgeLayer / EntityCard 的 React.memo 在 60fps 交互下完全生效
+  const groupL2BadgeMap = useMemo(
+    () => computeGroupL2BadgeMap(activeView, workspace.model.entities, workspace.views, lod),
+    [activeView, workspace.model.entities, workspace.views, lod],
   );
+
+  const handleSelectStub = useCallback(
+    (eid: string) => {
+      selectEntity(eid);
+    },
+    [selectEntity],
+  );
+
+  const handleDoubleClickStub = useCallback(
+    (eid: string) => {
+      if (!drillDownEntity(eid)) {
+        focusEntityInWorkspace(eid, false);
+      }
+    },
+    [drillDownEntity, focusEntityInWorkspace],
+  );
+
+  const handleStartStubConnect = useCallback(
+    (ev: React.PointerEvent<SVGCircleElement>, stubEid: string, ax: number, ay: number) => {
+      handlePortPointerDown(ev, stubEid, 'right', ax, ay);
+    },
+    [handlePortPointerDown],
+  );
+
+  const handleOpenGroupL2 = useCallback(
+    (gid: string) => {
+      openOrCreateDomainL2View(gid);
+    },
+    [openOrCreateDomainL2View],
+  );
+
+  const handleStartRenameGroup = useCallback((gid: string) => {
+    setRenamingGroupId(gid);
+  }, []);
+
+  const handleCommitRenameGroup = useCallback(
+    (gid: string, nextTitle: string) => {
+      updateVisualGroup(gid, (prev) => ({ ...prev, title: nextTitle }), `重命名分组 ${nextTitle}`);
+      setRenamingGroupId(null);
+    },
+    [updateVisualGroup],
+  );
+
+  const handleCancelRenameGroup = useCallback(() => {
+    setRenamingGroupId(null);
+  }, []);
+
+  const handleSelectEdgeStable = useCallback(
+    (edgeId: string) => {
+      if (flowRecordingMode && activeFlowId !== null) {
+        const targetEdge = projection.edges.find((ed) => ed.id === edgeId);
+        const flow = workspace.model.flows[activeFlowId];
+        if (targetEdge !== undefined && flow !== undefined) {
+          const relIds = targetEdge.underlyingRelationIds;
+          if (relIds.length === 1 && relIds[0] !== undefined) {
+            const maxOrder = flow.steps.reduce((acc, st) => Math.max(acc, st.order), 0);
+            addStepToFlow(activeFlowId, {
+              order: maxOrder + 1,
+              relationId: relIds[0],
+              branch: 'main',
+            });
+            setRecordEdgePicker(null);
+            return;
+          }
+          if (relIds.length > 1) {
+            setRecordEdgePicker({ edgeId, relationIds: relIds });
+            return;
+          }
+        }
+      }
+      selectEdge(edgeId);
+    },
+    [flowRecordingMode, activeFlowId, projection.edges, workspace.model.flows, addStepToFlow, selectEdge],
+  );
+
+  const handleCommitRenameEntity = useCallback(
+    (eid: string, nextName: string) => {
+      updateEntity(eid, (prev) => ({ ...prev, name: nextName }), `重命名 ${nextName}`);
+      setRenamingEntityId(null);
+    },
+    [updateEntity],
+  );
+
+  const handleCancelRenameEntity = useCallback(() => {
+    setRenamingEntityId(null);
+  }, []);
 
   const handleEntityDoubleClick = useCallback(
     (e: React.MouseEvent<SVGGElement>, entityId: string) => {
@@ -1785,12 +1915,11 @@ export function ArchCanvas({ onFitViewRef, onStatsChange }: ArchCanvasProps) {
         onPointerDown={handleCanvasPointerDown}
         onPointerMove={handleCanvasPointerMove}
         onPointerUp={handleCanvasPointerUp}
-        onPointerCancel={handleCanvasPointerUp}
+        onPointerCancel={handleCanvasPointerCancel}
         onContextMenu={handleCanvasContextMenu}
         onDragOver={handleCanvasDragOver}
         onDragLeave={handleCanvasDragLeave}
         onDrop={handleCanvasDrop}
-        onWheel={handleWheel}
       >
         <defs>
           <pattern
@@ -1863,15 +1992,9 @@ export function ArchCanvas({ onFitViewRef, onStatsChange }: ArchCanvasProps) {
               theme={theme}
               styleMode={styleMode}
               hoveredConnectStubId={portDragPreview?.hoveredTargetId ?? null}
-              onSelectStub={(eid) => selectEntity(eid)}
-              onDoubleClickStub={(eid) => {
-                if (!drillDownEntity(eid)) {
-                  focusEntityInWorkspace(eid, false);
-                }
-              }}
-              onStartStubConnect={(ev, stubEid, ax, ay) =>
-                handlePortPointerDown(ev, stubEid, 'right', ax, ay)
-              }
+              onSelectStub={handleSelectStub}
+              onDoubleClickStub={handleDoubleClickStub}
+              onStartStubConnect={handleStartStubConnect}
             />
           )}
 
@@ -1881,49 +2004,14 @@ export function ArchCanvas({ onFitViewRef, onStatsChange }: ArchCanvasProps) {
             styleMode={styleMode}
             dragTransient={groupDragTransient}
             renamingGroupId={renamingGroupId}
-            groupL2BadgeMap={(() => {
-              const map: Record<string, { hasL2View: boolean; isDomain: boolean }> = {};
-              const allEntities = Object.values(workspace.model.entities);
-              const allViews = Object.values(workspace.views);
-              for (const g of activeView.visualGroups ?? []) {
-                const lowerTitle = g.title.trim().toLowerCase();
-                let matchedDomainId = allEntities.find(
-                  (e) => e.kind === 'domain' && e.name.trim().toLowerCase() === lowerTitle,
-                )?.id;
-                if (matchedDomainId === undefined) {
-                  for (const [nid, node] of Object.entries(activeView.nodes)) {
-                    const ent = workspace.model.entities[nid];
-                    if (ent?.parentId === undefined) continue;
-                    if (workspace.model.entities[ent.parentId]?.kind !== 'domain') continue;
-                    const bounds = measureCardBounds(ent, node.x, node.y, lod, node.collapsed === true);
-                    const cx = node.x + (node.width ?? bounds.width) / 2;
-                    const cy = node.y + (node.height ?? bounds.height) / 2;
-                    if (cx >= g.x && cx <= g.x + g.width && cy >= g.y && cy <= g.y + g.height) {
-                      matchedDomainId = ent.parentId;
-                      break;
-                    }
-                  }
-                }
-                const hasL2View =
-                  matchedDomainId !== undefined &&
-                  allViews.some((v) => v.kind === 'architecture' && v.rootEntityId === matchedDomainId);
-                map[g.id] = {
-                  hasL2View,
-                  isDomain: matchedDomainId !== undefined || g.tone === 'violet',
-                };
-              }
-              return map;
-            })()}
+            groupL2BadgeMap={groupL2BadgeMap}
             onGroupMovePointerDown={handleGroupMovePointerDown}
             onGroupResizePointerDown={handleGroupResizePointerDown}
             onGroupContextMenu={handleGroupContextMenu}
-            onOpenGroupL2={(gid) => openOrCreateDomainL2View(gid)}
-            onStartRenameGroup={(gid) => setRenamingGroupId(gid)}
-            onCommitRenameGroup={(gid, nextTitle) => {
-              updateVisualGroup(gid, (prev) => ({ ...prev, title: nextTitle }), `重命名分组 ${nextTitle}`);
-              setRenamingGroupId(null);
-            }}
-            onCancelRenameGroup={() => setRenamingGroupId(null)}
+            onOpenGroupL2={handleOpenGroupL2}
+            onStartRenameGroup={handleStartRenameGroup}
+            onCommitRenameGroup={handleCommitRenameGroup}
+            onCancelRenameGroup={handleCancelRenameGroup}
           />
 
           {routingXRayEnabled && <RoutingXRayLayer routing={routing} />}
@@ -1940,30 +2028,7 @@ export function ArchCanvas({ onFitViewRef, onStatsChange }: ArchCanvasProps) {
             flowLensActive={activeFlowId !== null}
             edgeDragPreview={edgeDragPreview}
             manualWaypointEdgeIds={manualWaypointEdgeIds}
-            onSelectEdge={(edgeId) => {
-              if (flowRecordingMode && activeFlowId !== null) {
-                const targetEdge = projection.edges.find((ed) => ed.id === edgeId);
-                const flow = workspace.model.flows[activeFlowId];
-                if (targetEdge !== undefined && flow !== undefined) {
-                  const relIds = targetEdge.underlyingRelationIds;
-                  if (relIds.length === 1 && relIds[0] !== undefined) {
-                    const maxOrder = flow.steps.reduce((acc, st) => Math.max(acc, st.order), 0);
-                    addStepToFlow(activeFlowId, {
-                      order: maxOrder + 1,
-                      relationId: relIds[0],
-                      branch: 'main',
-                    });
-                    setRecordEdgePicker(null);
-                    return;
-                  }
-                  if (relIds.length > 1) {
-                    setRecordEdgePicker({ edgeId, relationIds: relIds });
-                    return;
-                  }
-                }
-              }
-              selectEdge(edgeId);
-            }}
+            onSelectEdge={handleSelectEdgeStable}
             onSegmentPointerDown={handleSegmentPointerDown}
             onEdgeContextMenu={handleEdgeContextMenu}
           />
@@ -2027,11 +2092,8 @@ export function ArchCanvas({ onFitViewRef, onStatsChange }: ArchCanvasProps) {
                   onDoubleClick={handleEntityDoubleClick}
                   onContextMenu={handleEntityContextMenu}
                   onPortPointerDown={handlePortPointerDown}
-                  onCommitRename={(eid, nextName) => {
-                    updateEntity(eid, (prev) => ({ ...prev, name: nextName }), `重命名 ${nextName}`);
-                    setRenamingEntityId(null);
-                  }}
-                  onCancelRename={() => setRenamingEntityId(null)}
+                  onCommitRename={handleCommitRenameEntity}
+                  onCancelRename={handleCancelRenameEntity}
                 />
               );
             })}
