@@ -19,6 +19,7 @@ declare global {
   interface Window {
     __TAURI_INTERNALS__?: TauriInternals;
     __TAURI__?: {
+      core?: TauriInternals;
       event?: TauriEventApi;
     };
   }
@@ -39,7 +40,10 @@ export interface DiscoveredWorkspaceInfo {
 }
 
 export function isTauriDesktopRuntime(): boolean {
-  return typeof window !== 'undefined' && window.__TAURI_INTERNALS__ !== undefined;
+  return (
+    typeof window !== 'undefined' &&
+    (window.__TAURI__?.core !== undefined || window.__TAURI_INTERNALS__ !== undefined)
+  );
 }
 
 /**
@@ -47,10 +51,14 @@ export function isTauriDesktopRuntime(): boolean {
  */
 export class TauriNativeFsTransport implements NativeFsTransport {
   private getInternals(): TauriInternals {
-    if (typeof window === 'undefined' || window.__TAURI_INTERNALS__ === undefined) {
+    if (typeof window === 'undefined') {
       throw new Error('当前非 Tauri 2.0 桌面运行环境，无法调用本地文件系统 IPC');
     }
-    return window.__TAURI_INTERNALS__;
+    const core = window.__TAURI__?.core ?? window.__TAURI_INTERNALS__;
+    if (core === undefined) {
+      throw new Error('当前非 Tauri 2.0 桌面运行环境，无法调用本地文件系统 IPC');
+    }
+    return core;
   }
 
   public async getDefaultWorkspaceDir(): Promise<string | null> {
@@ -118,10 +126,12 @@ export class TauriNativeFsTransport implements NativeFsTransport {
   public async downloadAndRunInstaller(
     downloadUrl: string,
     fileName: string,
+    expectedSha256?: string | null,
   ): Promise<void> {
     await this.getInternals().invoke('arch_download_and_run_installer', {
       downloadUrl,
       fileName,
+      expectedSha256: expectedSha256 ?? null,
     });
   }
 
@@ -145,13 +155,17 @@ export class TauriNativeFsTransport implements NativeFsTransport {
       if (!disposed) {
         handler(evt.payload);
       }
-    }).then((unlisten) => {
-      if (disposed) {
-        unlisten();
-      } else {
-        unlistenFn = unlisten;
-      }
-    });
+    })
+      .then((unlisten) => {
+        if (disposed) {
+          unlisten();
+        } else {
+          unlistenFn = unlisten;
+        }
+      })
+      .catch(() => {
+        // 忽略非桌面环境或窗口关闭期间的监听初始化失败，防止 Unhandled Rejection
+      });
 
     return () => {
       disposed = true;

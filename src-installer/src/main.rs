@@ -5,15 +5,34 @@ use serde::{Deserialize, Serialize};
 use std::env;
 use std::fs::{self, File};
 use std::io::{Read, Write};
-use std::path::{Path, PathBuf};
+use std::path::{Component, Path, PathBuf};
 use std::process::Command;
-use tauri::{AppHandle, Emitter, Manager};
+use std::sync::Mutex;
+use tauri::{AppHandle, Emitter, Manager, State};
 
 #[cfg(target_os = "windows")]
 use std::os::windows::process::CommandExt;
 
 #[cfg(target_os = "windows")]
 const CREATE_NO_WINDOW: u32 = 0x0800_0000;
+
+struct InstallerSession {
+    busy: bool,
+    installed_exe: Option<PathBuf>,
+    pending_uninstall_dir: Option<PathBuf>,
+}
+
+struct InstallerState(Mutex<InstallerSession>);
+
+impl InstallerState {
+    fn new() -> Self {
+        Self(Mutex::new(InstallerSession {
+            busy: false,
+            installed_exe: None,
+            pending_uninstall_dir: None,
+        }))
+    }
+}
 
 const APP_DISPLAY_NAME: &str = "Arch Workbench";
 const APP_EXE_NAME: &str = "Arch Workbench.exe";
@@ -158,7 +177,62 @@ fn run_powershell_hidden(_script: &str) -> Result<(), String> {
 }
 
 fn escape_ps_single_quoted(input: &str) -> String {
-    input.replace('\'', "''")
+    // PowerShell 5.1 会把 ASCII 单引号与 Unicode 弯引号（U+2018..U+201B）均视为字符串定界符
+    let mut out = String::with_capacity(input.len() + 8);
+    for ch in input.chars() {
+        if matches!(ch, '\r' | '\n' | '\0') {
+            continue;
+        }
+        if matches!(ch, '\'' | '\u{2018}' | '\u{2019}' | '\u{201A}' | '\u{201B}') {
+            out.push('\'');
+            out.push('\'');
+        } else {
+            out.push(ch);
+        }
+    }
+    out
+}
+
+fn is_dangerous_root_or_system_dir(dir: &Path) -> bool {
+    let normal_count = dir
+        .components()
+        .filter(|c| matches!(c, Component::Normal(_)))
+        .count();
+    if normal_count == 0 {
+        return true;
+    }
+    let norm = dir.to_string_lossy().trim_end_matches(['\\', '/']).to_lowercase();
+    for env_key in ["USERPROFILE", "LOCALAPPDATA", "APPDATA", "SYSTEMROOT", "WINDIR", "PROGRAMFILES", "PROGRAMFILES(X86)"] {
+        if let Ok(val) = env::var(env_key) {
+            let env_norm = val.trim_end_matches(['\\', '/']).to_lowercase();
+            if !env_norm.is_empty() && norm == env_norm {
+                return true;
+            }
+        }
+    }
+    false
+}
+
+fn validate_safe_uninstall_dir(candidate: &Path) -> Result<PathBuf, String> {
+    if !candidate.exists() || !candidate.is_dir() {
+        return Err("未找到有效的安装目录".to_string());
+    }
+    let canon = fs::canonicalize(candidate).unwrap_or_else(|_| candidate.to_path_buf());
+    if is_dangerous_root_or_system_dir(&canon) {
+        return Err(format!("安全阻断：拒绝卸载受保护的系统或用户根目录 {}", canon.display()));
+    }
+    // 必须具备本应用受管安装标志之一，防止误删任意用户目录
+    let has_marker = canon.join(APP_EXE_NAME).exists()
+        || canon.join(UNINSTALLER_EXE_NAME).exists()
+        || canon.join(MCP_DIR_NAME).join(MCP_SCRIPT_NAME).exists()
+        || canon.join(CLI_DIR_NAME).join(CLI_SCRIPT_NAME).exists();
+    if !has_marker {
+        return Err(format!(
+            "安全阻断：目录 {} 中未检测到 Arch Workbench 安装文件，已取消卸载",
+            canon.display()
+        ));
+    }
+    Ok(canon)
 }
 
 fn create_windows_shortcut(lnk_path: &Path, target_exe: &Path, work_dir: &Path) -> Result<(), String> {
@@ -291,14 +365,30 @@ fn terminate_running_app() {
 }
 
 fn replace_file_with_retry(tmp_path: &Path, target_path: &Path, label: &str) -> Result<(), String> {
+    let pid = std::process::id();
+    let backup_path = target_path.with_extension(format!("bak.{pid}"));
     let mut last_err: Option<std::io::Error> = None;
+
     for attempt in 0..10 {
-        if target_path.exists() {
-            let _ = fs::remove_file(target_path);
-        }
+        // 先尝试原子备份原文件，避免先删后替换失败导致原主程序丢失
+        let backed_up = if target_path.exists() {
+            let _ = fs::remove_file(&backup_path);
+            fs::rename(target_path, &backup_path).is_ok()
+        } else {
+            false
+        };
+
         match fs::rename(tmp_path, target_path) {
-            Ok(()) => return Ok(()),
+            Ok(()) => {
+                if backed_up {
+                    let _ = fs::remove_file(&backup_path);
+                }
+                return Ok(());
+            }
             Err(e) => {
+                if backed_up && !target_path.exists() {
+                    let _ = fs::rename(&backup_path, target_path);
+                }
                 last_err = Some(e);
                 if attempt < 9 {
                     std::thread::sleep(std::time::Duration::from_millis(160));
@@ -306,6 +396,7 @@ fn replace_file_with_retry(tmp_path: &Path, target_path: &Path, label: &str) -> 
             }
         }
     }
+    let _ = fs::remove_file(tmp_path);
     let err = last_err
         .map(|e| e.to_string())
         .unwrap_or_else(|| "unknown error".to_string());
@@ -349,7 +440,11 @@ async fn installer_pick_directory(current: Option<String>) -> Option<String> {
                 .file_name()
                 .map(|n| n.to_string_lossy().to_lowercase())
                 .unwrap_or_default();
-            if folder_name.contains("arch") {
+            // 仅当所选目录本身就是 Arch Workbench 目录或已存在主程序时才直接复用，避免污染含 "arch" 字样的个人项目文件夹
+            if folder_name == "arch workbench"
+                || folder_name == "arch-workbench"
+                || p.join(APP_EXE_NAME).exists()
+            {
                 p.to_string_lossy().to_string()
             } else {
                 p.join(APP_DISPLAY_NAME).to_string_lossy().to_string()
@@ -364,25 +459,45 @@ async fn installer_pick_directory(current: Option<String>) -> Option<String> {
 #[tauri::command]
 async fn installer_run_install(
     app: AppHandle,
+    state: State<'_, InstallerState>,
     options: InstallOptions,
 ) -> Result<InstallResult, String> {
+    {
+        let mut guard = state.0.lock().map_err(|_| "安装器状态锁异常".to_string())?;
+        if guard.busy {
+            return Err("安装任务正在进行中，请稍候".to_string());
+        }
+        guard.busy = true;
+    }
+
     let app_clone = app.clone();
-    tauri::async_runtime::spawn_blocking(move || {
+    let result = tauri::async_runtime::spawn_blocking(move || {
         let trimmed = options.install_dir.trim();
         if trimmed.is_empty() {
             return Err("安装路径不能为空".to_string());
         }
         let install_dir = PathBuf::from(trimmed);
+        if is_dangerous_root_or_system_dir(&install_dir) {
+            return Err("不支持安装到盘符根目录或受保护的系统根目录，请选择专用子目录".to_string());
+        }
 
-        emit_progress(&app_clone, 10, "正在检查环境并准备安装目录…");
-        terminate_running_app();
+        emit_progress(&app_clone, 10, "正在校验安装目录权限…");
         fs::create_dir_all(&install_dir)
             .map_err(|e| format!("无法创建安装目录 {}: {e}", install_dir.display()))?;
+        let pid = std::process::id();
+        let probe_file = install_dir.join(format!(".arch-write-probe-{pid}.tmp"));
+        File::create(&probe_file)
+            .map_err(|e| format!("安装目录不可写（请更换为当前用户可写目录）: {e}"))?;
+        let _ = fs::remove_file(&probe_file);
 
-        // 解压核心主程序到目标目录（采用临时文件 + 原子替换）
+        // 确认目标目录可写后再关闭旧进程，避免权限失败还误杀正在运行的实例
+        emit_progress(&app_clone, 16, "正在关闭运行中的 Arch Workbench…");
+        terminate_running_app();
+
+        // 解压核心主程序到目标目录（采用带 PID 临时文件 + 备份原子替换）
         emit_progress(&app_clone, 28, "正在解压 Arch Workbench 核心程序…");
         let target_exe = install_dir.join(APP_EXE_NAME);
-        let tmp_exe = install_dir.join("Arch Workbench.exe.tmp");
+        let tmp_exe = install_dir.join(format!("Arch Workbench.exe.{pid}.tmp"));
 
         let mut decoder = GzDecoder::new(PAYLOAD_GZ);
         let mut out_file =
@@ -429,7 +544,7 @@ async fn installer_run_install(
         fs::create_dir_all(&mcp_dir)
             .map_err(|e| format!("创建内置 MCP 目录失败: {e}"))?;
         let target_mcp = mcp_dir.join(MCP_SCRIPT_NAME);
-        let tmp_mcp = mcp_dir.join("arch-mcp-server.mjs.tmp");
+        let tmp_mcp = mcp_dir.join(format!("arch-mcp-server.mjs.{pid}.tmp"));
         let mut mcp_decoder = GzDecoder::new(MCP_PAYLOAD_GZ);
         let mut mcp_out =
             File::create(&tmp_mcp).map_err(|e| format!("无法写入内置 MCP Server 文件: {e}"))?;
@@ -445,7 +560,7 @@ async fn installer_run_install(
         fs::create_dir_all(&cli_dir)
             .map_err(|e| format!("创建内置 CLI 目录失败: {e}"))?;
         let target_cli = cli_dir.join(CLI_SCRIPT_NAME);
-        let tmp_cli = cli_dir.join("arch-cli.mjs.tmp");
+        let tmp_cli = cli_dir.join(format!("arch-cli.mjs.{pid}.tmp"));
         let mut cli_decoder = GzDecoder::new(CLI_PAYLOAD_GZ);
         let mut cli_out =
             File::create(&tmp_cli).map_err(|e| format!("无法写入内置 CLI 文件: {e}"))?;
@@ -454,17 +569,25 @@ async fn installer_run_install(
         cli_out.sync_all().map_err(|e| format!("同步 CLI 文件失败: {e}"))?;
         drop(cli_out);
         replace_file_with_retry(&tmp_cli, &target_cli, "替换内置 CLI 文件失败")?;
-        let _ = fs::write(
+        fs::write(
             cli_dir.join("arch.cmd"),
             "@echo off\r\nnode \"%~dp0arch-cli.mjs\" %*\r\n",
-        );
+        )
+        .map_err(|e| format!("写入 arch.cmd 启动脚本失败: {e}"))?;
 
         // 复制自身为卸载程序（支持系统应用列表一键卸载）
         emit_progress(&app_clone, 82, "正在配置卸载程序与快捷方式…");
         let uninstaller_exe = install_dir.join(UNINSTALLER_EXE_NAME);
         if let Ok(curr_exe) = env::current_exe() {
-            if curr_exe != uninstaller_exe {
-                let _ = fs::copy(&curr_exe, &uninstaller_exe);
+            let curr_canon = fs::canonicalize(&curr_exe).unwrap_or(curr_exe);
+            let uninst_canon = fs::canonicalize(&uninstaller_exe).unwrap_or_else(|_| uninstaller_exe.clone());
+            if curr_canon.to_string_lossy().to_lowercase()
+                != uninst_canon.to_string_lossy().to_lowercase()
+            {
+                let tmp_uninst = install_dir.join(format!("Uninstall Arch Workbench.exe.{pid}.tmp"));
+                fs::copy(&curr_canon, &tmp_uninst)
+                    .map_err(|e| format!("复制卸载程序失败: {e}"))?;
+                replace_file_with_retry(&tmp_uninst, &uninstaller_exe, "更新卸载程序失败")?;
             }
         }
 
@@ -484,20 +607,50 @@ async fn installer_run_install(
         register_windows_uninstall(&install_dir, &target_exe, &uninstaller_exe, estimated_kb)?;
 
         emit_progress(&app_clone, 100, "安装完成");
-        Ok(InstallResult {
-            install_dir: install_dir.to_string_lossy().to_string(),
-            exe_path: target_exe.to_string_lossy().to_string(),
-        })
+        Ok((
+            target_exe.clone(),
+            InstallResult {
+                install_dir: install_dir.to_string_lossy().to_string(),
+                exe_path: target_exe.to_string_lossy().to_string(),
+            },
+        ))
     })
     .await
-    .map_err(|e| format!("安装任务异常中止: {e}"))?
+    .map_err(|e| format!("安装任务异常中止: {e}"))?;
+
+    if let Ok(mut guard) = state.0.lock() {
+        guard.busy = false;
+        if let Ok((ref exe, _)) = result {
+            guard.installed_exe = Some(exe.clone());
+        }
+    }
+
+    result.map(|(_, res)| res)
 }
 
 #[tauri::command]
-async fn installer_run_uninstall(app: AppHandle, install_dir: String) -> Result<(), String> {
+async fn installer_run_uninstall(
+    app: AppHandle,
+    state: State<'_, InstallerState>,
+    install_dir: String,
+) -> Result<(), String> {
+    {
+        let mut guard = state.0.lock().map_err(|_| "卸载器状态锁异常".to_string())?;
+        if guard.busy {
+            return Err("卸载任务正在进行中，请稍候".to_string());
+        }
+        guard.busy = true;
+    }
+
+    // 优先使用后端探测到的受控安装目录，拒绝前端随意传入未校验目录
+    let trusted_dir = detect_existing_install_dir()
+        .map(PathBuf::from)
+        .unwrap_or_else(|| PathBuf::from(install_dir.trim()));
+
     let app_clone = app.clone();
-    tauri::async_runtime::spawn_blocking(move || {
-        let dir = PathBuf::from(install_dir.trim());
+    let res = tauri::async_runtime::spawn_blocking(move || {
+        let dir = validate_safe_uninstall_dir(&trusted_dir)?;
+
         emit_progress(&app_clone, 25, "正在关闭运行中的 Arch Workbench…");
         terminate_running_app();
 
@@ -512,75 +665,96 @@ async fn installer_run_uninstall(app: AppHandle, install_dir: String) -> Result<
             }
         }
 
-        emit_progress(&app_clone, 80, "正在移除程序文件与注册表项…");
-        let main_exe = dir.join(APP_EXE_NAME);
-        if main_exe.exists() {
-            let _ = fs::remove_file(&main_exe);
+        // 仅精确删除受管白名单文件与目录，绝不使用 rd /s /q 递归删除整个安装目录！
+        emit_progress(&app_clone, 80, "正在移除受管程序文件与注册表项…");
+        for managed_file in [APP_EXE_NAME, "arch-workbench-desktop.exe"] {
+            let p = dir.join(managed_file);
+            if p.exists() {
+                let _ = fs::remove_file(&p);
+            }
         }
-        let mcp_dir = dir.join(MCP_DIR_NAME);
-        if mcp_dir.exists() {
-            let _ = fs::remove_dir_all(&mcp_dir);
-        }
-        let cli_dir = dir.join(CLI_DIR_NAME);
-        if cli_dir.exists() {
-            let _ = fs::remove_dir_all(&cli_dir);
+        for managed_dir in [MCP_DIR_NAME, CLI_DIR_NAME] {
+            let p = dir.join(managed_dir);
+            if p.exists() && p.is_dir() {
+                let _ = fs::remove_dir_all(&p);
+            }
         }
         remove_windows_uninstall_reg()?;
 
-        // 延迟清理卸载程序自身所在目录（仅删除空目录/卸载程序，绝不碰用户 .arch/ 项目目录）
-        #[cfg(target_os = "windows")]
-        {
-            let dir_str = dir.to_string_lossy().to_string();
-            let _ = Command::new("cmd")
-                .args([
-                    "/C",
-                    &format!("ping 127.0.0.1 -n 3 > nul & rd /s /q \"{}\"", dir_str),
-                ])
-                .creation_flags(CREATE_NO_WINDOW)
-                .spawn();
-        }
-
         emit_progress(&app_clone, 100, "卸载完成");
-        Ok(())
+        Ok::<PathBuf, String>(dir)
     })
     .await
-    .map_err(|e| format!("卸载任务异常: {e}"))?
+    .map_err(|e| format!("卸载任务异常: {e}"))?;
+
+    if let Ok(mut guard) = state.0.lock() {
+        guard.busy = false;
+        if let Ok(ref dir) = res {
+            guard.pending_uninstall_dir = Some(dir.clone());
+        }
+    }
+
+    res.map(|_| ())
+}
+
+#[cfg(target_os = "windows")]
+fn schedule_safe_self_cleanup_on_exit(dir: &Path) {
+    // 推迟到进程退出瞬间，通过 PowerShell 等待当前 PID 退出后，仅删除受管的 Uninstall.exe
+    // 并在目录完全为空时才尝试非递归删除空目录（若用户放了 .arch/ 或其他文件，完整保留！）
+    let uninst_path = dir.join(UNINSTALLER_EXE_NAME);
+    let uninst_esc = escape_ps_single_quoted(&uninst_path.to_string_lossy());
+    let dir_esc = escape_ps_single_quoted(&dir.to_string_lossy());
+    let pid = std::process::id();
+    let script = format!(
+        "for ($i = 0; $i -lt 40; $i++) {{ \
+            if (-not (Get-Process -Id {pid} -ErrorAction SilentlyContinue)) {{ break }} \
+            Start-Sleep -Milliseconds 250 \
+         }}; \
+         if (Test-Path -LiteralPath '{uninst_esc}') {{ Remove-Item -LiteralPath '{uninst_esc}' -Force -ErrorAction SilentlyContinue }}; \
+         if (Test-Path -LiteralPath '{dir_esc}') {{ \
+            $rest = Get-ChildItem -LiteralPath '{dir_esc}' -Force -ErrorAction SilentlyContinue; \
+            if (-not $rest) {{ Remove-Item -LiteralPath '{dir_esc}' -ErrorAction SilentlyContinue }} \
+         }}"
+    );
+    let _ = Command::new("powershell")
+        .args([
+            "-NoProfile",
+            "-NonInteractive",
+            "-ExecutionPolicy",
+            "Bypass",
+            "-Command",
+            &script,
+        ])
+        .creation_flags(CREATE_NO_WINDOW)
+        .spawn();
 }
 
 #[tauri::command]
 fn installer_finish(
     app: AppHandle,
-    exe_path: String,
+    state: State<'_, InstallerState>,
     launch_now: bool,
 ) -> Result<(), String> {
-    let target_exe = PathBuf::from(exe_path.trim());
+    let target_exe = state
+        .0
+        .lock()
+        .ok()
+        .and_then(|g| g.installed_exe.clone());
 
     if launch_now {
-        if !target_exe.exists() {
-            return Err(format!("未找到主程序：{}", target_exe.display()));
+        let Some(exe) = target_exe else {
+            return Err("尚未完成安装，无法启动主程序".to_string());
+        };
+        if !exe.exists() {
+            return Err(format!("未找到主程序：{}", exe.display()));
         }
-        let mut cmd = Command::new(&target_exe);
-        if let Some(parent) = target_exe.parent() {
+        let mut cmd = Command::new(&exe);
+        if let Some(parent) = exe.parent() {
             cmd.current_dir(parent);
         }
         cmd.spawn().map_err(|e| format!("启动主程序失败: {e}"))?;
     }
 
-    app.exit(0);
-    Ok(())
-}
-
-#[tauri::command]
-fn installer_launch_and_exit(app: AppHandle, exe_path: String) -> Result<(), String> {
-    let path = PathBuf::from(&exe_path);
-    if !path.exists() {
-        return Err(format!("未找到主程序：{}", path.display()));
-    }
-    let mut cmd = Command::new(&path);
-    if let Some(parent) = path.parent() {
-        cmd.current_dir(parent);
-    }
-    cmd.spawn().map_err(|e| format!("启动主程序失败: {e}"))?;
     app.exit(0);
     Ok(())
 }
@@ -593,7 +767,21 @@ fn installer_minimize(app: AppHandle) {
 }
 
 #[tauri::command]
-fn installer_close(app: AppHandle) {
+fn installer_close(app: AppHandle, state: State<'_, InstallerState>) {
+    let (busy, pending_dir) = state
+        .0
+        .lock()
+        .map(|g| (g.busy, g.pending_uninstall_dir.clone()))
+        .unwrap_or((false, None));
+    if busy {
+        return;
+    }
+    #[cfg(target_os = "windows")]
+    if let Some(dir) = pending_dir {
+        schedule_safe_self_cleanup_on_exit(&dir);
+    }
+    #[cfg(not(target_os = "windows"))]
+    let _ = pending_dir;
     app.exit(0);
 }
 
@@ -614,6 +802,7 @@ fn installer_show_window(app: AppHandle) {
 
 fn main() {
     tauri::Builder::default()
+        .manage(InstallerState::new())
         .setup(|app| {
             if let Some(window) = app.get_webview_window("main") {
                 if let Ok(icon) =
@@ -643,7 +832,6 @@ fn main() {
             installer_run_install,
             installer_run_uninstall,
             installer_finish,
-            installer_launch_and_exit,
             installer_minimize,
             installer_close,
             installer_start_drag,

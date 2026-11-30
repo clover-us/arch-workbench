@@ -555,7 +555,7 @@
       <header class="titlebar" id="titlebar">
         <div class="titlebar-left">
           <span class="status-dot"></span>
-          <span id="titlebar-label">Arch Workbench 安装向导 · v0.13.0</span>
+          <span id="titlebar-label">Arch Workbench 安装向导 · v0.13.1</span>
         </div>
         <div class="win-controls">
           <button class="win-btn" id="btn-min" title="最小化" aria-label="最小化">
@@ -762,6 +762,15 @@
         els.progressStage.textContent = stage;
       }
 
+      let isBusy = false;
+
+      function setBusyState(busy) {
+        isBusy = busy;
+        els.btnClose.disabled = busy;
+        els.btnClose.style.opacity = busy ? '0.35' : '';
+        els.btnClose.style.pointerEvents = busy ? 'none' : '';
+      }
+
       // 顶栏拖拽与窗口按钮
       els.titlebar.addEventListener('mousedown', (e) => {
         if (e.button === 0 && !e.target.closest('button')) {
@@ -769,8 +778,12 @@
         }
       });
       els.btnMin.addEventListener('click', () => void invoke('installer_minimize'));
-      els.btnClose.addEventListener('click', () => void invoke('installer_close'));
-      els.btnUninstallCancel.addEventListener('click', () => void invoke('installer_close'));
+      els.btnClose.addEventListener('click', () => {
+        if (!isBusy) void invoke('installer_close');
+      });
+      els.btnUninstallCancel.addEventListener('click', () => {
+        if (!isBusy) void invoke('installer_close');
+      });
       els.btnUninstallClose.addEventListener('click', () => void invoke('installer_close'));
 
       // 折叠/展开自定义选项
@@ -789,7 +802,9 @@
       });
 
       els.btnInstallNow.addEventListener('click', async () => {
+        if (isBusy) return;
         showError('');
+        setBusyState(true);
         showView(els.viewProgress);
         setProgress(8, '正在启动安装引擎…');
         try {
@@ -807,23 +822,29 @@
         } catch (err) {
           showView(els.viewInstallReady);
           showError(typeof err === 'string' ? err : String(err));
+        } finally {
+          setBusyState(false);
         }
       });
 
       els.btnFinish.addEventListener('click', async () => {
+        if (els.btnFinish.disabled) return;
+        els.btnFinish.disabled = true;
         showError('');
         try {
           await invoke('installer_finish', {
-            exePath: installedExePath,
             launchNow: els.chkDoneLaunch.checked,
           });
         } catch (err) {
+          els.btnFinish.disabled = false;
           showError(typeof err === 'string' ? err : String(err));
         }
       });
 
       els.btnUninstallNow.addEventListener('click', async () => {
+        if (isBusy) return;
         showError('');
+        setBusyState(true);
         showView(els.viewProgress);
         setProgress(15, '正在准备卸载…');
         try {
@@ -834,31 +855,38 @@
         } catch (err) {
           showView(els.viewUninstallReady);
           showError(typeof err === 'string' ? err : String(err));
+        } finally {
+          setBusyState(false);
         }
       });
 
       async function bootstrap() {
-        listenEvent('installer:progress', (evt) => {
-          if (evt && typeof evt.percent === 'number') {
-            setProgress(evt.percent, evt.stage || '');
-          }
-        });
+        try {
+          listenEvent('installer:progress', (evt) => {
+            if (evt && typeof evt.percent === 'number') {
+              setProgress(evt.percent, evt.stage || '');
+            }
+          });
 
-        const info = await invoke('installer_get_bootstrap');
-        els.installDirInput.value = info.existingInstallDir || info.defaultInstallDir;
-        els.sizeHint.textContent = `所需空间 ~${info.payloadSizeMb} MB`;
+          const info = await invoke('installer_get_bootstrap');
+          els.installDirInput.value = info.existingInstallDir || info.defaultInstallDir;
+          els.sizeHint.textContent = `所需空间 ~${info.payloadSizeMb} MB`;
 
-        if (info.mode === 'uninstall') {
-          uninstallTargetDir = info.existingInstallDir || info.defaultInstallDir;
-          els.titlebarLabel.textContent = `Arch Workbench 卸载向导 · v${info.version}`;
-          els.heroTagline.textContent = '确认要从当前计算机卸载 Arch Workbench 吗？';
-          showView(els.viewUninstallReady);
-        } else {
-          els.titlebarLabel.textContent = `Arch Workbench 安装向导 · v${info.version}`;
-          if (info.existingInstallDir) {
-            els.btnInstallNow.textContent = `立即升级至 v${info.version}`;
+          if (info.mode === 'uninstall') {
+            uninstallTargetDir = info.existingInstallDir || info.defaultInstallDir;
+            els.titlebarLabel.textContent = `Arch Workbench 卸载向导 · v${info.version}`;
+            els.heroTagline.textContent = '确认要从当前计算机卸载 Arch Workbench 吗？';
+            showView(els.viewUninstallReady);
+          } else {
+            els.titlebarLabel.textContent = `Arch Workbench 安装向导 · v${info.version}`;
+            if (info.existingInstallDir) {
+              els.btnInstallNow.textContent = `立即升级至 v${info.version}`;
+            }
+            showView(els.viewInstallReady);
           }
+        } catch (err) {
           showView(els.viewInstallReady);
+          showError(`初始化安装向导失败：${typeof err === 'string' ? err : String(err)}`);
         }
 
         // 首帧绘制完成后显现无边框窗口，彻底避免启动闪白
