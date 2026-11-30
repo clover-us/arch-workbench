@@ -1,7 +1,6 @@
 #!/usr/bin/env node
 import fs from 'node:fs';
 import path from 'node:path';
-import { createInterface } from 'node:readline';
 import { computeAutoLayout, type LayoutDirection } from '../core/engine/autoLayout';
 import { lintWorkspaceCanvas } from '../core/engine/canvasLint';
 import {
@@ -31,22 +30,17 @@ import {
 import { generateStandaloneSvg, type ExportTheme } from '../core/engine/svgExporter';
 import { validateWorkspace } from '../core/engine/validator';
 import { WORKSPACE_FILE_PATHS } from '../core/schema/constants';
-import { ArchMcpServer } from '../core/mcp/archMcpServer';
-import {
-  MCP_SERVER_NAME,
-  MCP_SERVER_VERSION,
-  parseJsonRpcLine,
-} from '../core/mcp/protocol';
 import type { LodLevel, WorkspaceState } from '../core/schema/types';
 import {
   NodeMcpWorkspaceHost,
   discoverArchWorkspaces,
   resolveArchWorkspace,
 } from '../mcp/nodeHost';
+import { runStdioMcpLoop } from '../mcp/stdioLoop';
 import { loadArchFilesFromDir, loadArchFilesFromGitRef } from './gitLoader';
 import { rasterizeSvgToPng } from './svgRasterizer';
 
-const CLI_VERSION = '0.13.0';
+const CLI_VERSION = '0.13.1';
 
 interface ParsedFlags {
   positionals: string[];
@@ -322,7 +316,12 @@ async function cmdLayout(parsed: ParsedFlags): Promise<number> {
   }
 
   const direction: LayoutDirection = dirRaw;
-  const { host, workspace } = await loadValidatedWorkspace(targetDir);
+  const { host, workspace, report } = await loadValidatedWorkspace(targetDir);
+  if (report.errors.length > 0 && !dryRun) {
+    throw new Error(
+      `工作区存在 ${report.errors.length} 个 Hard Error，写盘已被硬阻断：${report.errors[0]?.message ?? ''}`,
+    );
+  }
   const viewIds =
     viewSelector === 'all'
       ? Object.keys(workspace.views).sort((a, b) => (a < b ? -1 : a > b ? 1 : 0))
@@ -538,7 +537,12 @@ async function cmdExport(parsed: ParsedFlags): Promise<number> {
     lodRaw === 'macro' || lodRaw === 'detail' ? lodRaw : 'standard';
   const scale = Number.isFinite(scaleRaw) && scaleRaw > 0 && scaleRaw <= 4 ? scaleRaw : 2;
 
-  const { host, workspace: rawWorkspace } = await loadValidatedWorkspace(targetDir);
+  const { host, workspace: rawWorkspace, report } = await loadValidatedWorkspace(targetDir);
+  if (report.errors.length > 0) {
+    throw new Error(
+      `工作区存在 ${report.errors.length} 个 Hard Error，已阻断导出：${report.errors[0]?.message ?? ''}`,
+    );
+  }
   if (envOverlay !== undefined && rawWorkspace.model.overlays?.[envOverlay] === undefined) {
     const avail = Object.keys(rawWorkspace.model.overlays ?? {}).sort().join(', ') || '(无)';
     throw new Error(`未找到环境叠加层 "${envOverlay}"。可用环境：${avail}`);
@@ -585,7 +589,13 @@ async function cmdExport(parsed: ParsedFlags): Promise<number> {
     const doc = generateStandaloneSvg(workspace, viewId, theme, { lod });
     const outPath = singleDirectFile
       ? path.resolve(outArg)
-      : path.join(outDir, `${viewId}.${formatRaw}`);
+      : path.resolve(outDir, `${viewId}.${formatRaw}`);
+    if (!singleDirectFile) {
+      const relCheck = path.relative(outDir, outPath);
+      if (relCheck.startsWith('..') || path.isAbsolute(relCheck)) {
+        throw new Error(`安全阻断：非法视图 ID "${viewId}" 导致导出路径越界`);
+      }
+    }
 
     if (formatRaw === 'svg') {
       fs.writeFileSync(outPath, doc.svg, 'utf8');
@@ -825,10 +835,13 @@ async function cmdReview(parsed: ParsedFlags): Promise<number> {
     throw new Error(`审核合入被 Hard Error 阻断：${report.errors[0]?.message ?? ''}`);
   }
 
+  // 默认严格遵守 Model/View 物理隔离：仅写 model/*.yaml（除非显式传入 --update-views）
+  const updateViews = getBoolFlag(parsed.flags, 'update-views');
   const prevSerialized = serializeWorkspace(workspace);
   const nextSerialized = serializeWorkspace(applied.workspace);
   const writtenFiles: string[] = [];
   for (const [rel, content] of Object.entries(nextSerialized)) {
+    if (!updateViews && rel.startsWith('views/')) continue;
     if (prevSerialized[rel] !== content) {
       await host.writeWorkspaceFileAtomic(rel, content);
       writtenFiles.push(rel);
@@ -870,41 +883,7 @@ function cmdMcp(parsed: ParsedFlags): void {
 
   const resolved = resolveArchWorkspace(targetDir);
   const host = new NodeMcpWorkspaceHost(resolved.archDir);
-  const server = new ArchMcpServer(host, { readOnly });
-
-  process.stderr.write(
-    `[${MCP_SERVER_NAME}] Ready (v${MCP_SERVER_VERSION}) · workspace=${host.getArchDir()} · mode=${readOnly ? 'readonly' : 'read-write'}\n`,
-  );
-
-  const rl = createInterface({
-    input: process.stdin,
-    crlfDelay: Infinity,
-  });
-
-  let queue: Promise<void> = Promise.resolve();
-  rl.on('line', (line) => {
-    const trimmed = line.trim();
-    if (trimmed === '') return;
-
-    queue = queue.then(async () => {
-      const reqParsed = parseJsonRpcLine(trimmed);
-      if (reqParsed.errorResponse !== undefined) {
-        process.stdout.write(`${JSON.stringify(reqParsed.errorResponse)}\n`);
-        return;
-      }
-      if (reqParsed.request === undefined) return;
-      const response = await server.handleRequest(reqParsed.request);
-      if (response !== null) {
-        process.stdout.write(`${JSON.stringify(response)}\n`);
-      }
-    });
-  });
-
-  rl.on('close', () => {
-    void queue.then(() => {
-      process.exit(0);
-    });
-  });
+  runStdioMcpLoop(host, { readOnly });
 }
 
 async function cmdInit(parsed: ParsedFlags): Promise<number> {
@@ -930,7 +909,7 @@ async function cmdInit(parsed: ParsedFlags): Promise<number> {
     .replace(/^_+|_+$/g, '');
   const wsId =
     rawSlug !== '' && /^[a-z]/.test(rawSlug)
-      ? `ws_${rawSlug}`.slice(0, 60)
+      ? (rawSlug.startsWith('ws_') ? rawSlug : `ws_${rawSlug}`).slice(0, 60)
       : 'ws_workspace';
 
   const initialWorkspace: WorkspaceState = {
@@ -1006,15 +985,17 @@ async function cmdDoc(parsed: ParsedFlags): Promise<number> {
         ? 'none'
         : 'files';
 
-  const { host, workspace } = await loadValidatedWorkspace(targetDir);
-  let effectiveWorkspace = workspace;
-  if (envOverlay !== undefined) {
-    const applied = applyEnvironmentOverlayToWorkspace(workspace, envOverlay);
-    if (applied === null) {
-      throw new Error(`未找到环境视角 overlay "${envOverlay}"`);
-    }
-    effectiveWorkspace = applied;
+  const { host, workspace, report } = await loadValidatedWorkspace(targetDir);
+  if (report.errors.length > 0) {
+    throw new Error(
+      `工作区存在 ${report.errors.length} 个 Hard Error，已阻断 RFC 文档导出：${report.errors[0]?.message ?? ''}`,
+    );
   }
+  if (envOverlay !== undefined && workspace.model.overlays?.[envOverlay] === undefined) {
+    const avail = Object.keys(workspace.model.overlays ?? {}).sort().join(', ') || '(无)';
+    throw new Error(`未找到环境视角 overlay "${envOverlay}"。可用环境：${avail}`);
+  }
+  const effectiveWorkspace = applyEnvironmentOverlayToWorkspace(workspace, envOverlay);
 
   const outDirRaw = getStringFlag(parsed.flags, 'out', 'o');
   const outDir =
@@ -1030,7 +1011,11 @@ async function cmdDoc(parsed: ParsedFlags): Promise<number> {
 
   const writtenFiles: string[] = [];
   const writeOutput = (relPath: string, content: string): void => {
-    const absPath = path.join(outDir, relPath);
+    const absPath = path.resolve(outDir, relPath);
+    const relCheck = path.relative(outDir, absPath);
+    if (relCheck.startsWith('..') || path.isAbsolute(relCheck)) {
+      throw new Error(`安全阻断：文档输出路径越界 (${relPath})`);
+    }
     fs.mkdirSync(path.dirname(absPath), { recursive: true });
     fs.writeFileSync(absPath, content, 'utf8');
     writtenFiles.push(relPath);

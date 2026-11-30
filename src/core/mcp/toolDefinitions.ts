@@ -1,0 +1,785 @@
+// ============================================================================
+// Arch Workbench MCP Tool & Resource Schema Definitions
+// Pure TypeScript — ZERO framework, DOM, or Node.js dependencies.
+// ============================================================================
+
+import type { McpResourceDefinition, McpToolDefinition } from './protocol';
+export function buildToolDefinitions(readOnly: boolean): McpToolDefinition[] {
+  const readTools: McpToolDefinition[] = [
+    {
+      name: 'arch_get_summary',
+      description:
+        'Read the high-level architecture topology summary of the local .arch/ workspace: metadata, entity counts by kind, views, business flows, and current contract lint health.',
+      inputSchema: {
+        type: 'object',
+        properties: {},
+        additionalProperties: false,
+      },
+    },
+    {
+      name: 'arch_query_entities',
+      description:
+        'Search and filter semantic entities (services, gateways, databases, caches, queues, tables, domains) in .arch/model/. Use before modifying code to understand system boundaries and APIs.',
+      inputSchema: {
+        type: 'object',
+        properties: {
+          kind: {
+            type: 'string',
+            enum: [
+              'domain',
+              'gateway',
+              'service',
+              'component',
+              'database',
+              'cache',
+              'queue',
+              'table',
+              'cache_key',
+              'event_schema',
+              'external',
+            ],
+            description: 'Optional EntityKind filter.',
+          },
+          parentId: {
+            type: 'string',
+            description: 'Optional parentId filter (e.g. a domain or database entity id).',
+          },
+          query: {
+            type: 'string',
+            description: 'Optional case-insensitive substring matching id, name, tech, or summary.',
+          },
+          includeMembers: {
+            type: 'boolean',
+            description: 'Include endpoints, topics, and table columns (default: true).',
+          },
+          includeRelations: {
+            type: 'boolean',
+            description: 'Include incident relation summaries per matched entity (default: false).',
+          },
+        },
+        additionalProperties: false,
+      },
+    },
+    {
+      name: 'arch_get_entity_context',
+      description:
+        'Inspect the complete 1-hop neighborhood of a specific entity: ancestors, children, endpoints/columns/topics, incoming & outgoing relations, and participating business flows.',
+      inputSchema: {
+        type: 'object',
+        properties: {
+          entityId: {
+            type: 'string',
+            description: 'Exact Entity.id (e.g. svc_order, db_order_pg, tbl_orders).',
+          },
+        },
+        required: ['entityId'],
+        additionalProperties: false,
+      },
+    },
+    {
+      name: 'arch_get_er_schema',
+      description:
+        'Read ER database tables, columns (dataType, PK/FK/NN/UQ/IDX constraints, defaultValue), and foreign-key relationships across .arch/model/schemas.yaml and relations.yaml.',
+      inputSchema: {
+        type: 'object',
+        properties: {
+          databaseId: {
+            type: 'string',
+            description: 'Optional database entity id (parentId of tables).',
+          },
+          tableName: {
+            type: 'string',
+            description: 'Optional case-insensitive substring filter on table name or id.',
+          },
+        },
+        additionalProperties: false,
+      },
+    },
+    {
+      name: 'arch_get_data_models',
+      description:
+        'Read all multi-model data schemas in .arch/model/schemas.yaml (relational tables, Redis cache_key specs/TTLs, and MQ event_schema topic contracts) plus cross-storage data lineage relations (foreign_key, Redis cache-aside data_rw, CDC/Outbox async).',
+      inputSchema: {
+        type: 'object',
+        properties: {
+          kind: {
+            type: 'string',
+            enum: ['table', 'cache_key', 'event_schema'],
+            description: 'Optional filter by data schema entity kind.',
+          },
+          parentId: {
+            type: 'string',
+            description: 'Optional parent storage Entity.id (database, cache, or queue).',
+          },
+          query: {
+            type: 'string',
+            description: 'Optional case-insensitive substring matching id, name, keyPattern, or topicName.',
+          },
+        },
+        additionalProperties: false,
+      },
+    },
+    {
+      name: 'arch_get_flow_trace',
+      description:
+        'Read ordered end-to-end business flows (Flow Lens) with resolved source -> target entities, protocols, branches, and notes.',
+      inputSchema: {
+        type: 'object',
+        properties: {
+          flowId: {
+            type: 'string',
+            description: 'Optional Flow.id. Omit to list all flows with their ordered steps.',
+          },
+        },
+        additionalProperties: false,
+      },
+    },
+    {
+      name: 'arch_validate_and_drift',
+      description:
+        'Run contract Lint validation (Hard Errors / Soft Warnings) and optional Architecture Drift Detection against Docker Compose and/or OpenAPI/Protobuf specs.',
+      inputSchema: {
+        type: 'object',
+        properties: {
+          composeYaml: {
+            type: 'string',
+            description: 'Optional inline docker-compose.yml content to compare against the model.',
+          },
+          composeFilePath: {
+            type: 'string',
+            description: 'Optional repo-relative path to a docker-compose.yml file (e.g. docker-compose.yml).',
+          },
+          apiContractEntityId: {
+            type: 'string',
+            description: 'Optional target Entity.id when checking OpenAPI/Protobuf contract drift.',
+          },
+          apiContractText: {
+            type: 'string',
+            description: 'Optional inline OpenAPI 3.x YAML/JSON or Protobuf contract text.',
+          },
+          apiContractFilePath: {
+            type: 'string',
+            description: 'Optional repo-relative path to an OpenAPI or .proto file.',
+          },
+          apiContractFormat: {
+            type: 'string',
+            enum: ['openapi', 'protobuf'],
+            description: 'Optional explicit format override (openapi | protobuf).',
+          },
+        },
+        additionalProperties: false,
+      },
+    },
+    {
+      name: 'arch_lint_canvas',
+      description:
+        'Run pre-render canvas readability lint across one or all views: detects overlapping cards (W_CANVAS_NODE_OVERLAP), edges penetrating third-party cards (W_CANVAS_EDGE_CROSSES_CARD), colliding edge labels (W_CANVAS_LABEL_OVERLAP), and coordinate outliers (W_CANVAS_NODE_OUTLIER) without needing to inspect rendered PNGs.',
+      inputSchema: {
+        type: 'object',
+        properties: {
+          viewId: {
+            type: 'string',
+            description: 'Optional single View.id to check (omit to check all views).',
+          },
+          lod: {
+            type: 'string',
+            enum: ['macro', 'standard', 'detail'],
+            description: 'Optional target LOD level (defaults to standard for architecture, detail for ER).',
+          },
+        },
+        additionalProperties: false,
+      },
+    },
+    {
+      name: 'arch_analyze_impact',
+      description:
+        'Analyze multi-hop change impact (Blast Radius) for any Entity.id (service, database, table, cache_key, event_schema, domain): computes directional upstream callers, downstream dependencies, impacted P0/P1/P2 business flows (sequence diagrams), impacted views, linked ADRs, PII exposure, and deterministic risk level.',
+      inputSchema: {
+        type: 'object',
+        properties: {
+          entityId: {
+            type: 'string',
+            description: 'Exact target Entity.id to analyze (e.g. tbl_orders, svc_order, ck_order_detail).',
+          },
+          maxDepth: {
+            type: 'number',
+            description: 'Maximum traversal hops (1..5, default: 3).',
+          },
+          direction: {
+            type: 'string',
+            enum: ['both', 'upstream', 'downstream'],
+            description: 'Propagation direction (default: both).',
+          },
+          includeMarkdown: {
+            type: 'boolean',
+            description: 'Include formatted Markdown impact report ready for PR comments (default: true).',
+          },
+        },
+        required: ['entityId'],
+        additionalProperties: false,
+      },
+    },
+    {
+      name: 'arch_export_rfc',
+      description:
+        'Generate a complete, deterministic Architecture Design Document (RFC) covering L1/L2/L3 architecture views, API endpoints, multi-model data schemas (ER tables, Redis cache keys, MQ event topics, cross-storage lineage), sequence diagrams, and ADRs. Returns Markdown RFC, stats, and generated SVG asset manifest.',
+      inputSchema: {
+        type: 'object',
+        properties: {
+          theme: {
+            type: 'string',
+            enum: ['light', 'dark'],
+            description: 'SVG theme for exported diagrams (default: light).',
+          },
+          svgMode: {
+            type: 'string',
+            enum: ['files', 'inline_data_uri', 'none'],
+            description: 'How Markdown references SVGs: files (./assets/*.svg, default), inline_data_uri (single-file self-contained), or none.',
+          },
+          title: {
+            type: 'string',
+            description: 'Optional custom RFC title.',
+          },
+          includeHtml: {
+            type: 'boolean',
+            description: 'Include self-contained interactive HTML document in the response (default: false to keep payload concise).',
+          },
+          includeSvgAssets: {
+            type: 'boolean',
+            description: 'Include full SVG source texts map in the response (default: false; asset paths & counts are always returned).',
+          },
+        },
+        additionalProperties: false,
+      },
+    },
+  ];
+
+  if (readOnly) {
+    return readTools;
+  }
+
+  const writeTools: McpToolDefinition[] = [
+    {
+      name: 'arch_upsert_entity',
+      description:
+        'Create or update a semantic entity in .arch/model/ (entities.yaml or schemas.yaml). Preserves existing fields/members by default (merges members by id unless replaceMembers: true; merges spec/meta), rejects unknown arguments loudly, strictly preserves Model/View isolation, blocks writes on any Hard Error, and supports dryRun diff preview.',
+      inputSchema: {
+        type: 'object',
+        properties: {
+          id: {
+            type: 'string',
+            description: 'Stable snake_case id matching ^[a-z][a-z0-9_]{1,63}$ (e.g. svc_notification).',
+          },
+          kind: {
+            type: 'string',
+            enum: [
+              'domain',
+              'gateway',
+              'service',
+              'component',
+              'database',
+              'cache',
+              'queue',
+              'table',
+              'cache_key',
+              'event_schema',
+              'external',
+            ],
+          },
+          name: {
+            type: 'string',
+            description: 'Human-readable entity name.',
+          },
+          parentId: {
+            type: 'string',
+            description: 'Optional parent Entity.id (domain or database). Pass "" to clear.',
+          },
+          summary: {
+            type: 'string',
+            description: 'Short architectural summary. Pass "" to clear.',
+          },
+          tech: {
+            type: 'array',
+            items: { type: 'string' },
+            description: 'Technology tags (e.g. ["Go 1.23", "gRPC"]).',
+          },
+          tags: {
+            type: 'array',
+            items: { type: 'string' },
+          },
+          spec: {
+            type: 'object',
+            description:
+              'Optional kind-specific spec object (merged into existing spec; unknown keys or invalid enums return an error). For cache_key: { keyPattern?, dataStructure?: string|hash|zset|list|set|stream|bitmap, ttl?, cachePattern?: cache_aside|write_through|write_behind|distributed_lock|rate_limit, evictionSafe? }. For event_schema: { topicName?, format?: json|protobuf|avro, partitionKey?, idempotencyKey?, dlqTopic?, retention? }.',
+          },
+          meta: {
+            type: 'object',
+            description:
+              'Optional arbitrary string metadata map (merged into existing meta; pass "" for a key to delete it).',
+          },
+          members: {
+            type: 'array',
+            description:
+              'Optional EntityMember items (endpoint / topic / column). Merged by member.id by default; pass replaceMembers: true to replace the entire list.',
+            items: {
+              type: 'object',
+              properties: {
+                id: { type: 'string' },
+                name: { type: 'string' },
+                kind: { type: 'string', enum: ['endpoint', 'topic', 'column'] },
+                dataType: { type: 'string' },
+                constraints: {
+                  type: 'array',
+                  items: { type: 'string', enum: ['PK', 'FK', 'NN', 'UQ', 'IDX'] },
+                },
+                defaultValue: { type: 'string' },
+                sensitive: { type: 'boolean' },
+                idempotent: { type: 'boolean' },
+                partitions: { type: 'number' },
+                description: { type: 'string' },
+                contractRef: { type: 'string' },
+                requestFields: { type: 'array', items: { type: 'object' } },
+                responseFields: { type: 'array', items: { type: 'object' } },
+              },
+              required: ['id', 'name', 'kind'],
+            },
+          },
+          replaceMembers: {
+            type: 'boolean',
+            description: 'If true, replace existing members completely instead of merging by member.id (default: false).',
+          },
+          dryRun: {
+            type: 'boolean',
+            description: 'If true, validate and return YAML diff preview without writing to disk (default: false).',
+          },
+        },
+        required: ['id', 'kind', 'name'],
+        additionalProperties: false,
+      },
+    },
+    {
+      name: 'arch_upsert_relation',
+      description:
+        'Create or update a semantic relation in .arch/model/relations.yaml. Preserves omitted fields (sourceMemberId, targetMemberId, protocol, label, description, cardinality, timeoutMs, retryable, bidirectional) when updating an existing relation unless replace: true is passed. Strictly validates endpoints, rejects unknown arguments, never modifies views/*.view.yaml, and supports dryRun diff preview.',
+      inputSchema: {
+        type: 'object',
+        properties: {
+          id: {
+            type: 'string',
+            description: 'Stable snake_case relation id matching ^[a-z][a-z0-9_]{1,63}$ (e.g. rel_order_notify).',
+          },
+          kind: {
+            type: 'string',
+            enum: ['sync', 'async', 'data_rw', 'foreign_key', 'depends'],
+          },
+          sourceEntityId: {
+            type: 'string',
+            description: 'Source Entity.id.',
+          },
+          sourceMemberId: {
+            type: 'string',
+            description: 'Optional source EntityMember.id (pass "" to clear).',
+          },
+          targetEntityId: {
+            type: 'string',
+            description: 'Target Entity.id.',
+          },
+          targetMemberId: {
+            type: 'string',
+            description: 'Optional target EntityMember.id (pass "" to clear).',
+          },
+          protocol: {
+            type: 'string',
+            description: 'Optional protocol label (e.g. gRPC, REST, Kafka, SQL).',
+          },
+          label: {
+            type: 'string',
+            description: 'Short edge label.',
+          },
+          timeoutMs: {
+            type: 'number',
+          },
+          retryable: {
+            type: 'boolean',
+          },
+          bidirectional: {
+            type: 'boolean',
+          },
+          cardinality: {
+            type: 'string',
+            enum: ['1:1', '1:N', 'N:1', 'N:M'],
+          },
+          description: {
+            type: 'string',
+          },
+          replace: {
+            type: 'boolean',
+            description: 'If true, overwrite all optional fields instead of preserving omitted existing fields (default: false).',
+          },
+          dryRun: {
+            type: 'boolean',
+            description: 'If true, validate and return YAML diff preview without writing to disk (default: false).',
+          },
+        },
+        required: ['id', 'kind', 'sourceEntityId', 'targetEntityId'],
+        additionalProperties: false,
+      },
+    },
+    {
+      name: 'arch_apply_batch',
+      description:
+        'Atomically apply a batch of entity, relation, and flow upserts in one transaction (entities -> relations -> flows). Validates every item strictly (unknown keys, invalid enums such as invalid flow step branch, missing endpoints, Hard Errors) and aborts with ZERO files written if any item fails.',
+      inputSchema: {
+        type: 'object',
+        properties: {
+          entities: {
+            type: 'array',
+            items: { type: 'object' },
+            description: 'Array of entity upsert payloads (same schema as arch_upsert_entity).',
+          },
+          relations: {
+            type: 'array',
+            items: { type: 'object' },
+            description: 'Array of relation upsert payloads (same schema as arch_upsert_relation).',
+          },
+          flows: {
+            type: 'array',
+            items: { type: 'object' },
+            description: 'Array of flow upsert payloads ({ id, name, entryPoint?: { entityId, memberId? } | null, category?, criticality?, trigger?, description?, steps: [{ order, relationId, memberId?, branch?: main|fallback|async, loop?, condition?, payloadSummary?, note? }] }).',
+          },
+          adrs: {
+            type: 'array',
+            items: { type: 'object' },
+            description: 'Array of ADR upsert/delete payloads (same schema as arch_upsert_adr).',
+          },
+          dryRun: {
+            type: 'boolean',
+            description: 'If true, validate the entire batch and return YAML diff preview without writing to disk (default: false).',
+          },
+        },
+        additionalProperties: false,
+      },
+    },
+    {
+      name: 'arch_upsert_flow',
+      description:
+        'Create, update, or delete a semantic business flow in .arch/model/flows.yaml without touching any views/*.view.yaml. Validates step order, relationId, branch enum, and loop structure strictly before writing.',
+      inputSchema: {
+        type: 'object',
+        properties: {
+          id: { type: 'string', description: 'Canonical flow ID (e.g. flow_place_order).' },
+          name: { type: 'string', description: 'Display name of the business flow.' },
+          entryPoint: {
+            type: ['object', 'null'],
+            description: 'Optional entry endpoint binding ({ entityId, memberId? }) to associate this sequence flow with a specific service/gateway API endpoint. Pass null to clear.',
+            properties: {
+              entityId: { type: 'string' },
+              memberId: { type: 'string' },
+            },
+            required: ['entityId'],
+          },
+          category: { type: 'string', description: 'Optional flow category grouping.' },
+          criticality: { type: 'string', enum: ['P0', 'P1', 'P2'] },
+          trigger: { type: 'string', description: 'Optional trigger entry point (e.g. POST /v1/orders).' },
+          description: { type: 'string' },
+          steps: {
+            type: 'array',
+            items: { type: 'object' },
+            description: 'Ordered list of FlowStep items ({ order, relationId, memberId?, branch?, loop?, condition?, payloadSummary?, note? }).',
+          },
+          delete: {
+            type: 'boolean',
+            description: 'If true, delete the flow identified by id from model/flows.yaml.',
+          },
+          dryRun: {
+            type: 'boolean',
+            description: 'If true, return YAML diff preview without writing to disk (default: false).',
+          },
+        },
+        required: ['id'],
+        additionalProperties: false,
+      },
+    },
+    {
+      name: 'arch_upsert_adr',
+      description:
+        'Create, update, or delete an Architecture Decision Record (ADR) in .arch/model/adrs.yaml without touching any views/*.view.yaml. Validates status enum and linked entityIds/relationIds.',
+      inputSchema: {
+        type: 'object',
+        properties: {
+          id: { type: 'string', description: 'Canonical ADR ID (e.g. adr_001).' },
+          title: { type: 'string', description: 'Decision title.' },
+          status: { type: 'string', enum: ['proposed', 'accepted', 'deprecated', 'superseded'] },
+          date: { type: 'string', description: 'Decision date (YYYY-MM-DD).' },
+          deciders: { type: 'array', items: { type: 'string' } },
+          context: { type: 'string', description: 'Architectural background and constraints.' },
+          decision: { type: 'string', description: 'Chosen decision and rules.' },
+          consequences: { type: 'string', description: 'Trade-offs and downstream impact.' },
+          entityIds: { type: 'array', items: { type: 'string' } },
+          relationIds: { type: 'array', items: { type: 'string' } },
+          supersededBy: { type: 'string' },
+          delete: { type: 'boolean', description: 'If true, delete this ADR from model/adrs.yaml.' },
+          dryRun: {
+            type: 'boolean',
+            description: 'If true, return YAML diff preview without writing to disk (default: false).',
+          },
+        },
+        required: ['id'],
+        additionalProperties: false,
+      },
+    },
+    {
+      name: 'arch_manage_view',
+      description:
+        'Create or update a canvas view document (.arch/views/<viewId>.view.yaml): manage metadata, dataModelKind (relational|cache|event|lineage for kind=er), rootEntityId drill-down binding, defaultFlowId/lifelineOrder (for kind=flow), and add/remove/position node projections. Enforces 7-context View-Entity Governance rules (viewRules) and strictly writes ONLY views/*.view.yaml without touching model/*.yaml.',
+      inputSchema: {
+        type: 'object',
+        properties: {
+          viewId: { type: 'string', description: 'Canonical view ID (e.g. view_l1_system, view_cache_redis, view_lineage_order, view_seq_checkout).' },
+          name: { type: 'string', description: 'View display name (required when creating a new view).' },
+          kind: { type: 'string', enum: ['architecture', 'er', 'flow'] },
+          dataModelKind: {
+            type: 'string',
+            enum: ['relational', 'cache', 'event', 'lineage', ''],
+            description: 'Optional data view subtype (valid when kind="er"): relational | cache | event | lineage. Pass "" to clear.',
+          },
+          rootEntityId: {
+            type: 'string',
+            description: 'Optional drill-down root entity ID (service/gateway for L3, database for ER, cache for Cache Key-Space, queue for Event Schema; pass "" to clear).',
+          },
+          defaultFlowId: {
+            type: 'string',
+            description: 'Optional Flow.id bound to a sequence view (kind="flow"). Pass "" to clear.',
+          },
+          lifelineOrder: {
+            type: 'array',
+            items: { type: 'string' },
+            description: 'Optional custom left-to-right participant Entity.id order for a sequence view (kind="flow"). Pass [] to clear.',
+          },
+          autoRollupEdges: { type: 'boolean' },
+          consolidateEdges: { type: 'boolean' },
+          addNodeIds: {
+            type: 'array',
+            items: { type: 'string' },
+            description: 'Entity IDs to project into this view at safe non-overlapping slots.',
+          },
+          removeNodeIds: {
+            type: 'array',
+            items: { type: 'string' },
+            description: 'Entity IDs to remove from this view projection (model entities remain intact).',
+          },
+          nodePositions: {
+            type: 'object',
+            description: 'Optional map of entityId -> { x, y, pinned?, collapsed? } to place or move nodes.',
+          },
+          dryRun: {
+            type: 'boolean',
+            description: 'If true, preview YAML diff without writing to disk (default: false).',
+          },
+        },
+        required: ['viewId'],
+        additionalProperties: false,
+      },
+    },
+    {
+      name: 'arch_import_docker_compose',
+      description:
+        'Non-destructively import services and dependencies from docker-compose.yml into .arch/model/ (reusing existing Entity.id and coordinates). Defaults to modelOnly=true to avoid touching views/*.view.yaml.',
+      inputSchema: {
+        type: 'object',
+        properties: {
+          composeYaml: {
+            type: 'string',
+            description: 'Inline docker-compose.yml content.',
+          },
+          composeFilePath: {
+            type: 'string',
+            description: 'Repo-relative path to docker-compose.yml (used if composeYaml is omitted).',
+          },
+          targetViewId: {
+            type: 'string',
+            description: 'Optional architecture view id when modelOnly is false.',
+          },
+          modelOnly: {
+            type: 'boolean',
+            description: 'If true (default), only commit changes to model/*.yaml and keep views/*.view.yaml untouched.',
+          },
+          dryRun: {
+            type: 'boolean',
+            description: 'If true, return import summary & YAML diff without writing to disk.',
+          },
+        },
+        additionalProperties: false,
+      },
+    },
+    {
+      name: 'arch_sync_sql_ddl',
+      description:
+        'Non-destructively sync PostgreSQL CREATE TABLE / CREATE INDEX DDL into .arch/model/schemas.yaml and relations.yaml under a target database entity, reusing existing table Entity.id.',
+      inputSchema: {
+        type: 'object',
+        properties: {
+          databaseEntityId: {
+            type: 'string',
+            description: 'Target database Entity.id (e.g. db_order_pg).',
+          },
+          sql: {
+            type: 'string',
+            description: 'Inline PostgreSQL DDL text.',
+          },
+          sqlFilePath: {
+            type: 'string',
+            description: 'Repo-relative path to a .sql file (used if sql is omitted).',
+          },
+          erViewId: {
+            type: 'string',
+            description: 'Optional ER view id when modelOnly is false.',
+          },
+          modelOnly: {
+            type: 'boolean',
+            description: 'If true (default), only write model/*.yaml and keep views/*.view.yaml untouched.',
+          },
+          dryRun: {
+            type: 'boolean',
+            description: 'If true, return sync summary & YAML diff without writing to disk.',
+          },
+        },
+        required: ['databaseEntityId'],
+        additionalProperties: false,
+      },
+    },
+    {
+      name: 'arch_review_candidates',
+      description:
+        'Accept or reject pending candidates from .arch/staging/candidates.yaml and merge accepted entities/members/relations into formal .arch/model/*.yaml (guarded by Hard Error validation).',
+      inputSchema: {
+        type: 'object',
+        properties: {
+          acceptIds: {
+            type: 'array',
+            items: { type: 'string' },
+            description: 'Specific candidate IDs to accept (or pass ["all"] / ["high"]).',
+          },
+          rejectIds: {
+            type: 'array',
+            items: { type: 'string' },
+            description: 'Specific candidate IDs to reject.',
+          },
+          modelOnly: {
+            type: 'boolean',
+            description: 'If true (default), only write model/*.yaml and staging/candidates.yaml without touching views/*.view.yaml.',
+          },
+          dryRun: {
+            type: 'boolean',
+            description: 'If true, preview changes without writing to disk.',
+          },
+        },
+        additionalProperties: false,
+      },
+    },
+    {
+      name: 'arch_auto_layout',
+      description:
+        'Deterministically auto-layout one or all views using exact measureCardBounds() sizes and layered crossing minimization. Strictly preserves Model/View isolation (ONLY modifies views/*.view.yaml, NEVER touches model/*.yaml) and returns before/after canvas readability metrics.',
+      inputSchema: {
+        type: 'object',
+        properties: {
+          viewId: {
+            type: 'string',
+            description: 'Optional View.id to layout (omit or pass "all" to layout all views).',
+          },
+          direction: {
+            type: 'string',
+            enum: ['LR', 'TB'],
+            description: 'Primary flow direction: LR (left-to-right, default) or TB (top-to-bottom).',
+          },
+          lod: {
+            type: 'string',
+            enum: ['macro', 'standard', 'detail'],
+            description: 'Card size LOD used for collision avoidance.',
+          },
+          populateMissing: {
+            type: 'boolean',
+            description: 'If true, add eligible model entities not yet present in the view before laying out (default: false).',
+          },
+          keepPinned: {
+            type: 'boolean',
+            description: 'If true, preserve coordinates of pinned: true nodes (default: false).',
+          },
+          resetWaypoints: {
+            type: 'boolean',
+            description: 'If true (default), clear stale manual edge waypoints so A* routes cleanly on the new layout.',
+          },
+          dryRun: {
+            type: 'boolean',
+            description: 'If true, preview diff and readability metrics without writing to disk (default: false).',
+          },
+        },
+        additionalProperties: false,
+      },
+    },
+  ];
+
+  const scanTool: McpToolDefinition = {
+    name: 'arch_scan_repo',
+    description:
+      'Scan repository engineering assets (Kubernetes manifests, Docker Compose, OpenAPI, Protobuf, PostgreSQL DDL via .arch/sources.yaml or heuristic discovery), compute architecture drift, and stage confidence-scored candidates into .arch/staging/candidates.yaml without modifying formal model/*.yaml.',
+    inputSchema: {
+      type: 'object',
+      properties: {
+        writeStaging: {
+          type: 'boolean',
+          description: 'If true (default in read-write mode), write .arch/staging/candidates.yaml while leaving formal model/*.yaml clean.',
+        },
+      },
+      additionalProperties: false,
+    },
+  };
+
+  return [...readTools, scanTool, ...writeTools];
+}
+
+export const RESOURCE_DEFINITIONS: McpResourceDefinition[] = [
+  {
+    uri: 'arch://workspace/summary',
+    name: 'Workspace Architecture Summary',
+    description: 'Structured JSON summary of entities, relations, flows, views, and lint status.',
+    mimeType: 'application/json',
+  },
+  {
+    uri: 'arch://model/entities.yaml',
+    name: 'Canonical Semantic Entities (model/entities.yaml)',
+    description: 'Non-table semantic entities (domains, gateways, services, databases, caches, queues, externals).',
+    mimeType: 'text/yaml',
+  },
+  {
+    uri: 'arch://model/schemas.yaml',
+    name: 'Canonical Multi-Model Data Schemas (model/schemas.yaml)',
+    description: 'Relational ER tables (table), Redis cache key-space specs (cache_key), and MQ event/topic payload contracts (event_schema).',
+    mimeType: 'text/yaml',
+  },
+  {
+    uri: 'arch://model/relations.yaml',
+    name: 'Canonical Semantic Relations (model/relations.yaml)',
+    description: 'Service dependencies, async message flows, data read/write links, and ER foreign keys.',
+    mimeType: 'text/yaml',
+  },
+  {
+    uri: 'arch://model/flows.yaml',
+    name: 'Canonical Business Flows (model/flows.yaml)',
+    description: 'Ordered end-to-end call chains (Flow Lens definitions).',
+    mimeType: 'text/yaml',
+  },
+  {
+    uri: 'arch://model/adrs.yaml',
+    name: 'Architecture Decision Records (model/adrs.yaml)',
+    description: 'First-class ADRs recording architectural rationale, status, and linked entities/relations.',
+    mimeType: 'text/yaml',
+  },
+  {
+    uri: 'arch://staging/candidates.yaml',
+    name: 'Staging Candidate Proposals (staging/candidates.yaml)',
+    description: 'Confidence-scored candidate entities, endpoints, and dependencies discovered from repo assets awaiting human review.',
+    mimeType: 'text/yaml',
+  },
+];

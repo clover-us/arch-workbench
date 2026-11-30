@@ -8,6 +8,7 @@ interface NodeWritableStream {
 
 declare const process: {
   cwd(): string;
+  pid: number;
   argv: string[];
   execPath: string;
   platform: string;
@@ -17,6 +18,16 @@ declare const process: {
   stderr: NodeWritableStream;
   exit(code?: number): never;
 };
+
+interface ImportMetaEnv {
+  readonly DEV?: boolean;
+  readonly PROD?: boolean;
+  readonly MODE?: string;
+}
+
+interface ImportMeta {
+  readonly env?: ImportMetaEnv;
+}
 
 declare module 'node:readline' {
   export interface Interface {
@@ -34,6 +45,14 @@ declare module 'node:fs' {
   export interface Dirent {
     name: string;
     isDirectory(): boolean;
+    isFile(): boolean;
+    isSymbolicLink(): boolean;
+  }
+  export interface Stats {
+    size: number;
+    isFile(): boolean;
+    isDirectory(): boolean;
+    isSymbolicLink(): boolean;
   }
   export function readdirSync(path: string, options: { withFileTypes: true }): Dirent[];
   export function readFileSync(path: string, encoding: 'utf8'): string;
@@ -48,6 +67,10 @@ declare module 'node:fs' {
   export function mkdtempSync(prefix: string): string;
   export function cpSync(src: string, dest: string, options?: { recursive?: boolean }): void;
   export function rmSync(path: string, options?: { recursive?: boolean; force?: boolean }): void;
+  export function realpathSync(path: string): string;
+  export function lstatSync(path: string): Stats;
+  export function statSync(path: string): Stats;
+  export function symlinkSync(target: string, path: string, type?: string): void;
 
   const fsDefault: {
     readdirSync: typeof readdirSync;
@@ -63,6 +86,10 @@ declare module 'node:fs' {
     mkdtempSync: typeof mkdtempSync;
     cpSync: typeof cpSync;
     rmSync: typeof rmSync;
+    realpathSync: typeof realpathSync;
+    lstatSync: typeof lstatSync;
+    statSync: typeof statSync;
+    symlinkSync: typeof symlinkSync;
   };
   export default fsDefault;
 }
@@ -80,6 +107,7 @@ declare module 'node:path' {
   export function dirname(p: string): string;
   export function join(...paths: string[]): string;
   export function relative(from: string, to: string): string;
+  export function isAbsolute(p: string): boolean;
 
   const pathDefault: {
     sep: string;
@@ -88,6 +116,7 @@ declare module 'node:path' {
     dirname: typeof dirname;
     join: typeof join;
     relative: typeof relative;
+    isAbsolute: typeof isAbsolute;
   };
   export default pathDefault;
 }
@@ -106,6 +135,7 @@ declare module 'node:child_process' {
       encoding?: 'utf8';
       stdio?: 'ignore' | Array<'ignore' | 'pipe' | 'inherit'>;
       timeout?: number;
+      maxBuffer?: number;
     },
   ): string;
   export function spawnSync(

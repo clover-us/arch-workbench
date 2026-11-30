@@ -1,12 +1,10 @@
 #!/usr/bin/env node
-import { createInterface } from 'node:readline';
-import { ArchMcpServer } from '../core/mcp/archMcpServer';
 import {
   MCP_SERVER_NAME,
   MCP_SERVER_VERSION,
-  parseJsonRpcLine,
 } from '../core/mcp/protocol';
 import { NodeMcpWorkspaceHost } from './nodeHost';
+import { runStdioMcpLoop } from './stdioLoop';
 
 interface CliOptions {
   workspaceDir: string;
@@ -70,42 +68,7 @@ function main(): void {
     process.exit(1);
   }
 
-  const server = new ArchMcpServer(host, { readOnly: opts.readOnly });
-  process.stderr.write(
-    `[${MCP_SERVER_NAME}] Ready (v${MCP_SERVER_VERSION}) · workspace=${host.getArchDir()} · mode=${opts.readOnly ? 'readonly' : 'read-write'}\n`,
-  );
-
-  const rl = createInterface({
-    input: process.stdin,
-    crlfDelay: Infinity,
-  });
-
-  // 串行队列处理每条 JSON-RPC 消息，确保连续写入不会出现竞态覆盖
-  let queue: Promise<void> = Promise.resolve();
-
-  rl.on('line', (line) => {
-    const trimmed = line.trim();
-    if (trimmed === '') return;
-
-    queue = queue.then(async () => {
-      const parsed = parseJsonRpcLine(trimmed);
-      if (parsed.errorResponse !== undefined) {
-        process.stdout.write(`${JSON.stringify(parsed.errorResponse)}\n`);
-        return;
-      }
-      if (parsed.request === undefined) return;
-      const response = await server.handleRequest(parsed.request);
-      if (response !== null) {
-        process.stdout.write(`${JSON.stringify(response)}\n`);
-      }
-    });
-  });
-
-  rl.on('close', () => {
-    void queue.then(() => {
-      process.exit(0);
-    });
-  });
+  runStdioMcpLoop(host, { readOnly: opts.readOnly });
 }
 
 main();

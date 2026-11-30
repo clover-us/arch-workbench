@@ -155,6 +155,47 @@ export function resolveArchWorkspace(inputDir: string): ResolvedArchWorkspace {
   );
 }
 
+const MAX_ARCH_YAML_BYTES = 4 * 1024 * 1024; // 单 YAML 文件安全读取上限 4MB
+
+function isPathInsideRoot(rootDir: string, candidatePath: string): boolean {
+  const rel = path.relative(rootDir, candidatePath);
+  if (rel === '') return true;
+  if (rel.startsWith('..') || path.isAbsolute(rel)) return false;
+  return true;
+}
+
+function assertNoSymlinkEscape(rootDir: string, targetPath: string, label: string): void {
+  const realRoot = fs.realpathSync(rootDir);
+  if (!isPathInsideRoot(path.resolve(rootDir), path.resolve(targetPath))) {
+    throw new Error(`禁止越界访问外部路径：${label}`);
+  }
+  // 检查目标自身是否为符号链接
+  if (fs.existsSync(targetPath)) {
+    const lstat = fs.lstatSync(targetPath);
+    if (lstat.isSymbolicLink()) {
+      throw new Error(`安全阻断：禁止通过符号链接访问路径：${label}`);
+    }
+    const realTarget = fs.realpathSync(targetPath);
+    if (!isPathInsideRoot(realRoot, realTarget)) {
+      throw new Error(`安全阻断：真实路径逃逸出受控根目录：${label}`);
+    }
+    return;
+  }
+  // 目标尚不存在时，校验其最深已存在父目录解析后仍在 realRoot 内部
+  let probe = path.dirname(targetPath);
+  while (!fs.existsSync(probe)) {
+    const parent = path.dirname(probe);
+    if (parent === probe) break;
+    probe = parent;
+  }
+  if (fs.existsSync(probe)) {
+    const realParent = fs.realpathSync(probe);
+    if (!isPathInsideRoot(realRoot, realParent)) {
+      throw new Error(`安全阻断：父目录符号链接逃逸出受控根目录：${label}`);
+    }
+  }
+}
+
 function collectArchFilesRecursive(
   archDir: string,
   currentDir: string,
@@ -165,9 +206,24 @@ function collectArchFilesRecursive(
     if (entry.name.startsWith('.') || entry.name.endsWith('.tmp')) {
       continue;
     }
+    // 严格跳过符号链接，防止软链逃逸读取仓库外文件或目录循环
+    if (entry.isSymbolicLink()) {
+      continue;
+    }
     const fullPath = path.join(currentDir, entry.name);
     if (entry.isDirectory()) {
       collectArchFilesRecursive(archDir, fullPath, out);
+      continue;
+    }
+    if (!entry.isFile()) {
+      continue;
+    }
+    const lower = entry.name.toLowerCase();
+    if (!lower.endsWith('.yaml') && !lower.endsWith('.yml')) {
+      continue;
+    }
+    const stat = fs.statSync(fullPath);
+    if (stat.size > MAX_ARCH_YAML_BYTES) {
       continue;
     }
     const relPath = path.relative(archDir, fullPath).replace(/\\/g, '/');
@@ -217,35 +273,48 @@ export class NodeMcpWorkspaceHost implements McpWorkspaceHost {
   ): Promise<void> {
     const safeRel = normalizeArchRelativePath(relativePath);
     const targetPath = path.resolve(this.archDir, safeRel);
-    const expectedPrefix = this.archDir.endsWith(path.sep)
-      ? this.archDir
-      : `${this.archDir}${path.sep}`;
-    if (!targetPath.startsWith(expectedPrefix)) {
-      throw new Error(`禁止越界写入 .arch/ 外部路径：${relativePath}`);
-    }
+    assertNoSymlinkEscape(this.archDir, targetPath, relativePath);
 
     fs.mkdirSync(path.dirname(targetPath), { recursive: true });
-    const tmpPath = `${targetPath}.arch-mcp.tmp`;
-    const fd = fs.openSync(tmpPath, 'w');
+    assertNoSymlinkEscape(this.archDir, targetPath, relativePath);
+
+    const tmpPath = `${targetPath}.${process.pid}.${Date.now()}.arch-mcp.tmp`;
+    const fd = fs.openSync(tmpPath, 'wx');
     try {
       fs.writeFileSync(fd, content, 'utf8');
       fs.fsyncSync(fd);
+    } catch (err) {
+      try {
+        fs.unlinkSync(tmpPath);
+      } catch {
+        // ignore cleanup
+      }
+      throw err;
     } finally {
       fs.closeSync(fd);
     }
     fs.renameSync(tmpPath, targetPath);
   }
 
+  public async deleteWorkspaceFile(relativePath: string): Promise<void> {
+    const safeRel = normalizeArchRelativePath(relativePath);
+    const targetPath = path.resolve(this.archDir, safeRel);
+    assertNoSymlinkEscape(this.archDir, targetPath, relativePath);
+    if (!fs.existsSync(targetPath)) {
+      return;
+    }
+    fs.unlinkSync(targetPath);
+  }
+
   public async readRepoFile(repoRelativePath: string): Promise<string | null> {
     const safeRel = normalizeArchRelativePath(repoRelativePath);
     const targetPath = path.resolve(this.repoRoot, safeRel);
-    const expectedPrefix = this.repoRoot.endsWith(path.sep)
-      ? this.repoRoot
-      : `${this.repoRoot}${path.sep}`;
-    if (!targetPath.startsWith(expectedPrefix)) {
-      throw new Error(`禁止越界读取仓库外部文件：${repoRelativePath}`);
-    }
+    assertNoSymlinkEscape(this.repoRoot, targetPath, repoRelativePath);
     if (!fs.existsSync(targetPath)) {
+      return null;
+    }
+    const stat = fs.statSync(targetPath);
+    if (!stat.isFile()) {
       return null;
     }
     return fs.readFileSync(targetPath, 'utf8');
