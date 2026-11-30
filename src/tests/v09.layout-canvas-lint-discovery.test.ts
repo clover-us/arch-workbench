@@ -3,7 +3,7 @@ import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
 import { describe, expect, it } from 'vitest';
-import { computeAutoLayout } from '../core/engine/autoLayout';
+import { computeAutoLayout, computeSmartAutoLayout } from '../core/engine/autoLayout';
 import { lintViewCanvas, lintWorkspaceCanvas } from '../core/engine/canvasLint';
 import { parseK8sManifests } from '../core/engine/k8sImport';
 import { serializeWorkspace } from '../core/engine/serializer';
@@ -164,6 +164,63 @@ describe('v0.9.0 · 纯 TS 自动分层排版、渲染前画布可读性 Lint �
     };
     const laidEr = computeAutoLayout(ws.model, stackedEr, { direction: 'LR', lod: 'detail' });
     expect(lintViewCanvas(ws.model, laidEr.view, { lod: 'detail' }).overlapCount).toBe(0);
+  });
+
+  it('computeSmartAutoLayout 在 Commerce Core L1 与多表 ER 上杜绝单列面条链，保持宽屏均衡比例与零穿卡', () => {
+    const ws = createSeedWorkspace();
+    const l1 = ws.views['view_l1_system']!;
+    const smart = computeSmartAutoLayout(ws.model, l1, { direction: 'auto', lod: 'standard' });
+
+    // 6 节点架构图不得退化为 5-6 层单列面条；应为 3-4 层均衡宽屏布局
+    expect(smart.direction).toBe('LR');
+    expect(smart.layerCount).toBeGreaterThanOrEqual(3);
+    expect(smart.layerCount).toBeLessThanOrEqual(4);
+
+    const lint = lintViewCanvas(ws.model, smart.view, { lod: 'standard' });
+    expect(lint.overlapCount).toBe(0);
+    expect(lint.cardPenetrationCount).toBe(0);
+    expect(lint.outlierCount).toBe(0);
+
+    const xs = Object.values(smart.view.nodes).map((n) => n.x);
+    const ys = Object.values(smart.view.nodes).map((n) => n.y);
+    const spanW = Math.max(...xs) - Math.min(...xs) + 230;
+    const spanH = Math.max(...ys) - Math.min(...ys) + 100;
+    const aspect = spanW / spanH;
+    expect(aspect).toBeGreaterThan(0.95);
+    expect(aspect).toBeLessThan(3.2);
+
+    // 10 张无外键的孤立 ER 表自动均衡折行，避免单列 10 行超高卡片墙
+    const erModel: SemanticModel = {
+      schemaVersion: '0.2',
+      entities: Object.fromEntries(
+        Array.from({ length: 10 }, (_, idx) => [
+          `tbl_${idx + 1}`,
+          {
+            id: `tbl_${idx + 1}`,
+            kind: 'table' as const,
+            name: `table_${idx + 1}`,
+            members: [
+              { id: `c_${idx}_1`, name: 'id', kind: 'column' as const, dataType: 'uuid', constraints: ['PK' as const] },
+              { id: `c_${idx}_2`, name: 'name', kind: 'column' as const, dataType: 'text' },
+            ],
+          },
+        ]),
+      ),
+      relations: {},
+      flows: {},
+    };
+    const flatErView: ViewDocument = {
+      schemaVersion: '0.2',
+      id: 'view_er_grid',
+      name: 'ER Grid',
+      kind: 'er',
+      nodes: Object.fromEntries(
+        Array.from({ length: 10 }, (_, idx) => [`tbl_${idx + 1}`, { x: 80, y: 80 }]),
+      ),
+    };
+    const erSmart = computeSmartAutoLayout(erModel, flatErView, { direction: 'auto', lod: 'detail' });
+    expect(erSmart.layerCount).toBeGreaterThanOrEqual(2);
+    expect(lintViewCanvas(erModel, erSmart.view, { lod: 'detail' }).overlapCount).toBe(0);
   });
 
   it('MCP arch_lint_canvas 与 arch_auto_layout 严格遵守 Model/View 隔离（仅写 views/*.view.yaml）', async () => {

@@ -1,10 +1,14 @@
 import { useEffect, useMemo, useState } from 'react';
 import {
+  AlertTriangle,
   ArrowLeft,
   Box,
   Boxes,
   Check,
+  ChevronDown,
+  ChevronRight,
   ChevronsLeft,
+  Cog,
   Cpu,
   Database,
   Eye,
@@ -13,18 +17,25 @@ import {
   GitMerge,
   Globe,
   GripVertical,
+  HardDrive,
+  Hash,
+  History,
   Home,
   KeyRound,
   Layers,
   LayoutGrid,
+  Link2,
+  ListOrdered,
   Lock,
   PanelLeftClose,
   PanelLeftOpen,
   Pencil,
+  Plug,
   Plus,
   Radio,
   Route,
   Scale,
+  ScrollText,
   Search,
   Send,
   Server,
@@ -44,6 +55,10 @@ import {
   resolveArchitectureViewLevel,
   resolveDataModelKind,
 } from '../../core/engine/viewRules';
+import {
+  buildDataViewSyncList,
+  buildSequenceViewSyncTree,
+} from '../../core/engine/viewSyncTree';
 import type {
   AdrStatus,
   ArchitectureDecisionRecord,
@@ -68,6 +83,7 @@ import {
   SERVICE_COMPONENT_PRESETS,
   type ContextualPresetItem,
 } from './palettePresets';
+import { VersionHistorySidebarPane } from './VersionHistorySidebarPane';
 
 export const DND_ENTITY_KIND_MIME = 'application/x-arch-entity-kind';
 export const DND_EXISTING_ENTITY_MIME = 'application/x-arch-existing-entity';
@@ -107,6 +123,42 @@ function renderKindIcon(kind: EntityKind): React.ReactNode {
       return <LayoutGrid className={cls} />;
     case 'external':
       return <Globe className={cls} />;
+  }
+}
+
+function renderPresetIcon(preset: ContextualPresetItem): React.ReactNode {
+  const cls = 'h-4 w-4 shrink-0';
+  switch (preset.id) {
+    case 'preset_handler':
+      return <Plug className={cls} />;
+    case 'preset_domain':
+      return <Cpu className={cls} />;
+    case 'preset_worker':
+      return <Cog className={cls} />;
+    case 'preset_repo':
+      return <HardDrive className={cls} />;
+    case 'preset_er_entity':
+      return <Table2 className={cls} />;
+    case 'preset_er_junction':
+      return <Link2 className={cls} />;
+    case 'preset_er_log':
+      return <ScrollText className={cls} />;
+    case 'preset_cache_string':
+      return <KeyRound className={cls} />;
+    case 'preset_cache_hash':
+      return <Hash className={cls} />;
+    case 'preset_cache_zset':
+      return <ListOrdered className={cls} />;
+    case 'preset_cache_lock':
+      return <Lock className={cls} />;
+    case 'preset_event_domain':
+      return <Radio className={cls} />;
+    case 'preset_event_command':
+      return <Send className={cls} />;
+    case 'preset_event_dlq':
+      return <AlertTriangle className={cls} />;
+    default:
+      return renderKindIcon(preset.kind);
   }
 }
 
@@ -209,6 +261,8 @@ export function LeftNavRail() {
   const activeAdrHighlightId = useWorkspaceStore((s) => s.activeAdrHighlightId);
   const drawerOpen = useWorkspaceStore((s) => s.drawerOpen);
   const drawerHeight = useWorkspaceStore((s) => s.drawerHeight);
+  const hasDirtyFiles = useWorkspaceStore((s) => s.fileStatuses.some((f) => f.dirty));
+  const versionHistoryCount = useWorkspaceStore((s) => s.versionHistory.entries.length);
   const theme = useWorkspaceStore((s) => s.theme);
   const zenMode = useWorkspaceStore((s) => s.zenMode);
 
@@ -229,6 +283,7 @@ export function LeftNavRail() {
 
   const setActiveFlow = useWorkspaceStore((s) => s.setActiveFlow);
   const setSequencePreviewMode = useWorkspaceStore((s) => s.setSequencePreviewMode);
+  const openOrCreateEndpointFlow = useWorkspaceStore((s) => s.openOrCreateEndpointFlow);
   const createFlow = useWorkspaceStore((s) => s.createFlow);
   const deleteFlow = useWorkspaceStore((s) => s.deleteFlow);
   const setFlowEditorOpen = useWorkspaceStore((s) => s.setFlowEditorOpen);
@@ -244,6 +299,9 @@ export function LeftNavRail() {
   const [newViewName, setNewViewName] = useState('');
   const [newViewTemplate, setNewViewTemplate] = useState<NewViewTemplateId>('architecture');
   const [newL2DomainId, setNewL2DomainId] = useState<string>('');
+  const [collapsedSeqServiceIds, setCollapsedSeqServiceIds] = useState<Set<string>>(() => new Set());
+  const [addingSeqServiceId, setAddingSeqServiceId] = useState<string | null>(null);
+  const [newSvcSeqName, setNewSvcSeqName] = useState('');
   const [newFlowName, setNewFlowName] = useState('');
   const [newFlowCrit, setNewFlowCrit] = useState<'P0' | 'P1' | 'P2'>('P1');
   const [adrStatusFilter, setAdrStatusFilter] = useState<'all' | AdrStatus>('all');
@@ -431,6 +489,12 @@ export function LeftNavRail() {
       icon: <Scale className="h-4 w-4" />,
       dot: hasProposedAdr,
     },
+    {
+      id: 'versions',
+      label: '版本与快照 (保存 / 对比 / 回退)',
+      icon: <History className="h-4 w-4" />,
+      dot: hasDirtyFiles,
+    },
   ];
 
   const handleSaveAdr = (): void => {
@@ -492,6 +556,7 @@ export function LeftNavRail() {
     entities: `实体 (${Object.keys(workspace.model.entities).length})`,
     flows: `链路 (${Object.keys(workspace.model.flows).length})`,
     adrs: `决策 ADR (${allAdrs.length})`,
+    versions: versionHistoryCount > 0 ? `版本 (${versionHistoryCount})` : '版本与快照',
   };
 
   return (
@@ -676,8 +741,8 @@ export function LeftNavRail() {
             </div>
           </div>
 
-          {/* 实时过滤输入（ADR 编辑态隐藏） */}
-          {!(leftNavTab === 'adrs' && editingAdrId !== null) && (
+          {/* 实时过滤输入（ADR 编辑态与版本管理页签隐藏） */}
+          {!(leftNavTab === 'adrs' && editingAdrId !== null) && leftNavTab !== 'versions' && (
             <div className={`border-b px-2.5 py-2 ${borderClass}`}>
               <div className="relative flex items-center">
                 <Search className={`pointer-events-none absolute left-2.5 h-3.5 w-3.5 ${mutedText}`} />
@@ -710,14 +775,60 @@ export function LeftNavRail() {
                 depth: r.depth,
               }));
               const dataRows = viewRows.filter((r) => r.view.kind === 'er');
-              const seqRows = viewRows.filter((r) => r.view.kind === 'flow');
               const firstFlow = Object.values(workspace.model.flows)[0];
+              const qLower = query.trim().toLowerCase();
+
+              const dataSync = buildDataViewSyncList(workspace.model, workspace.views);
+              const filteredDataPlaceholders = dataSync.placeholders.filter(
+                (ph) =>
+                  qLower === '' ||
+                  ph.entityName.toLowerCase().includes(qLower) ||
+                  ph.entityId.toLowerCase().includes(qLower) ||
+                  ph.badgeLabel.toLowerCase().includes(qLower),
+              );
+
+              const seqSync = buildSequenceViewSyncTree(workspace.model, workspace.views);
+              const filteredServiceSeqGroups = seqSync.serviceGroups
+                .map((grp) => {
+                  if (qLower === '') return grp;
+                  const svcHit =
+                    grp.entityName.toLowerCase().includes(qLower) ||
+                    grp.entityId.toLowerCase().includes(qLower);
+                  if (svcHit) return grp;
+                  const items = grp.items.filter((it) =>
+                    it.label.toLowerCase().includes(qLower),
+                  );
+                  const unmodeledEndpoints = grp.unmodeledEndpoints.filter((ep) =>
+                    ep.name.toLowerCase().includes(qLower),
+                  );
+                  if (items.length === 0 && unmodeledEndpoints.length === 0) return null;
+                  return { ...grp, items, unmodeledEndpoints };
+                })
+                .filter((g): g is NonNullable<typeof g> => g !== null);
+
+              const filteredGlobalSeqViews = seqSync.globalViews.filter(
+                (v) =>
+                  qLower === '' ||
+                  v.name.toLowerCase().includes(qLower) ||
+                  v.id.toLowerCase().includes(qLower),
+              );
+              const filteredGlobalFlows = seqSync.globalFlows.filter(
+                (fl) =>
+                  qLower === '' ||
+                  fl.name.toLowerCase().includes(qLower) ||
+                  fl.id.toLowerCase().includes(qLower),
+              );
+
+              const totalSeqCount =
+                filteredServiceSeqGroups.reduce((acc, g) => acc + g.items.length, 0) +
+                filteredGlobalSeqViews.length +
+                filteredGlobalFlows.length;
 
               const renderViewRow = (
                 { view, depth }: ViewTreeRow,
                 preserveIndent: boolean,
               ) => {
-                const active = view.id === activeViewId;
+                const active = view.id === activeViewId && !sequencePreviewMode;
                 const archLevel =
                   view.kind === 'architecture'
                     ? resolveArchitectureViewLevel(workspace.model, view)
@@ -825,7 +936,12 @@ export function LeftNavRail() {
                   >
                     <button
                       type="button"
-                      onClick={() => setActiveView(view.id)}
+                      onClick={() => {
+                        setActiveView(view.id);
+                        if (isSeq) {
+                          setActiveFlow(view.defaultFlowId ?? null);
+                        }
+                      }}
                       className="flex min-w-0 flex-1 items-center gap-1.5 py-1.5 pl-1.5 text-left"
                     >
                       {preserveIndent && depth > 0 && (
@@ -871,27 +987,397 @@ export function LeftNavRail() {
                     </div>
                   )}
 
-                  {/* 分组 2：数据视图（ER Schema 数据模型） */}
-                  {dataRows.length > 0 && (
+                  {/* 分组 2：数据视图（实心已建模视图 + 架构中尚未建模的 DB/Cache/Queue 虚线同步占位，点击按需创建） */}
+                  {(dataRows.length > 0 || filteredDataPlaceholders.length > 0) && (
                     <div className="space-y-1">
-                      <div className={`px-1 font-mono text-[10px] uppercase tracking-wider ${mutedText}`}>
-                        数据 ({dataRows.length})
+                      <div className="flex items-center justify-between px-1">
+                        <span className={`font-mono text-[10px] uppercase tracking-wider ${mutedText}`}>
+                          数据 ({dataRows.length})
+                        </span>
+                        {filteredDataPlaceholders.length > 0 && (
+                          <span className={`font-mono text-[9.5px] ${mutedText}`}>
+                            +{filteredDataPlaceholders.length} 待建模
+                          </span>
+                        )}
                       </div>
                       <div className="space-y-0.5">
                         {dataRows.map((row) => renderViewRow(row, false))}
+                        {filteredDataPlaceholders.map((ph) => {
+                          const phIcon =
+                            ph.entityKind === 'cache' ? (
+                              <KeyRound className="h-3.5 w-3.5 shrink-0 text-rose-400/75" />
+                            ) : ph.entityKind === 'queue' ? (
+                              <Send className="h-3.5 w-3.5 shrink-0 text-emerald-400/75" />
+                            ) : (
+                              <Database className="h-3.5 w-3.5 shrink-0 text-orange-400/75" />
+                            );
+                          const phBadgeTone =
+                            ph.entityKind === 'cache'
+                              ? isDark
+                                ? 'border-rose-500/35 text-rose-300/85'
+                                : 'border-rose-300 text-rose-600'
+                              : ph.entityKind === 'queue'
+                                ? isDark
+                                  ? 'border-emerald-500/35 text-emerald-300/85'
+                                  : 'border-emerald-300 text-emerald-600'
+                                : isDark
+                                  ? 'border-orange-500/35 text-orange-300/85'
+                                  : 'border-orange-300 text-orange-600';
+                          return (
+                            <button
+                              key={`virtual-data-${ph.entityId}`}
+                              type="button"
+                              data-testid={`virtual-data-view-${ph.entityId}`}
+                              onClick={() => {
+                                createView({
+                                  name: ph.suggestedViewName,
+                                  kind: 'er',
+                                  dataModelKind: ph.dataModelKind,
+                                  rootEntityId: ph.entityId,
+                                });
+                              }}
+                              className={`group flex w-full items-center justify-between rounded-lg border border-dashed px-2 py-1.5 text-left transition ${
+                                isDark
+                                  ? 'border-slate-700/80 text-slate-400 hover:border-sky-500/50 hover:bg-slate-800/60 hover:text-slate-200'
+                                  : 'border-slate-300 text-slate-500 hover:border-sky-400 hover:bg-slate-100 hover:text-slate-800'
+                              }`}
+                              title={`点击为「${ph.entityName}」创建 ${ph.badgeLabel} 数据建模视图（未点击前不写入空文件）`}
+                            >
+                              <span className="flex min-w-0 items-center gap-1.5">
+                                {phIcon}
+                                <span className="truncate text-[11px]">{ph.entityName}</span>
+                              </span>
+                              <span
+                                className={`ml-1 shrink-0 rounded border px-1.5 py-0.5 font-mono text-[9px] font-medium ${phBadgeTone}`}
+                              >
+                                + {ph.badgeLabel}
+                                {ph.childCount > 0 ? ` · ${ph.childCount}` : ''}
+                              </span>
+                            </button>
+                          );
+                        })}
                       </div>
                     </div>
                   )}
 
-                  {/* 分组 3：时序视图（Sequence 交互时序） */}
-                  {seqRows.length > 0 && (
+                  {/* 分组 3：时序视图（按架构 Service/Gateway 树形同步 + 接口按需生成时序图 + 全局时序兼容） */}
+                  {(filteredServiceSeqGroups.length > 0 ||
+                    filteredGlobalSeqViews.length > 0 ||
+                    filteredGlobalFlows.length > 0) && (
                     <div className="space-y-1">
                       <div className={`px-1 font-mono text-[10px] uppercase tracking-wider ${mutedText}`}>
-                        时序 ({seqRows.length})
+                        时序 ({totalSeqCount})
                       </div>
-                      <div className="space-y-0.5">
-                        {seqRows.map((row) => renderViewRow(row, false))}
+
+                      {/* 3a. 同步架构服务树 */}
+                      <div className="space-y-1">
+                        {filteredServiceSeqGroups.map((grp) => {
+                          const hasChildren =
+                            grp.items.length > 0 || grp.unmodeledEndpoints.length > 0;
+                          const isAddingHere = addingSeqServiceId === grp.entityId;
+                          const isExpanded =
+                            isAddingHere ||
+                            (!collapsedSeqServiceIds.has(grp.entityId) && hasChildren);
+                          const toggleGroup = (): void => {
+                            setCollapsedSeqServiceIds((prev) => {
+                              const next = new Set(prev);
+                              if (next.has(grp.entityId)) next.delete(grp.entityId);
+                              else next.add(grp.entityId);
+                              return next;
+                            });
+                          };
+
+                          return (
+                            <div
+                              key={`seq-svc-${grp.entityId}`}
+                              data-testid={`seq-service-group-${grp.entityId}`}
+                              className="space-y-0.5"
+                            >
+                              {/* 服务一级头行 */}
+                              <div
+                                className={`group flex items-center justify-between rounded-lg px-1.5 py-1 transition ${
+                                  isDark ? 'hover:bg-slate-800/60' : 'hover:bg-slate-100'
+                                }`}
+                              >
+                                <button
+                                  type="button"
+                                  onClick={() => {
+                                    if (hasChildren) {
+                                      toggleGroup();
+                                    } else {
+                                      setAddingSeqServiceId(isAddingHere ? null : grp.entityId);
+                                      setNewSvcSeqName('');
+                                    }
+                                  }}
+                                  className="flex min-w-0 flex-1 items-center gap-1.5 text-left"
+                                >
+                                  {hasChildren ? (
+                                    isExpanded ? (
+                                      <ChevronDown className="h-3 w-3 shrink-0 opacity-55" />
+                                    ) : (
+                                      <ChevronRight className="h-3 w-3 shrink-0 opacity-55" />
+                                    )
+                                  ) : (
+                                    <span className="inline-block w-3 shrink-0" />
+                                  )}
+                                  {grp.entityKind === 'gateway' ? (
+                                    <Shield className="h-3.5 w-3.5 shrink-0 text-cyan-400" />
+                                  ) : (
+                                    <Server className="h-3.5 w-3.5 shrink-0 text-indigo-400" />
+                                  )}
+                                  <span
+                                    className="truncate text-[11px] font-medium"
+                                    title={grp.entityName}
+                                  >
+                                    {grp.entityName}
+                                  </span>
+                                </button>
+
+                                <div className="flex shrink-0 items-center gap-1">
+                                  {grp.items.length > 0 && (
+                                    <span
+                                      className={`rounded px-1 py-0.5 font-mono text-[9px] ${
+                                        isDark
+                                          ? 'bg-violet-500/15 text-violet-300'
+                                          : 'bg-violet-100 text-violet-700'
+                                      }`}
+                                    >
+                                      {grp.items.length}
+                                    </span>
+                                  )}
+                                  <button
+                                    type="button"
+                                    data-testid={`seq-service-add-${grp.entityId}`}
+                                    onClick={(e) => {
+                                      e.stopPropagation();
+                                      setCollapsedSeqServiceIds((prev) => {
+                                        const next = new Set(prev);
+                                        next.delete(grp.entityId);
+                                        return next;
+                                      });
+                                      setAddingSeqServiceId(isAddingHere ? null : grp.entityId);
+                                      setNewSvcSeqName('');
+                                    }}
+                                    className={`rounded p-0.5 transition ${
+                                      isAddingHere
+                                        ? 'bg-sky-500/20 text-sky-400'
+                                        : 'opacity-55 hover:bg-sky-500/15 hover:text-sky-400 hover:opacity-100'
+                                    }`}
+                                    title={`在「${grp.entityName}」下新增接口时序图`}
+                                  >
+                                    <Plus className="h-3 w-3" />
+                                  </button>
+                                </div>
+                              </div>
+
+                              {/* 展开后的子项：已建模时序 + 未建模接口占位 + 内联新建框 */}
+                              {isExpanded && (
+                                <div className="space-y-0.5 pl-4">
+                                  {grp.items.map((item) => {
+                                    const itemActive =
+                                      (item.viewId !== undefined &&
+                                        item.viewId === activeViewId &&
+                                        !sequencePreviewMode) ||
+                                      (item.flowId !== undefined &&
+                                        item.flowId === activeFlowId &&
+                                        (sequencePreviewMode ||
+                                          workspace.views[activeViewId]?.kind === 'flow'));
+                                    return (
+                                      <div
+                                        key={item.key}
+                                        data-testid={`seq-service-item-${item.key}`}
+                                        className={`group flex items-center justify-between rounded-lg px-1.5 py-1 transition ${
+                                          itemActive
+                                            ? 'bg-sky-500/15 text-sky-400'
+                                            : isDark
+                                              ? 'hover:bg-slate-800/70'
+                                              : 'hover:bg-slate-100'
+                                        }`}
+                                      >
+                                        <button
+                                          type="button"
+                                          onClick={() => {
+                                            if (item.viewId !== undefined) {
+                                              setActiveView(item.viewId);
+                                              setActiveFlow(item.flowId ?? null);
+                                            } else if (item.flowId !== undefined) {
+                                              setActiveFlow(item.flowId);
+                                              setSequencePreviewMode(true);
+                                            }
+                                          }}
+                                          className="flex min-w-0 flex-1 items-center gap-1.5 text-left"
+                                        >
+                                          <span className="font-mono text-[10px] opacity-40">↳</span>
+                                          <GitCommitHorizontal className="h-3 w-3 shrink-0 text-violet-400" />
+                                          <span className="truncate text-[11px]" title={item.label}>
+                                            {item.label}
+                                          </span>
+                                        </button>
+                                        <div className="flex shrink-0 items-center gap-1">
+                                          <span
+                                            className={`rounded px-1 py-0.5 font-mono text-[9px] ${
+                                              isDark
+                                                ? 'bg-violet-500/18 text-violet-300'
+                                                : 'bg-violet-100 text-violet-700'
+                                            }`}
+                                          >
+                                            {item.stepCount}步
+                                          </span>
+                                          <button
+                                            type="button"
+                                            onClick={() => {
+                                              if (
+                                                item.viewId !== undefined &&
+                                                Object.keys(workspace.views).length > 1
+                                              ) {
+                                                deleteView(item.viewId);
+                                              } else if (item.flowId !== undefined) {
+                                                deleteFlow(item.flowId);
+                                              }
+                                            }}
+                                            className="rounded p-0.5 opacity-0 transition group-hover:opacity-60 hover:!bg-rose-500/15 hover:!text-rose-400 hover:!opacity-100"
+                                            title={`删除时序 ${item.label}`}
+                                          >
+                                            <Trash2 className="h-3 w-3" />
+                                          </button>
+                                        </div>
+                                      </div>
+                                    );
+                                  })}
+
+                                  {grp.unmodeledEndpoints.map((ep) => (
+                                    <button
+                                      key={`ep-seq-${ep.entityId}-${ep.memberId}`}
+                                      type="button"
+                                      data-testid={`virtual-seq-endpoint-${ep.memberId}`}
+                                      onClick={() => {
+                                        openOrCreateEndpointFlow(ep.entityId, ep.memberId);
+                                      }}
+                                      className={`flex w-full items-center justify-between rounded-lg border border-dashed px-1.5 py-1 text-left transition ${
+                                        isDark
+                                          ? 'border-slate-700/75 text-slate-400 hover:border-violet-500/50 hover:bg-slate-800/60 hover:text-slate-200'
+                                          : 'border-slate-300 text-slate-500 hover:border-violet-400 hover:bg-slate-100 hover:text-slate-800'
+                                      }`}
+                                      title={`点击为接口「${ep.name}」自动生成并打开交互时序图`}
+                                    >
+                                      <span className="flex min-w-0 items-center gap-1.5">
+                                        <span className="font-mono text-[10px] opacity-40">↳</span>
+                                        <span className="truncate font-mono text-[10.5px]">
+                                          {ep.name}
+                                        </span>
+                                      </span>
+                                      <span
+                                        className={`ml-1 shrink-0 rounded border px-1 py-0.5 font-mono text-[8.5px] ${
+                                          isDark
+                                            ? 'border-violet-500/35 text-violet-300/85'
+                                            : 'border-violet-300 text-violet-600'
+                                        }`}
+                                      >
+                                        + 时序
+                                      </span>
+                                    </button>
+                                  ))}
+
+                                  {isAddingHere && (
+                                    <form
+                                      onSubmit={(e) => {
+                                        e.preventDefault();
+                                        const label = newSvcSeqName.trim();
+                                        if (label === '') return;
+                                        const newId = createFlow({
+                                          name: `${grp.entityName} · ${label}`,
+                                          entryPoint: { entityId: grp.entityId },
+                                        });
+                                        setActiveFlow(newId);
+                                        setSequencePreviewMode(true);
+                                        setNewSvcSeqName('');
+                                        setAddingSeqServiceId(null);
+                                      }}
+                                      className="flex items-center gap-1 pt-0.5"
+                                    >
+                                      <input
+                                        type="text"
+                                        autoFocus
+                                        value={newSvcSeqName}
+                                        onChange={(e) => setNewSvcSeqName(e.target.value)}
+                                        onKeyDown={(e) => {
+                                          if (e.key === 'Escape') {
+                                            setAddingSeqServiceId(null);
+                                          }
+                                        }}
+                                        placeholder="接口/时序名，如 POST /pay"
+                                        className={`min-w-0 flex-1 rounded border px-1.5 py-1 text-[10.5px] outline-none ${inputClass}`}
+                                      />
+                                      <button
+                                        type="submit"
+                                        disabled={newSvcSeqName.trim() === ''}
+                                        className="shrink-0 rounded bg-violet-500 px-2 py-1 text-[10px] font-semibold text-white hover:bg-violet-400 disabled:opacity-40"
+                                      >
+                                        创建
+                                      </button>
+                                    </form>
+                                  )}
+                                </div>
+                              )}
+                            </div>
+                          );
+                        })}
                       </div>
+
+                      {/* 3b. 全局时序视图与未绑定特定服务的全局链路 */}
+                      {(filteredGlobalSeqViews.length > 0 || filteredGlobalFlows.length > 0) && (
+                        <div className="space-y-0.5 pt-1">
+                          {filteredServiceSeqGroups.length > 0 && (
+                            <div className={`px-1 font-mono text-[9.5px] opacity-65 ${mutedText}`}>
+                              全局时序
+                            </div>
+                          )}
+                          {filteredGlobalSeqViews.map((gv) =>
+                            renderViewRow({ view: gv, depth: 0 }, false),
+                          )}
+                          {filteredGlobalFlows.map((fl) => {
+                            const flActive =
+                              activeFlowId === fl.id &&
+                              (sequencePreviewMode ||
+                                workspace.views[activeViewId]?.kind === 'flow');
+                            return (
+                              <div
+                                key={`global-flow-${fl.id}`}
+                                className={`group flex items-center justify-between rounded-lg px-2 py-1 transition ${
+                                  flActive
+                                    ? 'bg-sky-500/15 text-sky-400'
+                                    : isDark
+                                      ? 'hover:bg-slate-800/70'
+                                      : 'hover:bg-slate-100'
+                                }`}
+                              >
+                                <button
+                                  type="button"
+                                  onClick={() => {
+                                    setActiveFlow(fl.id);
+                                    setSequencePreviewMode(true);
+                                  }}
+                                  className="flex min-w-0 flex-1 items-center gap-1.5 text-left"
+                                >
+                                  <GitCommitHorizontal className="h-3.5 w-3.5 shrink-0 text-violet-400" />
+                                  <span className="truncate text-[11px]" title={fl.name}>
+                                    {fl.name}
+                                  </span>
+                                </button>
+                                <span
+                                  className={`ml-1 shrink-0 rounded px-1.5 py-0.5 font-mono text-[9px] font-medium ${
+                                    isDark
+                                      ? 'bg-violet-500/18 text-violet-300'
+                                      : 'bg-violet-100 text-violet-700'
+                                  }`}
+                                >
+                                  SEQ · {fl.steps.length}步
+                                </span>
+                              </div>
+                            );
+                          })}
+                        </div>
+                      )}
                     </div>
                   )}
 
@@ -1255,7 +1741,7 @@ export function LeftNavRail() {
                                         <span
                                           className={`flex h-7 w-7 shrink-0 items-center justify-center rounded-lg border ${tone.iconBg} ${tone.iconBorder} ${tone.iconText}`}
                                         >
-                                          {renderKindIcon(preset.kind)}
+                                          {renderPresetIcon(preset)}
                                         </span>
                                         <span className="truncate text-[12px] font-medium">
                                           {preset.title}
@@ -2018,6 +2504,9 @@ export function LeftNavRail() {
                 </div>
               </div>
             )}
+
+            {/* ====== Tab 6: 架构版本与快照（保存 / 历史时间线 / 画布对比 / 安全回退） ====== */}
+            {leftNavTab === 'versions' && <VersionHistorySidebarPane />}
           </div>
         </aside>
       )}

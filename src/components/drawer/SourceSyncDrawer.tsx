@@ -75,11 +75,11 @@ export function SourceSyncDrawer({ stats }: SourceSyncDrawerProps) {
       data-testid="source-sync-drawer"
       className="fixed inset-x-0 bottom-0 z-30 flex flex-col"
     >
-      {/* 展开态抽屉内容（180px - 520px 可拖拽调高） */}
+      {/* 展开态抽屉内容（180px - 520px 可拖拽调高；左偏移 44px 避让常驻左侧 Activity Rail） */}
       {drawerOpen && (
         <div
           style={{ height: `${drawerHeight}px` }}
-          className={`flex w-full flex-col border-t backdrop-blur-xl shadow-2xl ${drawerPanelClass}`}
+          className={`ml-[44px] flex w-[calc(100%-44px)] flex-col border-t backdrop-blur-xl shadow-2xl ${drawerPanelClass}`}
         >
           {/* 独立顶部拖拽标题栏：避免收起箭头与子页签右上角按钮重叠 */}
           <div

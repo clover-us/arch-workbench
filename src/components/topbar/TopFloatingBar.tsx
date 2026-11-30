@@ -7,6 +7,7 @@ import {
   Download,
   FolderOpen,
   GitBranch,
+  GitCompareArrows,
   Layers,
   Map as MapIcon,
   Maximize2,
@@ -104,8 +105,12 @@ export function TopFloatingBar({ stats, onFitView }: TopFloatingBarProps) {
   const toggleStyleMode = useWorkspaceStore((s) => s.toggleStyleMode);
   const toggleZenMode = useWorkspaceStore((s) => s.toggleZenMode);
   const openCommandPalette = useWorkspaceStore((s) => s.openCommandPalette);
+  const visualDiffActive = useWorkspaceStore((s) => s.visualDiff.active);
+  const openVisualDiff = useWorkspaceStore((s) => s.openVisualDiff);
+  const closeVisualDiff = useWorkspaceStore((s) => s.closeVisualDiff);
   const undo = useWorkspaceStore((s) => s.undo);
   const redo = useWorkspaceStore((s) => s.redo);
+  const autoLayoutActiveView = useWorkspaceStore((s) => s.autoLayoutActiveView);
 
   const [viewMenuOpen, setViewMenuOpen] = useState(false);
   const [flowMenuOpen, setFlowMenuOpen] = useState(false);
@@ -734,6 +739,30 @@ export function TopFloatingBar({ stats, onFitView }: TopFloatingBarProps) {
 
             <button
               type="button"
+              data-testid="topbar-visual-diff-btn"
+              onClick={() => {
+                if (visualDiffActive) {
+                  closeVisualDiff();
+                } else {
+                  void openVisualDiff();
+                }
+              }}
+              className={`relative flex h-7 w-7 items-center justify-center rounded-full transition ${
+                visualDiffActive
+                  ? 'bg-emerald-500/20 text-emerald-400 ring-1 ring-emerald-500/45'
+                  : subtleBtnClass
+              }`}
+              title={
+                visualDiffActive
+                  ? '关闭画布可视化架构 Diff'
+                  : '开启画布可视化架构 Diff（对比 Git 分支/提交或会话基线）'
+              }
+            >
+              <GitCompareArrows className="h-3.5 w-3.5" />
+            </button>
+
+            <button
+              type="button"
               onClick={openCommandPalette}
               className={`hidden h-7 w-7 items-center justify-center rounded-full transition md:flex ${subtleBtnClass}`}
               title="打开全局命令面板 (Cmd/Ctrl + K)"
@@ -1024,6 +1053,19 @@ export function TopFloatingBar({ stats, onFitView }: TopFloatingBarProps) {
           title="自适应画布 (0)"
         >
           自适应
+        </button>
+
+        <button
+          type="button"
+          data-testid="bottom-auto-layout-btn"
+          onClick={() => {
+            autoLayoutActiveView('auto');
+            requestAnimationFrame(() => onFitView());
+          }}
+          className={`rounded-full px-2 py-1 transition ${subtleBtnClass}`}
+          title="一键智能自动布局（语义分层 + 零重叠 + 居中对齐，支持 Cmd/Ctrl+Z 撤销）"
+        >
+          自动布局
         </button>
 
         <span className={`h-3.5 w-px ${dividerClass}`} />

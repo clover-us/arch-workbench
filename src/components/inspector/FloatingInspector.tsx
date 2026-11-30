@@ -1417,7 +1417,12 @@ function FloatingInspectorContent({
               <span>下钻：{drillView.name}</span>
             </button>
           ) : (
-            !isDataSchemaEntityKind(selectedEntity.kind) && (
+            (selectedEntity.kind === 'domain' ||
+              selectedEntity.kind === 'service' ||
+              selectedEntity.kind === 'gateway' ||
+              selectedEntity.kind === 'database' ||
+              selectedEntity.kind === 'cache' ||
+              selectedEntity.kind === 'queue') && (
               <button
                 type="button"
                 data-testid={`inspector-create-drilldown-${selectedEntity.id}`}
@@ -1463,7 +1468,7 @@ function FloatingInspectorContent({
                         ? '创建事件契约视图 (Event Schema)'
                         : selectedEntity.kind === 'service' || selectedEntity.kind === 'gateway'
                           ? '创建服务内部组件视图 (L3)'
-                          : '创建 L2 内部下钻视图'}
+                          : '创建 L2 域架构视图'}
                 </span>
               </button>
             )

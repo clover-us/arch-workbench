@@ -1,5 +1,6 @@
 import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import {
+  AlertTriangle,
   AlignCenterHorizontal,
   AlignCenterVertical,
   AlignEndHorizontal,
@@ -12,8 +13,10 @@ import {
   ArrowLeftRight,
   Boxes,
   Check,
+  Cog,
   Command,
   Copy,
+  Cpu,
   Crosshair,
   Database,
   Download,
@@ -23,18 +26,22 @@ import {
   GitBranchPlus,
   Globe,
   HardDrive,
+  Hash,
   KeyRound,
   LayoutGrid,
   Link2,
+  ListOrdered,
   Lock,
   Maximize2,
   Pencil,
+  Plug,
   Plus,
   Radar,
   Radio,
   Redo2,
   RotateCcw,
   Scan,
+  ScrollText,
   Send,
   Server,
   Shield,
@@ -62,7 +69,18 @@ import {
 import { applyEnvironmentOverlayToModel } from '../../core/engine/overlays';
 import { projectView, resolveVisibleAncestor } from '../../core/engine/projection';
 import { measureCardBounds, routeViewEdges } from '../../core/engine/router';
-import { resolveViewContextKind } from '../../core/engine/viewRules';
+import { resolveViewContextKind, type ViewContextKind } from '../../core/engine/viewRules';
+import {
+  CACHE_KEY_PRESETS,
+  ER_TABLE_PRESETS,
+  EVENT_SCHEMA_PRESETS,
+  SERVICE_COMPONENT_PRESETS,
+  type ContextualPresetItem,
+} from './palettePresets';
+import {
+  computeVisualDiffOverlay,
+  resolveRenderedEdgeDiffStatus,
+} from '../../core/engine/visualDiff';
 import { computeGroupL2BadgeMap } from './canvasHelpers';
 import type {
   EntityKind,
@@ -92,6 +110,10 @@ import {
 import { RoutingXRayLayer, RoutingXRayTunerCard } from './RoutingXRayLayer';
 import { ServiceBoundaryLayer } from './ServiceBoundaryLayer';
 import {
+  VisualDiffFloatingBar,
+  VisualDiffGhostsSvg,
+} from './VisualDiffLayer';
+import {
   VisualGroupLayer,
   type GroupDragTransient,
   type GroupResizeCorner,
@@ -107,6 +129,129 @@ function isEditableEventTarget(target: EventTarget | null): boolean {
     isContentEditable: target.isContentEditable,
     insideContentEditable: target.closest('[contenteditable="true"]') !== null,
   });
+}
+
+interface ContextualSpawnOption {
+  key: string;
+  kind: EntityKind;
+  label: string;
+  icon: React.ReactNode;
+  preset?: EntityCreationPreset;
+}
+
+function toCreationPreset(item: ContextualPresetItem): EntityCreationPreset {
+  const out: EntityCreationPreset = { name: item.name };
+  if (item.responsibility !== undefined) out.responsibility = item.responsibility;
+  if (item.tableKind !== undefined) out.tableKind = item.tableKind;
+  if (item.keyPattern !== undefined) out.keyPattern = item.keyPattern;
+  if (item.dataStructure !== undefined) out.dataStructure = item.dataStructure;
+  if (item.ttl !== undefined) out.ttl = item.ttl;
+  if (item.cachePattern !== undefined) out.cachePattern = item.cachePattern;
+  if (item.topicName !== undefined) out.topicName = item.topicName;
+  if (item.format !== undefined) out.format = item.format;
+  if (item.partitionKey !== undefined) out.partitionKey = item.partitionKey;
+  if (item.dlqTopic !== undefined) out.dlqTopic = item.dlqTopic;
+  return out;
+}
+
+function renderContextualPresetMenuIcon(presetId: string): React.ReactNode {
+  switch (presetId) {
+    case 'preset_handler':
+      return <Plug className="h-3.5 w-3.5 text-sky-400" />;
+    case 'preset_domain':
+      return <Cpu className="h-3.5 w-3.5 text-indigo-400" />;
+    case 'preset_worker':
+      return <Cog className="h-3.5 w-3.5 text-amber-400" />;
+    case 'preset_repo':
+      return <HardDrive className="h-3.5 w-3.5 text-emerald-400" />;
+    case 'preset_er_entity':
+      return <Table2 className="h-3.5 w-3.5 text-amber-400" />;
+    case 'preset_er_junction':
+      return <Link2 className="h-3.5 w-3.5 text-sky-400" />;
+    case 'preset_er_log':
+      return <ScrollText className="h-3.5 w-3.5 text-slate-400" />;
+    case 'preset_cache_string':
+      return <KeyRound className="h-3.5 w-3.5 text-rose-400" />;
+    case 'preset_cache_hash':
+      return <Hash className="h-3.5 w-3.5 text-pink-400" />;
+    case 'preset_cache_zset':
+      return <ListOrdered className="h-3.5 w-3.5 text-amber-400" />;
+    case 'preset_cache_lock':
+      return <Lock className="h-3.5 w-3.5 text-violet-400" />;
+    case 'preset_event_domain':
+      return <Radio className="h-3.5 w-3.5 text-emerald-400" />;
+    case 'preset_event_command':
+      return <Send className="h-3.5 w-3.5 text-sky-400" />;
+    case 'preset_event_dlq':
+      return <AlertTriangle className="h-3.5 w-3.5 text-rose-400" />;
+    default:
+      return <Boxes className="h-3.5 w-3.5 text-violet-400" />;
+  }
+}
+
+/**
+ * 与左侧组件库完全对齐的上下文新建菜单项（严格匹配当前视图层级与规则约束）
+ */
+function buildContextualSpawnOptions(ctxKind: ViewContextKind): ContextualSpawnOption[] {
+  if (ctxKind === 'service_l3') {
+    return [
+      ...SERVICE_COMPONENT_PRESETS.map((p) => ({
+        key: p.id,
+        kind: p.kind,
+        label: p.title,
+        icon: renderContextualPresetMenuIcon(p.id),
+        preset: toCreationPreset(p),
+      })),
+      {
+        key: 'generic_component',
+        kind: 'component',
+        label: '内部核心组件 (Component)',
+        icon: <Boxes className="h-3.5 w-3.5 text-violet-400" />,
+      },
+    ];
+  }
+  if (ctxKind === 'er_schema') {
+    return ER_TABLE_PRESETS.map((p) => ({
+      key: p.id,
+      kind: p.kind,
+      label: p.title,
+      icon: renderContextualPresetMenuIcon(p.id),
+      preset: toCreationPreset(p),
+    }));
+  }
+  if (ctxKind === 'cache_schema') {
+    return CACHE_KEY_PRESETS.map((p) => ({
+      key: p.id,
+      kind: p.kind,
+      label: p.title,
+      icon: renderContextualPresetMenuIcon(p.id),
+      preset: toCreationPreset(p),
+    }));
+  }
+  if (ctxKind === 'event_schema') {
+    return EVENT_SCHEMA_PRESETS.map((p) => ({
+      key: p.id,
+      kind: p.kind,
+      label: p.title,
+      icon: renderContextualPresetMenuIcon(p.id),
+      preset: toCreationPreset(p),
+    }));
+  }
+  if (ctxKind === 'data_lineage') {
+    return [
+      { key: 'table', kind: 'table', label: '关系表 (Table)', icon: <Table2 className="h-3.5 w-3.5 text-amber-400" /> },
+      { key: 'cache_key', kind: 'cache_key', label: '缓存键 (Cache Key)', icon: <KeyRound className="h-3.5 w-3.5 text-rose-400" /> },
+      { key: 'event_schema', kind: 'event_schema', label: '事件契约 (Event Schema)', icon: <Send className="h-3.5 w-3.5 text-emerald-400" /> },
+    ];
+  }
+  return [
+    { key: 'service', kind: 'service', label: '服务 (Service)', icon: <Server className="h-3.5 w-3.5 text-indigo-400" /> },
+    { key: 'database', kind: 'database', label: '数据库 (Database)', icon: <Database className="h-3.5 w-3.5 text-amber-400" /> },
+    { key: 'queue', kind: 'queue', label: '消息队列 (Queue)', icon: <Radio className="h-3.5 w-3.5 text-emerald-400" /> },
+    { key: 'cache', kind: 'cache', label: '缓存 (Cache)', icon: <HardDrive className="h-3.5 w-3.5 text-rose-400" /> },
+    { key: 'gateway', kind: 'gateway', label: '网关 (Gateway)', icon: <Shield className="h-3.5 w-3.5 text-cyan-400" /> },
+    { key: 'external', kind: 'external', label: '外部依赖 (External)', icon: <Globe className="h-3.5 w-3.5 text-slate-400" /> },
+  ];
 }
 
 interface PanSession {
@@ -317,6 +462,11 @@ export function ArchCanvas({ onFitViewRef, onStatsChange }: ArchCanvasProps) {
   const deleteRelationsFromModel = useWorkspaceStore((s) => s.deleteRelationsFromModel);
   const setEgoFocus = useWorkspaceStore((s) => s.setEgoFocus);
   const setImpactFocus = useWorkspaceStore((s) => s.setImpactFocus);
+  const visualDiff = useWorkspaceStore((s) => s.visualDiff);
+  const openVisualDiff = useWorkspaceStore((s) => s.openVisualDiff);
+  const closeVisualDiff = useWorkspaceStore((s) => s.closeVisualDiff);
+  const setVisualDiffOptions = useWorkspaceStore((s) => s.setVisualDiffOptions);
+  const setActiveView = useWorkspaceStore((s) => s.setActiveView);
   const createEntityAtPosition = useWorkspaceStore((s) => s.createEntityAtPosition);
   const addEntityToActiveView = useWorkspaceStore((s) => s.addEntityToActiveView);
   const createEntityAndConnectFrom = useWorkspaceStore((s) => s.createEntityAndConnectFrom);
@@ -456,21 +606,54 @@ export function ArchCanvas({ onFitViewRef, onStatsChange }: ArchCanvasProps) {
     };
   }, [impactReport, activeView, projection.visibleNodeIds, effectiveModel.entities]);
 
+  // v0.15 画布内可视化架构 Diff（纯派生叠加层，绝不修改 workspace 或重算 A* 路由）
+  const visualDiffOverlay = useMemo(() => {
+    if (!visualDiff.active || visualDiff.baseWorkspace === null || activeView === undefined) {
+      return null;
+    }
+    return computeVisualDiffOverlay(visualDiff.baseWorkspace, workspace, activeView.id);
+  }, [visualDiff.active, visualDiff.baseWorkspace, workspace, activeView]);
+
+  const edgeDiffStatusMap = useMemo(() => {
+    if (visualDiffOverlay === null) return undefined;
+    const map = new Map<string, 'added' | 'modified'>();
+    for (const edge of projection.edges) {
+      const st = resolveRenderedEdgeDiffStatus(edge, visualDiffOverlay);
+      if (st !== null) {
+        map.set(edge.id, st);
+      }
+    }
+    return map;
+  }, [projection.edges, visualDiffOverlay]);
+
   const displayEdges = useMemo(() => {
-    if (impactVisual === null) return projection.edges;
-    return projection.edges.map((edge) => {
-      const hitByRel = edge.underlyingRelationIds.some((rid) => impactVisual.impactedRelIds.has(rid));
-      const hitByEnds =
-        impactVisual.highlightedVisibleNodeIds.has(edge.sourceEntityId) &&
-        impactVisual.highlightedVisibleNodeIds.has(edge.targetEntityId);
-      const isHit = hitByRel || hitByEnds;
-      return {
-        ...edge,
-        highlighted: isHit,
-        dimmed: !isHit,
-      };
-    });
-  }, [projection.edges, impactVisual]);
+    if (impactVisual !== null) {
+      return projection.edges.map((edge) => {
+        const hitByRel = edge.underlyingRelationIds.some((rid) => impactVisual.impactedRelIds.has(rid));
+        const hitByEnds =
+          impactVisual.highlightedVisibleNodeIds.has(edge.sourceEntityId) &&
+          impactVisual.highlightedVisibleNodeIds.has(edge.targetEntityId);
+        const isHit = hitByRel || hitByEnds;
+        return {
+          ...edge,
+          highlighted: isHit,
+          dimmed: !isHit,
+        };
+      });
+    }
+    if (visualDiffOverlay !== null && edgeDiffStatusMap !== undefined) {
+      return projection.edges.map((edge) => {
+        const diffSt = edgeDiffStatusMap.get(edge.id);
+        const isChanged = diffSt !== undefined;
+        return {
+          ...edge,
+          highlighted: isChanged,
+          dimmed: visualDiff.dimUnchanged && !isChanged,
+        };
+      });
+    }
+    return projection.edges;
+  }, [projection.edges, impactVisual, visualDiffOverlay, edgeDiffStatusMap, visualDiff.dimUnchanged]);
 
   // 稀疏可见性网格 A* 路由（选中绝不重跑；统一使用 effectiveModel 与 visibleNodeIds 避免环境叠加错位与域摘要隐形墙）
   const baseRouting = useMemo(() => {
@@ -2028,6 +2211,7 @@ export function ArchCanvas({ onFitViewRef, onStatsChange }: ArchCanvasProps) {
             flowLensActive={activeFlowId !== null}
             edgeDragPreview={edgeDragPreview}
             manualWaypointEdgeIds={manualWaypointEdgeIds}
+            {...(edgeDiffStatusMap !== undefined ? { edgeDiffStatusMap } : {})}
             onSelectEdge={handleSelectEdgeStable}
             onSegmentPointerDown={handleSegmentPointerDown}
             onEdgeContextMenu={handleEdgeContextMenu}
@@ -2067,6 +2251,11 @@ export function ArchCanvas({ onFitViewRef, onStatsChange }: ArchCanvasProps) {
               const impactHit =
                 impactVisual !== null && impactVisual.highlightedVisibleNodeIds.has(entityId);
               const impactDimmed = impactVisual !== null && !impactHit;
+              const diffStatus = visualDiffOverlay?.nodeStatusById.get(entityId);
+              const visualDiffDimmed =
+                visualDiffOverlay !== null &&
+                visualDiff.dimUnchanged &&
+                diffStatus === undefined;
 
               return (
                 <EntityCard
@@ -2077,12 +2266,19 @@ export function ArchCanvas({ onFitViewRef, onStatsChange }: ArchCanvasProps) {
                   theme={theme}
                   styleMode={styleMode}
                   selected={selectedEntityId === entityId || selectedEntitySet.has(entityId)}
-                  highlighted={projection.highlightedNodeIds.has(entityId) || adrHit || impactHit}
+                  highlighted={
+                    projection.highlightedNodeIds.has(entityId) ||
+                    adrHit ||
+                    impactHit ||
+                    diffStatus !== undefined
+                  }
                   dimmed={
                     projection.dimmedNodeIds.has(entityId) ||
                     (hasAdrSpotlight && !adrHit) ||
-                    impactDimmed
+                    impactDimmed ||
+                    visualDiffDimmed
                   }
+                  {...(diffStatus !== undefined ? { diffStatus } : {})}
                   hasDrillDown={drillableEntityIds.has(entityId)}
                   isConnectTarget={portDragPreview?.hoveredTargetId === entityId}
                   isRenaming={renamingEntityId === entityId}
@@ -2098,6 +2294,14 @@ export function ArchCanvas({ onFitViewRef, onStatsChange }: ArchCanvasProps) {
               );
             })}
           </g>
+
+          {visualDiffOverlay !== null && (
+            <VisualDiffGhostsSvg
+              overlay={visualDiffOverlay}
+              theme={theme}
+              showRemovedGhosts={visualDiff.showRemovedGhosts}
+            />
+          )}
 
           {/* 卡片端口拖拽拉线实时预览（Drag-to-Connect 橡皮筋曲线） */}
           {portDragPreview !== null && (() => {
@@ -2202,6 +2406,32 @@ export function ArchCanvas({ onFitViewRef, onStatsChange }: ArchCanvasProps) {
           )}
         </g>
       </svg>
+
+      {/* v0.15 画布内 Git / 基线可视化架构 Diff 悬浮审阅胶囊（Zen 模式自动隐藏，绝不挤压画布） */}
+      {visualDiff.active && !zenMode && (
+        <VisualDiffFloatingBar
+          visualDiff={visualDiff}
+          overlay={visualDiffOverlay}
+          selectedEntityId={selectedEntityId}
+          selectedEdgeId={selectedEdgeId}
+          theme={theme}
+          onSwitchRef={(ref) => void openVisualDiff(ref)}
+          onRefresh={() => void openVisualDiff(visualDiff.baseRef)}
+          onToggleDimUnchanged={() =>
+            setVisualDiffOptions({ dimUnchanged: !visualDiff.dimUnchanged })
+          }
+          onToggleRemovedGhosts={() =>
+            setVisualDiffOptions({ showRemovedGhosts: !visualDiff.showRemovedGhosts })
+          }
+          onRollbackToBase={() => void useWorkspaceStore.getState().rollbackToVersion(visualDiff.baseRef)}
+          onOpenVersionHistory={() => void useWorkspaceStore.getState().openVersionHistory()}
+          onClose={closeVisualDiff}
+          onFocusEntity={(eid) => {
+            focusEntityInWorkspace(eid, false);
+          }}
+          onSwitchView={(vid) => setActiveView(vid)}
+        />
+      )}
 
       {/* 空画布零摩擦起草引导卡（当前视图 0 节点时浮现，添加首个节点后自动消失） */}
       {projection.visibleNodeIds.length === 0 && !zenMode && (
@@ -2530,29 +2760,7 @@ export function ArchCanvas({ onFitViewRef, onStatsChange }: ArchCanvasProps) {
         const left = Math.max(56, Math.min(quickSpawnMenu.clientX, vw - menuW - 12));
         const top = Math.max(64, Math.min(quickSpawnMenu.clientY, vh - menuH - 40));
         const ctxKind = resolveViewContextKind(workspace.model, activeView);
-        const spawnOptions: Array<{ kind: EntityKind; label: string; icon: React.ReactNode }> =
-          ctxKind === 'er_schema'
-            ? [{ kind: 'table', label: '数据表 (Table)', icon: <Table2 className="h-3.5 w-3.5 text-amber-400" /> }]
-            : ctxKind === 'cache_schema'
-              ? [{ kind: 'cache_key', label: '缓存键 (Cache Key)', icon: <KeyRound className="h-3.5 w-3.5 text-rose-400" /> }]
-              : ctxKind === 'event_schema'
-                ? [{ kind: 'event_schema', label: '事件契约 (Event Schema)', icon: <Send className="h-3.5 w-3.5 text-emerald-400" /> }]
-                : ctxKind === 'data_lineage'
-                  ? [
-                      { kind: 'table', label: '关系表 (Table)', icon: <Table2 className="h-3.5 w-3.5 text-amber-400" /> },
-                      { kind: 'cache_key', label: '缓存键 (Cache Key)', icon: <KeyRound className="h-3.5 w-3.5 text-rose-400" /> },
-                      { kind: 'event_schema', label: '事件契约 (Event Schema)', icon: <Send className="h-3.5 w-3.5 text-emerald-400" /> },
-                    ]
-                  : ctxKind === 'service_l3'
-                    ? [{ kind: 'component', label: '内部组件 (Component)', icon: <Boxes className="h-3.5 w-3.5 text-indigo-400" /> }]
-                    : [
-                        { kind: 'service', label: '服务 (Service)', icon: <Server className="h-3.5 w-3.5 text-indigo-400" /> },
-                        { kind: 'database', label: '数据库 (Database)', icon: <Database className="h-3.5 w-3.5 text-amber-400" /> },
-                        { kind: 'queue', label: '消息队列 (Queue)', icon: <Radio className="h-3.5 w-3.5 text-emerald-400" /> },
-                        { kind: 'cache', label: '缓存 (Cache)', icon: <HardDrive className="h-3.5 w-3.5 text-rose-400" /> },
-                        { kind: 'gateway', label: '网关 (Gateway)', icon: <Shield className="h-3.5 w-3.5 text-cyan-400" /> },
-                        { kind: 'external', label: '外部系统 (External)', icon: <Globe className="h-3.5 w-3.5 text-slate-400" /> },
-                      ];
+        const spawnOptions = buildContextualSpawnOptions(ctxKind);
         return (
           <div
             data-testid="quick-spawn-menu"
@@ -2579,7 +2787,7 @@ export function ArchCanvas({ onFitViewRef, onStatsChange }: ArchCanvasProps) {
             </div>
             {spawnOptions.map((opt) => (
               <button
-                key={opt.kind}
+                key={opt.key}
                 type="button"
                 onClick={() => {
                   if (quickSpawnMenu.connectFromEntityId !== undefined) {
@@ -2588,12 +2796,14 @@ export function ArchCanvas({ onFitViewRef, onStatsChange }: ArchCanvasProps) {
                       opt.kind,
                       quickSpawnMenu.worldX,
                       quickSpawnMenu.worldY,
+                      opt.preset,
                     );
                   } else {
                     createEntityAtPosition(
                       opt.kind,
                       quickSpawnMenu.worldX,
                       quickSpawnMenu.worldY,
+                      opt.preset,
                     );
                   }
                   setQuickSpawnMenu(null);
@@ -2703,22 +2913,12 @@ export function ArchCanvas({ onFitViewRef, onStatsChange }: ArchCanvasProps) {
       {canvasContextMenu !== null && (() => {
         const vw = typeof window !== 'undefined' ? window.innerWidth : 1280;
         const vh = typeof window !== 'undefined' ? window.innerHeight : 800;
-        const menuW = 228;
-        const menuH = activeView.kind === 'er' ? 320 : 430;
+        const ctxKind = resolveViewContextKind(workspace.model, activeView);
+        const createOptions = buildContextualSpawnOptions(ctxKind);
+        const menuW = 244;
+        const menuH = Math.min(460, 220 + createOptions.length * 32);
         const left = Math.max(8, Math.min(canvasContextMenu.clientX, vw - menuW - 8));
         const top = Math.max(8, Math.min(canvasContextMenu.clientY, vh - menuH - 8));
-
-        const createOptions: Array<{ kind: EntityKind; label: string; icon: React.ReactNode }> =
-          activeView.kind === 'er'
-            ? [{ kind: 'table', label: '新建数据表 (Table)', icon: <Table2 className="h-3.5 w-3.5 text-amber-400" /> }]
-            : [
-                { kind: 'service', label: '新建服务 (Service)', icon: <Server className="h-3.5 w-3.5 text-indigo-400" /> },
-                { kind: 'database', label: '新建数据库 (Database)', icon: <Database className="h-3.5 w-3.5 text-amber-400" /> },
-                { kind: 'queue', label: '新建消息队列 (Queue)', icon: <Radio className="h-3.5 w-3.5 text-emerald-400" /> },
-                { kind: 'cache', label: '新建缓存 (Cache)', icon: <HardDrive className="h-3.5 w-3.5 text-rose-400" /> },
-                { kind: 'gateway', label: '新建网关 (Gateway)', icon: <Shield className="h-3.5 w-3.5 text-cyan-400" /> },
-                { kind: 'external', label: '新建外部依赖 (External)', icon: <Globe className="h-3.5 w-3.5 text-slate-400" /> },
-              ];
 
         const divider = isDark ? 'border-slate-800' : 'border-slate-200';
         const itemClass = isDark
@@ -2741,20 +2941,21 @@ export function ArchCanvas({ onFitViewRef, onStatsChange }: ArchCanvasProps) {
             </div>
             {createOptions.map((opt) => (
               <button
-                key={opt.kind}
+                key={opt.key}
                 type="button"
                 onClick={() => {
                   createEntityAtPosition(
                     opt.kind,
                     canvasContextMenu.worldX,
                     canvasContextMenu.worldY,
+                    opt.preset,
                   );
                   setCanvasContextMenu(null);
                 }}
                 className={`flex w-full items-center gap-2 rounded-lg px-2.5 py-1.5 text-left transition ${itemClass}`}
               >
-                {opt.icon}
-                <span>{opt.label}</span>
+                <span className="shrink-0">{opt.icon}</span>
+                <span className="truncate">{opt.label}</span>
               </button>
             ))}
 
@@ -2774,8 +2975,37 @@ export function ArchCanvas({ onFitViewRef, onStatsChange }: ArchCanvasProps) {
                 <LayoutGrid className="h-3.5 w-3.5 text-sky-400" />
                 <span>自动合理布局</span>
               </span>
-              <span className="text-[9.5px] opacity-45">AUTO</span>
+              <span className="text-[9.5px] opacity-45">智能</span>
             </button>
+
+            <div className="grid grid-cols-2 gap-1 px-1 pb-0.5">
+              <button
+                type="button"
+                data-testid="ctx-auto-layout-lr"
+                onClick={() => {
+                  autoLayoutActiveView('LR');
+                  requestAnimationFrame(() => fitToView());
+                  setCanvasContextMenu(null);
+                }}
+                className={`rounded-md px-2 py-1 text-center text-[10px] opacity-80 transition hover:opacity-100 ${itemClass}`}
+                title="按左→右分层自动排布"
+              >
+                左右分层 (LR)
+              </button>
+              <button
+                type="button"
+                data-testid="ctx-auto-layout-tb"
+                onClick={() => {
+                  autoLayoutActiveView('TB');
+                  requestAnimationFrame(() => fitToView());
+                  setCanvasContextMenu(null);
+                }}
+                className={`rounded-md px-2 py-1 text-center text-[10px] opacity-80 transition hover:opacity-100 ${itemClass}`}
+                title="按上→下分层自动排布"
+              >
+                上下分层 (TB)
+              </button>
+            </div>
 
             <button
               type="button"

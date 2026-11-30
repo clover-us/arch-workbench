@@ -38,6 +38,8 @@ export interface ViewCanvasLintResult {
   cardPenetrationCount: number;
   labelCollisionCount: number;
   outlierCount: number;
+  totalBends: number;
+  totalEdgeLength: number;
   warnings: DiagnosticItem[];
 }
 
@@ -193,8 +195,10 @@ export function lintViewCanvas(
     }
   }
 
-  // 3. 检测路由边穿透无关卡片（W_CANVAS_EDGE_CROSSES_CARD）
+  // 3. 检测路由边穿透无关卡片（W_CANVAS_EDGE_CROSSES_CARD）并统计总拐点数与路径总长度
   let cardPenetrationCount = 0;
+  let totalBends = 0;
+  let totalEdgeLength = 0;
   const labelBoxes: Array<{ edgeId: string; text: string; rect: Rect }> = [];
 
   for (const edge of proj.edges) {
@@ -202,11 +206,15 @@ export function lintViewCanvas(
     const path = routed.paths[edge.id];
     if (path === undefined) continue;
 
+    if (path.points.length > 2) {
+      totalBends += path.points.length - 2;
+    }
     const penetratedCards = new Set<string>();
     for (let i = 0; i < path.points.length - 1; i += 1) {
       const p1 = path.points[i];
       const p2 = path.points[i + 1];
       if (p1 === undefined || p2 === undefined) continue;
+      totalEdgeLength += Math.hypot(p2.x - p1.x, p2.y - p1.y);
       for (const [nid, rect] of rectEntries) {
         if (nid === edge.sourceEntityId || nid === edge.targetEntityId) continue;
         if (penetratedCards.has(nid)) continue;
@@ -307,6 +315,8 @@ export function lintViewCanvas(
     cardPenetrationCount,
     labelCollisionCount,
     outlierCount,
+    totalBends,
+    totalEdgeLength: Math.round(totalEdgeLength),
     warnings,
   };
 }

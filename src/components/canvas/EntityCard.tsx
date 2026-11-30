@@ -23,6 +23,7 @@ interface EntityCardProps {
   selected: boolean;
   highlighted: boolean;
   dimmed: boolean;
+  diffStatus?: 'added' | 'modified';
   hasDrillDown: boolean;
   isConnectTarget?: boolean;
   isRenaming?: boolean;
@@ -67,6 +68,33 @@ function getEffectiveLod(viewLod: LodLevel, node: NodeProjection): LodLevel {
   return viewLod;
 }
 
+interface ComponentVisualRole {
+  accent: string;
+  label: string;
+}
+
+/**
+ * 纯语义视觉派生（绝不在 model/*.yaml 存颜色字段）：
+ * 根据 L3 组件名称与 responsibility，自动匹配左侧组件库一致的 Handler / Domain / Worker / Repo 语义色与副标签。
+ */
+function resolveComponentVisualRole(entity: Entity): ComponentVisualRole | null {
+  if (entity.kind !== 'component') return null;
+  const probe = `${entity.name} ${entity.spec?.responsibility ?? ''}`;
+  if (/handler|controller|接入|路由|入口|grpc|http|endpoint/i.test(probe)) {
+    return { accent: '#38BDF8', label: 'COMPONENT · HANDLER' };
+  }
+  if (/worker|consumer|async|job|cron|异步|消费|任务/i.test(probe)) {
+    return { accent: '#F59E0B', label: 'COMPONENT · WORKER' };
+  }
+  if (/repo|repository|dao|store|仓储|持久|数据库/i.test(probe)) {
+    return { accent: '#10B981', label: 'COMPONENT · REPO' };
+  }
+  if (/domain|领域|编排|规则/i.test(probe)) {
+    return { accent: '#818CF8', label: 'COMPONENT · DOMAIN' };
+  }
+  return null;
+}
+
 function getTierOrSlaBadge(entity: Entity): string | null {
   if (entity.kind === 'service') {
     const parts: string[] = [];
@@ -95,6 +123,7 @@ export const EntityCard = React.memo(function EntityCard({
   selected,
   highlighted,
   dimmed,
+  diffStatus,
   hasDrillDown,
   isConnectTarget = false,
   isRenaming = false,
@@ -130,7 +159,8 @@ export const EntityCard = React.memo(function EntityCard({
 
   const isDark = theme === 'dark';
   const isSketch = styleMode === 'sketch';
-  const accent = ENTITY_ACCENT_COLORS[entity.kind];
+  const componentRole = resolveComponentVisualRole(entity);
+  const accent = componentRole?.accent ?? ENTITY_ACCENT_COLORS[entity.kind];
   const cardBg = isSketch
     ? isDark
       ? '#1B1D26'
@@ -172,18 +202,32 @@ export const EntityCard = React.memo(function EntityCard({
       : '#CBD5E1';
   const dividerColor = isDark ? '#1F2937' : '#E2E8F0';
 
-  const strokeColor = selected || highlighted ? selectedBorder : defaultBorder;
+  const diffBorder =
+    diffStatus === 'added'
+      ? '#10B981'
+      : diffStatus === 'modified'
+        ? '#F59E0B'
+        : null;
+  const strokeColor = selected
+    ? selectedBorder
+    : diffBorder !== null
+      ? diffBorder
+      : highlighted
+        ? selectedBorder
+        : defaultBorder;
   const strokeWidth = isSketch
     ? selected
       ? 2.4
-      : highlighted
-        ? 2.1
+      : diffBorder !== null || highlighted
+        ? 2.2
         : 1.75
     : selected
       ? 1.8
-      : highlighted
-        ? 1.4
-        : 1;
+      : diffBorder !== null
+        ? 2.0
+        : highlighted
+          ? 1.4
+          : 1;
 
   const tx = node.x + dragDx;
   const ty = node.y + dragDy;
@@ -384,7 +428,7 @@ export const EntityCard = React.memo(function EntityCard({
   };
 
   const renderArchitectureCard = (): React.ReactNode => {
-    const kindLabel = KIND_SHORT_LABELS[entity.kind];
+    const kindLabel = componentRole?.label ?? KIND_SHORT_LABELS[entity.kind];
     const tierBadge = getTierOrSlaBadge(entity);
 
     if (effectiveLod === 'macro') {
@@ -458,6 +502,20 @@ export const EntityCard = React.memo(function EntityCard({
 
           {!collapsed && (
             <g transform="translate(14, 54)">
+              {techBadges.length === 0 &&
+                entity.kind === 'component' &&
+                entity.spec?.responsibility !== undefined &&
+                entity.spec.responsibility.trim() !== '' && (
+                  <text
+                    x={0}
+                    y={13}
+                    fill={textSecondary}
+                    fontSize={10.5}
+                    className="font-sans"
+                  >
+                    {truncate(entity.spec.responsibility.trim(), 22)}
+                  </text>
+                )}
               {techBadges.map((tech, i) => {
                 const prevLen = i === 0 ? 0 : (techBadges[0]?.length ?? 0) * 6.4 + 20;
                 const pillW = Math.min(110, Math.max(46, tech.length * 6.4 + 14));
@@ -866,6 +924,53 @@ export const EntityCard = React.memo(function EntityCard({
             }`}
           />
         </foreignObject>
+      )}
+
+      {/* v0.15 画布可视化 Diff 状态微徽章（+ NEW / ~ MOD，浮于卡片右上角） */}
+      {diffStatus !== undefined && (
+        <g
+          data-testid={`entity-diff-badge-${entity.id}`}
+          transform={`translate(${Math.max(4, width - 52)}, -10)`}
+          pointerEvents="none"
+        >
+          <rect
+            x={0}
+            y={0}
+            width={48}
+            height={17}
+            rx={8.5}
+            fill={
+              diffStatus === 'added'
+                ? isDark
+                  ? '#064E3B'
+                  : '#DCFCE7'
+                : isDark
+                  ? '#78350F'
+                  : '#FEF3C7'
+            }
+            stroke={diffStatus === 'added' ? '#10B981' : '#F59E0B'}
+            strokeWidth={1.1}
+          />
+          <text
+            x={24}
+            y={11.5}
+            textAnchor="middle"
+            fill={
+              diffStatus === 'added'
+                ? isDark
+                  ? '#34D399'
+                  : '#047857'
+                : isDark
+                  ? '#FBBF24'
+                  : '#B45309'
+            }
+            fontSize={9}
+            fontWeight={700}
+            className="font-mono"
+          >
+            {diffStatus === 'added' ? '+ NEW' : '~ MOD'}
+          </text>
+        </g>
       )}
 
       {/* 四边悬浮连接句柄（Drag-to-Connect：拖至目标节点直接建线，拖至空白松手快速新建下游节点） */}
