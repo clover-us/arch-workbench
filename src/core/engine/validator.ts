@@ -644,6 +644,25 @@ export function validateWorkspace(
     }
   }
 
+  // 8. 校验 rules.yaml 中的规则 ID 格式与全局唯一性
+  if (workspace.rules !== undefined && workspace.rules.length > 0) {
+    const seenRuleIds = new Set<string>();
+    for (const rule of workspace.rules) {
+      checkIdFormat(rule.id, WORKSPACE_FILE_PATHS.RULES, `Rule(${rule.id}).id`);
+      if (seenRuleIds.has(rule.id)) {
+        errors.push({
+          code: 'E_DUPLICATE_ID',
+          severity: 'error',
+          message: `架构规则文件 rules.yaml 中存在重复规则标识符 "${rule.id}"`,
+          filePath: WORKSPACE_FILE_PATHS.RULES,
+          targetId: rule.id,
+        });
+      } else {
+        seenRuleIds.add(rule.id);
+      }
+    }
+  }
+
   return {
     hasHardErrors: errors.length > 0,
     errors,

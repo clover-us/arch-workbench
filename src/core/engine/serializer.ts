@@ -51,6 +51,10 @@ import type {
   WorkspaceState,
 } from '../schema/types';
 import type { FileDiffLine } from '../storage/adapter';
+import {
+  parseArchitectureRulesYaml,
+  serializeArchitectureRulesYaml,
+} from './fitnessRules';
 
 export type SerializedWorkspaceFiles = Record<string, string>;
 
@@ -628,6 +632,14 @@ export function serializeWorkspace(workspace: WorkspaceState): SerializedWorkspa
     if (view === undefined) continue;
     files[WORKSPACE_FILE_PATHS.viewPath(view.id)] = dumpDeterministicYaml(
       normalizeViewDocument(view),
+    );
+  }
+
+  // 6. rules.yaml（v0.14 架构契约规则：仅在存在规则时输出，保持零冗余文件且不脏写 model/ 与 views/）
+  if (workspace.rules !== undefined && workspace.rules.length > 0) {
+    files[WORKSPACE_FILE_PATHS.RULES] = serializeArchitectureRulesYaml(
+      workspace.rules,
+      workspace.config.schemaVersion,
     );
   }
 
@@ -2245,12 +2257,23 @@ export function deserializeWorkspaceWithDiagnostics(
     model.overlays = overlays;
   }
 
+  const rawRules = files[WORKSPACE_FILE_PATHS.RULES];
+  const parsedRules =
+    rawRules !== undefined && rawRules.trim() !== ''
+      ? parseArchitectureRulesYaml(rawRules, diagnostics, WORKSPACE_FILE_PATHS.RULES)
+      : [];
+
+  const workspace: WorkspaceState = {
+    config,
+    model,
+    views,
+  };
+  if (parsedRules.length > 0) {
+    workspace.rules = parsedRules;
+  }
+
   return {
-    workspace: {
-      config,
-      model,
-      views,
-    },
+    workspace,
     rawEntityFileSource,
     diagnostics,
   };

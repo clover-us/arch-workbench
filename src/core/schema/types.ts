@@ -361,10 +361,104 @@ export interface WorkspaceConfig {
   };
 }
 
+// ----------------------------------------------------------------------------
+// Architecture Fitness Rules Schema (v0.14 — `.arch/rules.yaml`)
+// Governance constraints evaluated across UI Lint, CLI validate/rules, and MCP.
+// ----------------------------------------------------------------------------
+
+export type ArchitectureRuleKind =
+  | 'forbid_relation'
+  | 'require_fields'
+  | 'forbid_cycle'
+  | 'max_degree'
+  | 'require_relation_policy';
+
+export type ArchitectureRuleSeverity = 'error' | 'warning';
+export type RuleDegreeDirection = 'in' | 'out' | 'total';
+export type SecurityZone = 'public' | 'dmz' | 'internal' | 'restricted';
+
+export interface EntityRuleSelector {
+  kinds?: EntityKind[];
+  ids?: string[];
+  excludeIds?: string[];
+  /** 匹配位于任意指定祖先（如 Domain / Database / Service）之下的实体（含防环保护） */
+  parentIds?: string[];
+  tiers?: Array<'P0' | 'P1' | 'P2'>;
+  /** 匹配自身或所属祖先 Domain 处于指定安全域的实体 */
+  securityZones?: SecurityZone[];
+  /** 匹配名称或 ID 的子串/受限正则（区分大小写不敏感） */
+  namePattern?: string;
+}
+
+export interface ArchitectureRule {
+  id: string;
+  name: string;
+  description?: string;
+  severity: ArchitectureRuleSeverity;
+  /** 默认 true；序列化时省略 true */
+  enabled?: boolean;
+  kind: ArchitectureRuleKind;
+  /** forbid_relation / require_relation_policy 源端选择器 */
+  from?: EntityRuleSelector;
+  /** forbid_relation / require_relation_policy 目标端选择器 */
+  to?: EntityRuleSelector;
+  /** require_fields / max_degree 目标实体选择器 */
+  target?: EntityRuleSelector;
+  /** forbid_cycle 图作用域选择器 */
+  scope?: EntityRuleSelector;
+  /** 适用的关系类型（留空表示全部关系类型） */
+  relationKinds?: RelationKind[];
+  /** 仅当源与目标归属不同顶层业务域（Domain）时生效 */
+  crossDomainOnly?: boolean;
+  /** forbid_relation 可选：仅禁止特定协议（不区分大小写） */
+  protocols?: string[];
+  /** require_fields 必填字段路径列表（如 summary, tech, spec.owner, spec.sla, spec.ttl） */
+  requiredFields?: string[];
+  /** max_degree 统计方向：in | out | total */
+  direction?: RuleDegreeDirection;
+  /** max_degree 允许的最大度数（含） */
+  max?: number;
+  /** require_relation_policy 允许的关系类型白名单 */
+  allowedRelationKinds?: RelationKind[];
+  /** require_relation_policy 允许的协议白名单（不区分大小写） */
+  allowedProtocols?: string[];
+  /** require_relation_policy 要求声明 timeoutMs */
+  requireTimeoutMs?: boolean;
+  /** require_relation_policy 允许的最大 timeoutMs 上限 */
+  maxTimeoutMs?: number;
+  /** require_relation_policy 要求声明非空 label */
+  requireLabel?: boolean;
+  /** 违规修复建议 */
+  suggestion?: string;
+}
+
+export interface FitnessRuleViolation {
+  ruleId: string;
+  ruleName: string;
+  ruleKind: ArchitectureRuleKind;
+  severity: ArchitectureRuleSeverity;
+  message: string;
+  suggestion?: string;
+  filePath: string;
+  targetId?: string;
+  relatedIds?: string[];
+}
+
+export interface FitnessRuleReport {
+  ruleCount: number;
+  enabledRuleCount: number;
+  errorCount: number;
+  warningCount: number;
+  passed: boolean;
+  violations: FitnessRuleViolation[];
+}
+
 export interface WorkspaceState {
   config: WorkspaceConfig;
   model: SemanticModel;
   views: Record<string, ViewDocument>;
+  /** v0.14 架构契约治理规则（落盘于 .arch/rules.yaml，不污染 model/ 与 views/） */
+  rules?: ArchitectureRule[];
 }
 
 // ----------------------------------------------------------------------------

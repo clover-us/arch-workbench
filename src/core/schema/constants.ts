@@ -44,6 +44,7 @@ export const WORKSPACE_FILE_PATHS = {
   RELATIONS: 'model/relations.yaml',
   FLOWS: 'model/flows.yaml',
   ADRS: 'model/adrs.yaml',
+  RULES: 'rules.yaml',
   SOURCES: 'sources.yaml',
   STAGING_CANDIDATES: 'staging/candidates.yaml',
   overlayPath: (envId: string): string => `model/overlays/${envId}.yaml`,
