@@ -154,6 +154,19 @@ function CommandPaletteDialog({ onFitView }: CommandPaletteProps) {
         case 'toggle_xray':
           toggleRoutingXRay();
           break;
+        case 'toggle_visual_diff': {
+          const st = useWorkspaceStore.getState();
+          if (st.visualDiff.active) {
+            st.closeVisualDiff();
+          } else {
+            void st.openVisualDiff();
+          }
+          break;
+        }
+        case 'toggle_version_history': {
+          void useWorkspaceStore.getState().toggleVersionHistory();
+          break;
+        }
         case 'fit_view':
           onFitView();
           break;

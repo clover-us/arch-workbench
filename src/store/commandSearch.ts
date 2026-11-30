@@ -15,6 +15,8 @@ export interface CommandPaletteItem {
   viewId?: string;
   actionId?:
     | 'toggle_xray'
+    | 'toggle_visual_diff'
+    | 'toggle_version_history'
     | 'toggle_theme'
     | 'toggle_style'
     | 'toggle_zen'
@@ -113,6 +115,24 @@ export function buildCommandPaletteItems(
       keywords: 'routing x-ray xray 透视 调试 路由 网格 障碍 clearance bend penalty shift+x',
       badge: 'Shift+X',
       actionId: 'toggle_xray',
+    },
+    {
+      id: 'action:toggle_visual_diff',
+      category: 'action',
+      title: '切换画布可视化架构 Diff (Visual Architecture Diff)',
+      subtitle: '在当前画布叠加展示与 Git 分支/提交或会话基线的增删改视觉差异（零写盘）',
+      keywords: 'git diff visual architecture review compare branch commit 对比 差异 评审 架构变更',
+      badge: 'DIFF',
+      actionId: 'toggle_visual_diff',
+    },
+    {
+      id: 'action:toggle_version_history',
+      category: 'action',
+      title: '架构版本管理（保存版本 / 历史时间线 / 安全回退）',
+      subtitle: '仅提交 .arch/ 创建 Git 版本或本地快照，支持一键对比与安全回退',
+      keywords: 'version history save commit snapshot rollback revert 版本 保存 提交 快照 回退 历史',
+      badge: 'VER',
+      actionId: 'toggle_version_history',
     },
     {
       id: 'action:fit_view',

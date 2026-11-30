@@ -3,8 +3,8 @@
 mod fs_engine;
 
 use fs_engine::{
-    compute_sha256_hex, strip_verbatim_prefix, DiscoveredWorkspace, FsEngine, GitStatusInfo,
-    OpenWorkspaceResponse, WriteFileResponse,
+    compute_sha256_hex, strip_verbatim_prefix, ArchVersionCommit, DiscoveredWorkspace, FsEngine,
+    GitRefOption, GitStatusInfo, OpenWorkspaceResponse, WriteFileResponse,
 };
 use serde::Serialize;
 #[cfg(not(target_os = "windows"))]
@@ -186,6 +186,48 @@ async fn arch_git_baseline(
     tauri::async_runtime::spawn_blocking(move || eng.get_git_baseline(&path))
         .await
         .map_err(|e| format!("读取 Git 基线任务异常: {e}"))?
+}
+
+#[tauri::command]
+async fn arch_git_list_refs(engine: State<'_, FsEngine>) -> Result<Vec<GitRefOption>, String> {
+    let eng = engine.inner().clone();
+    tauri::async_runtime::spawn_blocking(move || eng.list_git_refs())
+        .await
+        .map_err(|e| format!("读取 Git 引用列表任务异常: {e}"))?
+}
+
+#[tauri::command]
+async fn arch_git_workspace_at_ref(
+    engine: State<'_, FsEngine>,
+    git_ref: String,
+) -> Result<std::collections::HashMap<String, String>, String> {
+    let eng = engine.inner().clone();
+    tauri::async_runtime::spawn_blocking(move || eng.get_git_workspace_at_ref(&git_ref))
+        .await
+        .map_err(|e| format!("读取 Git 历史快照任务异常: {e}"))?
+}
+
+#[tauri::command]
+async fn arch_git_list_arch_commits(
+    engine: State<'_, FsEngine>,
+    limit: Option<usize>,
+) -> Result<Vec<ArchVersionCommit>, String> {
+    let eng = engine.inner().clone();
+    let cap = limit.unwrap_or(30);
+    tauri::async_runtime::spawn_blocking(move || eng.list_arch_commits(cap))
+        .await
+        .map_err(|e| format!("读取 Git 架构版本历史任务异常: {e}"))?
+}
+
+#[tauri::command]
+async fn arch_git_commit_arch(
+    engine: State<'_, FsEngine>,
+    message: String,
+) -> Result<ArchVersionCommit, String> {
+    let eng = engine.inner().clone();
+    tauri::async_runtime::spawn_blocking(move || eng.commit_arch_version(&message))
+        .await
+        .map_err(|e| format!("提交架构版本任务异常: {e}"))?
 }
 
 #[derive(Debug, Clone, Serialize)]
@@ -579,6 +621,10 @@ fn main() {
             arch_delete_file,
             arch_git_status,
             arch_git_baseline,
+            arch_git_list_refs,
+            arch_git_workspace_at_ref,
+            arch_git_list_arch_commits,
+            arch_git_commit_arch,
             arch_show_main_window,
             arch_get_bundled_mcp_info,
             arch_open_external_url,

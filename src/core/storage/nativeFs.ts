@@ -22,6 +22,20 @@ export interface GitStatusInfo {
   dirtyFiles: Record<string, GitFileChangeKind>;
 }
 
+export interface GitRefOption {
+  refName: string;
+  label: string;
+  kind: 'head' | 'branch' | 'tag' | 'commit' | 'baseline';
+}
+
+export interface ArchVersionCommit {
+  hash: string;
+  shortHash: string;
+  message: string;
+  author: string;
+  timestamp: string;
+}
+
 export interface ExternalFileChangeEvent {
   /** 相对于 .arch/ 的正斜杠路径，如 model/entities.yaml */
   path: string;
@@ -46,6 +60,14 @@ export interface NativeFsTransport {
   deleteFile(relativePath: string): Promise<void>;
   getGitStatus(): Promise<GitStatusInfo>;
   getGitBaseline(relativePath: string): Promise<string | null>;
+  /** 可选：枚举可供画布 Visual Diff 对比的 Git 引用（HEAD / 分支 / 标签 / 提交） */
+  listGitRefs?(): Promise<GitRefOption[]>;
+  /** 可选：读取指定 Git Ref 下的整份 .arch/ YAML 快照（纯只读） */
+  getGitWorkspaceAtRef?(gitRef: string): Promise<Record<string, string>>;
+  /** 可选：读取仅触及 .arch/ 目录的 Git 架构提交历史 */
+  listArchCommits?(limit?: number): Promise<ArchVersionCommit[]>;
+  /** 可选：仅暂存并提交 .arch/ 目录变更（绝不夹带业务代码、绝不自动推送） */
+  commitArchVersion?(message: string): Promise<ArchVersionCommit>;
   subscribeExternalChange(
     handler: (event: ExternalFileChangeEvent) => void,
   ): () => void;
@@ -405,6 +427,57 @@ export class NativeFsAdapter implements WorkspaceStorageAdapter {
 
   public async resetBaseline(): Promise<void> {
     this.baselineFiles = new Map(this.currentFiles);
+  }
+
+  public getBaselineFiles(): SerializedWorkspaceFiles {
+    const out: SerializedWorkspaceFiles = {};
+    for (const path of Array.from(this.baselineFiles.keys()).sort(compareAscii)) {
+      const content = this.baselineFiles.get(path);
+      if (content !== undefined) {
+        out[path] = content;
+      }
+    }
+    return out;
+  }
+
+  public async listGitRefs(): Promise<GitRefOption[]> {
+    if (this.transport.listGitRefs === undefined) {
+      return [];
+    }
+    return this.transport.listGitRefs();
+  }
+
+  public async loadWorkspaceFilesAtGitRef(
+    gitRef: string,
+  ): Promise<SerializedWorkspaceFiles> {
+    if (this.transport.getGitWorkspaceAtRef === undefined) {
+      throw new Error('当前传输层不支持读取 Git 历史快照');
+    }
+    const raw = await this.transport.getGitWorkspaceAtRef(gitRef);
+    const out: SerializedWorkspaceFiles = {};
+    for (const key of Object.keys(raw).sort(compareAscii)) {
+      const content = raw[key];
+      if (content === undefined) continue;
+      out[normalizeArchRelativePath(key)] = content;
+    }
+    return out;
+  }
+
+  public async listArchCommits(limit = 30): Promise<ArchVersionCommit[]> {
+    if (this.transport.listArchCommits === undefined) {
+      return [];
+    }
+    return this.transport.listArchCommits(limit);
+  }
+
+  public async commitArchVersion(message: string): Promise<ArchVersionCommit> {
+    if (this.transport.commitArchVersion === undefined) {
+      throw new Error('当前传输层不支持 Git 架构版本提交');
+    }
+    const created = await this.transport.commitArchVersion(message);
+    await this.resetBaseline();
+    this.cachedGitStatus = await this.transport.getGitStatus();
+    return created;
   }
 
   public getSnapshots(): FileSnapshot[] {

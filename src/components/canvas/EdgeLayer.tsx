@@ -31,6 +31,7 @@ interface EdgeLayerProps {
   flowLensActive: boolean;
   edgeDragPreview: EdgeDragPreview | null;
   manualWaypointEdgeIds: ReadonlySet<string>;
+  edgeDiffStatusMap?: ReadonlyMap<string, 'added' | 'modified'>;
   onSelectEdge: (edgeId: string) => void;
   onSegmentPointerDown: (
     e: React.PointerEvent<SVGLineElement>,
@@ -242,6 +243,7 @@ export const EdgeLayer = React.memo(function EdgeLayer({
   flowLensActive,
   edgeDragPreview,
   manualWaypointEdgeIds,
+  edgeDiffStatusMap,
   onSelectEdge,
   onSegmentPointerDown,
   onEdgeContextMenu,
@@ -278,12 +280,16 @@ export const EdgeLayer = React.memo(function EdgeLayer({
   const orderedEdges = [...edges]
     .filter((e) => !e.hidden)
     .sort((a, b) => {
+      const aDiffRank = edgeDiffStatusMap?.has(a.id) ? 1 : 0;
+      const bDiffRank = edgeDiffStatusMap?.has(b.id) ? 1 : 0;
       const aRank =
         (a.id === selectedEdgeId || edgeDragPreview?.edgeId === a.id ? 2 : 0) +
-        (a.highlighted ? 1 : 0);
+        (a.highlighted ? 1 : 0) +
+        aDiffRank;
       const bRank =
         (b.id === selectedEdgeId || edgeDragPreview?.edgeId === b.id ? 2 : 0) +
-        (b.highlighted ? 1 : 0);
+        (b.highlighted ? 1 : 0) +
+        bDiffRank;
       return aRank - bRank;
     });
 
@@ -302,13 +308,26 @@ export const EdgeLayer = React.memo(function EdgeLayer({
         const isSelected = edge.id === selectedEdgeId || isDraggingThis;
         const isHighlighted = edge.highlighted;
         const hasManualWaypoints = manualWaypointEdgeIds.has(edge.id);
-        const strokeColor = getEdgeStrokeColor(edge.kind, theme, isHighlighted, isSelected);
+        const edgeDiff = edgeDiffStatusMap?.get(edge.id);
+        const strokeColor = isSelected
+          ? getEdgeStrokeColor(edge.kind, theme, isHighlighted, true)
+          : edgeDiff === 'added'
+            ? '#10B981'
+            : edgeDiff === 'modified'
+              ? '#F59E0B'
+              : getEdgeStrokeColor(edge.kind, theme, isHighlighted, false);
         const dashArray = getEdgeDashArray(edge.kind);
         const edgeCrossings = isDraggingThis ? [] : (crossingsByEdge.get(edge.id) ?? []);
         const d = buildOrthogonalSvgPath(activePoints, edgeCrossings, crossingStyle);
         const arrowD = buildArrowHeadPath(activePoints);
 
-        const labelText = lod === 'detail' ? buildDetailLabel(edge, model) : edge.badgeText;
+        const rawLabelText = lod === 'detail' ? buildDetailLabel(edge, model) : edge.badgeText;
+        const labelText =
+          edgeDiff === 'added'
+            ? `+ ${rawLabelText || 'NEW'}`
+            : edgeDiff === 'modified'
+              ? `~ ${rawLabelText || 'MOD'}`
+              : rawLabelText;
         const showLabel = lod !== 'macro' && labelText.trim() !== '';
         const stepBadgeText =
           edge.flowStepOrders.length > 0

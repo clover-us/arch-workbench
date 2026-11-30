@@ -749,6 +749,406 @@ impl FsEngine {
             _ => Ok(None),
         }
     }
+
+    /// 列出当前 Git 仓库可供 Visual Diff 对比的引用（HEAD / HEAD~1 / 本地分支 / 最近标签 / 最近提交）
+    pub fn list_git_refs(&self) -> Result<Vec<GitRefOption>, String> {
+        let Some((git_root, _arch_rel)) = self.resolve_git_arch_location() else {
+            return Ok(Vec::new());
+        };
+
+        let mut refs: Vec<GitRefOption> = Vec::new();
+        let mut seen = std::collections::HashSet::<String>::new();
+
+        // 验证存在 HEAD 提交（跳过刚 git init 尚无 commit 的 unborn HEAD）
+        let head_ok = git_command(&git_root)
+            .args(["rev-parse", "--verify", "HEAD"])
+            .output()
+            .map(|o| o.status.success())
+            .unwrap_or(false);
+        if !head_ok {
+            return Ok(refs);
+        }
+
+        refs.push(GitRefOption {
+            ref_name: "HEAD".to_string(),
+            label: "HEAD (最新提交)".to_string(),
+            kind: "head".to_string(),
+        });
+        seen.insert("HEAD".to_string());
+
+        let has_prev = git_command(&git_root)
+            .args(["rev-parse", "--verify", "HEAD~1"])
+            .output()
+            .map(|o| o.status.success())
+            .unwrap_or(false);
+        if has_prev {
+            refs.push(GitRefOption {
+                ref_name: "HEAD~1".to_string(),
+                label: "HEAD~1 (上一次提交)".to_string(),
+                kind: "head".to_string(),
+            });
+            seen.insert("HEAD~1".to_string());
+        }
+
+        if let Ok(out) = git_command(&git_root)
+            .args(["branch", "--format=%(refname:short)"])
+            .output()
+        {
+            if out.status.success() {
+                for line in String::from_utf8_lossy(&out.stdout).lines().take(20) {
+                    let b = line.trim();
+                    if !b.is_empty() && seen.insert(b.to_string()) {
+                        refs.push(GitRefOption {
+                            ref_name: b.to_string(),
+                            label: format!("branch: {b}"),
+                            kind: "branch".to_string(),
+                        });
+                    }
+                }
+            }
+        }
+
+        if let Ok(out) = git_command(&git_root)
+            .args(["tag", "--sort=-v:refname"])
+            .output()
+        {
+            if out.status.success() {
+                for line in String::from_utf8_lossy(&out.stdout).lines().take(15) {
+                    let t = line.trim();
+                    if !t.is_empty() && seen.insert(t.to_string()) {
+                        refs.push(GitRefOption {
+                            ref_name: t.to_string(),
+                            label: format!("tag: {t}"),
+                            kind: "tag".to_string(),
+                        });
+                    }
+                }
+            }
+        }
+
+        if let Ok(out) = git_command(&git_root)
+            .args(["log", "-n", "10", "--format=%h\t%s"])
+            .output()
+        {
+            if out.status.success() {
+                for line in String::from_utf8_lossy(&out.stdout).lines() {
+                    let mut parts = line.splitn(2, '\t');
+                    let sha = parts.next().unwrap_or("").trim();
+                    let subject = parts.next().unwrap_or("").trim();
+                    if !sha.is_empty() && seen.insert(sha.to_string()) {
+                        let short_subj: String = subject.chars().take(42).collect();
+                        refs.push(GitRefOption {
+                            ref_name: sha.to_string(),
+                            label: format!("{sha} · {short_subj}"),
+                            kind: "commit".to_string(),
+                        });
+                    }
+                }
+            }
+        }
+
+        Ok(refs)
+    }
+
+    /// 读取指定 Git Ref 下的整份 `.arch/` YAML 快照（严格防 flag 注入与路径越界，纯只读不触盘）
+    pub fn get_git_workspace_at_ref(
+        &self,
+        raw_ref: &str,
+    ) -> Result<HashMap<String, String>, String> {
+        let safe_ref = validate_safe_git_ref(raw_ref)?;
+        let Some((git_root, arch_rel)) = self.resolve_git_arch_location() else {
+            return Err("当前工作区不在 Git 仓库中".to_string());
+        };
+
+        // 先校验 ref 真实存在，避免歧义错误
+        let verify = git_command(&git_root)
+            .args(["rev-parse", "--verify", &format!("{safe_ref}^{{commit}}")])
+            .output()
+            .map_err(|e| format!("执行 git rev-parse 失败: {e}"))?;
+        if !verify.status.success() {
+            return Err(format!("无效或不存在的 Git 引用: \"{safe_ref}\""));
+        }
+
+        let ls_out = git_command(&git_root)
+            .args([
+                "-c",
+                "core.quotePath=false",
+                "ls-tree",
+                "-r",
+                "--name-only",
+                &safe_ref,
+                "--",
+                &arch_rel,
+            ])
+            .output()
+            .map_err(|e| format!("执行 git ls-tree 失败: {e}"))?;
+        if !ls_out.status.success() {
+            let err_text = String::from_utf8_lossy(&ls_out.stderr);
+            return Err(format!("读取 Git 引用 \"{safe_ref}\" 文件树失败: {err_text}"));
+        }
+
+        let arch_prefix = format!("{arch_rel}/");
+        let mut files: HashMap<String, String> = HashMap::new();
+        const MAX_FILE_BYTES: usize = 4 * 1024 * 1024;
+
+        for line in String::from_utf8_lossy(&ls_out.stdout).lines() {
+            let git_path = line.trim();
+            if git_path.is_empty() {
+                continue;
+            }
+            let lower = git_path.to_lowercase();
+            if !lower.ends_with(".yaml") && !lower.ends_with(".yml") {
+                continue;
+            }
+            let Some(stripped) = git_path.strip_prefix(&arch_prefix) else {
+                continue;
+            };
+            let Ok(norm_rel) = normalize_rel_path(stripped) else {
+                continue;
+            };
+
+            let spec = format!("{safe_ref}:{git_path}");
+            if let Ok(show_out) = git_command(&git_root).args(["show", &spec]).output() {
+                if show_out.status.success() && show_out.stdout.len() <= MAX_FILE_BYTES {
+                    let content = String::from_utf8_lossy(&show_out.stdout).to_string();
+                    files.insert(norm_rel, content);
+                }
+            }
+        }
+
+        Ok(files)
+    }
+
+    /// 列出仅触及 `.arch/` 目录的 Git 架构版本提交历史
+    pub fn list_arch_commits(&self, limit: usize) -> Result<Vec<ArchVersionCommit>, String> {
+        let Some((git_root, arch_rel)) = self.resolve_git_arch_location() else {
+            return Ok(Vec::new());
+        };
+        let clamped = limit.clamp(1, 100);
+
+        let head_ok = git_command(&git_root)
+            .args(["rev-parse", "--verify", "HEAD"])
+            .output()
+            .map(|o| o.status.success())
+            .unwrap_or(false);
+        if !head_ok {
+            return Ok(Vec::new());
+        }
+
+        let out = git_command(&git_root)
+            .args([
+                "-c",
+                "core.quotePath=false",
+                "log",
+                "-n",
+                &clamped.to_string(),
+                "--format=%H%x1f%h%x1f%s%x1f%an%x1f%aI",
+                "--",
+                &arch_rel,
+            ])
+            .output()
+            .map_err(|e| format!("读取 Git 架构提交历史失败: {e}"))?;
+
+        if !out.status.success() {
+            let err_text = String::from_utf8_lossy(&out.stderr);
+            return Err(format!("读取 Git 架构提交历史失败: {err_text}"));
+        }
+
+        let mut commits = Vec::new();
+        for line in String::from_utf8_lossy(&out.stdout).lines() {
+            if let Some(item) = parse_arch_commit_line(line) {
+                commits.push(item);
+            }
+        }
+        Ok(commits)
+    }
+
+    /// 仅暂存并提交 `.arch/` 目录下的变更，绝不污染或夹带工作区外的业务代码文件，也绝不推送远端
+    pub fn commit_arch_version(&self, raw_message: &str) -> Result<ArchVersionCommit, String> {
+        let trimmed = raw_message.trim();
+        if trimmed.is_empty() {
+            return Err("版本说明不能为空".to_string());
+        }
+        if trimmed.contains('\0') {
+            return Err("版本说明包含非法控制字符".to_string());
+        }
+        let normalized_msg = trimmed.replace("\r\n", "\n");
+        if normalized_msg.chars().count() > 500 {
+            return Err("版本说明过长（上限 500 字符）".to_string());
+        }
+
+        let Some((git_root, arch_rel)) = self.resolve_git_arch_location() else {
+            return Err("当前工作区不在 Git 仓库中".to_string());
+        };
+
+        // 检查 .arch/ 是否有任何未提交变更（含新增、修改、删除）
+        let status_out = git_command(&git_root)
+            .args([
+                "-c",
+                "core.quotePath=false",
+                "status",
+                "--porcelain",
+                "--",
+                &arch_rel,
+            ])
+            .output()
+            .map_err(|e| format!("检查 .arch/ Git 状态失败: {e}"))?;
+        if !status_out.status.success() {
+            let err_text = String::from_utf8_lossy(&status_out.stderr);
+            return Err(format!("检查 .arch/ Git 状态失败: {err_text}"));
+        }
+        if String::from_utf8_lossy(&status_out.stdout).trim().is_empty() {
+            return Err("当前 .arch/ 架构目录没有可提交的改动".to_string());
+        }
+
+        let head_exists = git_command(&git_root)
+            .args(["rev-parse", "--verify", "HEAD"])
+            .output()
+            .map(|o| o.status.success())
+            .unwrap_or(false);
+
+        if !head_exists {
+            // 首次提交（unborn HEAD）不能使用 --only；若暂存区已有其他业务文件，阻断避免误提交
+            let cached_out = git_command(&git_root)
+                .args(["-c", "core.quotePath=false", "diff", "--cached", "--name-only"])
+                .output()
+                .map_err(|e| format!("检查 Git 暂存区失败: {e}"))?;
+            let arch_prefix = format!("{arch_rel}/");
+            let has_non_arch_staged = String::from_utf8_lossy(&cached_out.stdout)
+                .lines()
+                .map(str::trim)
+                .filter(|p| !p.is_empty())
+                .any(|p| p != arch_rel && !p.starts_with(&arch_prefix));
+            if has_non_arch_staged {
+                return Err(
+                    "检测到仓库尚无初始提交且暂存区存在非 .arch/ 业务文件，请先完成首次 Git 提交后再保存架构版本。"
+                        .to_string(),
+                );
+            }
+        }
+
+        // 仅暂存 .arch/（包括新增的视图/规则文件与已删除文件）
+        let add_out = git_command(&git_root)
+            .args(["add", "-A", "--", &arch_rel])
+            .output()
+            .map_err(|e| format!("暂存 .arch/ 变更失败: {e}"))?;
+        if !add_out.status.success() {
+            let err_text = String::from_utf8_lossy(&add_out.stderr);
+            return Err(format!("暂存 .arch/ 变更失败: {err_text}"));
+        }
+
+        // 当 HEAD 已存在时强制使用 --only -- <arch_rel>，确保用户手动 git add 的业务代码绝不会被夹带提交
+        let commit_out = if head_exists {
+            git_command(&git_root)
+                .args(["commit", "--only", "-m", &normalized_msg, "--", &arch_rel])
+                .output()
+        } else {
+            git_command(&git_root)
+                .args(["commit", "-m", &normalized_msg])
+                .output()
+        }
+        .map_err(|e| format!("执行 git commit 失败: {e}"))?;
+
+        if !commit_out.status.success() {
+            let stderr = String::from_utf8_lossy(&commit_out.stderr).trim().to_string();
+            let stdout = String::from_utf8_lossy(&commit_out.stdout).trim().to_string();
+            let combined = if stderr.is_empty() { stdout } else { stderr };
+            if combined.contains("Author identity unknown")
+                || combined.contains("user.name")
+                || combined.contains("user.email")
+            {
+                return Err(
+                    "Git 尚未配置作者身份（user.name / user.email），请先在终端配置 git config 后重试。"
+                        .to_string(),
+                );
+            }
+            return Err(format!("提交架构版本失败: {combined}"));
+        }
+
+        let head_log = git_command(&git_root)
+            .args([
+                "-c",
+                "core.quotePath=false",
+                "log",
+                "-n",
+                "1",
+                "--format=%H%x1f%h%x1f%s%x1f%an%x1f%aI",
+                "HEAD",
+            ])
+            .output()
+            .map_err(|e| format!("读取新提交信息失败: {e}"))?;
+        if !head_log.status.success() {
+            return Err("提交成功但读取新提交元信息失败".to_string());
+        }
+        let first_line = String::from_utf8_lossy(&head_log.stdout)
+            .lines()
+            .next()
+            .unwrap_or("")
+            .to_string();
+        parse_arch_commit_line(&first_line)
+            .ok_or_else(|| "提交成功但解析新提交元信息失败".to_string())
+    }
+}
+
+fn parse_arch_commit_line(line: &str) -> Option<ArchVersionCommit> {
+    let mut parts = line.split('\x1f');
+    let hash = parts.next()?.trim().to_string();
+    let short_hash = parts.next()?.trim().to_string();
+    let message = parts.next()?.trim().to_string();
+    let author = parts.next()?.trim().to_string();
+    let timestamp = parts.next()?.trim().to_string();
+    if hash.is_empty() || short_hash.is_empty() {
+        return None;
+    }
+    Some(ArchVersionCommit {
+        hash,
+        short_hash,
+        message,
+        author,
+        timestamp,
+    })
+}
+
+#[derive(Debug, Clone, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct ArchVersionCommit {
+    pub hash: String,
+    pub short_hash: String,
+    pub message: String,
+    pub author: String,
+    pub timestamp: String,
+}
+
+#[derive(Debug, Clone, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct GitRefOption {
+    pub ref_name: String,
+    pub label: String,
+    pub kind: String,
+}
+
+fn validate_safe_git_ref(raw: &str) -> Result<String, String> {
+    let trimmed = raw.trim();
+    if trimmed.is_empty() || trimmed.len() > 128 {
+        return Err("Git 引用不能为空且长度不得超过 128 字符".to_string());
+    }
+    if trimmed.starts_with('-') {
+        return Err(format!("非法 Git 引用（禁止以 '-' 开头）: \"{trimmed}\""));
+    }
+    if trimmed.contains("..")
+        || trimmed.contains("@{")
+        || trimmed.contains('\\')
+        || trimmed.contains(':')
+        || trimmed.contains('\0')
+    {
+        return Err(format!("非法 Git 引用字符: \"{trimmed}\""));
+    }
+    if !trimmed.chars().all(|c| {
+        c.is_ascii_alphanumeric() || matches!(c, '/' | '.' | '_' | '-' | '~' | '^')
+    }) {
+        return Err(format!("Git 引用包含不受支持的字符: \"{trimmed}\""));
+    }
+    Ok(trimmed.to_string())
 }
 
 fn collect_yaml_paths(
@@ -1437,5 +1837,179 @@ mod tests {
         let ws_yaml = res.files.get("workspace.yaml").unwrap();
         assert!(ws_yaml.contains("name: \"Order: Core #1 \\\"Main\\\"\""));
         let _ = fs::remove_dir_all(&tmp_root);
+    }
+
+    #[test]
+    fn git_visual_diff_lists_refs_loads_historical_snapshot_and_rejects_flag_injection() {
+        let nonce = SystemTime::now()
+            .duration_since(UNIX_EPOCH)
+            .unwrap()
+            .as_nanos();
+        let tmp_repo = std::env::temp_dir().join(format!("arch-rust-git-diff-{nonce}"));
+        fs::create_dir_all(&tmp_repo).unwrap();
+
+        let git_ok = Command::new("git")
+            .args(["-C", tmp_repo.to_str().unwrap(), "init"])
+            .output()
+            .map(|o| o.status.success())
+            .unwrap_or(false);
+        if !git_ok {
+            let _ = fs::remove_dir_all(&tmp_repo);
+            return;
+        }
+        let _ = Command::new("git")
+            .args(["-C", tmp_repo.to_str().unwrap(), "config", "user.email", "test@arch.local"])
+            .output();
+        let _ = Command::new("git")
+            .args(["-C", tmp_repo.to_str().unwrap(), "config", "user.name", "Arch Test"])
+            .output();
+
+        let engine = FsEngine::new();
+        engine
+            .init_workspace(tmp_repo.to_str().unwrap(), Some("Diff Demo"), |_| {})
+            .unwrap();
+        let _ = Command::new("git")
+            .args(["-C", tmp_repo.to_str().unwrap(), "add", ".arch"])
+            .output();
+        let commit1 = Command::new("git")
+            .args(["-C", tmp_repo.to_str().unwrap(), "commit", "-m", "init arch"])
+            .output();
+        if !commit1.map(|o| o.status.success()).unwrap_or(false) {
+            let _ = fs::remove_dir_all(&tmp_repo);
+            return;
+        }
+
+        // 修改 entities.yaml 并做第二次提交
+        engine
+            .write_file_atomic(
+                "model/entities.yaml",
+                "schemaVersion: \"0.2\"\nentities:\n  svc_v2:\n    kind: service\n    name: Service V2\n",
+            )
+            .unwrap();
+        let _ = Command::new("git")
+            .args(["-C", tmp_repo.to_str().unwrap(), "add", ".arch"])
+            .output();
+        let _ = Command::new("git")
+            .args(["-C", tmp_repo.to_str().unwrap(), "commit", "-m", "add svc_v2"])
+            .output();
+
+        let refs = engine.list_git_refs().unwrap();
+        assert!(refs.iter().any(|r| r.ref_name == "HEAD"));
+        assert!(refs.iter().any(|r| r.ref_name == "HEAD~1"));
+
+        let snap_head = engine.get_git_workspace_at_ref("HEAD").unwrap();
+        assert!(snap_head
+            .get("model/entities.yaml")
+            .map(|s| s.contains("svc_v2"))
+            .unwrap_or(false));
+
+        let snap_prev = engine.get_git_workspace_at_ref("HEAD~1").unwrap();
+        assert!(!snap_prev
+            .get("model/entities.yaml")
+            .map(|s| s.contains("svc_v2"))
+            .unwrap_or(true));
+
+        // 严禁 flag 注入与路径越界引用
+        assert!(engine.get_git_workspace_at_ref("--output=/tmp/evil").is_err());
+        assert!(engine.get_git_workspace_at_ref("HEAD..main").is_err());
+
+        let _ = fs::remove_dir_all(&tmp_repo);
+    }
+
+    #[test]
+    fn git_arch_version_commit_isolates_arch_dir_and_lists_history() {
+        let nonce = SystemTime::now()
+            .duration_since(UNIX_EPOCH)
+            .unwrap()
+            .as_nanos();
+        let tmp_repo = std::env::temp_dir().join(format!("arch-rust-git-ver-{nonce}"));
+        fs::create_dir_all(tmp_repo.join("src")).unwrap();
+
+        let git_ok = Command::new("git")
+            .args(["-C", tmp_repo.to_str().unwrap(), "init"])
+            .output()
+            .map(|o| o.status.success())
+            .unwrap_or(false);
+        if !git_ok {
+            let _ = fs::remove_dir_all(&tmp_repo);
+            return;
+        }
+        let _ = Command::new("git")
+            .args(["-C", tmp_repo.to_str().unwrap(), "config", "user.email", "test@arch.local"])
+            .output();
+        let _ = Command::new("git")
+            .args(["-C", tmp_repo.to_str().unwrap(), "config", "user.name", "Arch Test"])
+            .output();
+
+        // 初始提交包含业务代码与 .arch/
+        fs::write(tmp_repo.join("src/biz.ts"), "export const v = 1;\n").unwrap();
+        let engine = FsEngine::new();
+        engine
+            .init_workspace(tmp_repo.to_str().unwrap(), Some("Version Demo"), |_| {})
+            .unwrap();
+        let _ = Command::new("git")
+            .args(["-C", tmp_repo.to_str().unwrap(), "add", "-A"])
+            .output();
+        let init_commit = Command::new("git")
+            .args(["-C", tmp_repo.to_str().unwrap(), "commit", "-m", "initial commit"])
+            .output();
+        if !init_commit.map(|o| o.status.success()).unwrap_or(false) {
+            let _ = fs::remove_dir_all(&tmp_repo);
+            return;
+        }
+
+        // 模拟用户已手动 git add 业务代码（必须确保 commit_arch_version 绝不夹带它！）
+        fs::write(tmp_repo.join("src/biz.ts"), "export const v = 2;\n").unwrap();
+        let _ = Command::new("git")
+            .args(["-C", tmp_repo.to_str().unwrap(), "add", "src/biz.ts"])
+            .output();
+
+        // 改动 .arch/ 并新增规则文件
+        engine
+            .write_file_atomic(
+                "model/entities.yaml",
+                "schemaVersion: \"0.2\"\nentities:\n  svc_pay:\n    kind: service\n    name: Payment Service\n",
+            )
+            .unwrap();
+        engine
+            .write_file_atomic("rules.yaml", "schemaVersion: \"0.3\"\nrules: []\n")
+            .unwrap();
+
+        // 空消息必须被拦截
+        assert!(engine.commit_arch_version("   ").is_err());
+
+        let created = engine
+            .commit_arch_version("feat(arch): 新增支付服务与治理规则")
+            .unwrap();
+        assert_eq!(created.message, "feat(arch): 新增支付服务与治理规则");
+        assert!(!created.short_hash.is_empty());
+
+        // 校验最新提交仅包含 .arch/ 文件，绝对未夹带 src/biz.ts
+        let show_files = Command::new("git")
+            .args([
+                "-C",
+                tmp_repo.to_str().unwrap(),
+                "show",
+                "--name-only",
+                "--format=",
+                "HEAD",
+            ])
+            .output()
+            .unwrap();
+        let committed_list = String::from_utf8_lossy(&show_files.stdout);
+        assert!(committed_list.contains(".arch/model/entities.yaml"));
+        assert!(committed_list.contains(".arch/rules.yaml"));
+        assert!(!committed_list.contains("src/biz.ts"));
+
+        // .arch/ 无剩余变更时再次提交必须被拒绝
+        assert!(engine.commit_arch_version("no changes").is_err());
+
+        // 历史列表返回两次架构提交（最新在前）
+        let commits = engine.list_arch_commits(10).unwrap();
+        assert_eq!(commits.len(), 2);
+        assert_eq!(commits[0].hash, created.hash);
+        assert_eq!(commits[1].message, "initial commit");
+
+        let _ = fs::remove_dir_all(&tmp_repo);
     }
 }

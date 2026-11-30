@@ -342,6 +342,17 @@ export class VirtualFsAdapter implements WorkspaceStorageAdapter {
     return out;
   }
 
+  public getBaselineFiles(): SerializedWorkspaceFiles {
+    const out: SerializedWorkspaceFiles = {};
+    for (const path of Array.from(this.baselineFiles.keys()).sort(compareAscii)) {
+      const content = this.baselineFiles.get(path);
+      if (content !== undefined) {
+        out[path] = content;
+      }
+    }
+    return out;
+  }
+
   public onExternalChange(
     handler: (changedPath: string, content: string) => void,
   ): () => void {

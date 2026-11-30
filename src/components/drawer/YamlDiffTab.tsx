@@ -1,5 +1,5 @@
 import { useEffect, useState } from 'react';
-import { FileText, GitCompare, RotateCcw } from 'lucide-react';
+import { FileText, GitCompare, History, RotateCcw } from 'lucide-react';
 import { useWorkspaceStore } from '../../store/useWorkspaceStore';
 
 export function YamlDiffTab() {
@@ -7,6 +7,7 @@ export function YamlDiffTab() {
   const theme = useWorkspaceStore((s) => s.theme);
   const resetVfsBaseline = useWorkspaceStore((s) => s.resetVfsBaseline);
   const flushPersistNow = useWorkspaceStore((s) => s.flushPersistNow);
+  const openVersionHistory = useWorkspaceStore((s) => s.openVersionHistory);
 
   const [selectedPath, setSelectedPath] = useState<string>('model/entities.yaml');
   const [viewMode, setViewMode] = useState<'full' | 'diff'>('full');
@@ -107,10 +108,20 @@ export function YamlDiffTab() {
 
             <button
               type="button"
+              onClick={() => void openVersionHistory()}
+              className="ml-1 flex items-center gap-1 rounded border border-sky-500/40 bg-sky-500/15 px-2 py-0.5 text-[10px] font-medium text-sky-400 transition hover:bg-sky-500/25"
+              title="打开架构版本管理：保存新版本 / 查看历史 / 画布对比 / 回退版本"
+            >
+              <History className="h-3 w-3" />
+              <span>保存/版本</span>
+            </button>
+
+            <button
+              type="button"
               onClick={() => void resetVfsBaseline()}
               disabled={dirtyCount === 0}
-              className={`ml-1 flex items-center gap-1 rounded border px-2 py-0.5 text-[10px] transition disabled:opacity-35 ${borderClass} hover:bg-slate-500/15`}
-              title="将当前虚拟文件树设为新的 Git 基线（清零 Dirty 标记）"
+              className={`flex items-center gap-1 rounded border px-2 py-0.5 text-[10px] transition disabled:opacity-35 ${borderClass} hover:bg-slate-500/15`}
+              title="将当前虚拟文件树设为新的对比基线（清零 Dirty 标记）"
             >
               <RotateCcw className="h-3 w-3" />
               <span>重置基线</span>

@@ -1,5 +1,7 @@
 import type {
+  ArchVersionCommit,
   ExternalFileChangeEvent,
+  GitRefOption,
   GitStatusInfo,
   NativeFsTransport,
 } from '../core/storage/nativeFs';
@@ -117,6 +119,22 @@ export class TauriNativeFsTransport implements NativeFsTransport {
 
   public async getGitBaseline(relativePath: string): Promise<string | null> {
     return this.getInternals().invoke('arch_git_baseline', { path: relativePath });
+  }
+
+  public async listGitRefs(): Promise<GitRefOption[]> {
+    return this.getInternals().invoke('arch_git_list_refs');
+  }
+
+  public async getGitWorkspaceAtRef(gitRef: string): Promise<Record<string, string>> {
+    return this.getInternals().invoke('arch_git_workspace_at_ref', { gitRef });
+  }
+
+  public async listArchCommits(limit = 30): Promise<ArchVersionCommit[]> {
+    return this.getInternals().invoke('arch_git_list_arch_commits', { limit });
+  }
+
+  public async commitArchVersion(message: string): Promise<ArchVersionCommit> {
+    return this.getInternals().invoke('arch_git_commit_arch', { message });
   }
 
   public async openExternalUrl(url: string): Promise<void> {
