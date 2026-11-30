@@ -14,10 +14,19 @@ import {
 import { computeAutoLayout, type LayoutDirection } from '../engine/autoLayout';
 import { lintWorkspaceCanvas } from '../engine/canvasLint';
 import {
+  BUILTIN_ARCHITECTURE_RULE_PRESETS,
+  evaluateArchitectureRules,
+  formatFitnessReportMarkdown,
+  parseArchitectureRulesYaml,
+  serializeArchitectureRulesYaml,
+} from '../engine/fitnessRules';
+import {
   analyzeEntityImpact,
   formatImpactReportMarkdown,
   type ImpactDirection,
 } from '../engine/impactAnalysis';
+import { applyEnvironmentOverlayToModel } from '../engine/overlays';
+import { buildPreChangeBrief } from '../engine/preChangeBrief';
 import {
   generateArchitectureRfcBundle,
   type RfcSvgMode,
@@ -52,6 +61,7 @@ import {
 import type {
   AdrStatus,
   ArchitectureDecisionRecord,
+  ArchitectureRule,
   CacheDataStructure,
   CacheKeySpec,
   CachePattern,
@@ -62,6 +72,7 @@ import type {
   ContractField,
   DataModelKind,
   DatabaseSpec,
+  DiagnosticItem,
   DomainSpec,
   EndpointRef,
   Entity,
@@ -1911,8 +1922,9 @@ export class ArchMcpServer {
 
         case 'resources/list': {
           if (isNotification) return null;
+          const resources = await this.listDynamicResources();
           return makeSuccessResponse(responseId, {
-            resources: this.getResources(),
+            resources,
           });
         }
 
@@ -2002,6 +2014,8 @@ export class ArchMcpServer {
         stepCount: f.steps.length,
       }));
 
+    const ruleReport = evaluateArchitectureRules(ctx.workspace);
+
     return {
       rootDir: ctx.rootDir,
       workspace: ctx.workspace.config,
@@ -2012,12 +2026,20 @@ export class ArchMcpServer {
         flows: flows.length,
         adrs: Object.keys(ctx.workspace.model.adrs ?? {}).length,
         overlays: Object.keys(ctx.workspace.model.overlays ?? {}).length,
+        rules: ruleReport.ruleCount,
         views: views.length,
         byEntityKind: entityCountsByKind,
       },
       overlays: Object.keys(ctx.workspace.model.overlays ?? {}).sort(compareAscii),
       views,
       flows,
+      rules: {
+        ruleCount: ruleReport.ruleCount,
+        enabledRuleCount: ruleReport.enabledRuleCount,
+        errorCount: ruleReport.errorCount,
+        warningCount: ruleReport.warningCount,
+        passed: ruleReport.passed,
+      },
       lint: {
         errorCount: ctx.report.errors.length,
         warningCount: ctx.report.warnings.length,
@@ -2025,6 +2047,34 @@ export class ArchMcpServer {
         warnings: ctx.report.warnings,
       },
     };
+  }
+
+  private async listDynamicResources(): Promise<McpResourceDefinition[]> {
+    const base = [...RESOURCE_DEFINITIONS];
+    try {
+      const ctx = await this.loadContext();
+      for (const envId of Object.keys(ctx.workspace.model.overlays ?? {}).sort(compareAscii)) {
+        const overlay = ctx.workspace.model.overlays?.[envId];
+        base.push({
+          uri: `arch://model/overlays/${envId}.yaml`,
+          name: `Environment Overlay: ${overlay?.name ?? envId} (model/overlays/${envId}.yaml)`,
+          description: overlay?.description ?? `Environment/deployment overlay "${envId}".`,
+          mimeType: 'text/yaml',
+        });
+      }
+      for (const viewId of Object.keys(ctx.workspace.views).sort(compareAscii)) {
+        const view = ctx.workspace.views[viewId];
+        base.push({
+          uri: `arch://views/${viewId}.view.yaml`,
+          name: `Canvas View: ${view?.name ?? viewId} (views/${viewId}.view.yaml)`,
+          description: `Pure projection layout document (${view?.kind ?? 'architecture'}) for view "${viewId}".`,
+          mimeType: 'text/yaml',
+        });
+      }
+    } catch {
+      // fallback to static resource catalog if workspace fails to load
+    }
+    return base;
   }
 
   private async readResource(uri: string): Promise<McpResourceContent | null> {
@@ -2043,10 +2093,31 @@ export class ArchMcpServer {
       'arch://model/relations.yaml': WORKSPACE_FILE_PATHS.RELATIONS,
       'arch://model/flows.yaml': WORKSPACE_FILE_PATHS.FLOWS,
       'arch://model/adrs.yaml': WORKSPACE_FILE_PATHS.ADRS,
+      'arch://rules.yaml': WORKSPACE_FILE_PATHS.RULES,
       'arch://staging/candidates.yaml': WORKSPACE_FILE_PATHS.STAGING_CANDIDATES,
     };
 
-    const relPath = uriToPath[uri];
+    let relPath = uriToPath[uri];
+    if (relPath === undefined) {
+      const overlayMatch = /^arch:\/\/model\/overlays\/([a-z][a-z0-9_-]{1,63})\.yaml$/.exec(uri);
+      if (overlayMatch !== null && overlayMatch[1] !== undefined) {
+        const envId = overlayMatch[1];
+        if (ctx.workspace.model.overlays?.[envId] === undefined && ctx.rawFiles[WORKSPACE_FILE_PATHS.overlayPath(envId)] === undefined) {
+          return null;
+        }
+        relPath = WORKSPACE_FILE_PATHS.overlayPath(envId);
+      }
+    }
+    if (relPath === undefined) {
+      const viewMatch = /^arch:\/\/views\/([a-z][a-z0-9_-]{1,63})\.view\.yaml$/.exec(uri);
+      if (viewMatch !== null && viewMatch[1] !== undefined) {
+        const viewId = viewMatch[1];
+        if (ctx.workspace.views[viewId] === undefined && ctx.rawFiles[WORKSPACE_FILE_PATHS.viewPath(viewId)] === undefined) {
+          return null;
+        }
+        relPath = WORKSPACE_FILE_PATHS.viewPath(viewId);
+      }
+    }
     if (relPath === undefined) return null;
 
     const canonical = serializeWorkspace(ctx.workspace);
@@ -2113,6 +2184,10 @@ export class ArchMcpServer {
         return this.toolAnalyzeImpact(args);
       case 'arch_export_rfc':
         return this.toolExportRfc(args);
+      case 'arch_pre_change_brief':
+        return this.toolPreChangeBrief(args);
+      case 'arch_check_rules':
+        return this.toolCheckRules(args);
       case 'arch_upsert_entity':
         return this.toolUpsertEntity(args);
       case 'arch_upsert_relation':
@@ -2121,6 +2196,8 @@ export class ArchMcpServer {
         return this.toolUpsertFlow(args);
       case 'arch_upsert_adr':
         return this.toolUpsertAdr(args);
+      case 'arch_upsert_rule':
+        return this.toolUpsertRule(args);
       case 'arch_manage_view':
         return this.toolManageView(args);
       case 'arch_apply_batch':
@@ -2591,22 +2668,271 @@ export class ArchMcpServer {
       );
     }
     const title = readOptionalString(args, 'title')?.trim();
+    const envRaw = readOptionalString(args, 'env')?.trim();
     const includeHtml = readOptionalBoolean(args, 'includeHtml') ?? false;
     const includeSvgAssets = readOptionalBoolean(args, 'includeSvgAssets') ?? false;
 
     const ctx = await this.loadContext();
-    const bundle = generateArchitectureRfcBundle(ctx.workspace, {
+    let targetWs = ctx.workspace;
+    if (envRaw !== undefined && envRaw !== '') {
+      if (ctx.workspace.model.overlays?.[envRaw] === undefined) {
+        return makeToolJsonResult(
+          {
+            error: `Environment overlay not found: ${envRaw}`,
+            availableOverlays: Object.keys(ctx.workspace.model.overlays ?? {}).sort(compareAscii),
+          },
+          true,
+        );
+      }
+      targetWs = {
+        ...ctx.workspace,
+        model: applyEnvironmentOverlayToModel(ctx.workspace.model, envRaw),
+      };
+    }
+
+    const bundle = generateArchitectureRfcBundle(targetWs, {
       theme: (themeRaw as 'light' | 'dark' | undefined) ?? 'light',
       svgMode: (svgModeRaw as RfcSvgMode | undefined) ?? 'files',
       ...(title !== undefined && title !== '' ? { title } : {}),
     });
 
     return makeToolJsonResult({
+      envOverlayId: envRaw !== undefined && envRaw !== '' ? envRaw : null,
       stats: bundle.stats,
       assetPaths: Object.keys(bundle.assets).sort(compareAscii),
       markdown: bundle.markdown,
       ...(includeHtml ? { html: bundle.html } : {}),
       ...(includeSvgAssets ? { assets: bundle.assets } : {}),
+    });
+  }
+
+  private async toolPreChangeBrief(args: Record<string, unknown>): Promise<McpToolCallResult> {
+    const entityId = readOptionalString(args, 'entityId')?.trim() ?? '';
+    if (entityId === '') {
+      return makeToolJsonResult({ error: 'entityId is required' }, true);
+    }
+
+    const dirRaw = readOptionalString(args, 'direction')?.trim();
+    if (dirRaw !== undefined && dirRaw !== 'both' && dirRaw !== 'upstream' && dirRaw !== 'downstream') {
+      return makeToolJsonResult(
+        { error: `Invalid direction "${dirRaw}"; expected both | upstream | downstream` },
+        true,
+      );
+    }
+
+    const maxDepthRaw = readOptionalNumber(args, 'maxDepth');
+    const envRaw = readOptionalString(args, 'env')?.trim();
+    const includeMarkdown = readOptionalBoolean(args, 'includeMarkdown') ?? true;
+
+    const ctx = await this.loadContext();
+    if (
+      envRaw !== undefined &&
+      envRaw !== '' &&
+      ctx.workspace.model.overlays?.[envRaw] === undefined
+    ) {
+      return makeToolJsonResult(
+        {
+          error: `Environment overlay not found: ${envRaw}`,
+          availableOverlays: Object.keys(ctx.workspace.model.overlays ?? {}).sort(compareAscii),
+        },
+        true,
+      );
+    }
+
+    const brief = buildPreChangeBrief(ctx.workspace, entityId, {
+      ...(maxDepthRaw !== undefined ? { maxDepth: maxDepthRaw } : {}),
+      ...(dirRaw !== undefined ? { direction: dirRaw as ImpactDirection } : {}),
+      ...(envRaw !== undefined && envRaw !== '' ? { envOverlayId: envRaw } : {}),
+    });
+    if (brief === null) {
+      return makeToolJsonResult(
+        {
+          error: `Entity not found: ${entityId}`,
+          availableEntityIds: Object.keys(ctx.workspace.model.entities).sort(compareAscii),
+        },
+        true,
+      );
+    }
+
+    const { briefMarkdown, ...structured } = brief;
+    return makeToolJsonResult({
+      ...structured,
+      ...(includeMarkdown ? { markdown: briefMarkdown } : {}),
+    });
+  }
+
+  private async toolCheckRules(args: Record<string, unknown>): Promise<McpToolCallResult> {
+    const envRaw = readOptionalString(args, 'env')?.trim();
+    const includePresets = readOptionalBoolean(args, 'includePresets') ?? false;
+    const includeMarkdown = readOptionalBoolean(args, 'includeMarkdown') ?? false;
+
+    const ctx = await this.loadContext();
+    if (
+      envRaw !== undefined &&
+      envRaw !== '' &&
+      ctx.workspace.model.overlays?.[envRaw] === undefined
+    ) {
+      return makeToolJsonResult(
+        {
+          error: `Environment overlay not found: ${envRaw}`,
+          availableOverlays: Object.keys(ctx.workspace.model.overlays ?? {}).sort(compareAscii),
+        },
+        true,
+      );
+    }
+
+    const report = evaluateArchitectureRules(ctx.workspace, {
+      ...(envRaw !== undefined && envRaw !== '' ? { envOverlayId: envRaw } : {}),
+    });
+
+    return makeToolJsonResult({
+      envOverlayId: envRaw !== undefined && envRaw !== '' ? envRaw : null,
+      rulesPath: WORKSPACE_FILE_PATHS.RULES,
+      ...report,
+      ...(includeMarkdown ? { markdown: formatFitnessReportMarkdown(report) } : {}),
+      ...(includePresets ? { presets: BUILTIN_ARCHITECTURE_RULE_PRESETS } : {}),
+    });
+  }
+
+  private async toolUpsertRule(args: Record<string, unknown>): Promise<McpToolCallResult> {
+    if (this.readOnly) {
+      return makeToolJsonResult(
+        { error: 'MCP server is running in --readonly mode; write tools are disabled.' },
+        true,
+      );
+    }
+
+    const ctx = await this.loadContext();
+    if (ctx.report.hasHardErrors) {
+      return makeToolJsonResult(
+        {
+          error:
+            'Write blocked: existing workspace contains Hard Validation Errors; fix corrupted files before editing rules.yaml.',
+          lint: ctx.report,
+        },
+        true,
+      );
+    }
+
+    const loadPresets = readOptionalBoolean(args, 'loadPresets') ?? false;
+    const del = readOptionalBoolean(args, 'delete') ?? false;
+    const dryRun = readOptionalBoolean(args, 'dryRun') ?? false;
+    const id = readOptionalString(args, 'id')?.trim() ?? '';
+
+    const currentRules: ArchitectureRule[] = structuredClone(ctx.workspace.rules ?? []);
+    let action: 'created' | 'updated' | 'deleted' | 'presets_loaded' = 'created';
+    let targetRuleId: string | null = id !== '' ? id : null;
+
+    if (loadPresets) {
+      const existingIds = new Set(currentRules.map((r) => r.id));
+      let added = 0;
+      for (const preset of BUILTIN_ARCHITECTURE_RULE_PRESETS) {
+        if (!existingIds.has(preset.id)) {
+          currentRules.push(structuredClone(preset));
+          existingIds.add(preset.id);
+          added += 1;
+        }
+      }
+      action = 'presets_loaded';
+      targetRuleId = added > 0 ? BUILTIN_ARCHITECTURE_RULE_PRESETS.map((p) => p.id).join(',') : null;
+    } else if (del) {
+      if (id === '') {
+        return makeToolJsonResult({ error: 'id is required when delete: true' }, true);
+      }
+      const idx = currentRules.findIndex((r) => r.id === id);
+      if (idx === -1) {
+        return makeToolJsonResult({ error: `Rule not found: ${id}` }, true);
+      }
+      currentRules.splice(idx, 1);
+      action = 'deleted';
+    } else {
+      if (!ID_PATTERN.test(id)) {
+        return makeToolJsonResult(
+          { error: `Invalid rule id "${id}": must match ^[a-z][a-z0-9_-]{1,63}$` },
+          true,
+        );
+      }
+      const name = readOptionalString(args, 'name')?.trim() ?? '';
+      if (name === '') {
+        return makeToolJsonResult({ error: 'name is required when creating or updating a rule' }, true);
+      }
+      const kind = readOptionalString(args, 'kind')?.trim() ?? '';
+      const severity = readOptionalString(args, 'severity')?.trim() ?? 'warning';
+      // 通过标准规则 YAML 解析器严格校验全部字段与枚举
+      const candidateYaml = serializeArchitectureRulesYaml([
+        {
+          ...(args as unknown as ArchitectureRule),
+          id,
+          name,
+          kind: kind as ArchitectureRule['kind'],
+          severity: severity as ArchitectureRule['severity'],
+        },
+      ]);
+      const parseDiags: DiagnosticItem[] = [];
+      const validated = parseArchitectureRulesYaml(candidateYaml, parseDiags, WORKSPACE_FILE_PATHS.RULES);
+      if (parseDiags.some((d) => d.severity === 'error') || validated.length !== 1 || validated[0] === undefined) {
+        return makeToolJsonResult(
+          {
+            error:
+              parseDiags.map((d) => d.message).join('; ') ||
+              'Invalid architecture rule specification',
+            diagnostics: parseDiags,
+          },
+          true,
+        );
+      }
+      const normalizedRule = validated[0];
+      const existingIdx = currentRules.findIndex((r) => r.id === id);
+      if (existingIdx >= 0) {
+        currentRules[existingIdx] = normalizedRule;
+        action = 'updated';
+      } else {
+        currentRules.push(normalizedRule);
+        action = 'created';
+      }
+    }
+
+    const nextWorkspace: WorkspaceState = {
+      ...ctx.workspace,
+      ...(currentRules.length > 0 ? { rules: currentRules } : {}),
+    };
+    if (currentRules.length === 0) {
+      delete nextWorkspace.rules;
+    }
+
+    const prevText = ctx.rawFiles[WORKSPACE_FILE_PATHS.RULES] ?? '';
+    const nextText =
+      currentRules.length > 0
+        ? serializeArchitectureRulesYaml(currentRules, nextWorkspace.config.schemaVersion)
+        : '';
+
+    const writtenFiles: string[] = [];
+    const deletedFiles: string[] = [];
+    const diffs: Record<string, ReturnType<typeof computeLineDiff>> = {};
+    if (nextText !== prevText) {
+      diffs[WORKSPACE_FILE_PATHS.RULES] = computeLineDiff(prevText, nextText);
+      if (currentRules.length > 0) {
+        writtenFiles.push(WORKSPACE_FILE_PATHS.RULES);
+        if (!dryRun) {
+          await this.host.writeWorkspaceFileAtomic(WORKSPACE_FILE_PATHS.RULES, nextText);
+        }
+      } else {
+        deletedFiles.push(WORKSPACE_FILE_PATHS.RULES);
+        if (!dryRun && this.host.deleteWorkspaceFile !== undefined) {
+          await this.host.deleteWorkspaceFile(WORKSPACE_FILE_PATHS.RULES);
+        }
+      }
+    }
+
+    const evaluation = evaluateArchitectureRules(nextWorkspace);
+    return makeToolJsonResult({
+      action,
+      ruleId: targetRuleId,
+      dryRun,
+      writtenFiles,
+      deletedFiles,
+      diffs,
+      evaluation,
     });
   }
 

@@ -99,11 +99,14 @@ describe('v0.7 · 本地 MCP Server（JSON-RPC 2.0 协议、语义读写隔离�
       method: 'tools/list',
     });
     const toolsList = (toolsResp?.result as { tools: Array<{ name: string }> }).tools;
-    expect(toolsList.length).toBe(21);
+    expect(toolsList.length).toBe(24);
     expect(toolsList.some((t) => t.name === 'arch_get_entity_context')).toBe(true);
     expect(toolsList.some((t) => t.name === 'arch_get_data_models')).toBe(true);
     expect(toolsList.some((t) => t.name === 'arch_analyze_impact')).toBe(true);
     expect(toolsList.some((t) => t.name === 'arch_export_rfc')).toBe(true);
+    expect(toolsList.some((t) => t.name === 'arch_pre_change_brief')).toBe(true);
+    expect(toolsList.some((t) => t.name === 'arch_check_rules')).toBe(true);
+    expect(toolsList.some((t) => t.name === 'arch_upsert_rule')).toBe(true);
     expect(toolsList.some((t) => t.name === 'arch_upsert_entity')).toBe(true);
     expect(toolsList.some((t) => t.name === 'arch_upsert_flow')).toBe(true);
     expect(toolsList.some((t) => t.name === 'arch_upsert_adr')).toBe(true);
@@ -267,9 +270,9 @@ describe('v0.7 · 本地 MCP Server（JSON-RPC 2.0 协议、语义读写隔离�
     expect(badRelPayload.isError).toBe(true);
     expect(host.writtenPaths).toEqual(['model/entities.yaml']);
 
-    // 4. --readonly 模式隐藏写工具并拒绝写调用（只读工具含 arch_lint_canvas、arch_get_data_models、arch_analyze_impact、arch_export_rfc 共 10 个）
+    // 4. --readonly 模式隐藏写工具并拒绝写调用（只读工具含 arch_lint_canvas、arch_get_data_models、arch_analyze_impact、arch_export_rfc、arch_pre_change_brief、arch_check_rules 共 12 个）
     const roServer = new ArchMcpServer(host, { readOnly: true });
-    expect(roServer.getTools().length).toBe(10);
+    expect(roServer.getTools().length).toBe(12);
     const roWriteResp = await roServer.handleRequest({
       jsonrpc: '2.0',
       id: 23,

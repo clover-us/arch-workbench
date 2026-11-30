@@ -10,6 +10,7 @@ import {
   type ProjectTemplateId,
 } from '../core/schema/projectTemplates';
 import { createSeedWorkspace } from '../core/schema/seedWorkspace';
+import { BUILTIN_ARCHITECTURE_RULE_PRESETS } from '../core/engine/fitnessRules';
 import { serializeWorkspace } from '../core/engine/serializer';
 import {
   findFlowForEndpoint,
@@ -565,6 +566,8 @@ export interface WorkspaceStoreState {
   renameProject: (projectId: string, name: string, description?: string) => void;
   removeProjectFromList: (projectId: string) => void;
   discoverDefaultLocalProject: () => Promise<void>;
+  /** v0.14 载入推荐内置架构契约治理规则至 .arch/rules.yaml（仅脏写 rules.yaml） */
+  loadPresetArchitectureRules: () => number;
 }
 
 function getDefaultViewport(viewId: string): ViewportState {
@@ -4920,6 +4923,35 @@ export const useWorkspaceStore = create<WorkspaceStoreState>((set, get) => {
         saveProjectRegistry(projects);
         set({ projects });
       }
+    },
+
+    loadPresetArchitectureRules: () => {
+      const state = get();
+      const existingIds = new Set((state.workspace.rules ?? []).map((r) => r.id));
+      const toAdd = BUILTIN_ARCHITECTURE_RULE_PRESETS.filter((p) => !existingIds.has(p.id));
+      if (toAdd.length === 0) return 0;
+
+      const doOps: PatchOp[] = toAdd.map((rule) => ({
+        target: 'rule',
+        action: 'upsert',
+        id: rule.id,
+        value: structuredClone(rule),
+      }));
+      const undoOps: PatchOp[] = toAdd.map((rule) => ({
+        target: 'rule',
+        action: 'delete',
+        id: rule.id,
+      }));
+
+      get().dispatchCommand({
+        commandId: nextCommandId('model'),
+        timestamp: Date.now(),
+        track: 'model',
+        label: `载入 ${toAdd.length} 条推荐架构治理规则`,
+        doOps,
+        undoOps,
+      });
+      return toAdd.length;
     },
   };
 });

@@ -4,11 +4,19 @@ import path from 'node:path';
 import { computeAutoLayout, type LayoutDirection } from '../core/engine/autoLayout';
 import { lintWorkspaceCanvas } from '../core/engine/canvasLint';
 import {
+  BUILTIN_ARCHITECTURE_RULE_PRESETS,
+  evaluateArchitectureRules,
+  formatFitnessReportMarkdown,
+  formatFitnessReportText,
+  serializeArchitectureRulesYaml,
+} from '../core/engine/fitnessRules';
+import {
   analyzeEntityImpact,
   formatImpactReportMarkdown,
   type ImpactDirection,
 } from '../core/engine/impactAnalysis';
 import { applyEnvironmentOverlayToWorkspace } from '../core/engine/overlays';
+import { buildPreChangeBrief } from '../core/engine/preChangeBrief';
 import { generateArchitectureRfcBundle, type RfcSvgMode } from '../core/engine/rfcExporter';
 import {
   computeSemanticDiff,
@@ -40,7 +48,7 @@ import { runStdioMcpLoop } from '../mcp/stdioLoop';
 import { loadArchFilesFromDir, loadArchFilesFromGitRef } from './gitLoader';
 import { rasterizeSvgToPng } from './svgRasterizer';
 
-const CLI_VERSION = '0.13.1';
+const CLI_VERSION = '0.14.0';
 
 interface ParsedFlags {
   positionals: string[];
@@ -81,6 +89,8 @@ function parseArgs(argv: string[]): ParsedFlags {
             'to-staging',
             'force',
             'canvas-lint',
+            'no-rules',
+            'init',
             'populate',
             'keep-pinned',
             'keep-waypoints',
@@ -138,7 +148,9 @@ function printHelp(): void {
       'Commands:',
       '  init       [dir]    初始化标准 .arch/ 最小合法骨架（零 Error / 零 Warning，可直接 arch scan）',
       '  workspaces [dir]    扫描并列出目录下所有 .arch/ 架构工作区（支持多项目大仓）',
-      '  validate   [dir]    校验 .arch/ 契约、语义一致性及可选画布可读性（CI 门禁）',
+      '  validate   [dir]    校验 .arch/ 契约、架构治理规则及可选画布可读性（CI 门禁）',
+      '  rules      [dir]    评估或初始化 .arch/rules.yaml 架构契约治理规则',
+      '  brief <id> [dir]    生成面向 AI / 研发的变更前架构简报（拓扑/数据约束/影响面/规则/清单）',
       '  layout     [dir]    纯 TS 确定性自动分层排版（按真实卡片宽高避障，仅更新 views/*.view.yaml）',
       '  summary    [dir]    输出工作区拓扑、视图、链路与健康摘要',
       '  diff     [dir]      计算架构语义级 Diff（默认对比 Git HEAD，支持 Markdown 贴 PR）',
@@ -160,8 +172,18 @@ function printHelp(): void {
       '  init:      --name <name>                 工作区显示名称（默认取目录名）',
       '             --id <id>                     工作区标识符（snake_case，默认自动推导）',
       '             --force                       覆盖已有 .arch/ 目录中的基础骨架文件',
-      '  validate:  --strict                      将 Soft Warning (W_*) 也视为失败（退出码 1）',
+      '  validate:  --strict                      将 Soft Warning (W_*) 与规则警告也视为失败（退出码 1）',
       '             --canvas-lint                 附加渲染前画布可读性检查（节点重叠/边穿卡/标签遮挡/离群）',
+      '             --no-rules                    跳过 .arch/rules.yaml 架构治理规则校验',
+      '  rules:     --init                        初始化推荐架构契约规则至 .arch/rules.yaml（配合 --force 合并）',
+      '             --env <overlayId>             可选：叠加环境视角后评估规则',
+      '             --strict                      规则 Warning 也返回退出码 1',
+      '             --format <text|markdown|json> 输出格式（默认 text）',
+      '  brief:     -e, --entity <entityId>       目标实体 ID（也可直接作为首个位置参数传入）',
+      '             -d, --depth <1..5>            最大影响面跳数（默认 2）',
+      '             --direction <both|upstream|downstream> 影响面方向（默认 both）',
+      '             --env <overlayId>             可选：叠加环境视角生成简报',
+      '             --format <markdown|json>      输出格式（默认 markdown）',
       '  layout:    --view <viewId|all>           排版指定视图或全部视图（默认 all）',
       '             --direction <LR|TB>           主流向（默认 LR）',
       '             --lod <macro|standard|detail> 卡片尺寸基准粒度（默认 architecture=standard / er=detail）',
@@ -229,12 +251,19 @@ async function cmdValidate(parsed: ParsedFlags): Promise<number> {
   const targetDir = resolveTargetDir(parsed);
   const strict = getBoolFlag(parsed.flags, 'strict');
   const canvasLint = getBoolFlag(parsed.flags, 'canvas-lint');
+  const skipRules = getBoolFlag(parsed.flags, 'no-rules');
   const asJson = getBoolFlag(parsed.flags, 'json');
 
   const { host, workspace, report } = await loadValidatedWorkspace(targetDir);
   const canvasResult = canvasLint ? lintWorkspaceCanvas(workspace) : null;
+  const ruleReport = !skipRules ? evaluateArchitectureRules(workspace) : null;
   const allWarnings = canvasResult !== null ? [...report.warnings, ...canvasResult.warnings] : report.warnings;
-  const failed = report.errors.length > 0 || (strict && allWarnings.length > 0);
+  const ruleErrors = ruleReport?.errorCount ?? 0;
+  const ruleWarnings = ruleReport?.warningCount ?? 0;
+  const failed =
+    report.errors.length > 0 ||
+    ruleErrors > 0 ||
+    (strict && (allWarnings.length > 0 || ruleWarnings > 0));
 
   if (asJson) {
     process.stdout.write(
@@ -243,12 +272,16 @@ async function cmdValidate(parsed: ParsedFlags): Promise<number> {
           ok: !failed,
           strict,
           canvasLint,
+          rulesChecked: !skipRules,
           workspaceName: workspace.config.name,
           archDir: host.getArchDir(),
           errorCount: report.errors.length,
           warningCount: allWarnings.length,
+          ruleErrorCount: ruleErrors,
+          ruleWarningCount: ruleWarnings,
           errors: report.errors,
           warnings: allWarnings,
+          ...(ruleReport !== null ? { rules: ruleReport } : {}),
           ...(canvasResult !== null ? { canvasViews: canvasResult.views } : {}),
         },
         null,
@@ -257,9 +290,13 @@ async function cmdValidate(parsed: ParsedFlags): Promise<number> {
     );
   } else {
     const status = failed ? 'FAIL' : 'PASS';
+    const rulesSummary =
+      ruleReport !== null && ruleReport.ruleCount > 0
+        ? ` | Rules: ${ruleErrors} err / ${ruleWarnings} warn (${ruleReport.enabledRuleCount} enabled)`
+        : '';
     process.stdout.write(
       `[${status}] ${workspace.config.name} (${host.getArchDir()})\n` +
-        `  Errors: ${report.errors.length} | Warnings: ${allWarnings.length}${strict ? ' (strict mode)' : ''}${canvasLint ? ' (+canvas-lint)' : ''}\n`,
+        `  Errors: ${report.errors.length} | Warnings: ${allWarnings.length}${rulesSummary}${strict ? ' (strict mode)' : ''}${canvasLint ? ' (+canvas-lint)' : ''}\n`,
     );
     for (const err of report.errors) {
       process.stdout.write(`  [ERROR ${err.code}] ${err.message} (${err.filePath ?? '-'})\n`);
@@ -267,9 +304,144 @@ async function cmdValidate(parsed: ParsedFlags): Promise<number> {
     for (const warn of allWarnings) {
       process.stdout.write(`  [WARN  ${warn.code}] ${warn.message} (${warn.filePath ?? '-'})\n`);
     }
+    if (ruleReport !== null) {
+      for (const v of ruleReport.violations) {
+        const tag = v.severity === 'error' ? 'RULE_ERR ' : 'RULE_WARN';
+        process.stdout.write(`  [${tag} ${v.ruleId}] ${v.message} (${v.filePath})\n`);
+        if (v.suggestion !== undefined) {
+          process.stdout.write(`    ↳ 建议: ${v.suggestion}\n`);
+        }
+      }
+    }
   }
 
   return failed ? 1 : 0;
+}
+
+async function cmdRules(parsed: ParsedFlags): Promise<number> {
+  const targetDir = resolveTargetDir(parsed);
+  const initPresets = getBoolFlag(parsed.flags, 'init');
+  const force = getBoolFlag(parsed.flags, 'force');
+  const strict = getBoolFlag(parsed.flags, 'strict');
+  const asJson = getBoolFlag(parsed.flags, 'json');
+  const format = (getStringFlag(parsed.flags, 'format') ?? (asJson ? 'json' : 'text')).toLowerCase();
+  const envOverlay = getStringFlag(parsed.flags, 'env');
+
+  const { host, workspace, report } = await loadValidatedWorkspace(targetDir);
+
+  if (initPresets) {
+    if (report.hasHardErrors) {
+      throw new Error('工作区存在 Hard Validation Errors，阻断写入 .arch/rules.yaml');
+    }
+    const existing = workspace.rules ?? [];
+    if (existing.length > 0 && !force) {
+      process.stdout.write(
+        `[SKIP] .arch/rules.yaml 已存在 ${existing.length} 条规则（如需合并推荐预设请追加 --force）。\n`,
+      );
+      return 0;
+    }
+    const merged = [...existing];
+    const seen = new Set(merged.map((r) => r.id));
+    for (const preset of BUILTIN_ARCHITECTURE_RULE_PRESETS) {
+      if (!seen.has(preset.id)) {
+        merged.push(structuredClone(preset));
+        seen.add(preset.id);
+      }
+    }
+    await host.writeWorkspaceFileAtomic(
+      WORKSPACE_FILE_PATHS.RULES,
+      serializeArchitectureRulesYaml(merged, workspace.config.schemaVersion),
+    );
+    const afterReport = evaluateArchitectureRules({ ...workspace, rules: merged });
+    if (format === 'json') {
+      process.stdout.write(
+        `${JSON.stringify({ ok: true, rulesPath: WORKSPACE_FILE_PATHS.RULES, ruleCount: merged.length, evaluation: afterReport }, null, 2)}\n`,
+      );
+    } else {
+      process.stdout.write(
+        `[INIT] 已写入 ${merged.length} 条架构契约规则至 ${path.join(host.getArchDir(), WORKSPACE_FILE_PATHS.RULES)}\n`,
+      );
+      process.stdout.write(formatFitnessReportText(afterReport));
+    }
+    return 0;
+  }
+
+  if (envOverlay !== undefined && workspace.model.overlays?.[envOverlay] === undefined) {
+    throw new Error(`未找到环境叠加层 "${envOverlay}"`);
+  }
+
+  const ruleReport = evaluateArchitectureRules(workspace, {
+    ...(envOverlay !== undefined ? { envOverlayId: envOverlay } : {}),
+  });
+  const failed = ruleReport.errorCount > 0 || (strict && ruleReport.warningCount > 0);
+
+  if (format === 'json') {
+    process.stdout.write(
+      `${JSON.stringify({ ok: !failed, envOverlay: envOverlay ?? null, ...ruleReport }, null, 2)}\n`,
+    );
+  } else if (format === 'markdown' || format === 'md') {
+    process.stdout.write(formatFitnessReportMarkdown(ruleReport));
+  } else {
+    process.stdout.write(formatFitnessReportText(ruleReport));
+  }
+
+  return failed ? 1 : 0;
+}
+
+async function cmdBrief(parsed: ParsedFlags): Promise<number> {
+  const entityFlag = getStringFlag(parsed.flags, 'entity', 'e');
+  const workspaceFlag = getStringFlag(parsed.flags, 'workspace', 'w');
+  let entityId = entityFlag;
+  let targetDir = workspaceFlag ?? process.env['ARCH_WORKBENCH_WORKSPACE'] ?? process.cwd();
+
+  if (entityId === undefined) {
+    entityId = parsed.positionals[0];
+    if (workspaceFlag === undefined && parsed.positionals[1] !== undefined) {
+      targetDir = parsed.positionals[1];
+    }
+  } else if (workspaceFlag === undefined && parsed.positionals[0] !== undefined) {
+    targetDir = parsed.positionals[0];
+  }
+
+  if (entityId === undefined || entityId.trim() === '') {
+    throw new Error('请指定目标实体 ID，例如：arch brief svc_order 或 arch brief -e tbl_orders');
+  }
+
+  const depthRaw = getStringFlag(parsed.flags, 'depth', 'd');
+  const maxDepth = depthRaw !== undefined ? Number(depthRaw) : 2;
+  if (!Number.isFinite(maxDepth) || maxDepth < 1 || maxDepth > 5) {
+    throw new Error(`无效 --depth "${depthRaw}"，仅支持 1..5`);
+  }
+
+  const dirRaw = (getStringFlag(parsed.flags, 'direction') ?? 'both').toLowerCase();
+  if (dirRaw !== 'both' && dirRaw !== 'upstream' && dirRaw !== 'downstream') {
+    throw new Error(`无效 --direction "${dirRaw}"，仅支持 both | upstream | downstream`);
+  }
+
+  const envOverlay = getStringFlag(parsed.flags, 'env');
+  const asJson = getBoolFlag(parsed.flags, 'json');
+  const format = (getStringFlag(parsed.flags, 'format') ?? (asJson ? 'json' : 'markdown')).toLowerCase();
+
+  const { workspace } = await loadValidatedWorkspace(targetDir);
+  if (envOverlay !== undefined && workspace.model.overlays?.[envOverlay] === undefined) {
+    throw new Error(`未找到环境叠加层 "${envOverlay}"`);
+  }
+
+  const brief = buildPreChangeBrief(workspace, entityId.trim(), {
+    maxDepth,
+    direction: dirRaw as ImpactDirection,
+    ...(envOverlay !== undefined ? { envOverlayId: envOverlay } : {}),
+  });
+  if (brief === null) {
+    throw new Error(`未找到实体 "${entityId}"`);
+  }
+
+  if (format === 'json') {
+    process.stdout.write(`${JSON.stringify(brief, null, 2)}\n`);
+  } else {
+    process.stdout.write(brief.briefMarkdown);
+  }
+  return 0;
 }
 
 async function cmdWorkspaces(parsed: ParsedFlags): Promise<number> {
@@ -1183,6 +1355,16 @@ async function main(): Promise<void> {
       }
       case 'validate': {
         const code = await cmdValidate(parsed);
+        process.exit(code);
+        break;
+      }
+      case 'rules': {
+        const code = await cmdRules(parsed);
+        process.exit(code);
+        break;
+      }
+      case 'brief': {
+        const code = await cmdBrief(parsed);
         process.exit(code);
         break;
       }

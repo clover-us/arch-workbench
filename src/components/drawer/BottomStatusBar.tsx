@@ -1,5 +1,6 @@
 import { useMemo, useState } from 'react';
 import { AlertCircle, AlertTriangle, Check, CheckCircle2, Code2, Container, Database, FileCode2, FolderOpen, GitBranch, ShieldCheck } from 'lucide-react';
+import { evaluateArchitectureRules } from '../../core/engine/fitnessRules';
 import { applyEnvironmentOverlayToModel } from '../../core/engine/overlays';
 import { useWorkspaceStore, type DrawerTab } from '../../store/useWorkspaceStore';
 import { getCachedViewCanvasLint } from '../../utils/canvasLintCache';
@@ -34,11 +35,16 @@ export function BottomStatusBar({ stats }: BottomStatusBarProps) {
     () => getCachedViewCanvasLint(effectiveModel, activeView)?.warnings.length ?? 0,
     [effectiveModel, activeView],
   );
+  const fitnessReport = useMemo(
+    () => evaluateArchitectureRules(workspace, { envOverlayId: activeEnvOverlayId }),
+    [workspace, activeEnvOverlayId],
+  );
 
   const dirtyCount = fileStatuses.filter((f) => f.dirty).length;
   const errorCount = validationReport.errors.length;
   const warningCount = validationReport.warnings.length;
-  const totalLintCount = errorCount + warningCount + canvasLintCount;
+  const ruleViolationCount = fitnessReport.violations.length;
+  const totalLintCount = errorCount + warningCount + canvasLintCount + ruleViolationCount;
 
   const noiseReductionPct =
     stats.rawEdgeCount > 0
@@ -134,18 +140,22 @@ export function BottomStatusBar({ stats }: BottomStatusBarProps) {
           onClick={() => toggleDrawerTab('lint')}
           className="ml-1 inline-flex items-center gap-1.5 rounded px-1.5 py-1 leading-none hover:bg-slate-500/15"
         >
-          {errorCount > 0 ? (
+          {errorCount > 0 || fitnessReport.errorCount > 0 ? (
             <>
               <AlertCircle className="h-3.5 w-3.5 shrink-0 text-rose-400" />
               <span className="tabular-nums leading-none text-rose-400">
-                {errorCount} 错误{warningCount > 0 ? ` / ${warningCount} 警告` : ''}
+                {errorCount + fitnessReport.errorCount} 错误
+                {warningCount + fitnessReport.warningCount > 0
+                  ? ` / ${warningCount + fitnessReport.warningCount} 警告`
+                  : ''}
               </span>
             </>
-          ) : warningCount > 0 ? (
+          ) : warningCount > 0 || fitnessReport.warningCount > 0 ? (
             <>
               <AlertTriangle className="h-3.5 w-3.5 shrink-0 text-amber-400" />
               <span className="tabular-nums leading-none text-amber-400">
-                {warningCount} 警告{canvasLintCount > 0 ? ` · ${canvasLintCount} 排版` : ''}
+                {warningCount + fitnessReport.warningCount} 警告
+                {canvasLintCount > 0 ? ` · ${canvasLintCount} 排版` : ''}
               </span>
             </>
           ) : canvasLintCount > 0 ? (

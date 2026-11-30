@@ -240,6 +240,10 @@ export function buildToolDefinitions(readOnly: boolean): McpToolDefinition[] {
             type: 'string',
             description: 'Optional custom RFC title.',
           },
+          env: {
+            type: 'string',
+            description: 'Optional environment overlay ID (from model/overlays/<env>.yaml) to apply before exporting.',
+          },
           includeHtml: {
             type: 'boolean',
             description: 'Include self-contained interactive HTML document in the response (default: false to keep payload concise).',
@@ -247,6 +251,62 @@ export function buildToolDefinitions(readOnly: boolean): McpToolDefinition[] {
           includeSvgAssets: {
             type: 'boolean',
             description: 'Include full SVG source texts map in the response (default: false; asset paths & counts are always returned).',
+          },
+        },
+        additionalProperties: false,
+      },
+    },
+    {
+      name: 'arch_pre_change_brief',
+      description:
+        'Single-call Pre-Change Architecture Brief optimized for AI Coding Agents BEFORE editing code: aggregates target entity definition, API/column/PII contracts, 1-hop neighborhood, related ER/Cache/Event schema constraints, multi-hop Blast Radius, impacted P0/P1/P2 business flows, linked ADRs, active/violated Architecture Fitness Rules (.arch/rules.yaml), and an actionable checklist.',
+      inputSchema: {
+        type: 'object',
+        properties: {
+          entityId: {
+            type: 'string',
+            description: 'Exact target Entity.id to inspect before code changes (e.g. svc_order, tbl_orders, db_order).',
+          },
+          maxDepth: {
+            type: 'number',
+            description: 'Maximum Blast Radius propagation hops (1..5, default: 2).',
+          },
+          direction: {
+            type: 'string',
+            enum: ['both', 'upstream', 'downstream'],
+            description: 'Impact propagation direction (default: both).',
+          },
+          env: {
+            type: 'string',
+            description: 'Optional environment overlay ID (e.g. prod, staging) to apply before building the brief.',
+          },
+          includeMarkdown: {
+            type: 'boolean',
+            description: 'Include formatted Markdown brief ready for prompt injection (default: true).',
+          },
+        },
+        required: ['entityId'],
+        additionalProperties: false,
+      },
+    },
+    {
+      name: 'arch_check_rules',
+      description:
+        'Evaluate declarative Architecture Fitness Rules defined in .arch/rules.yaml (forbid_relation, require_fields, forbid_cycle, max_degree, require_relation_policy) against the workspace model and return structured violations, pass/fail status, and remediation suggestions.',
+      inputSchema: {
+        type: 'object',
+        properties: {
+          env: {
+            type: 'string',
+            description: 'Optional environment overlay ID to apply before evaluating rules.',
+          },
+          includePresets: {
+            type: 'boolean',
+            description: 'If true, also return built-in starter rule presets for reference (default: false).',
+          },
+          includeMarkdown: {
+            type: 'boolean',
+            description: 'Include formatted Markdown compliance table (default: false).',
           },
         },
         additionalProperties: false,
@@ -718,6 +778,131 @@ export function buildToolDefinitions(readOnly: boolean): McpToolDefinition[] {
         additionalProperties: false,
       },
     },
+    {
+      name: 'arch_upsert_rule',
+      description:
+        'Create, update, or delete an Architecture Fitness Rule in .arch/rules.yaml (or load built-in starter rule presets via loadPresets: true). Strictly writes ONLY rules.yaml without touching model/*.yaml or views/*.view.yaml.',
+      inputSchema: {
+        type: 'object',
+        properties: {
+          id: {
+            type: 'string',
+            description: 'Rule ID (snake_case, e.g. rule_no_external_to_db). Required unless loadPresets is true.',
+          },
+          delete: {
+            type: 'boolean',
+            description: 'If true, delete the rule with matching id from .arch/rules.yaml.',
+          },
+          loadPresets: {
+            type: 'boolean',
+            description: 'If true, merge built-in starter governance rules (layered isolation, P0 owner/sla, no sync cycles, cache TTL) without overwriting existing rule IDs.',
+          },
+          name: {
+            type: 'string',
+            description: 'Human-readable rule title.',
+          },
+          description: {
+            type: 'string',
+            description: 'Optional rationale for the rule.',
+          },
+          severity: {
+            type: 'string',
+            enum: ['error', 'warning'],
+            description: 'Violation severity (error fails CI arch validate; warning fails --strict).',
+          },
+          enabled: {
+            type: 'boolean',
+            description: 'Whether rule is active (default: true).',
+          },
+          kind: {
+            type: 'string',
+            enum: [
+              'forbid_relation',
+              'require_fields',
+              'forbid_cycle',
+              'max_degree',
+              'require_relation_policy',
+            ],
+            description: 'Rule evaluation kind.',
+          },
+          from: {
+            type: 'object',
+            description: 'Source EntityRuleSelector ({ kinds, ids, excludeIds, parentIds, tiers, securityZones, namePattern }).',
+          },
+          to: {
+            type: 'object',
+            description: 'Target EntityRuleSelector for forbid_relation / require_relation_policy.',
+          },
+          target: {
+            type: 'object',
+            description: 'Target EntityRuleSelector for require_fields / max_degree.',
+          },
+          scope: {
+            type: 'object',
+            description: 'Graph scope EntityRuleSelector for forbid_cycle.',
+          },
+          relationKinds: {
+            type: 'array',
+            items: { type: 'string', enum: ['sync', 'async', 'data_rw', 'foreign_key', 'depends'] },
+            description: 'Optional relation kinds filter.',
+          },
+          crossDomainOnly: {
+            type: 'boolean',
+            description: 'If true, only evaluate relations crossing distinct top-level Domains.',
+          },
+          protocols: {
+            type: 'array',
+            items: { type: 'string' },
+            description: 'For forbid_relation: restrict to specific protocols (case-insensitive).',
+          },
+          requiredFields: {
+            type: 'array',
+            items: { type: 'string' },
+            description: 'For require_fields: required dot-paths (e.g. spec.owner, spec.sla, spec.ttl, summary, tech).',
+          },
+          direction: {
+            type: 'string',
+            enum: ['in', 'out', 'total'],
+            description: 'For max_degree: degree direction (default: out).',
+          },
+          max: {
+            type: 'number',
+            description: 'For max_degree: maximum allowed relation count.',
+          },
+          allowedRelationKinds: {
+            type: 'array',
+            items: { type: 'string', enum: ['sync', 'async', 'data_rw', 'foreign_key', 'depends'] },
+            description: 'For require_relation_policy: whitelist of allowed RelationKind values.',
+          },
+          allowedProtocols: {
+            type: 'array',
+            items: { type: 'string' },
+            description: 'For require_relation_policy: whitelist of allowed protocols (case-insensitive).',
+          },
+          requireTimeoutMs: {
+            type: 'boolean',
+            description: 'For require_relation_policy: require timeoutMs to be declared.',
+          },
+          maxTimeoutMs: {
+            type: 'number',
+            description: 'For require_relation_policy: maximum allowed timeoutMs.',
+          },
+          requireLabel: {
+            type: 'boolean',
+            description: 'For require_relation_policy: require non-empty relation label.',
+          },
+          suggestion: {
+            type: 'string',
+            description: 'Optional remediation hint shown on violations.',
+          },
+          dryRun: {
+            type: 'boolean',
+            description: 'If true, preview resulting rules.yaml diff and evaluation report without writing to disk.',
+          },
+        },
+        additionalProperties: false,
+      },
+    },
   ];
 
   const scanTool: McpToolDefinition = {
@@ -743,7 +928,7 @@ export const RESOURCE_DEFINITIONS: McpResourceDefinition[] = [
   {
     uri: 'arch://workspace/summary',
     name: 'Workspace Architecture Summary',
-    description: 'Structured JSON summary of entities, relations, flows, views, and lint status.',
+    description: 'Structured JSON summary of entities, relations, flows, views, rules, and lint status.',
     mimeType: 'application/json',
   },
   {
@@ -774,6 +959,12 @@ export const RESOURCE_DEFINITIONS: McpResourceDefinition[] = [
     uri: 'arch://model/adrs.yaml',
     name: 'Architecture Decision Records (model/adrs.yaml)',
     description: 'First-class ADRs recording architectural rationale, status, and linked entities/relations.',
+    mimeType: 'text/yaml',
+  },
+  {
+    uri: 'arch://rules.yaml',
+    name: 'Architecture Fitness Rules (rules.yaml)',
+    description: 'Declarative governance constraints evaluated across UI Lint, CLI validate/rules, and MCP.',
     mimeType: 'text/yaml',
   },
   {

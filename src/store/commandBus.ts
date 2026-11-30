@@ -1,5 +1,6 @@
 import type {
   ArchitectureDecisionRecord,
+  ArchitectureRule,
   EdgeProjection,
   Entity,
   EnvironmentOverlay,
@@ -23,6 +24,7 @@ export interface PatchOp {
     | 'flow'
     | 'adr'
     | 'overlay'
+    | 'rule'
     | 'view'
     | 'view_node'
     | 'view_edge'
@@ -38,6 +40,7 @@ export interface PatchOp {
     | Flow
     | ArchitectureDecisionRecord
     | EnvironmentOverlay
+    | ArchitectureRule
     | ViewDocument
     | NodeProjection
     | EdgeProjection
@@ -121,9 +124,19 @@ function isEdgeProjection(value: PatchOp['value']): value is EdgeProjection {
   );
 }
 
+function isRule(value: PatchOp['value']): value is ArchitectureRule {
+  return (
+    value !== undefined &&
+    'severity' in value &&
+    'kind' in value &&
+    'name' in value &&
+    'id' in value
+  );
+}
+
 /**
  * 不可变地将一组 PatchOp 应用到 WorkspaceState
- * 完整保留 model.adrs 与 model.overlays，严禁在普通模型编辑时静默丢失。
+ * 完整保留 model.adrs、model.overlays 与 workspace.rules，严禁在普通模型编辑时静默丢失。
  */
 export function applyPatchOps(
   workspace: WorkspaceState,
@@ -138,6 +151,7 @@ export function applyPatchOps(
   let nextAdrs = workspace.model.adrs;
   let nextOverlays = workspace.model.overlays;
   let nextViews = workspace.views;
+  let nextRules = workspace.rules;
 
   let entitiesCloned = false;
   let relationsCloned = false;
@@ -145,6 +159,7 @@ export function applyPatchOps(
   let adrsCloned = false;
   let overlaysCloned = false;
   let viewsCloned = false;
+  let rulesCloned = false;
 
   for (const op of ops) {
     switch (op.target) {
@@ -211,6 +226,24 @@ export function applyPatchOps(
           nextOverlays![op.id] = structuredClone(op.value);
         } else if (op.action === 'delete' && nextOverlays !== undefined) {
           delete nextOverlays[op.id];
+        }
+        break;
+      }
+      case 'rule': {
+        if (!rulesCloned) {
+          nextRules = [...(nextRules ?? [])];
+          rulesCloned = true;
+        }
+        if (op.action === 'upsert' && isRule(op.value)) {
+          const nextRule = structuredClone(op.value);
+          const idx = nextRules!.findIndex((r) => r.id === op.id);
+          if (idx >= 0) {
+            nextRules![idx] = nextRule;
+          } else {
+            nextRules!.push(nextRule);
+          }
+        } else if (op.action === 'delete' && nextRules !== undefined) {
+          nextRules = nextRules.filter((r) => r.id !== op.id);
         }
         break;
       }
@@ -334,11 +367,15 @@ export function applyPatchOps(
     }
   }
 
-  return {
+  const nextWorkspace: WorkspaceState = {
     config: nextConfig,
     model: nextModel,
     views: nextViews,
   };
+  if (nextRules !== undefined && nextRules.length > 0) {
+    nextWorkspace.rules = nextRules;
+  }
+  return nextWorkspace;
 }
 
 interface TrackStack {
