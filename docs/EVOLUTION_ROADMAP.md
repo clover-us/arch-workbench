@@ -27,8 +27,9 @@
 ## v0.7+ · 面向 AI 协作的原生工作流
 - **MCP Server 暴露：** 将 `.arch/model/*.yaml` 封装为只读/受控写入的 MCP 工具，让外部编程 Agent 在修改业务代码前先读懂系统拓扑与 ER 外键约束，并在 PR 阶段自动提交 `model/` 变更草案。
 
-## v0.8 → v0.13 · 已落地里程碑摘要
+## v0.8 → v0.14 · 已落地里程碑摘要
 - **v0.8–v0.9（Staging 候选层与独立 CLI）：** 落地 `.arch/staging/candidates.yaml` 置信度审阅流、`arch scan / check / diff / review / doc / impact` 零依赖 CLI，以及 Git 语义差异与 RFC 导出。
 - **v0.10–v0.11（时序图画布与 ADR / Overlay）：** 落地 `flow` 独立时序视图与瞬态预览、`PAR / ALT / LOOP / REF` 嵌套帧、生命线直连与列重排、ADR 决策记录及多环境 Overlay 差分。
 - **v0.12（多存储数据模型与视口治理）：** 扩展 `cache_key` / `event_schema` 实体、`schemas.yaml` 统一数据模型分区、L1/L2/L3 架构视图与 ER/Cache/Event/Lineage 视图准入规则。
 - **v0.13（桌面端安全加固与 60fps 渲染优化）：** 完成 Rust 原生宿主与安装器安全审计加固、SHA-256 校验更新闭环、A* 路由与拖拽 60fps 优化，以及 K8s/Protobuf/SQL/Staging 全解析器边界加固。
+- **v0.14（AI 治理中枢与架构契约规则引擎）：** 落地 `.arch/rules.yaml` 5 类声明式架构治理规则、`arch_pre_change_brief` 单次聚合变更前架构简报、MCP 24 工具与动态 Overlay/View 资源、`arch rules / brief` CLI 与 PR 规则门禁，以及底部 Lint 规则诊断面板。
