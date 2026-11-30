@@ -97,9 +97,9 @@ Phase 4 已确认通过。现在请执行 **Phase 5**：
 
 ## 演进阶段 Prompt（v0.4+ 示例）
 
-### 演进 A：接入 Tauri 2.0 + Go 本地文件同步层（v0.5）
+### 演进 A：接入 Tauri 2.0 + Rust 原生文件同步层（v0.5）
 
 ```text
 请阅读 `docs/EVOLUTION_ROADMAP.md` 中关于 v0.5 NativeFsAdapter 的章节与 `src/core/storage/adapter.ts`。
-在不改动 `src/core/engine/**` 任何业务逻辑的前提下，实现基于 Tauri IPC 与 Go `fsnotify` 的 `NativeFsAdapter`，严格遵守 SHA-256 防回声协议与原子替换落盘（tmp -> fsync -> rename），并补充本地集成测试方案。
+在不改动 `src/core/engine/**` 任何业务逻辑的前提下，实现基于 Tauri IPC 与 Rust `notify` 的 `NativeFsAdapter`，严格遵守 SHA-256 防回声协议与原子替换落盘（tmp -> sync_all -> rename），并补充本地集成测试方案。
 ```

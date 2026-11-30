@@ -88,3 +88,22 @@ jobs:
         run: |
           cargo check --manifest-path src-tauri/Cargo.toml
           cargo test --manifest-path src-tauri/Cargo.toml
+
+      - name: Check Windows custom installer compilation
+        if: matrix.os == 'windows-latest'
+        shell: pwsh
+        run: |
+          $placeholder = "src-tauri/target/release/arch-workbench-desktop.exe"
+          $createdPlaceholder = $false
+          if (-not (Test-Path $placeholder)) {
+            New-Item -ItemType Directory -Force -Path (Split-Path $placeholder) | Out-Null
+            [System.IO.File]::WriteAllBytes($placeholder, [byte[]]@(0x4D, 0x5A))
+            $createdPlaceholder = $true
+          }
+          try {
+            cargo check --manifest-path src-installer/Cargo.toml
+          } finally {
+            if ($createdPlaceholder -and (Test-Path $placeholder)) {
+              Remove-Item $placeholder -Force
+            }
+          }

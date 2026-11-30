@@ -1,4 +1,4 @@
-# Arch Workbench · 研构 (v0.13.0)
+# Arch Workbench · 研构 (v0.13.1)
 
 [![CI](https://github.com/clover-us/arch-workbench/actions/workflows/ci.yml/badge.svg)](https://github.com/clover-us/arch-workbench/actions/workflows/ci.yml)
 [![Release](https://github.com/clover-us/arch-workbench/actions/workflows/release.yml/badge.svg)](https://github.com/clover-us/arch-workbench/actions/workflows/release.yml)
@@ -37,8 +37,8 @@
 - **100+ 节点大图可读性：** 正交通道级边捆绑、一键 Domain 域级摘要折叠、以及按需唤出的迷你概览导航（`M`）。
 
 ### 5. 独立 `arch` CLI + 安装包内置本地 MCP Server（CI & AI 原生）
-- **单文件 `arch` CLI（`dist-cli/arch-cli.mjs`）：** 零额外依赖，支持 `init`、`workspaces`（多子工作区发现）、`validate`（CI 门禁 + `--canvas-lint` 渲染前画布可读性诊断）、`layout`（纯 TS 确定性自动分层排版）、`summary`、`diff`（语义级 Markdown Diff 贴 PR）、`export`（Headless 确定性 SVG / PNG 与 `--env` 环境叠加导出）、`scan`、`drift`、`review` 与 `mcp`，内置 PR 门禁模板 [arch-pr-gate.yml](docs/ci-examples/arch-pr-gate.yml)。
-- **内置本地 MCP Server（`dist-mcp/arch-mcp-server.mjs`）：** 随桌面安装包自动释放至 `<安装目录>/mcp/` 与 `<安装目录>/cli/`，暴露 **7 个 `arch://` 资源**与 **18 个工具**（含 `arch_upsert_flow`、`arch_upsert_adr`、`arch_manage_view`、`arch_apply_batch` 原子批量事务、`arch_lint_canvas` 画布诊断、`arch_auto_layout` 自动排版，严格运行期参数白名单与 Hard Error 写盘硬阻断）。
+- **单文件 `arch` CLI（`dist-cli/arch-cli.mjs`）：** 零额外依赖，支持 **13 个子命令**（`init`、`workspaces`、`validate` + `--canvas-lint`、`layout`、`summary`、`diff`、`export`、`doc` RFC 文档包导出、`impact` 变更影响面分析、`scan`、`drift`、`review` 与 `mcp`），内置 PR 门禁模板 [arch-pr-gate.yml](docs/ci-examples/arch-pr-gate.yml)。
+- **内置本地 MCP Server（`dist-mcp/arch-mcp-server.mjs`）：** 随桌面安装包自动释放至 `<安装目录>/mcp/` 与 `<安装目录>/cli/`，暴露 **7 个 `arch://` 资源**与 **21 个工具**（含 `arch_get_data_models`、`arch_analyze_impact`、`arch_export_rfc`、`arch_upsert_flow`、`arch_upsert_adr`、`arch_manage_view`、`arch_apply_batch` 原子批量事务、`arch_lint_canvas` 画布诊断、`arch_auto_layout` 自动排版，严格运行期参数白名单、源解析硬错误写阻断与多文件失败回滚）。
 
 ---
 
@@ -46,8 +46,8 @@
 
 ### 安装桌面端（Windows）
 直接前往 [GitHub Releases](https://github.com/clover-us/arch-workbench/releases) 下载：
-- `Arch.Workbench_0.13.0_x64-setup.exe`（无边框深黑曜石极光现代安装程序，内置 `mcp/arch-mcp-server.mjs` 与 `cli/arch-cli.mjs`）
-- `Arch.Workbench_0.13.0_x64_en-US.msi`（Windows Installer）
+- `Arch.Workbench_0.13.1_x64-setup.exe`（无边框深黑曜石极光现代安装程序，内置 `mcp/arch-mcp-server.mjs` 与 `cli/arch-cli.mjs`）
+- `Arch.Workbench_0.13.1_x64_en-US.msi`（Windows Installer）
 - `arch-cli.mjs` / `arch-mcp-server.mjs`（零依赖单文件 CLI 与 MCP Server）
 
 ### 本地开发与测试
@@ -56,7 +56,7 @@ npm install
 npm run typecheck   # TypeScript 严格模式检查
 npm run build:mcp   # 构建单文件 dist-mcp/arch-mcp-server.mjs
 npm run build:cli   # 构建单文件 dist-cli/arch-cli.mjs
-npm test            # 运行全部 18 套测试（65 项用例，含真实磁盘、CLI 与 MCP stdio E2E）
+npm test            # 运行全部 22 套测试（97 项用例，含真实磁盘、安全边界、CLI 与 MCP stdio E2E）
 npm run dev         # 启动前端开发服务器 (http://localhost:5173)
 ```
 
@@ -95,11 +95,13 @@ arch-workbench/
 │   │   ├── schema/          # 强类型契约、常量、种子数据与项目模板
 │   │   ├── engine/          # 校验器、确定性序列化、投影、A* 路由、DDL 同步、资产导入与漂移检测
 │   │   ├── storage/         # VirtualFsAdapter 与 NativeFsAdapter
-│   │   └── mcp/             # MCP JSON-RPC 2.0 协议与 18 工具纯 TS 内核
-│   ├── mcp/                 # Node.js stdio 运行时宿主
-│   ├── store/               # Zustand 双轨状态管理与指令总线
+│   │   └── mcp/             # MCP JSON-RPC 2.0 协议、工具定义与 21 工具纯 TS 内核
+│   ├── mcp/                 # Node.js stdio 运行时宿主与共享事件循环
+│   ├── cli/                 # 零依赖独立 arch CLI（13 子命令、Git Diff 加载与 SVG 光栅化）
+│   ├── store/               # Zustand 双轨状态管理与原子 PatchOp 指令总线
 │   ├── components/          # 全屏 SVG 画布、左侧导航与组件库、项目主页、浮层检查器与底部抽屉
-│   └── tests/               # 18 套自动化单元与集成/E2E 测试（65 项用例）
+│   └── tests/               # 22 套自动化单元与集成/E2E 测试（97 项用例）
 ├── src-tauri/               # Tauri 2.0 纯 Rust 桌面宿主（notify + sha2 + rfd + NSIS/WiX 定制）
+├── src-installer/           # 无边框现代 Windows 安装/卸载程序（白名单安全卸载）
 └── docs/                    # 演进路线图与架构决策记录（ADR）
 ```

@@ -19,7 +19,7 @@
 - **前端栈：** Vite + React 18 + TypeScript（`strict: true`）+ Tailwind CSS + Zustand + `lucide-react` + `js-yaml`
 - **测试栈：** Vitest
 - **渲染层：** 自研高锐度 SVG 矢量画布（零外部画布/流程图重依赖）
-- **存储抽象：** 通过 `WorkspaceStorageAdapter` 接口解耦。v0.3 首期实现 `VirtualFsAdapter`（浏览器端虚拟 `.arch/` 文件树 + 基线行级 Diff），v0.5 无缝替换为 Tauri 2.0 + Go 的 `NativeFsAdapter`。
+- **存储抽象：** 通过 `WorkspaceStorageAdapter` 接口解耦。v0.3 首期实现 `VirtualFsAdapter`（浏览器端虚拟 `.arch/` 文件树 + 基线行级 Diff），v0.5+ 已无缝扩展为 Tauri 2.0 + 纯 Rust 宿主的 `NativeFsAdapter`。
 
 ---
 
@@ -29,8 +29,8 @@
 .arch/
 ├── workspace.yaml                # WorkspaceConfig
 ├── model/
-│   ├── entities.yaml             # 所有 kind !== 'table' 的 Entity
-│   ├── schemas.yaml              # 所有 kind === 'table' 的 Entity（严格分区）
+│   ├── entities.yaml             # 所有架构实体（非 table / cache_key / event_schema）
+│   ├── schemas.yaml              # 所有数据模型实体（table / cache_key / event_schema，严格分区）
 │   ├── relations.yaml            # Relation 集合
 │   └── flows.yaml                # Flow 集合
 └── views/
@@ -42,8 +42,8 @@
 | 内存数据集合 | 过滤条件 | 目标文件 |
 | :--- | :--- | :--- |
 | `WorkspaceConfig` | 全部 | `workspace.yaml` |
-| `SemanticModel.entities` | `entity.kind !== 'table'` | `model/entities.yaml` |
-| `SemanticModel.entities` | `entity.kind === 'table'` | `model/schemas.yaml` |
+| `SemanticModel.entities` | 非数据模型实体（`!isDataSchemaEntityKind(entity.kind)`） | `model/entities.yaml` |
+| `SemanticModel.entities` | 数据模型实体（`table` / `cache_key` / `event_schema`） | `model/schemas.yaml` |
 | `SemanticModel.relations` | 全部 | `model/relations.yaml` |
 | `SemanticModel.flows` | 全部 | `model/flows.yaml` |
 | `ViewDocument` | 按 `view.id` | `views/${view.id}.view.yaml` |
