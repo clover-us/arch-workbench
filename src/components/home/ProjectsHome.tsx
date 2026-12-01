@@ -328,14 +328,14 @@ export function ProjectsHome() {
         data-tauri-drag-region
         onMouseDown={handleNativeWindowDragMouseDown}
         onDoubleClick={handleNativeWindowDragDoubleClick}
-        className={`relative z-30 flex h-10 shrink-0 select-none items-center justify-between border-b px-3.5 backdrop-blur-md ${
+        className={`relative z-30 grid h-10 shrink-0 select-none grid-cols-[1fr_auto_1fr] items-center gap-3 border-b px-3.5 backdrop-blur-md ${
           isDark
             ? 'border-white/[0.055] bg-[#0A0A11]/65'
             : 'border-slate-200/80 bg-white/75'
         }`}
       >
         {/* 左侧：极简汉堡菜单图标（≡） */}
-        <div ref={topMenuRef} className="relative flex min-w-[120px] items-center">
+        <div ref={topMenuRef} className="relative flex min-w-0 items-center justify-self-start">
           <button
             type="button"
             onClick={() => setTopMenuOpen((v) => !v)}
@@ -487,7 +487,7 @@ export function ProjectsHome() {
 
         {/* 中央：Studio 胶囊标识 */}
         <div
-          className={`inline-flex h-6 items-center gap-1.5 rounded-full border px-3 font-sans text-[11px] font-medium leading-none tracking-wide ${
+          className={`inline-flex h-6 items-center gap-1.5 justify-self-center whitespace-nowrap rounded-full border px-3 font-sans text-[11px] font-medium leading-none tracking-wide ${
             isDark
               ? 'border-white/[0.09] bg-white/[0.04] text-slate-200'
               : 'border-slate-200 bg-white text-slate-700 shadow-sm'
@@ -498,7 +498,7 @@ export function ProjectsHome() {
         </div>
 
         {/* 右侧：版本号 + MCP + 主题切换 */}
-        <div className="flex min-w-[160px] items-center justify-end gap-1.5">
+        <div className="flex min-w-0 items-center justify-end gap-1.5 justify-self-end">
           <button
             type="button"
             onClick={openMcpConfig}
@@ -780,26 +780,26 @@ export function ProjectsHome() {
               <button
                 type="button"
                 onClick={() => openCreateModal('blank')}
-                className={`group flex min-h-[152px] flex-col justify-between rounded-2xl border p-5 text-left backdrop-blur-md transition ${cardSurface}`}
+                className={`group flex min-h-[116px] flex-col justify-between rounded-2xl border px-5 py-4 text-left backdrop-blur-md transition ${cardSurface}`}
               >
-                <div
-                  className={`flex h-9 w-9 items-center justify-center rounded-xl border transition ${
-                    isDark
-                      ? 'border-indigo-400/25 bg-indigo-500/15 text-indigo-300 group-hover:border-sky-400/40 group-hover:bg-sky-500/20 group-hover:text-sky-300'
-                      : 'border-indigo-200 bg-indigo-50 text-indigo-600 group-hover:bg-sky-50 group-hover:text-sky-600'
-                  }`}
-                >
-                  <Plus className="h-4 w-4" />
-                </div>
-
-                <div>
-                  <div className="text-[14px] font-semibold tracking-tight group-hover:text-sky-400">
+                <div className="flex items-center gap-3">
+                  <div
+                    className={`flex h-9 w-9 shrink-0 items-center justify-center rounded-xl border transition ${
+                      isDark
+                        ? 'border-indigo-400/25 bg-indigo-500/15 text-indigo-300 group-hover:border-sky-400/40 group-hover:bg-sky-500/20 group-hover:text-sky-300'
+                        : 'border-indigo-200 bg-indigo-50 text-indigo-600 group-hover:bg-sky-50 group-hover:text-sky-600'
+                    }`}
+                  >
+                    <Plus className="h-4 w-4" />
+                  </div>
+                  <div className="truncate text-[14px] font-semibold tracking-tight group-hover:text-sky-400">
                     新建空白项目
                   </div>
-                  <p className={`mt-1.5 text-xs leading-relaxed ${mutedText}`}>
-                    开出 1 个空白架构画布，自由组合全量语义原语
-                  </p>
                 </div>
+
+                <p className={`mt-3 text-xs leading-relaxed ${mutedText}`}>
+                  开出 1 个空白架构画布，自由组合全量语义原语
+                </p>
               </button>
             )}
 
@@ -827,13 +827,13 @@ export function ProjectsHome() {
                     }
                   }}
                   title={proj.rootDir ?? proj.description ?? proj.name}
-                  className={`group relative flex min-h-[152px] cursor-pointer flex-col justify-between rounded-2xl border p-5 backdrop-blur-md transition ${cardSurface}`}
+                  className={`group relative flex min-h-[116px] cursor-pointer flex-col justify-between rounded-2xl border px-5 py-4 backdrop-blur-md transition ${cardSurface}`}
                 >
-                  {/* 顶部：图标徽章 + 置顶标记 + 极简 ⋮ 菜单 */}
-                  <div className="flex items-start justify-between">
-                    <div className="flex items-center gap-2">
+                  {/* 顶部：图标徽章 + 项目名称（+ 置顶标记） + 极简 ⋮ 菜单 */}
+                  <div className="flex items-center justify-between gap-2">
+                    <div className="flex min-w-0 flex-1 items-center gap-3">
                       <div
-                        className={`flex h-9 w-9 items-center justify-center rounded-xl border ${
+                        className={`flex h-9 w-9 shrink-0 items-center justify-center rounded-xl border ${
                           isDark
                             ? 'border-white/[0.08] bg-white/[0.04]'
                             : 'border-slate-200 bg-slate-100/80'
@@ -841,13 +841,18 @@ export function ProjectsHome() {
                       >
                         {renderCardIcon(proj, idx)}
                       </div>
-                      {proj.pinned && (
-                        <Pin className="h-3.5 w-3.5 text-amber-400" />
-                      )}
+                      <div className="flex min-w-0 flex-1 items-center gap-1.5">
+                        <div className="truncate text-[14px] font-semibold tracking-tight group-hover:text-sky-400">
+                          {proj.name}
+                        </div>
+                        {proj.pinned && (
+                          <Pin className="h-3.5 w-3.5 shrink-0 text-amber-400" />
+                        )}
+                      </div>
                     </div>
 
                     <div
-                      className="relative"
+                      className="relative shrink-0"
                       onClick={(e) => e.stopPropagation()}
                     >
                       <button
@@ -935,7 +940,7 @@ export function ProjectsHome() {
                     </div>
                   </div>
 
-                  {/* 底部：标题 + 极简单行元信息 / 内联重命名 */}
+                  {/* 底部：极简单行元信息 / 内联重命名 */}
                   {isEditing ? (
                     <div
                       className="mt-3 space-y-2"
@@ -972,13 +977,8 @@ export function ProjectsHome() {
                       </div>
                     </div>
                   ) : (
-                    <div>
-                      <div className="truncate text-[14px] font-semibold tracking-tight group-hover:text-sky-400">
-                        {proj.name}
-                      </div>
-                      <div className={`mt-1.5 truncate font-mono text-[11.5px] tabular-nums ${mutedText}`}>
-                        {isOpening ? '正在载入工作区…' : metaParts.join(' · ')}
-                      </div>
+                    <div className={`mt-3 truncate font-mono text-[11.5px] tabular-nums ${mutedText}`}>
+                      {isOpening ? '正在载入工作区…' : metaParts.join(' · ')}
                     </div>
                   )}
                 </div>
