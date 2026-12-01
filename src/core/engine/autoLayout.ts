@@ -1108,13 +1108,13 @@ function runConcreteAutoLayout(
   const targetIds = contentIds.length > 0 ? contentIds : domainIds;
   const graph = buildLayoutGraph(model, view, nextNodes, targetIds, lod);
 
-  // 0. 多分组泳道隔离排版：若视图存在 >= 2 个非空 VisualGroup（如 SAAS / PAAS 多业务域），
-  // 各分组内部独立执行分层排版，再按原相对顺序沿副轴拉开充裕走廊（LR 上下泳道，TB 左右分栏），
-  // 数学上彻底杜绝跨框拉扯导致的节点越界与域框重叠。
+  // 0. 分组泳道隔离排版：若视图存在 >= 2 个非空 VisualGroup（如多业务域），或存在 1 个非空分组且画布
+  // 同时包含域外节点（如 L1 网关/消息总线 + 单业务域），各分组内部独立执行分层排版，域外节点按上下游方向
+  // 贴靠域外侧，从数学上彻底杜绝域外节点被视觉吞并进域框或跨框拉扯重叠。
   if (
     !keepPinned &&
     view.visualGroups !== undefined &&
-    view.visualGroups.length >= 2
+    view.visualGroups.length >= 1
   ) {
     const nonEmptyGroups = view.visualGroups.filter((g) => {
       const members = (graph.groupMembersByGroupId.get(g.id) ?? []).filter((mid) =>
@@ -1122,7 +1122,16 @@ function runConcreteAutoLayout(
       );
       return members.length > 0;
     });
-    if (nonEmptyGroups.length >= 2) {
+    const groupedNodeIds = new Set<string>();
+    for (const g of nonEmptyGroups) {
+      for (const mid of graph.groupMembersByGroupId.get(g.id) ?? []) {
+        if (graph.targetSet.has(mid)) groupedNodeIds.add(mid);
+      }
+    }
+    if (
+      nonEmptyGroups.length >= 2 ||
+      (nonEmptyGroups.length === 1 && groupedNodeIds.size < targetIds.length)
+    ) {
       return runGroupPartitionedAutoLayout(
         model,
         view,
@@ -1619,8 +1628,12 @@ function runGroupPartitionedAutoLayout(
   strategy: ConcreteStrategy,
   options: AutoLayoutOptions,
 ): AutoLayoutResult {
+  const isSingleGroup = nonEmptyGroups.length === 1;
   const lod: LodLevel = options.lod ?? (view.kind === 'er' ? 'detail' : 'standard');
-  const nodeGap = Math.max(24, options.nodeGap ?? (direction === 'LR' ? 56 : 64));
+  const nodeGap = Math.max(
+    24,
+    options.nodeGap ?? (direction === 'LR' ? (isSingleGroup ? 68 : 56) : 64),
+  );
   const originX = options.originX ?? 80;
   const originY = options.originY ?? 80;
   const gridSize = Math.max(1, options.gridSize ?? 20);
@@ -1631,7 +1644,10 @@ function runGroupPartitionedAutoLayout(
   const padTop = 44;
   const padBottom = 30;
   const laneCorridorGap = snapToGrid(isLR ? 76 : 84, gridSize);
-  const sideBandGap = snapToGrid(isLR ? 136 : 112, gridSize);
+  const sideBandGap = snapToGrid(
+    isLR ? (isSingleGroup ? 60 : 136) : isSingleGroup ? 76 : 112,
+    gridSize,
+  );
 
   const measureNodeSize = (nid: string, np: NodeProjection | undefined): { width: number; height: number } => {
     const ent = model.entities[nid];
@@ -1695,10 +1711,23 @@ function runGroupPartitionedAutoLayout(
     for (const src of graph.allIn.get(uid) ?? []) {
       if (groupedSet.has(src)) inFromGroup += 1;
     }
+    const uKind = model.entities[uid]?.kind;
     if (outToGroup > 0 && inFromGroup === 0) {
       upstreamIds.push(uid);
     } else if (inFromGroup > 0 && outToGroup === 0) {
       downstreamIds.push(uid);
+    } else if (inFromGroup > 0 && outToGroup > 0) {
+      // 双向交互的域外基础设施（如事件总线 Kafka / 数据库 / 缓存，存在发布与回调消费）优先归入下游设施侧；
+      // 双向交互的入口网关优先归入上游入口侧，其余按净流向归位，避免跌入底部中性泳道破坏宽屏 LR 流向
+      if (uKind === 'queue' || uKind === 'database' || uKind === 'cache') {
+        downstreamIds.push(uid);
+      } else if (uKind === 'gateway') {
+        upstreamIds.push(uid);
+      } else if (inFromGroup >= outToGroup) {
+        downstreamIds.push(uid);
+      } else {
+        upstreamIds.push(uid);
+      }
     } else {
       neutralUngroupedIds.push(uid);
     }
@@ -1792,6 +1821,7 @@ function runGroupPartitionedAutoLayout(
 
     const subResult = runConcreteAutoLayout(model, subView, direction, strategy, {
       ...options,
+      nodeGap,
       originX: 0,
       originY: 0,
       populateMissing: false,

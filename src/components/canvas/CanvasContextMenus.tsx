@@ -201,7 +201,7 @@ export function buildContextualSpawnOptions(ctxKind: ViewContextKind): Contextua
       { key: 'event_schema', kind: 'event_schema', label: '事件契约 (Event Schema)', icon: <Send className="h-3.5 w-3.5 text-emerald-400" /> },
     ];
   }
-  return [
+  const archOptions: ContextualSpawnOption[] = [
     { key: 'service', kind: 'service', label: '服务 (Service)', icon: <Server className="h-3.5 w-3.5 text-indigo-400" /> },
     { key: 'database', kind: 'database', label: '数据库 (Database)', icon: <Database className="h-3.5 w-3.5 text-amber-400" /> },
     { key: 'queue', kind: 'queue', label: '消息队列 (Queue)', icon: <Radio className="h-3.5 w-3.5 text-emerald-400" /> },
@@ -209,6 +209,15 @@ export function buildContextualSpawnOptions(ctxKind: ViewContextKind): Contextua
     { key: 'gateway', kind: 'gateway', label: '网关 (Gateway)', icon: <Shield className="h-3.5 w-3.5 text-cyan-400" /> },
     { key: 'external', kind: 'external', label: '外部依赖 (External)', icon: <Globe className="h-3.5 w-3.5 text-slate-400" /> },
   ];
+  if (ctxKind === 'system_arch') {
+    archOptions.push({
+      key: 'domain',
+      kind: 'domain',
+      label: '业务域边界 (Domain)',
+      icon: <Boxes className="h-3.5 w-3.5 text-violet-400" />,
+    });
+  }
+  return archOptions;
 }
 
 interface CanvasContextMenusProps {
@@ -304,17 +313,17 @@ export function CanvasContextMenus({
     <>
       {/* 按 N 键或从卡片端口拖至空白处松手时弹出的极速新建节点菜单 */}
       {quickSpawnMenu !== null && (() => {
-        const menuW = 228;
-        const menuH = 260;
-        const left = Math.max(56, Math.min(quickSpawnMenu.clientX, vw - menuW - 12));
-        const top = Math.max(64, Math.min(quickSpawnMenu.clientY, vh - menuH - 40));
         const ctxKind = resolveViewContextKind(workspace.model, activeView);
         const spawnOptions = buildContextualSpawnOptions(ctxKind);
+        const menuW = 228;
+        const menuH = Math.min(vh - 48, 56 + spawnOptions.length * 32);
+        const left = Math.max(56, Math.min(quickSpawnMenu.clientX, vw - menuW - 12));
+        const top = Math.max(64, Math.min(quickSpawnMenu.clientY, vh - menuH - 40));
         return (
           <div
             data-testid="quick-spawn-menu"
             style={{ left: `${left}px`, top: `${top}px`, width: `${menuW}px` }}
-            className={`fixed z-50 rounded-xl border p-1.5 font-mono text-[11px] backdrop-blur-xl shadow-2xl ${
+            className={`fixed z-50 max-h-[calc(100vh-48px)] overflow-y-auto rounded-xl border p-1.5 font-mono text-[11px] backdrop-blur-xl shadow-2xl ${
               isDark
                 ? 'border-sky-500/40 bg-[#111827]/95 text-slate-200'
                 : 'border-sky-500/40 bg-white/95 text-slate-800'
@@ -457,15 +466,15 @@ export function CanvasContextMenus({
         const ctxKind = resolveViewContextKind(workspace.model, activeView);
         const createOptions = buildContextualSpawnOptions(ctxKind);
         const menuW = 244;
-        const menuH = Math.min(460, 220 + createOptions.length * 32);
+        const menuH = Math.min(vh - 40, 310 + createOptions.length * 32);
         const left = Math.max(8, Math.min(canvasContextMenu.clientX, vw - menuW - 8));
-        const top = Math.max(8, Math.min(canvasContextMenu.clientY, vh - menuH - 8));
+        const top = Math.max(8, Math.min(canvasContextMenu.clientY, vh - menuH - 36));
 
         return (
           <div
             data-testid="canvas-context-menu"
             style={{ left: `${left}px`, top: `${top}px`, width: `${menuW}px` }}
-            className={`fixed z-50 rounded-xl border p-1.5 font-mono text-[11px] backdrop-blur-xl shadow-2xl ${menuPanelClass}`}
+            className={`fixed z-50 max-h-[calc(100vh-40px)] overflow-y-auto rounded-xl border p-1.5 font-mono text-[11px] backdrop-blur-xl shadow-2xl ${menuPanelClass}`}
           >
             <div className="flex items-center gap-1 px-2 py-1 text-[10px] uppercase tracking-wider opacity-50">
               <Plus className="h-3 w-3" />

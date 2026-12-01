@@ -837,6 +837,27 @@ function rectsOverlapSimple(a: Rect, b: Rect, pad: number): boolean {
   );
 }
 
+interface RoutedEdgeSegment {
+  edgeId: string;
+  x1: number;
+  y1: number;
+  x2: number;
+  y2: number;
+}
+
+function orthoSegmentIntersectsRect(seg: RoutedEdgeSegment, rect: Rect, pad: number): boolean {
+  const minX = Math.min(seg.x1, seg.x2);
+  const maxX = Math.max(seg.x1, seg.x2);
+  const minY = Math.min(seg.y1, seg.y2);
+  const maxY = Math.max(seg.y1, seg.y2);
+  return (
+    maxX >= rect.x - pad &&
+    minX <= rect.x + rect.width + pad &&
+    maxY >= rect.y - pad &&
+    minY <= rect.y + rect.height + pad
+  );
+}
+
 function makeLabelPillRect(pt: Point, width: number, height: number): Rect {
   return {
     x: pt.x - width / 2,
@@ -849,14 +870,16 @@ function makeLabelPillRect(pt: Point, width: number, height: number): Rect {
 /**
  * 智能避障边标签落点算法：
  * - 若用户显式配置了 `labelRatio`，严格遵从用户手工比例；
- * - 否则在折线各段候选点中优先挑选「不压住任何可见卡片、不与已放置兄弟标签重叠、优先落在较长水平段」的最佳位置。
+ * - 否则在折线各段候选点中优先挑选「不压住任何可见卡片、不与已放置兄弟标签重叠、不被其他边线段穿过、优先落在较长水平段」的最佳位置。
  */
 function computeSmartLabelPoint(
+  edgeId: string,
   points: Point[],
   explicitRatio: number | undefined,
   labelText: string,
   obstacleRects: readonly Rect[],
   placedLabelRects: Rect[],
+  allSegments: readonly RoutedEdgeSegment[],
 ): Point {
   const charCount = Math.max(2, Math.min(36, labelText.length || 4));
   const pillW = Math.round(charCount * 6.8 + 14);
@@ -960,6 +983,16 @@ function computeSmartLabelPoint(
         score += 5_000;
       }
     }
+    for (let i = 0; i < allSegments.length; i += 1) {
+      const seg = allSegments[i];
+      if (
+        seg !== undefined &&
+        seg.edgeId !== edgeId &&
+        orthoSegmentIntersectsRect(seg, rect, 2)
+      ) {
+        score += 2_500;
+      }
+    }
     // 多段折线尽量把标签放在专属中段/支路上，避免挤占起点/终点的扇出短通道
     if (isEndStub) {
       score += 120;
@@ -990,9 +1023,9 @@ function computeSmartLabelPoint(
     }
   }
 
-  // 若所有在线段上的候选点都与卡片或兄弟标签碰撞，尝试沿法线方向轻微偏移（±18px / ±28px）寻找零碰撞空位
-  if (bestScore >= 5_000) {
-    const offsets = [-18, 18, -28, 28];
+  // 若所有在线段上的候选点都与卡片、兄弟标签或其他边线段碰撞，尝试沿法线方向轻微偏移寻找零碰撞空位
+  if (bestScore >= 2_500) {
+    const offsets = [-16, 16, -24, 24, -32, 32];
     for (const cand of candidates) {
       for (const delta of offsets) {
         const shifted: Point = cand.isHorizontal
@@ -1436,6 +1469,18 @@ export function routeViewEdges(
     return la - lb || compareAscii(a.edge.id, b.edge.id);
   });
 
+  const allRoutedSegments: RoutedEdgeSegment[] = [];
+  for (const [eid, rp] of Object.entries(paths)) {
+    const pts = rp.points;
+    for (let i = 0; i < pts.length - 1; i += 1) {
+      const a = pts[i];
+      const b = pts[i + 1];
+      if (a === undefined || b === undefined) continue;
+      if (Math.abs(b.x - a.x) < EPS && Math.abs(b.y - a.y) < EPS) continue;
+      allRoutedSegments.push({ edgeId: eid, x1: a.x, y1: a.y, x2: b.x, y2: b.y });
+    }
+  }
+
   for (const item of labelOrder) {
     const routedPath = paths[item.edge.id];
     if (routedPath === undefined) continue;
@@ -1446,11 +1491,13 @@ export function routeViewEdges(
         ? item.edge.badgeText
         : item.edge.protocols.join('/');
     routedPath.labelPoint = computeSmartLabelPoint(
+      item.edge.id,
       routedPath.points,
       explicitLabelRatio,
       labelText,
       rawRects,
       placedLabelRects,
+      allRoutedSegments,
     );
   }
 

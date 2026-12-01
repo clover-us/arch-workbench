@@ -164,3 +164,92 @@ export function measureNodeRect(
     height: node.height ?? measured.height,
   };
 }
+
+export interface NodePlacementOptions {
+  preferredX: number;
+  preferredY: number;
+  width: number;
+  height: number;
+  existingRects: readonly Rect[];
+  gridSize?: number;
+  gapX?: number;
+  gapY?: number;
+}
+
+/**
+ * 确定性防重叠节点落点计算（零 DOM 测量）：
+ * - 首选落点若无碰撞，直接按网格对齐返回（尊重用户拖拽精确放点）；
+ * - 若与已有卡片碰撞，按“右 -> 下 -> 右下 -> 上 -> 左 -> 螺旋扩圈”优先序寻找最近无重叠空位，
+ *   彻底杜绝连续按 N / 点击组件库 / Tab 派生时节点叠罗汉。
+ */
+export function findNonOverlappingNodePosition(
+  options: NodePlacementOptions,
+): { x: number; y: number } {
+  const grid = Math.max(1, options.gridSize ?? 20);
+  const gapX = options.gapX ?? 28;
+  const gapY = options.gapY ?? 24;
+  const snap = (v: number): number => Math.round(v / grid) * grid;
+
+  const baseX = snap(options.preferredX);
+  const baseY = snap(options.preferredY);
+  const { width, height, existingRects } = options;
+
+  const collides = (x: number, y: number): boolean =>
+    existingRects.some(
+      (r) =>
+        x < r.x + r.width + gapX &&
+        x + width + gapX > r.x &&
+        y < r.y + r.height + gapY &&
+        y + height + gapY > r.y,
+    );
+
+  if (existingRects.length === 0 || !collides(baseX, baseY)) {
+    return { x: baseX, y: baseY };
+  }
+
+  const stepX = snap(width + Math.max(40, gapX + 16));
+  const stepY = snap(height + Math.max(36, gapY + 12));
+
+  // 优先探测紧邻阅读动线（右、下、右下、上、左），再逐圈扩展
+  const priorityDirs: ReadonlyArray<readonly [number, number]> = [
+    [1, 0],
+    [0, 1],
+    [1, 1],
+    [0, -1],
+    [-1, 0],
+    [1, -1],
+    [-1, 1],
+    [-1, -1],
+  ];
+
+  for (let ring = 1; ring <= 8; ring += 1) {
+    let best: { x: number; y: number; dist: number } | null = null;
+    if (ring === 1) {
+      for (const [dx, dy] of priorityDirs) {
+        const cx = snap(baseX + dx * stepX);
+        const cy = snap(baseY + dy * stepY);
+        if (!collides(cx, cy)) {
+          return { x: cx, y: cy };
+        }
+      }
+    } else {
+      for (let gx = -ring; gx <= ring; gx += 1) {
+        for (let gy = -ring; gy <= ring; gy += 1) {
+          if (Math.abs(gx) !== ring && Math.abs(gy) !== ring) continue;
+          const cx = snap(baseX + gx * stepX);
+          const cy = snap(baseY + gy * stepY);
+          if (collides(cx, cy)) continue;
+          const dist = Math.hypot(cx - baseX, cy - baseY);
+          if (best === null || dist < best.dist) {
+            best = { x: cx, y: cy, dist };
+          }
+        }
+      }
+      if (best !== null) {
+        return { x: best.x, y: best.y };
+      }
+    }
+  }
+
+  return { x: snap(baseX + stepX), y: baseY };
+}

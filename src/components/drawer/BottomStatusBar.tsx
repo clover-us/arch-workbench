@@ -13,6 +13,8 @@ interface BottomStatusBarProps {
 export function BottomStatusBar({ stats }: BottomStatusBarProps) {
   const workspace = useWorkspaceStore((s) => s.workspace);
   const activeViewId = useWorkspaceStore((s) => s.activeViewId);
+  const activeFlowId = useWorkspaceStore((s) => s.activeFlowId);
+  const sequencePreviewMode = useWorkspaceStore((s) => s.sequencePreviewMode);
   const activeEnvOverlayId = useWorkspaceStore((s) => s.activeEnvOverlayId);
   const storageMode = useWorkspaceStore((s) => s.storageMode);
   const nativeRootDir = useWorkspaceStore((s) => s.nativeRootDir);
@@ -124,16 +126,44 @@ export function BottomStatusBar({ stats }: BottomStatusBarProps) {
             <span className="leading-none">{gitBranch}</span>
           </span>
         )}
-        <span className="truncate font-medium leading-none">
-          {activeView?.name ?? activeViewId}
-        </span>
-        <span className="opacity-40 leading-none">·</span>
-        <span className="tabular-nums leading-none">{stats.entityCount} 实体</span>
-        <span className="opacity-40 leading-none">·</span>
-        <span className="tabular-nums leading-none">
-          {stats.visibleEdgeCount}/{stats.rawEdgeCount} 边
-          {noiseReductionPct > 0 ? ` (-${noiseReductionPct}%)` : ''}
-        </span>
+        {(() => {
+          const isSeq = activeView?.kind === 'flow' || (sequencePreviewMode && activeFlowId !== null);
+          if (isSeq) {
+            const seqFlowId =
+              activeFlowId ?? activeView?.defaultFlowId ?? Object.keys(workspace.model.flows)[0];
+            const seqFlow = seqFlowId !== undefined ? workspace.model.flows[seqFlowId] : undefined;
+            const stepCount = seqFlow?.steps.length ?? 0;
+            const stageCount =
+              seqFlow !== undefined ? new Set(seqFlow.steps.map((s) => s.order)).size : 0;
+            return (
+              <>
+                <span className="truncate font-medium leading-none">
+                  {activeView?.kind === 'flow'
+                    ? activeView.name
+                    : `时序预览 · ${seqFlow?.name ?? '未选择链路'}`}
+                </span>
+                <span className="opacity-40 leading-none">·</span>
+                <span className="tabular-nums leading-none">
+                  {stageCount} 阶段 / {stepCount} 消息
+                </span>
+              </>
+            );
+          }
+          return (
+            <>
+              <span className="truncate font-medium leading-none">
+                {activeView?.name ?? activeViewId}
+              </span>
+              <span className="opacity-40 leading-none">·</span>
+              <span className="tabular-nums leading-none">{stats.entityCount} 实体</span>
+              <span className="opacity-40 leading-none">·</span>
+              <span className="tabular-nums leading-none">
+                {stats.visibleEdgeCount}/{stats.rawEdgeCount} 边
+                {noiseReductionPct > 0 ? ` (-${noiseReductionPct}%)` : ''}
+              </span>
+            </>
+          );
+        })()}
 
         <button
           type="button"

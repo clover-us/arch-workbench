@@ -602,7 +602,8 @@ export function TopFloatingBar({ stats, onFitView }: TopFloatingBarProps) {
             )}
           </div>
 
-          {/* 中上：架构模式为降维工具栏（Flow Lens/通道/折叠）；时序模式精简为单排「链路选择 + 步骤步进」零冗余 */}
+          {/* 中上：架构模式为降维工具栏（Flow Lens/通道/折叠）；时序模式精简为单排「链路选择 + 步骤步进」；ER 数据视图自动隐藏以保持画布纯净 */}
+          {(isSequenceMode || activeView?.kind !== 'er') && (
           <div
             data-testid="topbar-center-capsule"
             className={`pointer-events-auto relative flex h-10 shrink-0 items-center gap-1 whitespace-nowrap rounded-full border px-2 backdrop-blur-md ${capsuleClass}`}
@@ -713,7 +714,7 @@ export function TopFloatingBar({ stats, onFitView }: TopFloatingBarProps) {
               <>
                 <span className={`mx-0.5 h-3.5 w-px shrink-0 ${dividerClass}`} />
 
-                {/* 通道滤镜（仅架构/ER 视图生效） */}
+                {/* 通道滤镜（仅架构视图生效） */}
                 <div className="flex shrink-0 items-center gap-0.5">
                   {CHANNEL_BUTTONS.map(({ kind, label, dotClass }) => {
                     const active = enabledChannels.includes(kind);
@@ -722,7 +723,9 @@ export function TopFloatingBar({ stats, onFitView }: TopFloatingBarProps) {
                         key={kind}
                         type="button"
                         onClick={() => toggleChannel(kind)}
-                        className={`flex h-7 shrink-0 items-center gap-1 whitespace-nowrap rounded-full px-2 font-mono text-[11px] transition ${
+                        className={`flex h-7 shrink-0 items-center gap-1 whitespace-nowrap rounded-full font-mono text-[11px] transition ${
+                          leftNavOpen ? 'px-1.5' : 'px-2'
+                        } ${
                           active
                             ? isDark
                               ? 'bg-slate-800 text-slate-100'
@@ -751,7 +754,7 @@ export function TopFloatingBar({ stats, onFitView }: TopFloatingBarProps) {
                       title="切换同源多边自动折叠"
                     >
                       <GitBranch className="h-3 w-3 shrink-0" />
-                      <span className={leftNavOpen ? 'hidden xl:inline' : ''}>折叠</span>
+                      <span className={leftNavOpen ? 'hidden 2xl:inline' : ''}>折叠</span>
                       <span className="opacity-70">
                         {stats.visibleEdgeCount}/{stats.rawEdgeCount}
                       </span>
@@ -896,6 +899,7 @@ export function TopFloatingBar({ stats, onFitView }: TopFloatingBarProps) {
               </div>
             )}
           </div>
+          )}
 
           {/* 右上：Undo/Redo · Cmd+K · 工程/草图 · 暗/亮 · Zen（窄屏换行时靠右对齐） */}
           <div
@@ -1206,9 +1210,9 @@ export function TopFloatingBar({ stats, onFitView }: TopFloatingBarProps) {
                       ? 'bg-sky-500/20 text-sky-400 font-semibold'
                       : subtleBtnClass
                   }`}
-                  title="远景鸟瞰 LOD (< 50%)"
+                  title="远景鸟瞰 LOD (< 50%，点击缩至 40%)"
                 >
-                  鸟瞰 40%
+                  鸟瞰
                 </button>
 
                 <button
@@ -1219,9 +1223,9 @@ export function TopFloatingBar({ stats, onFitView }: TopFloatingBarProps) {
                       ? 'bg-sky-500/20 text-sky-400 font-semibold'
                       : subtleBtnClass
                   }`}
-                  title="中景常规 LOD (50% - 125%)"
+                  title="中景常规 LOD (50% - 125%，点击恢复 100%)"
                 >
-                  常规 100%
+                  常规
                 </button>
 
                 <button
@@ -1232,9 +1236,9 @@ export function TopFloatingBar({ stats, onFitView }: TopFloatingBarProps) {
                       ? 'bg-sky-500/20 text-sky-400 font-semibold'
                       : subtleBtnClass
                   }`}
-                  title="近景深潜 LOD (> 125%)"
+                  title="近景深潜 LOD (> 125%，点击放大至 140%)"
                 >
-                  深潜 140%
+                  深潜
                 </button>
 
                 <span className={`h-3.5 w-px ${dividerClass}`} />
@@ -1267,18 +1271,20 @@ export function TopFloatingBar({ stats, onFitView }: TopFloatingBarProps) {
 
                 <span className={`h-3.5 w-px ${dividerClass}`} />
 
-                <button
-                  type="button"
-                  onClick={toggleDomainSummaryMode}
-                  className={`inline-flex h-7 items-center rounded-full px-2 leading-none transition ${
-                    domainSummaryMode
-                      ? 'bg-violet-500/20 text-violet-300 font-semibold'
-                      : subtleBtnClass
-                  }`}
-                  title="切换 Domain 域级摘要折叠（适用于 100+ 节点大规模架构图）"
-                >
-                  域摘要
-                </button>
+                {activeView?.kind !== 'er' && (
+                  <button
+                    type="button"
+                    onClick={toggleDomainSummaryMode}
+                    className={`inline-flex h-7 items-center rounded-full px-2 leading-none transition ${
+                      domainSummaryMode
+                        ? 'bg-violet-500/20 text-violet-300 font-semibold'
+                        : subtleBtnClass
+                    }`}
+                    title="切换 Domain 域级摘要折叠（适用于 100+ 节点大规模架构图）"
+                  >
+                    域摘要
+                  </button>
+                )}
 
                 <button
                   type="button"

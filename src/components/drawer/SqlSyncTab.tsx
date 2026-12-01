@@ -1,6 +1,7 @@
 import { useEffect, useMemo, useState } from 'react';
 import { ArrowDownLeft, ArrowUpRight, PlusCircle, Zap } from 'lucide-react';
 import { exportDatabaseToSqlDdl } from '../../core/engine/ddlSync';
+import { resolveDataModelKind } from '../../core/engine/viewRules';
 import { SAMPLE_APPEND_DDL } from '../../core/schema/seedWorkspace';
 import { useWorkspaceStore } from '../../store/useWorkspaceStore';
 
@@ -14,13 +15,21 @@ export function SqlSyncTab() {
     () => Object.values(workspace.model.entities).filter((e) => e.kind === 'database'),
     [workspace.model.entities],
   );
+  // 仅列举关系型 ER 视图，排除 Redis 缓存键空间 (cache) 与事件契约 (event) 数据视图
   const erViews = useMemo(
-    () => Object.values(workspace.views).filter((v) => v.kind === 'er'),
-    [workspace.views],
+    () =>
+      Object.values(workspace.views).filter(
+        (v) => v.kind === 'er' && resolveDataModelKind(workspace.model, v) === 'relational',
+      ),
+    [workspace.model, workspace.views],
   );
 
   const [targetDbId, setTargetDbId] = useState<string>(databases[0]?.id ?? '');
-  const [targetErViewId, setTargetErViewId] = useState<string>(erViews[0]?.id ?? '');
+  const [targetErViewId, setTargetErViewId] = useState<string>(() => {
+    const db0 = databases[0]?.id;
+    const matched = db0 !== undefined ? erViews.find((v) => v.rootEntityId === db0) : undefined;
+    return matched?.id ?? erViews[0]?.id ?? '';
+  });
   const [sqlText, setSqlText] = useState<string>(() =>
     databases[0]?.id !== undefined ? exportDatabaseToSqlDdl(workspace, databases[0].id) : '',
   );
@@ -84,7 +93,17 @@ export function SqlSyncTab() {
           <span className="opacity-60">目标库:</span>
           <select
             value={targetDbId}
-            onChange={(e) => setTargetDbId(e.target.value)}
+            onChange={(e) => {
+              const nextDb = e.target.value;
+              setTargetDbId(nextDb);
+              const matchedEr = erViews.find((v) => v.rootEntityId === nextDb);
+              if (matchedEr !== undefined) {
+                setTargetErViewId(matchedEr.id);
+              }
+              if (nextDb !== '') {
+                setSqlText(exportDatabaseToSqlDdl(workspace, nextDb));
+              }
+            }}
             className={`rounded border px-2 py-0.5 text-[11px] outline-none ${borderClass} ${inputBg}`}
           >
             {databases.map((db) => (

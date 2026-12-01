@@ -220,6 +220,9 @@ export function ArchCanvas({ onFitViewRef, onStatsChange }: ArchCanvasProps) {
     connectFromEntityId?: string;
   } | null>(null);
   const [dropGhostPos, setDropGhostPos] = useState<Point | null>(null);
+  const [quickHintDismissed, setQuickHintDismissed] = useState(false);
+  const fittedViewIdsRef = useRef<Set<string>>(new Set());
+  const fittedWorkspaceIdRef = useRef<string>(workspace.config.id);
   const [recentRelationPicker, setRecentRelationPicker] = useState<{
     relationId: string;
     sourceName: string;
@@ -641,6 +644,21 @@ export function ArchCanvas({ onFitViewRef, onStatsChange }: ArchCanvasProps) {
       }
     }
 
+    if (serviceBoundary !== null) {
+      const sr = serviceBoundary.scopeRect;
+      if (sr.x < minX) minX = sr.x;
+      if (sr.y - 20 < minY) minY = sr.y - 20;
+      if (sr.x + sr.width > maxX) maxX = sr.x + sr.width;
+      if (sr.y + sr.height > maxY) maxY = sr.y + sr.height;
+      for (const stub of [...serviceBoundary.upstreamStubs, ...serviceBoundary.downstreamStubs]) {
+        const r = stub.rect;
+        if (r.x < minX) minX = r.x;
+        if (r.y < minY) minY = r.y;
+        if (r.x + r.width > maxX) maxX = r.x + r.width;
+        if (r.y + r.height > maxY) maxY = r.y + r.height;
+      }
+    }
+
     if (!Number.isFinite(minX) || !Number.isFinite(maxX)) return;
 
     const vw = typeof window !== 'undefined' ? window.innerWidth : 1280;
@@ -679,13 +697,25 @@ export function ArchCanvas({ onFitViewRef, onStatsChange }: ArchCanvasProps) {
       y: nextY,
       zoom: Math.round(nextZoom * 100) / 100,
     });
-  }, [activeView, projection.visibleNodeIds, workspace.model.entities, setViewport]);
+  }, [activeView, projection.visibleNodeIds, workspace.model.entities, serviceBoundary, setViewport]);
 
   useEffect(() => {
     if (onFitViewRef !== undefined) {
       onFitViewRef.current = fitToView;
     }
   }, [onFitViewRef, fitToView]);
+
+  // 首次进入某个视图时自动执行一次自适应居中（自动避让已展开的左侧导航栏，绝不写盘、不覆盖用户后续手动缩放）
+  useEffect(() => {
+    if (fittedWorkspaceIdRef.current !== workspace.config.id) {
+      fittedWorkspaceIdRef.current = workspace.config.id;
+      fittedViewIdsRef.current.clear();
+    }
+    if (activeView === undefined || projection.visibleNodeIds.length === 0) return;
+    if (fittedViewIdsRef.current.has(activeView.id)) return;
+    fittedViewIdsRef.current.add(activeView.id);
+    fitToView();
+  }, [workspace.config.id, activeView, projection.visibleNodeIds.length, fitToView]);
 
   // 全局快捷键（含 v0.4 Tab 派生下游节点 & Cmd/Ctrl+G 框选分组，严格遵守输入框焦点与全弹窗静音）
   useEffect(() => {
@@ -749,18 +779,21 @@ export function ArchCanvas({ onFitViewRef, onStatsChange }: ArchCanvasProps) {
         return;
       }
 
-      // N：在画布视口中心快捷呼出新建节点菜单
+      // N：在画布可视区中心快捷呼出新建节点菜单（自动避让左侧已展开面板）
       if ((e.key === 'n' || e.key === 'N') && !isMod && !e.altKey && !e.shiftKey) {
         if (e.repeat) return;
         e.preventDefault();
         const vw = typeof window !== 'undefined' ? window.innerWidth : 1280;
         const vh = typeof window !== 'undefined' ? window.innerHeight : 800;
         const vp = storeSnap.viewports[storeSnap.activeViewId] ?? { x: 100, y: 80, zoom: 1 };
+        const leftInset = storeSnap.leftNavOpen ? 308 : 44;
+        const centerX = Math.round(leftInset + Math.max(200, vw - leftInset) / 2);
+        const centerY = Math.round(vh / 2);
         setQuickSpawnMenu({
-          clientX: Math.round(vw / 2),
-          clientY: Math.round(vh / 2),
-          worldX: (vw / 2 - vp.x) / vp.zoom - 110,
-          worldY: (vh / 2 - vp.y) / vp.zoom - 45,
+          clientX: centerX,
+          clientY: centerY,
+          worldX: (centerX - vp.x) / vp.zoom - 112,
+          worldY: (centerY - vp.y) / vp.zoom - 42,
         });
         return;
       }
@@ -2384,6 +2417,40 @@ export function ArchCanvas({ onFitViewRef, onStatsChange }: ArchCanvasProps) {
           </div>
         </div>
       )}
+
+      {/* 新项目/起步阶段轻引导微条（仅有 1~2 个初始节点且 0 连线时出现，开始连线/添加节点或点击关闭后即消失） */}
+      {projection.visibleNodeIds.length > 0 &&
+        projection.visibleNodeIds.length <= 2 &&
+        Object.keys(workspace.model.relations).length === 0 &&
+        !zenMode &&
+        !quickHintDismissed &&
+        impactReport === null &&
+        selectedEntityIds.length < 2 && (
+          <div
+            data-testid="starter-drafting-hint"
+            className={`fixed left-1/2 top-16 z-20 flex max-w-[90vw] -translate-x-1/2 items-center gap-2 rounded-full border px-3.5 py-1.5 font-mono text-[11px] backdrop-blur-xl shadow-lg ${
+              isDark
+                ? 'border-sky-500/25 bg-[#111827]/90 text-slate-300'
+                : 'border-sky-200 bg-white/95 text-slate-600'
+            }`}
+          >
+            <span className="h-1.5 w-1.5 shrink-0 rounded-full bg-sky-400" />
+            <span className="truncate">
+              快速起草：按 <strong className="text-sky-400">N</strong> 新建节点 · 选中按{' '}
+              <strong className="text-sky-400">Tab</strong> 派生下游并连线 · 按{' '}
+              <strong className="text-sky-400">F2</strong> 原地改名 · 拖卡片四边圆点拉线
+            </span>
+            <button
+              type="button"
+              onClick={() => setQuickHintDismissed(true)}
+              className="ml-0.5 rounded-full p-0.5 opacity-55 transition hover:bg-slate-500/20 hover:opacity-100"
+              title="关闭起草提示"
+              aria-label="关闭起草提示"
+            >
+              <X className="h-3 w-3" />
+            </button>
+          </div>
+        )}
 
       {/* 变更影响面分析（Blast Radius / Impact Lens）悬浮洞察控制条 */}
       {impactReport !== null && impactFocus !== null && !zenMode && selectedEntityIds.length < 2 && (() => {

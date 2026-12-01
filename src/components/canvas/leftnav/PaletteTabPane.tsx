@@ -115,17 +115,19 @@ export function PaletteTabPane({
       const row = Math.floor(existingCount / 2);
       return { wx: 340 + col * 260, wy: 180 + row * 120 };
     }
-    const vp = useWorkspaceStore.getState().viewports[activeViewId] ?? {
+    const storeSnap = useWorkspaceStore.getState();
+    const vp = storeSnap.viewports[activeViewId] ?? {
       x: 100,
       y: 80,
       zoom: 1,
     };
     const vw = typeof window !== 'undefined' ? window.innerWidth : 1280;
     const vh = typeof window !== 'undefined' ? window.innerHeight : 800;
-    const offset = (existingCount % 5) * 32;
+    const leftInset = storeSnap.leftNavOpen ? 308 : 44;
+    const centerScreenX = leftInset + Math.max(200, vw - leftInset) / 2;
     return {
-      wx: (vw / 2 - vp.x) / vp.zoom - 110 + offset,
-      wy: (vh / 2 - vp.y) / vp.zoom - 45 + offset,
+      wx: (centerScreenX - vp.x) / vp.zoom - 112,
+      wy: (vh / 2 - vp.y) / vp.zoom - 42,
     };
   };
 

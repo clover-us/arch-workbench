@@ -138,7 +138,7 @@ export function LeftNavRail() {
 
   const panelBottomPx = drawerOpen ? drawerHeight + 28 : 28;
   const tabHeaderLabel: Record<LeftNavTab, string> = {
-    views: `视图 (${Object.keys(workspace.views).length})`,
+    views: `视图 (${Object.keys(workspace.views).length} 已存)`,
     palette: paletteHeaderTitle,
     entities: `实体 (${Object.keys(workspace.model.entities).length})`,
     flows: `链路 (${Object.keys(workspace.model.flows).length})`,

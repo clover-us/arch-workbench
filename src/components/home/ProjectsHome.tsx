@@ -187,7 +187,7 @@ export function ProjectsHome() {
   const openCreateModal = (tplId: ProjectTemplateId): void => {
     const tpl = PROJECT_TEMPLATES.find((t) => t.id === tplId);
     setNewTemplate(tplId);
-    setNewName(tpl?.defaultProjectName ?? 'New Architecture Project');
+    setNewName(tpl?.defaultProjectName ?? '未命名架构项目');
     setNewDesc('');
     setNewStorageMode(isDesktop ? appPreferences.defaultStorageMode : 'sandbox');
     setCreateOpen(true);
@@ -798,7 +798,7 @@ export function ProjectsHome() {
                 </div>
 
                 <p className={`mt-3 text-xs leading-relaxed ${mutedText}`}>
-                  开出 1 个空白架构画布，自由组合全量语义原语
+                  创建空白架构画布，自由组合服务、数据与链路
                 </p>
               </button>
             )}

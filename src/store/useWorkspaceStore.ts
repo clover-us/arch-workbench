@@ -69,6 +69,10 @@ import {
 } from '../utils/tauriBridge';
 import { measureCardBounds } from '../core/engine/router';
 import {
+  findNonOverlappingNodePosition,
+  measureNodeRect,
+} from '../core/engine/utils/cardMetrics';
+import {
   applyCandidateDecisions,
   parseStagingDocument,
   scanAssetsToStaging,
@@ -2660,7 +2664,26 @@ export const useWorkspaceStore = create<WorkspaceStoreState>((set, get) => {
           break;
       }
 
-      const nodeProj: NodeProjection = { x: snappedX, y: snappedY, pinned: true };
+      const viewLod: LodLevel = view.kind === 'er' ? 'detail' : 'standard';
+      const newBounds = measureCardBounds(newEntity, 0, 0, viewLod, false);
+      const existingRects = Object.entries(view.nodes).map(([nid, proj]) => {
+        const ent = state.workspace.model.entities[nid];
+        return ent !== undefined
+          ? measureNodeRect(ent, proj, viewLod)
+          : { x: proj.x, y: proj.y, width: proj.width ?? 224, height: proj.height ?? 84 };
+      });
+      const placedPos = findNonOverlappingNodePosition({
+        preferredX: snappedX,
+        preferredY: snappedY,
+        width: newBounds.width,
+        height: newBounds.height,
+        existingRects,
+        gridSize: grid,
+      });
+      const finalX = placedPos.x;
+      const finalY = placedPos.y;
+
+      const nodeProj: NodeProjection = { x: finalX, y: finalY, pinned: true };
       const doOps: PatchOp[] = [
         { target: 'entity', action: 'upsert', id: newId, value: structuredClone(newEntity) },
         { target: 'view_node', action: 'upsert', viewId: view.id, id: newId, value: nodeProj },
@@ -2681,8 +2704,8 @@ export const useWorkspaceStore = create<WorkspaceStoreState>((set, get) => {
           let l2X = 140;
           let l2Y = 140;
           if (dropDomainGroup !== undefined) {
-            l2X = Math.max(80, Math.round((snappedX - dropDomainGroup.x + 120) / grid) * grid);
-            l2Y = Math.max(80, Math.round((snappedY - dropDomainGroup.y + 120) / grid) * grid);
+            l2X = Math.max(80, Math.round((finalX - dropDomainGroup.x + 120) / grid) * grid);
+            l2Y = Math.max(80, Math.round((finalY - dropDomainGroup.y + 120) / grid) * grid);
             // 若目标位置恰好与已有卡片重叠，自动向下微移避让
             while (
               existingCoords.some(
@@ -3286,17 +3309,27 @@ export const useWorkspaceStore = create<WorkspaceStoreState>((set, get) => {
         newRelId = isEr ? `rel_fk_draft_${relSeq}` : `rel_draft_${relSeq}`;
       }
 
-      const sourceBounds = measureCardBounds(sourceEntity, sourceNode.x, sourceNode.y, 'standard');
-      const targetX = Math.round(sourceNode.x + (sourceNode.width ?? sourceBounds.width) + 140);
-      let targetY = Math.round(sourceNode.y);
-      // 避让已有同列重叠节点
-      for (let tries = 0; tries < 20; tries += 1) {
-        const collides = Object.values(view.nodes).some(
-          (n) => Math.abs(n.x - targetX) < 160 && Math.abs(n.y - targetY) < 96,
-        );
-        if (!collides) break;
-        targetY += 120;
-      }
+      const viewLod: LodLevel = isEr ? 'detail' : 'standard';
+      const sourceBounds = measureCardBounds(sourceEntity, sourceNode.x, sourceNode.y, viewLod);
+      const preferredX = Math.round(sourceNode.x + (sourceNode.width ?? sourceBounds.width) + 140);
+      const preferredY = Math.round(sourceNode.y);
+      const existingRects = Object.entries(view.nodes).map(([nid, proj]) => {
+        const ent = state.workspace.model.entities[nid];
+        return ent !== undefined
+          ? measureNodeRect(ent, proj, viewLod)
+          : { x: proj.x, y: proj.y, width: proj.width ?? 224, height: proj.height ?? 84 };
+      });
+      const spawnGrid = state.workspace.config.preferences.gridSize || 20;
+      const placedPos = findNonOverlappingNodePosition({
+        preferredX,
+        preferredY,
+        width: isEr ? 288 : 224,
+        height: isEr ? 120 : 84,
+        existingRects,
+        gridSize: spawnGrid,
+      });
+      const targetX = placedPos.x;
+      const targetY = placedPos.y;
 
       const newEntity: Entity = isEr
         ? ({

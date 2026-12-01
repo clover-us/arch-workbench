@@ -1627,7 +1627,7 @@ function FloatingInspectorContent({
             基础信息 (Model)
           </div>
           <label className="block">
-            <span className={`text-[10px] font-mono ${mutedText}`}>name（严禁修改 id）</span>
+            <span className={`text-[10px] font-mono ${mutedText}`}>实体名称 (name)</span>
             <input
               data-testid="inspector-entity-name-input"
               type="text"

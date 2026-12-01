@@ -420,7 +420,7 @@ export const EntityCard = React.memo(function EntityCard({
                 fontSize={10}
                 className="font-mono"
               >
-                +{hiddenCount} more {isCacheKey || isEventSchema ? 'fields' : 'columns'} (zoom &gt; 125% for detail)
+                +{hiddenCount} 个{isCacheKey || isEventSchema ? '字段' : '列'}（放大至 125%+ 查看详情）
               </text>
             )}
           </>

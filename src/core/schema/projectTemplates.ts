@@ -46,7 +46,7 @@ export const PROJECT_TEMPLATES: readonly ProjectTemplateMeta[] = [
     name: '空白架构画布',
     badge: 'BLANK',
     description: '极简起点：内置 1 个架构视图与 1 个初始服务节点，选中按 Tab 即可快速派生下游节点与连线。',
-    defaultProjectName: 'New Architecture Project',
+    defaultProjectName: '未命名架构项目',
     tags: ['blank'],
     previewStats: '1 实体 · 1 视图',
   },
