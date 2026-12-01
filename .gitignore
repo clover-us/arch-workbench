@@ -10,3 +10,5 @@ src-installer/target/
 Thumbs.db
 *.log
 *.tmp
+playwright-report/
+test-results/

@@ -1,0 +1,298 @@
+import type { StoreApi } from 'zustand';
+import { DEFAULT_ROUTER_OPTIONS } from '../../core/schema/constants';
+import {
+  DEFAULT_APP_PREFERENCES,
+  resolveEffectiveTheme,
+  saveAppPreferences,
+  type AppPreferences,
+} from '../../utils/appPreferences';
+import {
+  deleteSandboxWorkspaceFiles,
+  saveProjectRegistry,
+} from '../../utils/projectRegistry';
+import { isTauriDesktopRuntime, TauriNativeFsTransport } from '../../utils/tauriBridge';
+import {
+  APP_VERSION,
+  checkLatestRelease,
+  GITHUB_RELEASES_URL,
+} from '../../utils/updateChecker';
+import type { StyleMode, ThemeMode, WorkspaceStoreState } from '../useWorkspaceStore';
+
+export type PreferencesActions = Pick<
+  WorkspaceStoreState,
+  | 'toggleTheme'
+  | 'setThemePreference'
+  | 'syncSystemTheme'
+  | 'toggleStyleMode'
+  | 'toggleZenMode'
+  | 'setZenMode'
+  | 'setGridSize'
+  | 'updateAppPreferences'
+  | 'resetAppPreferences'
+  | 'clearSandboxProjects'
+  | 'setRouterOptions'
+  | 'resetRouterOptions'
+  | 'openCommandPalette'
+  | 'closeCommandPalette'
+  | 'toggleCommandPalette'
+  | 'openMcpConfig'
+  | 'closeMcpConfig'
+  | 'openSettings'
+  | 'setSettingsTab'
+  | 'closeSettings'
+  | 'checkForUpdates'
+  | 'installLatestUpdate'
+  | 'openReleasesPage'
+  | 'toggleRoutingXRay'
+  | 'setRoutingXRay'
+>;
+
+export function createPreferencesActions(
+  set: StoreApi<WorkspaceStoreState>['setState'],
+  get: StoreApi<WorkspaceStoreState>['getState'],
+  deps: {
+    syncDocumentTheme: (theme: ThemeMode) => void;
+    schedulePersist: () => void;
+  },
+): PreferencesActions {
+  const { syncDocumentTheme, schedulePersist } = deps;
+
+  return {
+    toggleTheme: () => {
+      const next: ThemeMode = get().theme === 'dark' ? 'light' : 'dark';
+      syncDocumentTheme(next);
+      const nextPrefs: AppPreferences = {
+        ...get().appPreferences,
+        themePreference: next,
+      };
+      saveAppPreferences(nextPrefs);
+      set({ theme: next, appPreferences: nextPrefs });
+    },
+
+    setThemePreference: (pref) => {
+      const effective = resolveEffectiveTheme(pref);
+      syncDocumentTheme(effective);
+      const nextPrefs: AppPreferences = {
+        ...get().appPreferences,
+        themePreference: pref,
+      };
+      saveAppPreferences(nextPrefs);
+      set({ theme: effective, appPreferences: nextPrefs });
+    },
+
+    syncSystemTheme: () => {
+      const pref = get().appPreferences.themePreference;
+      if (pref !== 'system') return;
+      const effective = resolveEffectiveTheme('system');
+      if (effective !== get().theme) {
+        syncDocumentTheme(effective);
+        set({ theme: effective });
+      }
+    },
+
+    toggleStyleMode: () => {
+      const next: StyleMode =
+        get().styleMode === 'engineering' ? 'sketch' : 'engineering';
+      const nextPrefs: AppPreferences = { ...get().appPreferences, styleMode: next };
+      saveAppPreferences(nextPrefs);
+      set({ styleMode: next, appPreferences: nextPrefs });
+    },
+
+    toggleZenMode: () => {
+      set((state) => ({ zenMode: !state.zenMode }));
+    },
+
+    setGridSize: (size) => {
+      const clamped = Math.max(8, Math.min(80, Math.round(size)));
+      const nextWs = structuredClone(get().workspace);
+      nextWs.config.preferences.gridSize = clamped;
+      set({ workspace: nextWs });
+      schedulePersist();
+    },
+
+    updateAppPreferences: (patch) => {
+      const nextPrefs: AppPreferences = { ...get().appPreferences, ...patch };
+      saveAppPreferences(nextPrefs);
+      set({ appPreferences: nextPrefs });
+    },
+
+    resetAppPreferences: () => {
+      const defaults: AppPreferences = { ...DEFAULT_APP_PREFERENCES };
+      const effective = resolveEffectiveTheme(defaults.themePreference);
+      syncDocumentTheme(effective);
+      saveAppPreferences(defaults);
+      const nextWs = structuredClone(get().workspace);
+      nextWs.config.preferences.gridSize = 20;
+      set({
+        theme: effective,
+        styleMode: defaults.styleMode,
+        routerOptions: {
+          ...DEFAULT_ROUTER_OPTIONS,
+          crossingStyle: defaults.crossingStyle,
+        },
+        appPreferences: defaults,
+        workspace: nextWs,
+      });
+      schedulePersist();
+    },
+
+    clearSandboxProjects: () => {
+      const state = get();
+      for (const proj of state.projects) {
+        if (proj.kind === 'sandbox') {
+          deleteSandboxWorkspaceFiles(proj.id);
+        }
+      }
+      const remaining = state.projects.filter((p) => p.kind !== 'sandbox');
+      saveProjectRegistry(remaining);
+      const activeStillExists = remaining.some((p) => p.id === state.activeProjectId);
+      set({
+        projects: remaining,
+        activeProjectId: activeStillExists ? state.activeProjectId : (remaining[0]?.id ?? null),
+      });
+    },
+
+    setZenMode: (value) => {
+      set({ zenMode: value });
+    },
+
+    setRouterOptions: (patch) => {
+      set((state) => ({
+        routerOptions: {
+          ...state.routerOptions,
+          ...patch,
+        },
+      }));
+    },
+
+    resetRouterOptions: () => {
+      set({ routerOptions: { ...DEFAULT_ROUTER_OPTIONS } });
+    },
+
+    openCommandPalette: () => {
+      set({ commandPaletteOpen: true });
+    },
+
+    closeCommandPalette: () => {
+      set({ commandPaletteOpen: false });
+    },
+
+    openMcpConfig: () => {
+      set({ mcpConfigOpen: true });
+    },
+
+    closeMcpConfig: () => {
+      set({ mcpConfigOpen: false });
+    },
+
+    openSettings: (tab) => {
+      set((state) => ({
+        settingsOpen: true,
+        settingsTab: tab ?? state.settingsTab,
+      }));
+    },
+
+    setSettingsTab: (tab) => {
+      set({ settingsTab: tab });
+    },
+
+    closeSettings: () => {
+      set({ settingsOpen: false });
+    },
+
+    checkForUpdates: async (options) => {
+      if (get().updateCheckStatus === 'checking' || get().updateCheckStatus === 'downloading') {
+        return;
+      }
+      if (options?.silent !== true) {
+        set({ updateCheckStatus: 'checking', updateError: null });
+      }
+      try {
+        const info = await checkLatestRelease();
+        set({
+          updateInfo: info,
+          updateError: null,
+          updateCheckStatus: info.hasUpdate ? 'available' : 'up_to_date',
+        });
+      } catch (err) {
+        if (options?.silent === true) {
+          return;
+        }
+        set({
+          updateCheckStatus: 'error',
+          updateError: err instanceof Error ? err.message : String(err),
+        });
+      }
+    },
+
+    installLatestUpdate: async () => {
+      const info = get().updateInfo;
+      const targetUrl = info?.downloadUrl ?? info?.releaseUrl ?? GITHUB_RELEASES_URL;
+      const assetName =
+        info?.assetName ?? `Arch Workbench_${info?.latestVersion ?? APP_VERSION}_x64-setup.exe`;
+
+      if (isTauriDesktopRuntime()) {
+        const transport = new TauriNativeFsTransport();
+        if (info?.downloadUrl !== null && info?.downloadUrl !== undefined) {
+          set({ updateCheckStatus: 'downloading', updateError: null });
+          try {
+            await get().flushPersistNow();
+            await transport.downloadAndRunInstaller(
+              info.downloadUrl,
+              assetName,
+              info.expectedSha256,
+            );
+            return;
+          } catch (err) {
+            set({
+              updateCheckStatus: 'error',
+              updateError: err instanceof Error ? err.message : String(err),
+            });
+            return;
+          }
+        }
+        try {
+          await transport.openExternalUrl(targetUrl);
+        } catch (err) {
+          set({
+            updateCheckStatus: 'error',
+            updateError: err instanceof Error ? err.message : String(err),
+          });
+        }
+        return;
+      }
+
+      if (typeof window !== 'undefined') {
+        window.open(targetUrl, '_blank', 'noopener,noreferrer');
+      }
+    },
+
+    openReleasesPage: async () => {
+      const url = get().updateInfo?.releaseUrl ?? GITHUB_RELEASES_URL;
+      if (isTauriDesktopRuntime()) {
+        try {
+          const transport = new TauriNativeFsTransport();
+          await transport.openExternalUrl(url);
+          return;
+        } catch {
+          // fallback to window.open
+        }
+      }
+      if (typeof window !== 'undefined') {
+        window.open(url, '_blank', 'noopener,noreferrer');
+      }
+    },
+
+    toggleCommandPalette: () => {
+      set((state) => ({ commandPaletteOpen: !state.commandPaletteOpen }));
+    },
+
+    toggleRoutingXRay: () => {
+      set((state) => ({ routingXRayEnabled: !state.routingXRayEnabled }));
+    },
+
+    setRoutingXRay: (value) => {
+      set({ routingXRayEnabled: value });
+    },
+  };
+}

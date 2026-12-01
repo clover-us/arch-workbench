@@ -1,0 +1,332 @@
+import { expect, test, type Page } from '@playwright/test';
+
+interface ConsoleCollector {
+  errors: string[];
+  pageErrors: string[];
+}
+
+function attachConsoleGuards(page: Page): ConsoleCollector {
+  const collector: ConsoleCollector = { errors: [], pageErrors: [] };
+  page.on('console', (msg) => {
+    const type = msg.type();
+    const text = msg.text();
+    if (type === 'error') {
+      collector.errors.push(text);
+    } else if (
+      type === 'warning' &&
+      (text.includes('Warning:') || text.includes('React does not recognize'))
+    ) {
+      collector.errors.push(`[React Warning] ${text}`);
+    }
+  });
+  page.on('pageerror', (err) => {
+    collector.pageErrors.push(err.message);
+  });
+  return collector;
+}
+
+function assertZeroConsoleErrors(collector: ConsoleCollector): void {
+  expect(collector.pageErrors, '页面存在未捕获异常 (pageerror)').toEqual([]);
+  expect(collector.errors, '浏览器控制台存在 Error 或 React 警告').toEqual([]);
+}
+
+/**
+ * 打开应用并进入默认电商微服务示例工作区（L1 系统上下文视图）。
+ * 兼容默认进入项目主页（ProjectsHome）或直接进入工作区两种启动路由。
+ */
+async function enterDemoWorkspace(page: Page): Promise<void> {
+  await page.goto('/');
+  const projectsHome = page.getByTestId('projects-home');
+  const canvas = page.getByTestId('arch-canvas');
+
+  await expect(projectsHome.or(canvas)).toBeVisible({ timeout: 15_000 });
+
+  if (await projectsHome.isVisible()) {
+    const firstCard = page.locator('[data-testid^="project-card-"]').first();
+    await expect(firstCard).toBeVisible();
+    await firstCard.click();
+  }
+
+  await expect(canvas).toBeVisible({ timeout: 15_000 });
+  await expect(page.locator('[data-entity-id="svc_order"]')).toBeVisible({ timeout: 10_000 });
+}
+
+test.describe('Arch Workbench 核心架构工作台回归套件', () => {
+  test('1. 纯净画布几何红线：44px 导航栏、28px 底部栏、抽屉避让左栏与 Zen 模式', async ({
+    page,
+  }) => {
+    const guard = attachConsoleGuards(page);
+    await enterDemoWorkspace(page);
+
+    // 左侧 Activity Rail 宽度严格为 44px，展开浮层默认收起
+    const rail = page.getByTestId('left-nav-rail');
+    await expect(rail).toBeVisible();
+    const railBox = await rail.boundingBox();
+    expect(railBox).not.toBeNull();
+    expect(Math.round(railBox!.width)).toBe(44);
+    await expect(page.getByTestId('left-nav-panel')).toHaveCount(0);
+
+    // 底部状态条收起态高度严格为 28px
+    const statusBar = page.getByTestId('bottom-status-bar');
+    await expect(statusBar).toBeVisible();
+    const barBox = await statusBar.boundingBox();
+    expect(barBox).not.toBeNull();
+    expect(Math.round(barBox!.height)).toBe(28);
+
+    // 展开底部「契约校验」抽屉，断言其面板左边距 >= 44px（不遮挡左侧导航栏）
+    await statusBar.getByRole('button', { name: /契约校验/ }).click();
+    const drawerPanel = page.getByTestId('source-sync-drawer-panel');
+    await expect(drawerPanel).toBeVisible();
+    const drawerBox = await drawerPanel.boundingBox();
+    expect(drawerBox).not.toBeNull();
+    expect(drawerBox!.x).toBeGreaterThanOrEqual(44);
+
+    // 按 Z 进入 Zen 模式：左栏与底部抽屉同时隐藏；再按 Z 恢复
+    await page.keyboard.press('z');
+    await expect(rail).toHaveCount(0);
+    await expect(page.getByTestId('source-sync-drawer')).toHaveCount(0);
+
+    await page.keyboard.press('z');
+    await expect(rail).toBeVisible();
+    await expect(statusBar).toBeVisible();
+
+    // 按 M 唤出概览导航图：必须位于画布右下角（不靠左遮挡）
+    await page.keyboard.press('m');
+    const minimapBox = await page.getByTestId('canvas-minimap').boundingBox();
+    expect(minimapBox).not.toBeNull();
+    expect(minimapBox!.x).toBeGreaterThan(700);
+    await page.keyboard.press('m');
+    await expect(page.getByTestId('canvas-minimap')).toHaveCount(0);
+
+    // 展开左侧导航面板并在较窄窗口（1120x800）下校验顶栏三胶囊绝不挤压变形或重叠
+    await page.setViewportSize({ width: 1120, height: 800 });
+    await page.getByTestId('left-nav-btn-views').click();
+    await expect(page.getByTestId('left-nav-panel')).toBeVisible();
+
+    const leftCap = await page.getByTestId('topbar-left-capsule').boundingBox();
+    const centerCap = await page.getByTestId('topbar-center-capsule').boundingBox();
+    const rightCap = await page.getByTestId('topbar-right-capsule').boundingBox();
+    expect(leftCap).not.toBeNull();
+    expect(centerCap).not.toBeNull();
+    expect(rightCap).not.toBeNull();
+    // 左侧视图切换胶囊必须保持可读宽度（严禁被挤成只剩图标的 32px 细条）
+    expect(leftCap!.width).toBeGreaterThanOrEqual(115);
+
+    const caps = [leftCap!, centerCap!, rightCap!];
+    for (let i = 0; i < caps.length; i += 1) {
+      for (let j = i + 1; j < caps.length; j += 1) {
+        const a = caps[i]!;
+        const b = caps[j]!;
+        const ox = Math.min(a.x + a.width, b.x + b.width) - Math.max(a.x, b.x);
+        const oy = Math.min(a.y + a.height, b.y + b.height) - Math.max(a.y, b.y);
+        expect(ox > 1 && oy > 1, `顶栏胶囊 ${i} 与 ${j} 发生视觉重叠`).toBe(false);
+      }
+    }
+
+    assertZeroConsoleErrors(guard);
+  });
+
+  test('2. 视图树与架构实时同步：数据占位按需物化 + 时序按服务/接口树形同步', async ({ page }) => {
+    const guard = attachConsoleGuards(page);
+    await enterDemoWorkspace(page);
+
+    // 打开左侧「视图树」浮层面板
+    await page.getByTestId('left-nav-btn-views').click();
+    await expect(page.getByTestId('left-nav-panel')).toBeVisible();
+
+    // 数据区应自动同步出未建模消息队列 Event Bus 的虚线占位
+    const mqPlaceholder = page.getByTestId('virtual-data-view-mq_events');
+    await expect(mqPlaceholder).toBeVisible();
+
+    // 时序区应按架构 Service 自动同步出 Order Service 分组及未建模接口占位
+    await expect(page.getByTestId('seq-service-group-svc_order')).toBeVisible();
+    const epPlaceholder = page.getByTestId('virtual-seq-endpoint-ep_create_order');
+    await expect(epPlaceholder).toBeVisible();
+
+    // 点击 Event Bus 数据占位：按需物化创建 Event Schema 视图，占位应消失
+    await mqPlaceholder.click();
+    await expect(mqPlaceholder).toHaveCount(0);
+    await expect(page.getByTestId('arch-canvas')).toBeVisible();
+
+    // 点击 Order Service 下 CreateOrder 接口占位：自动生成并打开交互时序图画布
+    await epPlaceholder.click();
+    await expect(page.getByTestId('sequence-canvas')).toBeVisible({ timeout: 10_000 });
+    await expect(epPlaceholder).toHaveCount(0);
+
+    // 校验时序图底部悬浮编辑条与左下缩放栏同基线且绝不重叠；顶栏单排链路选择器可正常开合
+    const zoomBarBox = await page.getByTestId('bottom-zoom-bar').boundingBox();
+    const seqModeBarBox = await page.getByTestId('sequence-mode-bar').boundingBox();
+    expect(zoomBarBox).not.toBeNull();
+    expect(seqModeBarBox).not.toBeNull();
+    expect(zoomBarBox!.x + zoomBarBox!.width).toBeLessThanOrEqual(seqModeBarBox!.x);
+    expect(
+      Math.abs(
+        zoomBarBox!.y + zoomBarBox!.height / 2 - (seqModeBarBox!.y + seqModeBarBox!.height / 2),
+      ),
+    ).toBeLessThanOrEqual(2);
+
+    const seqBarIds = ['seq-add-participant-btn', 'seq-quick-add-step-btn'];
+    const seqCenters: number[] = [];
+    for (const id of seqBarIds) {
+      const box = await page.getByTestId(id).boundingBox();
+      expect(box, `时序底部栏控件 ${id} 不可见`).not.toBeNull();
+      seqCenters.push(box!.y + box!.height / 2);
+    }
+    const seqSpread = Math.max(...seqCenters) - Math.min(...seqCenters);
+    expect(seqSpread, `时序底部栏中心线偏移过大: ${seqSpread.toFixed(2)}px`).toBeLessThanOrEqual(2);
+
+    // 顶栏单排链路选择器（无架构专属 Sync/Async 按钮）
+    await expect(page.getByTestId('seq-flow-select-btn')).toBeVisible();
+    await page.getByTestId('seq-flow-select-btn').click();
+    await expect(page.getByTestId('seq-flow-dropdown-menu')).toBeVisible();
+    await page.keyboard.press('Escape');
+    await expect(page.getByTestId('seq-flow-dropdown-menu')).toHaveCount(0);
+
+    assertZeroConsoleErrors(guard);
+  });
+
+  test('3. L3 服务内部组件：组件库预设、检查器防误下钻与右键菜单上下文同步', async ({ page }) => {
+    const guard = attachConsoleGuards(page);
+    await enterDemoWorkspace(page);
+
+    // 单击 Order Service 仅选中节点，不弹出右侧详情抽屉；双击才弹出右侧检查器
+    const orderCard = page.locator('[data-entity-id="svc_order"]');
+    await orderCard.click();
+    const inspector = page.getByTestId('floating-inspector');
+    await expect(inspector).toHaveCount(0);
+
+    await orderCard.dblclick();
+    await expect(inspector).toBeVisible();
+    await page.getByTestId('inspector-create-drilldown-svc_order').click();
+
+    // L3 视图应呈现服务边界上下文层
+    await expect(page.getByTestId('service-boundary-layer')).toBeVisible();
+
+    // 打开左侧「组件库」面板：仅允许服务内部 4 类预设模块 + 通用组件
+    await page.getByTestId('left-nav-btn-palette').click();
+    await expect(page.getByTestId('palette-preset-preset_handler')).toBeVisible();
+    await expect(page.getByTestId('palette-preset-preset_domain')).toBeVisible();
+    await expect(page.getByTestId('palette-preset-preset_worker')).toBeVisible();
+    await expect(page.getByTestId('palette-preset-preset_repo')).toBeVisible();
+
+    // 单击创建 Handler 组件，双击新建组件卡片打开检查器，确认不会为 component 暴露下钻创建按钮
+    await page.getByTestId('palette-preset-preset_handler').click();
+    const newCompCard = page.locator('[data-entity-id^="cmp_"]').first();
+    await expect(newCompCard).toBeVisible();
+    await newCompCard.dblclick();
+    await expect(inspector).toBeVisible();
+    await expect(inspector.locator('[data-testid^="inspector-create-drilldown-"]')).toHaveCount(0);
+
+    // 关闭左侧面板与检查器，右键空白画布：菜单应同步为 L3 专属模块，绝不出现新建 Service
+    await page.getByTestId('left-nav-toggle').click();
+    await page.keyboard.press('Escape');
+    const canvas = page.getByTestId('arch-canvas');
+    const canvasBox = await canvas.boundingBox();
+    expect(canvasBox).not.toBeNull();
+    await page.mouse.click(canvasBox!.x + canvasBox!.width - 140, canvasBox!.y + 120, {
+      button: 'right',
+    });
+
+    const ctxMenu = page.getByTestId('canvas-context-menu');
+    await expect(ctxMenu).toBeVisible();
+    await expect(ctxMenu).toContainText('API 接入层 (Handler)');
+    await expect(ctxMenu).not.toContainText('新建服务 (Service)');
+
+    assertZeroConsoleErrors(guard);
+  });
+
+  test('4. 内置版本管理闭环：保存快照 → 修改模型 → Visual Diff 对齐断言 → 安全回退', async ({
+    page,
+  }) => {
+    const guard = attachConsoleGuards(page);
+    await enterDemoWorkspace(page);
+
+    // 双击 Order Service 打开右侧检查器并修改名称为基线版本内容
+    const orderCard = page.locator('[data-entity-id="svc_order"]');
+    await orderCard.dblclick();
+    const nameInput = page.getByTestId('inspector-entity-name-input');
+    await expect(nameInput).toBeVisible();
+    await nameInput.fill('Order Service V1');
+    await expect(orderCard).toContainText('Order Service V1');
+
+    // 打开左侧「版本与快照」面板并保存 v1 快照
+    await page.getByTestId('left-nav-btn-versions').click();
+    const versionsPane = page.getByTestId('left-nav-versions-pane');
+    await expect(versionsPane).toBeVisible();
+
+    const msgInput = versionsPane.locator('input[type="text"]');
+    await msgInput.fill('基线版本 V1');
+    await page.getByTestId('version-save-btn').click();
+    await expect(page.getByTestId('version-compare-v1')).toBeVisible({ timeout: 10_000 });
+
+    // 继续修改名称产生草稿差异
+    await nameInput.fill('Order Service Draft');
+    await expect(orderCard).toContainText('Order Service Draft');
+
+    // 点击对比：打开悬浮 Visual Diff 胶囊并校验关键控件垂直中心线对齐（偏差 <= 3px）
+    await page.getByTestId('version-compare-v1').click();
+    const diffBar = page.getByTestId('visual-diff-bar');
+    await expect(diffBar).toBeVisible();
+
+    const alignedTestIds = [
+      'visual-diff-ref-select',
+      'visual-diff-toggle-details',
+      'visual-diff-rollback-btn',
+      'visual-diff-close-btn',
+    ];
+    const centers: number[] = [];
+    for (const id of alignedTestIds) {
+      const box = await page.getByTestId(id).boundingBox();
+      expect(box, `Visual Diff 控件 ${id} 不可见`).not.toBeNull();
+      centers.push(box!.y + box!.height / 2);
+    }
+    const maxSpread = Math.max(...centers) - Math.min(...centers);
+    expect(maxSpread, `Visual Diff 胶囊中心线偏移过大: ${maxSpread.toFixed(2)}px`).toBeLessThanOrEqual(
+      3,
+    );
+
+    // 二次确认安全回退到 v1：Order Service 名称恢复为 Order Service V1
+    await page.getByTestId('version-rollback-v1').click();
+    await page.getByTestId('version-confirm-rollback-v1').click();
+    await expect(orderCard).toContainText('Order Service V1', { timeout: 10_000 });
+
+    assertZeroConsoleErrors(guard);
+  });
+
+  test('5. 智能自动布局与撤销重做：一键重排无重叠且 Ctrl+Z 可回退', async ({ page }) => {
+    const guard = attachConsoleGuards(page);
+    await enterDemoWorkspace(page);
+
+    const autoLayoutBtn = page.getByTestId('bottom-auto-layout-btn');
+    await expect(autoLayoutBtn).toBeVisible();
+    await autoLayoutBtn.click();
+
+    // 校验核心节点全部可见且两两包围盒无实质重叠
+    const ids = ['gw_api', 'svc_order', 'svc_inventory', 'svc_payment', 'db_order', 'mq_events'];
+    const boxes: Array<{ id: string; x: number; y: number; width: number; height: number }> = [];
+    for (const id of ids) {
+      const card = page.locator(`[data-entity-id="${id}"]`);
+      await expect(card).toBeVisible();
+      const box = await card.boundingBox();
+      expect(box, `节点 ${id} 不可见`).not.toBeNull();
+      boxes.push({ id, ...box! });
+    }
+
+    for (let i = 0; i < boxes.length; i += 1) {
+      for (let j = i + 1; j < boxes.length; j += 1) {
+        const a = boxes[i]!;
+        const b = boxes[j]!;
+        const overlapX = Math.min(a.x + a.width, b.x + b.width) - Math.max(a.x, b.x);
+        const overlapY = Math.min(a.y + a.height, b.y + b.height) - Math.max(a.y, b.y);
+        const overlaps = overlapX > 2 && overlapY > 2;
+        expect(overlaps, `自动布局后节点 ${a.id} 与 ${b.id} 出现重叠`).toBe(false);
+      }
+    }
+
+    // 执行 Ctrl+Z 撤销布局，确认 0 报错且卡片完好
+    await page.keyboard.press('Control+z');
+    await expect(page.locator('[data-entity-id="svc_order"]')).toBeVisible();
+
+    assertZeroConsoleErrors(guard);
+  });
+});

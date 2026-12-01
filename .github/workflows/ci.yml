@@ -45,6 +45,11 @@ jobs:
       - name: Build production frontend bundle
         run: npm run build
 
+      - name: Install Playwright Chromium & run UI E2E regression suite
+        run: |
+          npx playwright install --with-deps chromium
+          npm run test:e2e
+
   rust-tauri-check:
     name: Rust Desktop Check (${{ matrix.os }})
     runs-on: ${{ matrix.os }}

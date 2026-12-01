@@ -78,6 +78,7 @@ export function SourceSyncDrawer({ stats }: SourceSyncDrawerProps) {
       {/* 展开态抽屉内容（180px - 520px 可拖拽调高；左偏移 44px 避让常驻左侧 Activity Rail） */}
       {drawerOpen && (
         <div
+          data-testid="source-sync-drawer-panel"
           style={{ height: `${drawerHeight}px` }}
           className={`ml-[44px] flex w-[calc(100%-44px)] flex-col border-t backdrop-blur-xl shadow-2xl ${drawerPanelClass}`}
         >

@@ -1,0 +1,971 @@
+import type React from 'react';
+import {
+  AlertTriangle,
+  ArrowDownRight,
+  ArrowLeftRight,
+  Boxes,
+  Cog,
+  Command,
+  Cpu,
+  Crosshair,
+  Database,
+  Download,
+  EyeOff,
+  FoldVertical,
+  GitBranchPlus,
+  Globe,
+  HardDrive,
+  Hash,
+  KeyRound,
+  LayoutGrid,
+  Link2,
+  ListOrdered,
+  Lock,
+  Maximize2,
+  Pencil,
+  Plug,
+  Plus,
+  Radar,
+  Radio,
+  Redo2,
+  RotateCcw,
+  Scan,
+  ScrollText,
+  Send,
+  Server,
+  Shield,
+  Sliders,
+  Table2,
+  Trash2,
+  Undo2,
+  UnfoldVertical,
+  Unlock,
+  X,
+} from 'lucide-react';
+import { resolveViewContextKind, type ViewContextKind } from '../../core/engine/viewRules';
+import type { EntityKind, GroupTone, RenderedEdge, ViewDocument } from '../../core/schema/types';
+import {
+  useWorkspaceStore,
+  type EntityCreationPreset,
+} from '../../store/useWorkspaceStore';
+import { downloadDualThemeSvg } from '../../utils/exportDownload';
+import {
+  CACHE_KEY_PRESETS,
+  ER_TABLE_PRESETS,
+  EVENT_SCHEMA_PRESETS,
+  SERVICE_COMPONENT_PRESETS,
+  type ContextualPresetItem,
+} from './palettePresets';
+
+export interface QuickSpawnMenuState {
+  clientX: number;
+  clientY: number;
+  worldX: number;
+  worldY: number;
+  connectFromEntityId?: string;
+}
+
+export interface CanvasContextMenuState {
+  clientX: number;
+  clientY: number;
+  worldX: number;
+  worldY: number;
+}
+
+export interface GroupContextMenuState {
+  groupId: string;
+  clientX: number;
+  clientY: number;
+}
+
+export interface EntityContextMenuState {
+  entityId: string;
+  clientX: number;
+  clientY: number;
+}
+
+export interface EdgeContextMenuState {
+  edgeId: string;
+  clientX: number;
+  clientY: number;
+}
+
+interface ContextualSpawnOption {
+  key: string;
+  kind: EntityKind;
+  label: string;
+  icon: React.ReactNode;
+  preset?: EntityCreationPreset;
+}
+
+function toCreationPreset(item: ContextualPresetItem): EntityCreationPreset {
+  const out: EntityCreationPreset = { name: item.name };
+  if (item.responsibility !== undefined) out.responsibility = item.responsibility;
+  if (item.tableKind !== undefined) out.tableKind = item.tableKind;
+  if (item.keyPattern !== undefined) out.keyPattern = item.keyPattern;
+  if (item.dataStructure !== undefined) out.dataStructure = item.dataStructure;
+  if (item.ttl !== undefined) out.ttl = item.ttl;
+  if (item.cachePattern !== undefined) out.cachePattern = item.cachePattern;
+  if (item.topicName !== undefined) out.topicName = item.topicName;
+  if (item.format !== undefined) out.format = item.format;
+  if (item.partitionKey !== undefined) out.partitionKey = item.partitionKey;
+  if (item.dlqTopic !== undefined) out.dlqTopic = item.dlqTopic;
+  return out;
+}
+
+function renderContextualPresetMenuIcon(presetId: string): React.ReactNode {
+  switch (presetId) {
+    case 'preset_handler':
+      return <Plug className="h-3.5 w-3.5 text-sky-400" />;
+    case 'preset_domain':
+      return <Cpu className="h-3.5 w-3.5 text-indigo-400" />;
+    case 'preset_worker':
+      return <Cog className="h-3.5 w-3.5 text-amber-400" />;
+    case 'preset_repo':
+      return <HardDrive className="h-3.5 w-3.5 text-emerald-400" />;
+    case 'preset_er_entity':
+      return <Table2 className="h-3.5 w-3.5 text-amber-400" />;
+    case 'preset_er_junction':
+      return <Link2 className="h-3.5 w-3.5 text-sky-400" />;
+    case 'preset_er_log':
+      return <ScrollText className="h-3.5 w-3.5 text-slate-400" />;
+    case 'preset_cache_string':
+      return <KeyRound className="h-3.5 w-3.5 text-rose-400" />;
+    case 'preset_cache_hash':
+      return <Hash className="h-3.5 w-3.5 text-pink-400" />;
+    case 'preset_cache_zset':
+      return <ListOrdered className="h-3.5 w-3.5 text-amber-400" />;
+    case 'preset_cache_lock':
+      return <Lock className="h-3.5 w-3.5 text-violet-400" />;
+    case 'preset_event_domain':
+      return <Radio className="h-3.5 w-3.5 text-emerald-400" />;
+    case 'preset_event_command':
+      return <Send className="h-3.5 w-3.5 text-sky-400" />;
+    case 'preset_event_dlq':
+      return <AlertTriangle className="h-3.5 w-3.5 text-rose-400" />;
+    default:
+      return <Boxes className="h-3.5 w-3.5 text-violet-400" />;
+  }
+}
+
+export function buildContextualSpawnOptions(ctxKind: ViewContextKind): ContextualSpawnOption[] {
+  if (ctxKind === 'service_l3') {
+    return [
+      ...SERVICE_COMPONENT_PRESETS.map((p) => ({
+        key: p.id,
+        kind: p.kind,
+        label: p.title,
+        icon: renderContextualPresetMenuIcon(p.id),
+        preset: toCreationPreset(p),
+      })),
+      {
+        key: 'generic_component',
+        kind: 'component',
+        label: '内部核心组件 (Component)',
+        icon: <Boxes className="h-3.5 w-3.5 text-violet-400" />,
+      },
+    ];
+  }
+  if (ctxKind === 'er_schema') {
+    return ER_TABLE_PRESETS.map((p) => ({
+      key: p.id,
+      kind: p.kind,
+      label: p.title,
+      icon: renderContextualPresetMenuIcon(p.id),
+      preset: toCreationPreset(p),
+    }));
+  }
+  if (ctxKind === 'cache_schema') {
+    return CACHE_KEY_PRESETS.map((p) => ({
+      key: p.id,
+      kind: p.kind,
+      label: p.title,
+      icon: renderContextualPresetMenuIcon(p.id),
+      preset: toCreationPreset(p),
+    }));
+  }
+  if (ctxKind === 'event_schema') {
+    return EVENT_SCHEMA_PRESETS.map((p) => ({
+      key: p.id,
+      kind: p.kind,
+      label: p.title,
+      icon: renderContextualPresetMenuIcon(p.id),
+      preset: toCreationPreset(p),
+    }));
+  }
+  if (ctxKind === 'data_lineage') {
+    return [
+      { key: 'table', kind: 'table', label: '关系表 (Table)', icon: <Table2 className="h-3.5 w-3.5 text-amber-400" /> },
+      { key: 'cache_key', kind: 'cache_key', label: '缓存键 (Cache Key)', icon: <KeyRound className="h-3.5 w-3.5 text-rose-400" /> },
+      { key: 'event_schema', kind: 'event_schema', label: '事件契约 (Event Schema)', icon: <Send className="h-3.5 w-3.5 text-emerald-400" /> },
+    ];
+  }
+  return [
+    { key: 'service', kind: 'service', label: '服务 (Service)', icon: <Server className="h-3.5 w-3.5 text-indigo-400" /> },
+    { key: 'database', kind: 'database', label: '数据库 (Database)', icon: <Database className="h-3.5 w-3.5 text-amber-400" /> },
+    { key: 'queue', kind: 'queue', label: '消息队列 (Queue)', icon: <Radio className="h-3.5 w-3.5 text-emerald-400" /> },
+    { key: 'cache', kind: 'cache', label: '缓存 (Cache)', icon: <HardDrive className="h-3.5 w-3.5 text-rose-400" /> },
+    { key: 'gateway', kind: 'gateway', label: '网关 (Gateway)', icon: <Shield className="h-3.5 w-3.5 text-cyan-400" /> },
+    { key: 'external', kind: 'external', label: '外部依赖 (External)', icon: <Globe className="h-3.5 w-3.5 text-slate-400" /> },
+  ];
+}
+
+interface CanvasContextMenusProps {
+  activeView: ViewDocument;
+  isDark: boolean;
+  projectedEdges: RenderedEdge[];
+  manualWaypointEdgeIds: ReadonlySet<string>;
+  drillableEntityIds: ReadonlySet<string>;
+  quickSpawnMenu: QuickSpawnMenuState | null;
+  setQuickSpawnMenu: (next: QuickSpawnMenuState | null) => void;
+  groupContextMenu: GroupContextMenuState | null;
+  setGroupContextMenu: (next: GroupContextMenuState | null) => void;
+  setRenamingGroupId: (groupId: string | null) => void;
+  canvasContextMenu: CanvasContextMenuState | null;
+  setCanvasContextMenu: (next: CanvasContextMenuState | null) => void;
+  connectSourceId: string | null;
+  setConnectSourceId: (id: string | null) => void;
+  entityContextMenu: EntityContextMenuState | null;
+  setEntityContextMenu: (next: EntityContextMenuState | null) => void;
+  edgeContextMenu: EdgeContextMenuState | null;
+  setEdgeContextMenu: (next: EdgeContextMenuState | null) => void;
+  onFitToView: () => void;
+}
+
+export function CanvasContextMenus({
+  activeView,
+  isDark,
+  projectedEdges,
+  manualWaypointEdgeIds,
+  drillableEntityIds,
+  quickSpawnMenu,
+  setQuickSpawnMenu,
+  groupContextMenu,
+  setGroupContextMenu,
+  setRenamingGroupId,
+  canvasContextMenu,
+  setCanvasContextMenu,
+  connectSourceId,
+  setConnectSourceId,
+  entityContextMenu,
+  setEntityContextMenu,
+  edgeContextMenu,
+  setEdgeContextMenu,
+  onFitToView,
+}: CanvasContextMenusProps) {
+  const workspace = useWorkspaceStore((s) => s.workspace);
+  const activeViewId = useWorkspaceStore((s) => s.activeViewId);
+  const routerOptions = useWorkspaceStore((s) => s.routerOptions);
+  const history = useWorkspaceStore((s) => s.history);
+  const lockedEntityIds = useWorkspaceStore((s) => s.lockedEntityIds);
+  const egoFocus = useWorkspaceStore((s) => s.egoFocus);
+  const impactFocus = useWorkspaceStore((s) => s.impactFocus);
+
+  const createEntityAtPosition = useWorkspaceStore((s) => s.createEntityAtPosition);
+  const createEntityAndConnectFrom = useWorkspaceStore((s) => s.createEntityAndConnectFrom);
+  const openOrCreateDomainL2View = useWorkspaceStore((s) => s.openOrCreateDomainL2View);
+  const updateVisualGroup = useWorkspaceStore((s) => s.updateVisualGroup);
+  const deleteVisualGroup = useWorkspaceStore((s) => s.deleteVisualGroup);
+  const autoLayoutActiveView = useWorkspaceStore((s) => s.autoLayoutActiveView);
+  const resetAllManualRoutes = useWorkspaceStore((s) => s.resetAllManualRoutes);
+  const undo = useWorkspaceStore((s) => s.undo);
+  const redo = useWorkspaceStore((s) => s.redo);
+  const openCommandPalette = useWorkspaceStore((s) => s.openCommandPalette);
+  const toggleZenMode = useWorkspaceStore((s) => s.toggleZenMode);
+  const spawnDownstreamEntity = useWorkspaceStore((s) => s.spawnDownstreamEntity);
+  const drillDownEntity = useWorkspaceStore((s) => s.drillDownEntity);
+  const setEgoFocus = useWorkspaceStore((s) => s.setEgoFocus);
+  const setImpactFocus = useWorkspaceStore((s) => s.setImpactFocus);
+  const selectEntity = useWorkspaceStore((s) => s.selectEntity);
+  const toggleNodeCollapsed = useWorkspaceStore((s) => s.toggleNodeCollapsed);
+  const toggleNodeLock = useWorkspaceStore((s) => s.toggleNodeLock);
+  const removeEntityFromActiveView = useWorkspaceStore((s) => s.removeEntityFromActiveView);
+  const deleteEntityFromModel = useWorkspaceStore((s) => s.deleteEntityFromModel);
+  const resetEdgeToAutoRoute = useWorkspaceStore((s) => s.resetEdgeToAutoRoute);
+  const reverseRelationDirection = useWorkspaceStore((s) => s.reverseRelationDirection);
+  const selectEdge = useWorkspaceStore((s) => s.selectEdge);
+  const toggleEdgeHidden = useWorkspaceStore((s) => s.toggleEdgeHidden);
+  const deleteRelationsFromModel = useWorkspaceStore((s) => s.deleteRelationsFromModel);
+
+  const vw = typeof window !== 'undefined' ? window.innerWidth : 1280;
+  const vh = typeof window !== 'undefined' ? window.innerHeight : 800;
+  const divider = isDark ? 'border-slate-800' : 'border-slate-200';
+  const itemClass = isDark
+    ? 'hover:bg-slate-800/90 text-slate-200'
+    : 'hover:bg-slate-100 text-slate-800';
+  const menuPanelClass = isDark
+    ? 'border-[#1F2937] bg-[#111827]/95 text-slate-200'
+    : 'border-slate-200 bg-white/95 text-slate-800';
+
+  return (
+    <>
+      {/* 按 N 键或从卡片端口拖至空白处松手时弹出的极速新建节点菜单 */}
+      {quickSpawnMenu !== null && (() => {
+        const menuW = 228;
+        const menuH = 260;
+        const left = Math.max(56, Math.min(quickSpawnMenu.clientX, vw - menuW - 12));
+        const top = Math.max(64, Math.min(quickSpawnMenu.clientY, vh - menuH - 40));
+        const ctxKind = resolveViewContextKind(workspace.model, activeView);
+        const spawnOptions = buildContextualSpawnOptions(ctxKind);
+        return (
+          <div
+            data-testid="quick-spawn-menu"
+            style={{ left: `${left}px`, top: `${top}px`, width: `${menuW}px` }}
+            className={`fixed z-50 rounded-xl border p-1.5 font-mono text-[11px] backdrop-blur-xl shadow-2xl ${
+              isDark
+                ? 'border-sky-500/40 bg-[#111827]/95 text-slate-200'
+                : 'border-sky-500/40 bg-white/95 text-slate-800'
+            }`}
+          >
+            <div className="flex items-center justify-between px-2 py-1 text-[10px] text-sky-400">
+              <span>
+                {quickSpawnMenu.connectFromEntityId !== undefined
+                  ? '新建并连线至下游节点'
+                  : '快捷新建节点 (N)'}
+              </span>
+              <button
+                type="button"
+                onClick={() => setQuickSpawnMenu(null)}
+                className="rounded p-0.5 opacity-60 hover:opacity-100"
+              >
+                <X className="h-3 w-3" />
+              </button>
+            </div>
+            {spawnOptions.map((opt) => (
+              <button
+                key={opt.key}
+                type="button"
+                onClick={() => {
+                  if (quickSpawnMenu.connectFromEntityId !== undefined) {
+                    createEntityAndConnectFrom(
+                      quickSpawnMenu.connectFromEntityId,
+                      opt.kind,
+                      quickSpawnMenu.worldX,
+                      quickSpawnMenu.worldY,
+                      opt.preset,
+                    );
+                  } else {
+                    createEntityAtPosition(
+                      opt.kind,
+                      quickSpawnMenu.worldX,
+                      quickSpawnMenu.worldY,
+                      opt.preset,
+                    );
+                  }
+                  setQuickSpawnMenu(null);
+                }}
+                className={`flex w-full items-center gap-2 rounded-lg px-2.5 py-1.5 text-left transition ${itemClass}`}
+              >
+                <span className="shrink-0">{opt.icon}</span>
+                <span className="truncate">{opt.label}</span>
+              </button>
+            ))}
+          </div>
+        );
+      })()}
+
+      {/* VisualGroup 分组框右键菜单 */}
+      {groupContextMenu !== null && (() => {
+        const grp = (activeView.visualGroups ?? []).find((g) => g.id === groupContextMenu.groupId);
+        if (grp === undefined) return null;
+        const left = Math.max(56, Math.min(groupContextMenu.clientX, vw - 220));
+        const top = Math.max(64, Math.min(groupContextMenu.clientY, vh - 190));
+        const tones: Array<{ id: GroupTone; swatch: string; label: string }> = [
+          { id: 'neutral', swatch: '#94A3B8', label: '中性灰' },
+          { id: 'blue', swatch: '#38BDF8', label: '天青' },
+          { id: 'emerald', swatch: '#10B981', label: '翠绿' },
+          { id: 'amber', swatch: '#F59E0B', label: '琥珀' },
+          { id: 'rose', swatch: '#F43F5E', label: '玫瑰' },
+          { id: 'violet', swatch: '#8B5CF6', label: '紫罗兰' },
+        ];
+        return (
+          <div
+            data-testid="visual-group-context-menu"
+            style={{ left: `${left}px`, top: `${top}px`, width: '212px' }}
+            className={`fixed z-50 rounded-xl border p-1.5 font-mono text-[11px] backdrop-blur-xl shadow-2xl ${menuPanelClass}`}
+          >
+            <div className="truncate px-2 py-1 text-[10px] opacity-60">分组 · {grp.title}</div>
+            <button
+              type="button"
+              onClick={() => {
+                openOrCreateDomainL2View(grp.id);
+                setGroupContextMenu(null);
+              }}
+              className={`flex w-full items-center gap-2 rounded-lg px-2.5 py-1.5 text-left text-violet-400 transition ${
+                isDark ? 'hover:bg-violet-500/15' : 'hover:bg-violet-50'
+              }`}
+            >
+              <ArrowDownRight className="h-3.5 w-3.5 text-violet-400" />
+              <span>进入 / 创建 L2 域架构视图</span>
+            </button>
+            <button
+              type="button"
+              onClick={() => {
+                setRenamingGroupId(grp.id);
+                setGroupContextMenu(null);
+              }}
+              className={`flex w-full items-center gap-2 rounded-lg px-2.5 py-1.5 text-left transition ${itemClass}`}
+            >
+              <Pencil className="h-3.5 w-3.5 text-sky-400" />
+              <span>重命名分组</span>
+            </button>
+            <div className="px-2 py-1.5">
+              <div className="mb-1 text-[9.5px] opacity-55">边界配色</div>
+              <div className="flex items-center gap-1.5">
+                {tones.map((t) => (
+                  <button
+                    key={t.id}
+                    type="button"
+                    onClick={() => {
+                      updateVisualGroup(
+                        grp.id,
+                        (prev) => ({ ...prev, tone: t.id }),
+                        `切换分组配色 ${t.label}`,
+                      );
+                      setGroupContextMenu(null);
+                    }}
+                    className={`h-5 w-5 rounded-full border-2 transition hover:scale-110 ${
+                      (grp.tone ?? 'neutral') === t.id ? 'border-white shadow' : 'border-transparent'
+                    }`}
+                    style={{ backgroundColor: t.swatch }}
+                    title={t.label}
+                  />
+                ))}
+              </div>
+            </div>
+            <div className={`my-1 border-t ${divider}`} />
+            <button
+              type="button"
+              onClick={() => {
+                deleteVisualGroup(grp.id);
+                setGroupContextMenu(null);
+              }}
+              className="flex w-full items-center gap-2 rounded-lg px-2.5 py-1.5 text-left text-rose-400 transition hover:bg-rose-500/15"
+            >
+              <Trash2 className="h-3.5 w-3.5" />
+              <span>删除分组框（保留节点）</span>
+            </button>
+          </div>
+        );
+      })()}
+
+      {/* 画布空白处右键上下文菜单 */}
+      {canvasContextMenu !== null && (() => {
+        const ctxKind = resolveViewContextKind(workspace.model, activeView);
+        const createOptions = buildContextualSpawnOptions(ctxKind);
+        const menuW = 244;
+        const menuH = Math.min(460, 220 + createOptions.length * 32);
+        const left = Math.max(8, Math.min(canvasContextMenu.clientX, vw - menuW - 8));
+        const top = Math.max(8, Math.min(canvasContextMenu.clientY, vh - menuH - 8));
+
+        return (
+          <div
+            data-testid="canvas-context-menu"
+            style={{ left: `${left}px`, top: `${top}px`, width: `${menuW}px` }}
+            className={`fixed z-50 rounded-xl border p-1.5 font-mono text-[11px] backdrop-blur-xl shadow-2xl ${menuPanelClass}`}
+          >
+            <div className="flex items-center gap-1 px-2 py-1 text-[10px] uppercase tracking-wider opacity-50">
+              <Plus className="h-3 w-3" />
+              <span>在此处新建</span>
+            </div>
+            {createOptions.map((opt) => (
+              <button
+                key={opt.key}
+                type="button"
+                onClick={() => {
+                  createEntityAtPosition(
+                    opt.kind,
+                    canvasContextMenu.worldX,
+                    canvasContextMenu.worldY,
+                    opt.preset,
+                  );
+                  setCanvasContextMenu(null);
+                }}
+                className={`flex w-full items-center gap-2 rounded-lg px-2.5 py-1.5 text-left transition ${itemClass}`}
+              >
+                <span className="shrink-0">{opt.icon}</span>
+                <span className="truncate">{opt.label}</span>
+              </button>
+            ))}
+
+            <div className={`my-1.5 border-t ${divider}`} />
+
+            <button
+              type="button"
+              data-testid="ctx-auto-layout"
+              onClick={() => {
+                autoLayoutActiveView('auto');
+                requestAnimationFrame(() => onFitToView());
+                setCanvasContextMenu(null);
+              }}
+              className={`flex w-full items-center justify-between rounded-lg px-2.5 py-1.5 text-left transition ${itemClass}`}
+            >
+              <span className="flex items-center gap-2">
+                <LayoutGrid className="h-3.5 w-3.5 text-sky-400" />
+                <span>自动合理布局</span>
+              </span>
+              <span className="text-[9.5px] opacity-45">智能</span>
+            </button>
+
+            <div className="grid grid-cols-2 gap-1 px-1 pb-0.5">
+              <button
+                type="button"
+                data-testid="ctx-auto-layout-lr"
+                onClick={() => {
+                  autoLayoutActiveView('LR');
+                  requestAnimationFrame(() => onFitToView());
+                  setCanvasContextMenu(null);
+                }}
+                className={`rounded-md px-2 py-1 text-center text-[10px] opacity-80 transition hover:opacity-100 ${itemClass}`}
+                title="按左→右分层自动排布"
+              >
+                左右分层 (LR)
+              </button>
+              <button
+                type="button"
+                data-testid="ctx-auto-layout-tb"
+                onClick={() => {
+                  autoLayoutActiveView('TB');
+                  requestAnimationFrame(() => onFitToView());
+                  setCanvasContextMenu(null);
+                }}
+                className={`rounded-md px-2 py-1 text-center text-[10px] opacity-80 transition hover:opacity-100 ${itemClass}`}
+                title="按上→下分层自动排布"
+              >
+                上下分层 (TB)
+              </button>
+            </div>
+
+            <button
+              type="button"
+              onClick={() => {
+                onFitToView();
+                setCanvasContextMenu(null);
+              }}
+              className={`flex w-full items-center justify-between rounded-lg px-2.5 py-1.5 text-left transition ${itemClass}`}
+            >
+              <span className="flex items-center gap-2">
+                <Scan className="h-3.5 w-3.5 opacity-75" />
+                <span>自适应画布</span>
+              </span>
+              <span className="text-[10px] opacity-45">0</span>
+            </button>
+
+            <button
+              type="button"
+              disabled={manualWaypointEdgeIds.size === 0}
+              onClick={() => {
+                resetAllManualRoutes();
+                setCanvasContextMenu(null);
+              }}
+              className={`flex w-full items-center gap-2 rounded-lg px-2.5 py-1.5 text-left transition disabled:opacity-35 ${itemClass}`}
+            >
+              <RotateCcw className="h-3.5 w-3.5 opacity-75" />
+              <span>重置全部手动拐点</span>
+            </button>
+
+            <div className="grid grid-cols-2 gap-1 pt-0.5">
+              <button
+                type="button"
+                disabled={!history.canUndo}
+                onClick={() => {
+                  undo();
+                  setCanvasContextMenu(null);
+                }}
+                className={`flex items-center justify-center gap-1 rounded-lg px-2 py-1.5 transition disabled:opacity-35 ${itemClass}`}
+              >
+                <Undo2 className="h-3 w-3" />
+                <span>撤销</span>
+              </button>
+              <button
+                type="button"
+                disabled={!history.canRedo}
+                onClick={() => {
+                  redo();
+                  setCanvasContextMenu(null);
+                }}
+                className={`flex items-center justify-center gap-1 rounded-lg px-2 py-1.5 transition disabled:opacity-35 ${itemClass}`}
+              >
+                <Redo2 className="h-3 w-3" />
+                <span>重做</span>
+              </button>
+            </div>
+
+            <div className={`my-1.5 border-t ${divider}`} />
+
+            <button
+              type="button"
+              onClick={() => {
+                openCommandPalette();
+                setCanvasContextMenu(null);
+              }}
+              className={`flex w-full items-center justify-between rounded-lg px-2.5 py-1.5 text-left transition ${itemClass}`}
+            >
+              <span className="flex items-center gap-2">
+                <Command className="h-3.5 w-3.5 opacity-75" />
+                <span>打开命令面板</span>
+              </span>
+              <span className="text-[10px] opacity-45">⌘K</span>
+            </button>
+
+            <button
+              type="button"
+              onClick={() => {
+                downloadDualThemeSvg(workspace, activeViewId, { routerOptions });
+                setCanvasContextMenu(null);
+              }}
+              className={`flex w-full items-center gap-2 rounded-lg px-2.5 py-1.5 text-left transition ${itemClass}`}
+            >
+              <Download className="h-3.5 w-3.5 opacity-75" />
+              <span>导出双主题 SVG</span>
+            </button>
+
+            <button
+              type="button"
+              onClick={() => {
+                toggleZenMode();
+                setCanvasContextMenu(null);
+              }}
+              className={`flex w-full items-center justify-between rounded-lg px-2.5 py-1.5 text-left transition ${itemClass}`}
+            >
+              <span className="flex items-center gap-2">
+                <Maximize2 className="h-3.5 w-3.5 opacity-75" />
+                <span>切换 Zen 模式</span>
+              </span>
+              <span className="text-[10px] opacity-45">Z</span>
+            </button>
+          </div>
+        );
+      })()}
+
+      {/* 点击连线引导横幅 */}
+      {connectSourceId !== null && (
+        <div
+          className={`fixed left-1/2 top-16 z-40 flex -translate-x-1/2 items-center gap-2 rounded-full border px-3.5 py-1.5 font-mono text-[11px] backdrop-blur-xl shadow-xl ${
+            isDark
+              ? 'border-sky-500/60 bg-[#111827]/95 text-sky-300'
+              : 'border-sky-600/60 bg-white/95 text-sky-700'
+          }`}
+        >
+          <Link2 className="h-3.5 w-3.5" />
+          <span>
+            正在从{' '}
+            <strong>{workspace.model.entities[connectSourceId]?.name ?? connectSourceId}</strong>{' '}
+            建立连线 — 点击目标卡片完成连接
+          </span>
+          <button
+            type="button"
+            onClick={() => setConnectSourceId(null)}
+            className="rounded-full px-1.5 py-0.5 text-[10px] hover:bg-slate-500/20"
+          >
+            取消 (Esc)
+          </button>
+        </div>
+      )}
+
+      {/* 实体右键上下文菜单 */}
+      {entityContextMenu !== null && (() => {
+        const entity = workspace.model.entities[entityContextMenu.entityId];
+        const node = activeView.nodes[entityContextMenu.entityId];
+        if (entity === undefined || node === undefined) return null;
+
+        const menuW = 232;
+        const menuH = 340;
+        const left = Math.max(8, Math.min(entityContextMenu.clientX, vw - menuW - 8));
+        const top = Math.max(8, Math.min(entityContextMenu.clientY, vh - menuH - 8));
+
+        const isLocked = lockedEntityIds.includes(entity.id);
+        const isCollapsed = node.collapsed === true;
+        const isEgo = egoFocus?.entityId === entity.id;
+        const isImpact = impactFocus?.entityId === entity.id;
+        const canDrill = drillableEntityIds.has(entity.id);
+
+        return (
+          <div
+            data-testid="entity-context-menu"
+            style={{ left: `${left}px`, top: `${top}px`, width: `${menuW}px` }}
+            className={`fixed z-50 rounded-xl border p-1.5 font-mono text-[11px] backdrop-blur-xl shadow-2xl ${menuPanelClass}`}
+          >
+            <div className={`mb-1 border-b px-2 py-1.5 ${divider}`}>
+              <div className="truncate font-sans text-xs font-semibold">{entity.name}</div>
+              <div className="truncate text-[10px] opacity-55">
+                {entity.kind.toUpperCase()} · {entity.id}
+              </div>
+            </div>
+
+            <button
+              type="button"
+              onClick={() => {
+                selectEntity(entity.id, { openInspector: true });
+                setEntityContextMenu(null);
+              }}
+              className={`flex w-full items-center justify-between rounded-lg px-2.5 py-1.5 text-left transition ${itemClass}`}
+            >
+              <span className="flex items-center gap-2">
+                <Sliders className="h-3.5 w-3.5 text-sky-400" />
+                <span>查看详情与属性</span>
+              </span>
+              <span className="text-[10px] opacity-45">双击</span>
+            </button>
+
+            <button
+              type="button"
+              onClick={() => {
+                spawnDownstreamEntity(entity.id);
+                setEntityContextMenu(null);
+              }}
+              className={`flex w-full items-center justify-between rounded-lg px-2.5 py-1.5 text-left transition ${itemClass}`}
+            >
+              <span className="flex items-center gap-2">
+                <GitBranchPlus className="h-3.5 w-3.5 text-sky-400" />
+                <span>派生下游节点并连线</span>
+              </span>
+              <span className="text-[10px] opacity-45">Tab</span>
+            </button>
+
+            <button
+              type="button"
+              onClick={() => {
+                setConnectSourceId(entity.id);
+                setEntityContextMenu(null);
+              }}
+              className={`flex w-full items-center gap-2 rounded-lg px-2.5 py-1.5 text-left transition ${itemClass}`}
+            >
+              <Link2 className="h-3.5 w-3.5 text-emerald-400" />
+              <span>连线至其他节点…</span>
+            </button>
+
+            {canDrill && (
+              <button
+                type="button"
+                onClick={() => {
+                  drillDownEntity(entity.id);
+                  setEntityContextMenu(null);
+                }}
+                className="flex w-full items-center gap-2 rounded-lg px-2.5 py-1.5 text-left text-sky-400 transition hover:bg-sky-500/15"
+              >
+                <ArrowDownRight className="h-3.5 w-3.5" />
+                <span>进入下钻子视图</span>
+              </button>
+            )}
+
+            <div className={`my-1.5 border-t ${divider}`} />
+
+            <button
+              type="button"
+              onClick={() => {
+                setEgoFocus(isEgo ? null : { entityId: entity.id, hops: 1 });
+                setEntityContextMenu(null);
+              }}
+              className={`flex w-full items-center gap-2 rounded-lg px-2.5 py-1.5 text-left transition ${itemClass}`}
+            >
+              <Crosshair className="h-3.5 w-3.5 opacity-75" />
+              <span>{isEgo ? '取消 1-Hop 聚焦' : '1-Hop 邻域聚焦'}</span>
+            </button>
+
+            <button
+              type="button"
+              onClick={() => {
+                setImpactFocus(
+                  isImpact ? null : { entityId: entity.id, maxDepth: 3, direction: 'both' },
+                );
+                selectEntity(entity.id, { openInspector: !isImpact });
+                setEntityContextMenu(null);
+              }}
+              className={`flex w-full items-center gap-2 rounded-lg px-2.5 py-1.5 text-left transition ${itemClass}`}
+            >
+              <Radar className="h-3.5 w-3.5 text-rose-400" />
+              <span>{isImpact ? '退出变更影响面分析' : '变更影响面分析 (Blast Radius)'}</span>
+            </button>
+
+            <button
+              type="button"
+              onClick={() => {
+                toggleNodeCollapsed(entity.id);
+                setEntityContextMenu(null);
+              }}
+              className={`flex w-full items-center gap-2 rounded-lg px-2.5 py-1.5 text-left transition ${itemClass}`}
+            >
+              {isCollapsed ? (
+                <UnfoldVertical className="h-3.5 w-3.5 opacity-75" />
+              ) : (
+                <FoldVertical className="h-3.5 w-3.5 opacity-75" />
+              )}
+              <span>{isCollapsed ? '展开卡片详情' : '折叠卡片'}</span>
+            </button>
+
+            <button
+              type="button"
+              onClick={() => {
+                toggleNodeLock(entity.id);
+                setEntityContextMenu(null);
+              }}
+              className={`flex w-full items-center gap-2 rounded-lg px-2.5 py-1.5 text-left transition ${itemClass}`}
+            >
+              {isLocked ? (
+                <Unlock className="h-3.5 w-3.5 text-amber-400" />
+              ) : (
+                <Lock className="h-3.5 w-3.5 opacity-75" />
+              )}
+              <span>{isLocked ? '解锁节点位置' : '锁定节点位置'}</span>
+            </button>
+
+            <button
+              type="button"
+              onClick={() => {
+                selectEntity(entity.id);
+                setEntityContextMenu(null);
+              }}
+              className={`flex w-full items-center gap-2 rounded-lg px-2.5 py-1.5 text-left transition ${itemClass}`}
+            >
+              <Sliders className="h-3.5 w-3.5 opacity-75" />
+              <span>打开属性检查器</span>
+            </button>
+
+            <div className={`my-1.5 border-t ${divider}`} />
+
+            <button
+              type="button"
+              onClick={() => {
+                removeEntityFromActiveView(entity.id);
+                setEntityContextMenu(null);
+              }}
+              className="flex w-full items-center gap-2 rounded-lg px-2.5 py-1.5 text-left text-amber-400 transition hover:bg-amber-500/15"
+            >
+              <EyeOff className="h-3.5 w-3.5" />
+              <span>仅从当前视图移除</span>
+            </button>
+
+            <button
+              type="button"
+              onClick={() => {
+                deleteEntityFromModel(entity.id);
+                setEntityContextMenu(null);
+              }}
+              className="flex w-full items-center gap-2 rounded-lg px-2.5 py-1.5 text-left text-rose-400 transition hover:bg-rose-500/15"
+            >
+              <Trash2 className="h-3.5 w-3.5" />
+              <span>从模型永久删除</span>
+            </button>
+          </div>
+        );
+      })()}
+
+      {/* 边右键上下文菜单 */}
+      {edgeContextMenu !== null && (() => {
+        const edgeObj = projectedEdges.find((e) => e.id === edgeContextMenu.edgeId);
+        const menuW = 224;
+        const menuH = 250;
+        const left = Math.max(8, Math.min(edgeContextMenu.clientX, vw - menuW - 8));
+        const top = Math.max(8, Math.min(edgeContextMenu.clientY, vh - menuH - 8));
+
+        const singleDirectRelId =
+          edgeObj !== undefined &&
+          !edgeObj.isRolledUp &&
+          edgeObj.underlyingRelationIds.length === 1
+            ? (edgeObj.underlyingRelationIds[0] ?? null)
+            : null;
+        const srcName = edgeObj
+          ? (workspace.model.entities[edgeObj.sourceEntityId]?.name ?? edgeObj.sourceEntityId)
+          : '';
+        const tgtName = edgeObj
+          ? (workspace.model.entities[edgeObj.targetEntityId]?.name ?? edgeObj.targetEntityId)
+          : '';
+
+        return (
+          <div
+            data-testid="edge-context-menu"
+            style={{ left: `${left}px`, top: `${top}px`, width: `${menuW}px` }}
+            className={`fixed z-50 rounded-xl border p-1.5 font-mono text-[11px] backdrop-blur-xl shadow-2xl ${menuPanelClass}`}
+          >
+            {edgeObj !== undefined && (
+              <div className={`mb-1 border-b px-2 py-1.5 ${divider}`}>
+                <div className="truncate font-sans text-xs font-semibold">
+                  {srcName} → {tgtName}
+                </div>
+                <div className="truncate text-[10px] opacity-55">
+                  {edgeObj.kind.toUpperCase()} · {edgeObj.badgeText}
+                </div>
+              </div>
+            )}
+
+            <button
+              type="button"
+              disabled={!manualWaypointEdgeIds.has(edgeContextMenu.edgeId)}
+              onClick={() => {
+                resetEdgeToAutoRoute(edgeContextMenu.edgeId);
+                setEdgeContextMenu(null);
+              }}
+              className="flex w-full items-center gap-2 rounded-lg px-2.5 py-1.5 text-left transition hover:bg-sky-500/15 hover:text-sky-400 disabled:opacity-35"
+            >
+              <RotateCcw className="h-3.5 w-3.5" />
+              <span>重置为自动路由</span>
+            </button>
+
+            {singleDirectRelId !== null && (
+              <button
+                type="button"
+                onClick={() => {
+                  reverseRelationDirection(singleDirectRelId);
+                  setEdgeContextMenu(null);
+                }}
+                className="flex w-full items-center gap-2 rounded-lg px-2.5 py-1.5 text-left transition hover:bg-slate-500/15"
+              >
+                <ArrowLeftRight className="h-3.5 w-3.5" />
+                <span>反转连线方向</span>
+              </button>
+            )}
+
+            <button
+              type="button"
+              onClick={() => {
+                selectEdge(edgeContextMenu.edgeId, { openInspector: true });
+                setEdgeContextMenu(null);
+              }}
+              className="flex w-full items-center justify-between rounded-lg px-2.5 py-1.5 text-left transition hover:bg-slate-500/15"
+            >
+              <span className="flex items-center gap-2">
+                <Sliders className="h-3.5 w-3.5" />
+                <span>打开边属性检查器</span>
+              </span>
+              <span className="text-[10px] opacity-45">双击</span>
+            </button>
+
+            <div className={`my-1.5 border-t ${divider}`} />
+
+            <button
+              type="button"
+              onClick={() => {
+                toggleEdgeHidden(edgeContextMenu.edgeId);
+                setEdgeContextMenu(null);
+              }}
+              className="flex w-full items-center gap-2 rounded-lg px-2.5 py-1.5 text-left text-amber-400 transition hover:bg-amber-500/15"
+            >
+              <EyeOff className="h-3.5 w-3.5" />
+              <span>仅在当前视图隐藏</span>
+            </button>
+
+            {edgeObj !== undefined && edgeObj.underlyingRelationIds.length > 0 && (
+              <button
+                type="button"
+                onClick={() => {
+                  deleteRelationsFromModel(edgeObj.underlyingRelationIds);
+                  setEdgeContextMenu(null);
+                }}
+                className="flex w-full items-center gap-2 rounded-lg px-2.5 py-1.5 text-left text-rose-400 transition hover:bg-rose-500/15"
+              >
+                <Trash2 className="h-3.5 w-3.5" />
+                <span>
+                  从模型删除连线
+                  {edgeObj.underlyingRelationIds.length > 1
+                    ? ` (${edgeObj.underlyingRelationIds.length} 条)`
+                    : ''}
+                </span>
+              </button>
+            )}
+          </div>
+        );
+      })()}
+    </>
+  );
+}

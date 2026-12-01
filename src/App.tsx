@@ -1,18 +1,31 @@
-import { useCallback, useEffect, useRef, useState } from 'react';
+import { lazy, Suspense, useCallback, useEffect, useRef, useState } from 'react';
 import { ArchCanvas, type ArchCanvasStats } from './components/canvas/ArchCanvas';
 import { LeftNavRail } from './components/canvas/LeftNavRail';
-import { SequenceViewCanvas } from './components/canvas/SequenceViewCanvas';
 import { SourceSyncDrawer } from './components/drawer/SourceSyncDrawer';
 import { ProjectsHome } from './components/home/ProjectsHome';
 import { FloatingInspector } from './components/inspector/FloatingInspector';
 import { FlowEditorPanel } from './components/inspector/FlowEditorPanel';
 import { CommandPalette } from './components/topbar/CommandPalette';
-import { McpConfigModal } from './components/topbar/McpConfigModal';
-import { SettingsModal } from './components/topbar/SettingsModal';
 import { TopFloatingBar } from './components/topbar/TopFloatingBar';
 import { WorkspaceOpenPromptModal } from './components/topbar/WorkspaceOpenPromptModal';
 import { useWorkspaceStore } from './store/useWorkspaceStore';
 import { isTauriDesktopRuntime } from './utils/tauriBridge';
+
+const SequenceViewCanvas = lazy(() =>
+  import('./components/canvas/SequenceViewCanvas').then((m) => ({
+    default: m.SequenceViewCanvas,
+  })),
+);
+const McpConfigModal = lazy(() =>
+  import('./components/topbar/McpConfigModal').then((m) => ({
+    default: m.McpConfigModal,
+  })),
+);
+const SettingsModal = lazy(() =>
+  import('./components/topbar/SettingsModal').then((m) => ({
+    default: m.SettingsModal,
+  })),
+);
 
 export default function App() {
   const fitViewRef = useRef<(() => void) | null>(null);
@@ -29,6 +42,8 @@ export default function App() {
   );
   const activeFlowId = useWorkspaceStore((s) => s.activeFlowId);
   const sequencePreviewMode = useWorkspaceStore((s) => s.sequencePreviewMode);
+  const mcpConfigOpen = useWorkspaceStore((s) => s.mcpConfigOpen);
+  const settingsOpen = useWorkspaceStore((s) => s.settingsOpen);
   const lastRuleNotice = useWorkspaceStore((s) => s.lastRuleNotice);
   const clearRuleNotice = useWorkspaceStore((s) => s.clearRuleNotice);
   const theme = useWorkspaceStore((s) => s.theme);
@@ -109,8 +124,10 @@ export default function App() {
     return (
       <main className="relative h-screen w-screen overflow-hidden">
         <ProjectsHome />
-        <McpConfigModal />
-        <SettingsModal />
+        <Suspense fallback={null}>
+          {mcpConfigOpen && <McpConfigModal />}
+          {settingsOpen && <SettingsModal />}
+        </Suspense>
         <WorkspaceOpenPromptModal />
       </main>
     );
@@ -121,10 +138,12 @@ export default function App() {
   return (
     <main className="relative h-screen w-screen overflow-hidden">
       {showSequenceCanvas ? (
-        <SequenceViewCanvas
-          onFitViewRef={fitViewRef}
-          isTransientPreview={!isSequenceView}
-        />
+        <Suspense fallback={null}>
+          <SequenceViewCanvas
+            onFitViewRef={fitViewRef}
+            isTransientPreview={!isSequenceView}
+          />
+        </Suspense>
       ) : (
         <ArchCanvas onFitViewRef={fitViewRef} onStatsChange={setStats} />
       )}
@@ -134,8 +153,10 @@ export default function App() {
       <FlowEditorPanel />
       <SourceSyncDrawer stats={stats} />
       <CommandPalette onFitView={handleFitView} />
-      <McpConfigModal />
-      <SettingsModal />
+      <Suspense fallback={null}>
+        {mcpConfigOpen && <McpConfigModal />}
+        {settingsOpen && <SettingsModal />}
+      </Suspense>
       <WorkspaceOpenPromptModal />
       {lastRuleNotice !== null && (
         <div
