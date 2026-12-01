@@ -50,12 +50,6 @@ const TARGETS = [
     replace: (txt, next) => txt.replace(/(export const APP_VERSION = ')[^']+(')/, `$1${next}$2`),
   },
   {
-    file: 'src/components/home/ProjectsHome.tsx',
-    extract: (txt) => txt.match(/\bv(\d+\.\d+\.\d+(?:-[0-9A-Za-z.-]+)?)\b/)?.[1] ?? null,
-    replace: (txt, next) =>
-      txt.replace(/(\bv)\d+\.\d+\.\d+(?:-[0-9A-Za-z.-]+)?\b/, `$1${next}`),
-  },
-  {
     file: 'src-tauri/Cargo.toml',
     extract: (txt) => txt.match(/^version = "([^"]+)"/m)?.[1] ?? null,
     replace: (txt, next) => txt.replace(/^(version = ")[^"]+(")/m, `$1${next}$2`),
