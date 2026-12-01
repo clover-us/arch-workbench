@@ -151,19 +151,20 @@ export const ServiceBoundaryLayer = React.memo(function ServiceBoundaryLayer({
                 width={pillW}
                 height={26}
                 rx={8}
-                fill={headerBg}
-                stroke={editingHostName ? '#38BDF8' : scopeStroke}
-                strokeWidth={editingHostName ? 1.6 : 1.1}
+                fill={editingHostName ? (isDark ? 'rgba(15, 23, 42, 0.98)' : 'rgba(255, 255, 255, 0.98)') : headerBg}
+                stroke={editingHostName ? 'rgba(56, 189, 248, 0.75)' : scopeStroke}
+                strokeWidth={editingHostName ? 1.4 : 1.1}
                 filter={isSketch ? 'url(#arch-sketch-stroke)' : undefined}
               />
               <circle cx={pillX + 14} cy={pillY + 13} r={4} fill={hostAccent} />
               {editingHostName ? (
-                <foreignObject x={pillX + 24} y={pillY + 2} width={pillW - 32} height={22}>
+                <foreignObject x={pillX + 24} y={pillY + 2} width={pillW - 34} height={22}>
                   <input
                     data-testid="boundary-host-rename-input"
                     type="text"
                     autoFocus
                     value={hostNameDraft}
+                    onFocus={(e) => e.currentTarget.select()}
                     onChange={(e) => setHostNameDraft(e.target.value)}
                     onBlur={commitHostRename}
                     onKeyDown={(e) => {
@@ -177,10 +178,8 @@ export const ServiceBoundaryLayer = React.memo(function ServiceBoundaryLayer({
                         setHostNameDraft(hostEntity.name);
                       }
                     }}
-                    className={`h-[20px] w-full rounded px-1.5 font-mono text-[11px] font-semibold outline-none ${
-                      isDark
-                        ? 'bg-[#0B0F17] text-slate-100 ring-1 ring-sky-400/70'
-                        : 'bg-white text-slate-900 ring-1 ring-sky-500/70'
+                    className={`h-[22px] w-full bg-transparent p-0 font-mono text-[11px] font-semibold leading-[22px] outline-none selection:bg-sky-500/35 ${
+                      isDark ? 'text-slate-100' : 'text-slate-900'
                     }`}
                   />
                 </foreignObject>

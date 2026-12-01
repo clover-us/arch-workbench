@@ -889,22 +889,44 @@ export const EntityCard = React.memo(function EntityCard({
       {/* F2 原地重命名输入框 */}
       {isRenaming && (
         <foreignObject
-          x={10}
-          y={isDataSchemaEntityKind(entity.kind) ? 6 : 20}
-          width={Math.max(120, width - 20)}
-          height={30}
+          x={12}
+          y={isDataSchemaEntityKind(entity.kind) ? 6 : 22}
+          width={Math.max(120, width - 24)}
+          height={28}
           onPointerDown={(e) => e.stopPropagation()}
         >
-          <input
-            ref={renameInputRef}
-            data-testid="entity-inline-rename-input"
-            type="text"
-            value={draftName}
-            onChange={(e) => setDraftName(e.target.value)}
-            onKeyDown={(e) => {
-              e.stopPropagation();
-              if (e.key === 'Enter') {
-                e.preventDefault();
+          <div
+            className={`flex h-6 w-full items-center rounded-md border px-2 transition ${
+              isDark
+                ? 'border-sky-400/65 bg-[#111827]/95 ring-2 ring-sky-400/15'
+                : 'border-sky-500/75 bg-white/95 ring-2 ring-sky-500/15'
+            }`}
+          >
+            <input
+              ref={renameInputRef}
+              data-testid="entity-inline-rename-input"
+              type="text"
+              value={draftName}
+              onChange={(e) => setDraftName(e.target.value)}
+              onKeyDown={(e) => {
+                e.stopPropagation();
+                if (e.key === 'Enter') {
+                  e.preventDefault();
+                  if (renameCommittedRef.current) return;
+                  renameCommittedRef.current = true;
+                  const trimmed = draftName.trim();
+                  if (trimmed !== '' && trimmed !== entity.name) {
+                    onCommitRename?.(entity.id, trimmed);
+                  } else {
+                    onCancelRename?.();
+                  }
+                } else if (e.key === 'Escape') {
+                  e.preventDefault();
+                  renameCommittedRef.current = true;
+                  onCancelRename?.();
+                }
+              }}
+              onBlur={() => {
                 if (renameCommittedRef.current) return;
                 renameCommittedRef.current = true;
                 const trimmed = draftName.trim();
@@ -913,28 +935,12 @@ export const EntityCard = React.memo(function EntityCard({
                 } else {
                   onCancelRename?.();
                 }
-              } else if (e.key === 'Escape') {
-                e.preventDefault();
-                renameCommittedRef.current = true;
-                onCancelRename?.();
-              }
-            }}
-            onBlur={() => {
-              if (renameCommittedRef.current) return;
-              renameCommittedRef.current = true;
-              const trimmed = draftName.trim();
-              if (trimmed !== '' && trimmed !== entity.name) {
-                onCommitRename?.(entity.id, trimmed);
-              } else {
-                onCancelRename?.();
-              }
-            }}
-            className={`h-7 w-full rounded border px-2 text-xs font-semibold outline-none shadow-md ${
-              isDark
-                ? 'border-sky-400 bg-[#0B0F17] text-slate-100'
-                : 'border-sky-500 bg-white text-slate-900'
-            }`}
-          />
+              }}
+              className={`h-full w-full bg-transparent p-0 text-[12.5px] font-semibold tracking-tight outline-none selection:bg-sky-500/35 ${
+                isDark ? 'text-slate-100' : 'text-slate-900'
+              }`}
+            />
+          </div>
         </foreignObject>
       )}
 

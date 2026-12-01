@@ -5,6 +5,7 @@ import {
   buildSequenceViewSyncTree,
 } from '../core/engine/viewSyncTree';
 import { createSeedWorkspace } from '../core/schema/seedWorkspace';
+import { useWorkspaceStore } from '../store/useWorkspaceStore';
 import { formatBytes, formatDownloadSpeed } from '../utils/updateChecker';
 
 describe('v0.15 · 左侧视图面板「数据 / 时序」与架构语义实时同步树', () => {
@@ -157,5 +158,58 @@ describe('v0.15 · 左侧视图面板「数据 / 时序」与架构语义实时�
     expect(formatBytes(18 * 1024 * 1024)).toBe('18.00 MB');
     expect(formatDownloadSpeed(2.5 * 1024 * 1024)).toBe('2.50 MB/s');
     expect(formatDownloadSpeed(null)).toBe('');
+  });
+
+  it('L1 域框内新建实体自动归入业务域并同步至 L2，且 assignEntitiesToDomain 支持归入/迁移/移出与撤销', () => {
+    const store = useWorkspaceStore.getState();
+    const l1Id = store.workspace.config.defaultViewId;
+    store.setActiveView(l1Id);
+
+    // 为种子工作区的 TRADE DOMAIN 视觉分组创建 L2 视图
+    const tradeGroup = useWorkspaceStore.getState().workspace.views[l1Id]?.visualGroups?.[0];
+    expect(tradeGroup).toBeDefined();
+    const l2ViewId = store.openOrCreateDomainL2View(tradeGroup!.id);
+    expect(l2ViewId).not.toBeNull();
+    const tradeDomainId = useWorkspaceStore.getState().workspace.views[l2ViewId!]!.rootEntityId!;
+    expect(tradeDomainId).toBeDefined();
+
+    // 回到 L1，在 TRADE DOMAIN 框内直接新建一个 Redis 缓存：自动挂 parentId 并同步写入 L2 视图
+    store.setActiveView(l1Id);
+    const createdInBoxId = store.createEntityAtPosition(
+      'cache',
+      tradeGroup!.x + 80,
+      tradeGroup!.y + 80,
+    );
+    expect(createdInBoxId).not.toBeNull();
+    expect(useWorkspaceStore.getState().workspace.model.entities[createdInBoxId!]?.parentId).toBe(
+      tradeDomainId,
+    );
+    expect(useWorkspaceStore.getState().workspace.views[l2ViewId!]?.nodes[createdInBoxId!]).toBeDefined();
+
+    // 在 L1 域框外部新建一个服务，再通过 assignEntitiesToDomain 一键归入该域并同步入 L2
+    const outsideId = store.createEntityAtPosition('service', tradeGroup!.x + tradeGroup!.width + 300, 120);
+    expect(outsideId).not.toBeNull();
+    expect(useWorkspaceStore.getState().workspace.model.entities[outsideId!]?.parentId).toBeUndefined();
+    expect(useWorkspaceStore.getState().workspace.views[l2ViewId!]?.nodes[outsideId!]).toBeUndefined();
+
+    const assignedCount = store.assignEntitiesToDomain([outsideId!], tradeDomainId);
+    expect(assignedCount).toBe(1);
+    expect(useWorkspaceStore.getState().workspace.model.entities[outsideId!]?.parentId).toBe(
+      tradeDomainId,
+    );
+    expect(useWorkspaceStore.getState().workspace.views[l2ViewId!]?.nodes[outsideId!]).toBeDefined();
+
+    // 一键移出业务域：清除 parentId 并同步从 L2 移除
+    const removedCount = store.assignEntitiesToDomain([outsideId!], null);
+    expect(removedCount).toBe(1);
+    expect(useWorkspaceStore.getState().workspace.model.entities[outsideId!]?.parentId).toBeUndefined();
+    expect(useWorkspaceStore.getState().workspace.views[l2ViewId!]?.nodes[outsideId!]).toBeUndefined();
+
+    // 撤销移出操作：应同时恢复 parentId 与 L2 视图节点
+    store.undo();
+    expect(useWorkspaceStore.getState().workspace.model.entities[outsideId!]?.parentId).toBe(
+      tradeDomainId,
+    );
+    expect(useWorkspaceStore.getState().workspace.views[l2ViewId!]?.nodes[outsideId!]).toBeDefined();
   });
 });

@@ -4,6 +4,7 @@ import {
   ArrowDownRight,
   ArrowLeftRight,
   Boxes,
+  Check,
   Cog,
   Command,
   Cpu,
@@ -258,12 +259,14 @@ export function CanvasContextMenus({
   const routerOptions = useWorkspaceStore((s) => s.routerOptions);
   const history = useWorkspaceStore((s) => s.history);
   const lockedEntityIds = useWorkspaceStore((s) => s.lockedEntityIds);
+  const selectedEntityIds = useWorkspaceStore((s) => s.selectedEntityIds);
   const egoFocus = useWorkspaceStore((s) => s.egoFocus);
   const impactFocus = useWorkspaceStore((s) => s.impactFocus);
 
   const createEntityAtPosition = useWorkspaceStore((s) => s.createEntityAtPosition);
   const createEntityAndConnectFrom = useWorkspaceStore((s) => s.createEntityAndConnectFrom);
   const openOrCreateDomainL2View = useWorkspaceStore((s) => s.openOrCreateDomainL2View);
+  const assignEntitiesToDomain = useWorkspaceStore((s) => s.assignEntitiesToDomain);
   const updateVisualGroup = useWorkspaceStore((s) => s.updateVisualGroup);
   const deleteVisualGroup = useWorkspaceStore((s) => s.deleteVisualGroup);
   const autoLayoutActiveView = useWorkspaceStore((s) => s.autoLayoutActiveView);
@@ -669,16 +672,29 @@ export function CanvasContextMenus({
         const node = activeView.nodes[entityContextMenu.entityId];
         if (entity === undefined || node === undefined) return null;
 
-        const menuW = 232;
-        const menuH = 340;
-        const left = Math.max(8, Math.min(entityContextMenu.clientX, vw - menuW - 8));
-        const top = Math.max(8, Math.min(entityContextMenu.clientY, vh - menuH - 8));
-
         const isLocked = lockedEntityIds.includes(entity.id);
         const isCollapsed = node.collapsed === true;
         const isEgo = egoFocus?.entityId === entity.id;
         const isImpact = impactFocus?.entityId === entity.id;
         const canDrill = drillableEntityIds.has(entity.id);
+        const domainList =
+          activeView.kind === 'architecture' && entity.kind !== 'domain'
+            ? Object.values(workspace.model.entities)
+                .filter((e) => e.kind === 'domain')
+                .sort((a, b) => a.name.localeCompare(b.name))
+            : [];
+        const batchTargetIds =
+          selectedEntityIds.length > 1 && selectedEntityIds.includes(entity.id)
+            ? selectedEntityIds
+            : [entity.id];
+        const currentDomainId =
+          entity.parentId !== undefined && workspace.model.entities[entity.parentId]?.kind === 'domain'
+            ? entity.parentId
+            : null;
+        const menuW = 240;
+        const menuH = domainList.length > 0 ? 410 : 340;
+        const left = Math.max(8, Math.min(entityContextMenu.clientX, vw - menuW - 8));
+        const top = Math.max(8, Math.min(entityContextMenu.clientY, vh - menuH - 8));
 
         return (
           <div
@@ -810,17 +826,63 @@ export function CanvasContextMenus({
               <span>{isLocked ? '解锁节点位置' : '锁定节点位置'}</span>
             </button>
 
-            <button
-              type="button"
-              onClick={() => {
-                selectEntity(entity.id);
-                setEntityContextMenu(null);
-              }}
-              className={`flex w-full items-center gap-2 rounded-lg px-2.5 py-1.5 text-left transition ${itemClass}`}
-            >
-              <Sliders className="h-3.5 w-3.5 opacity-75" />
-              <span>打开属性检查器</span>
-            </button>
+            {domainList.length > 0 && (
+              <>
+                <div className={`my-1.5 border-t ${divider}`} />
+                <div className="px-2 py-1">
+                  <div className="mb-1.5 flex items-center justify-between text-[10px] opacity-65">
+                    <span className="inline-flex items-center gap-1">
+                      <LayoutGrid className="h-3 w-3 text-purple-400" />
+                      <span>
+                        归入业务域{batchTargetIds.length > 1 ? ` (${batchTargetIds.length}项)` : ''} · 同步 L2
+                      </span>
+                    </span>
+                    {currentDomainId !== null && (
+                      <button
+                        type="button"
+                        data-testid="entity-ctx-remove-domain"
+                        onClick={() => {
+                          assignEntitiesToDomain(batchTargetIds, null);
+                          setEntityContextMenu(null);
+                        }}
+                        className="rounded px-1 py-0.5 text-[9.5px] text-amber-400 transition hover:bg-amber-500/15"
+                      >
+                        移出
+                      </button>
+                    )}
+                  </div>
+                  <div className="flex flex-wrap gap-1">
+                    {domainList.map((dom) => {
+                      const isCurrent = currentDomainId === dom.id;
+                      return (
+                        <button
+                          key={dom.id}
+                          type="button"
+                          data-testid={`entity-ctx-assign-domain-${dom.id}`}
+                          onClick={() => {
+                            if (!isCurrent) {
+                              assignEntitiesToDomain(batchTargetIds, dom.id);
+                            }
+                            setEntityContextMenu(null);
+                          }}
+                          className={`inline-flex max-w-full items-center gap-1 rounded-md border px-2 py-0.5 text-[10.5px] font-medium transition ${
+                            isCurrent
+                              ? 'border-purple-400/60 bg-purple-500/20 text-purple-300'
+                              : isDark
+                                ? 'border-slate-700/80 bg-slate-800/60 text-slate-300 hover:border-purple-400/50 hover:bg-purple-500/15 hover:text-purple-200'
+                                : 'border-slate-200 bg-slate-50 text-slate-700 hover:border-purple-400 hover:bg-purple-50 hover:text-purple-700'
+                          }`}
+                          title={isCurrent ? `当前已归属于「${dom.name}」` : `归入业务域「${dom.name}」并同步到 L2 视图`}
+                        >
+                          {isCurrent && <Check className="h-2.5 w-2.5 shrink-0" />}
+                          <span className="truncate">{dom.name}</span>
+                        </button>
+                      );
+                    })}
+                  </div>
+                </div>
+              </>
+            )}
 
             <div className={`my-1.5 border-t ${divider}`} />
 

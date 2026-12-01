@@ -293,22 +293,44 @@ export const VisualGroupLayer = React.memo(function VisualGroupLayer({
               </g>
             ) : (
               <foreignObject
-                x={12}
-                y={-14}
-                width={Math.max(150, titleWidth + 32)}
-                height={28}
+                x={14}
+                y={-13}
+                width={Math.max(132, titleWidth + 28)}
+                height={26}
                 onPointerDown={(e) => e.stopPropagation()}
               >
-                <input
-                  ref={inputRef}
-                  data-testid="visual-group-rename-input"
-                  type="text"
-                  value={draftTitle}
-                  onChange={(e) => setDraftTitle(e.target.value)}
-                  onKeyDown={(e) => {
-                    e.stopPropagation();
-                    if (e.key === 'Enter') {
-                      e.preventDefault();
+                <div
+                  className={`flex h-[22px] w-full items-center rounded-md border px-2 transition ${
+                    isDark
+                      ? 'border-sky-400/65 bg-[#0F172A]/95 ring-2 ring-sky-400/15'
+                      : 'border-sky-500/75 bg-white/95 ring-2 ring-sky-500/15'
+                  }`}
+                >
+                  <input
+                    ref={inputRef}
+                    data-testid="visual-group-rename-input"
+                    type="text"
+                    value={draftTitle}
+                    onChange={(e) => setDraftTitle(e.target.value)}
+                    onKeyDown={(e) => {
+                      e.stopPropagation();
+                      if (e.key === 'Enter') {
+                        e.preventDefault();
+                        if (renameCommittedRef.current) return;
+                        renameCommittedRef.current = true;
+                        const trimmed = draftTitle.trim();
+                        if (trimmed !== '' && trimmed !== displayTitle) {
+                          onCommitRenameGroup?.(group.id, trimmed);
+                        } else {
+                          onCancelRenameGroup?.();
+                        }
+                      } else if (e.key === 'Escape') {
+                        e.preventDefault();
+                        renameCommittedRef.current = true;
+                        onCancelRenameGroup?.();
+                      }
+                    }}
+                    onBlur={() => {
                       if (renameCommittedRef.current) return;
                       renameCommittedRef.current = true;
                       const trimmed = draftTitle.trim();
@@ -317,28 +339,12 @@ export const VisualGroupLayer = React.memo(function VisualGroupLayer({
                       } else {
                         onCancelRenameGroup?.();
                       }
-                    } else if (e.key === 'Escape') {
-                      e.preventDefault();
-                      renameCommittedRef.current = true;
-                      onCancelRenameGroup?.();
-                    }
-                  }}
-                  onBlur={() => {
-                    if (renameCommittedRef.current) return;
-                    renameCommittedRef.current = true;
-                    const trimmed = draftTitle.trim();
-                    if (trimmed !== '' && trimmed !== displayTitle) {
-                      onCommitRenameGroup?.(group.id, trimmed);
-                    } else {
-                      onCancelRenameGroup?.();
-                    }
-                  }}
-                  className={`h-6 w-full rounded border px-2 font-mono text-[11px] font-semibold outline-none shadow-md ${
-                    isDark
-                      ? 'border-sky-400 bg-[#0B0F17] text-slate-100'
-                      : 'border-sky-500 bg-white text-slate-900'
-                  }`}
-                />
+                    }}
+                    className={`h-full w-full bg-transparent p-0 font-mono text-[10.5px] font-semibold tracking-[0.04em] outline-none selection:bg-sky-500/35 ${
+                      isDark ? 'text-slate-100' : 'text-slate-900'
+                    }`}
+                  />
+                </div>
               </foreignObject>
             )}
 

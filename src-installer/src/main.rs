@@ -91,27 +91,85 @@ fn detect_is_uninstall_mode() -> bool {
     env::args().any(|a| a == "--uninstall" || a == "/uninstall")
 }
 
+#[cfg(target_os = "windows")]
+fn read_hkcu_reg_sz(subkey: &str, value_name: &str) -> Option<String> {
+    use std::ffi::OsStr;
+    use std::os::windows::ffi::OsStrExt;
+
+    const HKEY_CURRENT_USER: isize = -2147483647; // 0x80000001
+    const RRF_RT_REG_SZ: u32 = 0x0000_0002;
+    const RRF_RT_REG_EXPAND_SZ: u32 = 0x0000_0004;
+
+    #[link(name = "advapi32")]
+    extern "system" {
+        fn RegGetValueW(
+            hkey: isize,
+            lp_sub_key: *const u16,
+            lp_value: *const u16,
+            dw_flags: u32,
+            pdw_type: *mut u32,
+            pv_data: *mut std::ffi::c_void,
+            pcb_data: *mut u32,
+        ) -> i32;
+    }
+
+    let to_wide = |s: &str| -> Vec<u16> {
+        OsStr::new(s).encode_wide().chain(std::iter::once(0)).collect()
+    };
+    let subkey_w = to_wide(subkey);
+    let value_w = to_wide(value_name);
+    let flags = RRF_RT_REG_SZ | RRF_RT_REG_EXPAND_SZ;
+    let mut byte_len: u32 = 0;
+
+    let status = unsafe {
+        RegGetValueW(
+            HKEY_CURRENT_USER,
+            subkey_w.as_ptr(),
+            value_w.as_ptr(),
+            flags,
+            std::ptr::null_mut(),
+            std::ptr::null_mut(),
+            &mut byte_len,
+        )
+    };
+    if status != 0 || byte_len < 2 {
+        return None;
+    }
+
+    let mut buf: Vec<u16> = vec![0; (byte_len as usize).div_ceil(2)];
+    let mut out_len = (buf.len() * 2) as u32;
+    let status2 = unsafe {
+        RegGetValueW(
+            HKEY_CURRENT_USER,
+            subkey_w.as_ptr(),
+            value_w.as_ptr(),
+            flags,
+            std::ptr::null_mut(),
+            buf.as_mut_ptr() as *mut std::ffi::c_void,
+            &mut out_len,
+        )
+    };
+    if status2 != 0 {
+        return None;
+    }
+    let nul_pos = buf.iter().position(|&c| c == 0).unwrap_or(buf.len());
+    let decoded = String::from_utf16_lossy(&buf[..nul_pos]).trim().to_string();
+    if decoded.is_empty() {
+        None
+    } else {
+        Some(decoded)
+    }
+}
+
 fn detect_registry_install_dir() -> Option<String> {
     #[cfg(target_os = "windows")]
     {
-        let script = "[Console]::OutputEncoding = [System.Text.Encoding]::UTF8; \
-                      $p = Get-ItemProperty -Path 'HKCU:\\Software\\Microsoft\\Windows\\CurrentVersion\\Uninstall\\Arch Workbench' -ErrorAction SilentlyContinue; \
-                      if ($p -and $p.InstallLocation) { $p.InstallLocation }";
-        let output = Command::new("powershell")
-            .args([
-                "-NoProfile",
-                "-NonInteractive",
-                "-ExecutionPolicy",
-                "Bypass",
-                "-Command",
-                script,
-            ])
-            .creation_flags(CREATE_NO_WINDOW)
-            .output()
-            .ok()?;
-        if output.status.success() {
-            let loc = String::from_utf8_lossy(&output.stdout).trim().to_string();
-            if !loc.is_empty() && PathBuf::from(&loc).is_dir() {
+        // 原生 Win32 RegGetValueW 毫秒级直读注册表（零 PowerShell 冷启动延迟，彻底杜绝首帧竞态空路径）
+        if let Some(loc) = read_hkcu_reg_sz(
+            r"Software\Microsoft\Windows\CurrentVersion\Uninstall\Arch Workbench",
+            "InstallLocation",
+        ) {
+            if PathBuf::from(&loc).is_dir() {
                 return Some(loc);
             }
         }
@@ -473,10 +531,16 @@ async fn installer_run_install(
     let app_clone = app.clone();
     let result = tauri::async_runtime::spawn_blocking(move || {
         let trimmed = options.install_dir.trim();
-        if trimmed.is_empty() {
+        let resolved_dir = if trimmed.is_empty() {
+            detect_existing_install_dir()
+                .unwrap_or_else(|| default_install_dir().to_string_lossy().to_string())
+        } else {
+            trimmed.to_string()
+        };
+        if resolved_dir.trim().is_empty() {
             return Err("安装路径不能为空".to_string());
         }
-        let install_dir = PathBuf::from(trimmed);
+        let install_dir = PathBuf::from(&resolved_dir);
         if is_dangerous_root_or_system_dir(&install_dir) {
             return Err("不支持安装到盘符根目录或受保护的系统根目录，请选择专用子目录".to_string());
         }

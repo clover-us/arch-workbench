@@ -1,6 +1,7 @@
 import { useMemo, useState } from 'react';
 import {
   Box,
+  Check,
   ChevronDown,
   ChevronRight,
   Database,
@@ -16,6 +17,7 @@ import {
   Shield,
   Table2,
   Trash2,
+  X,
 } from 'lucide-react';
 import {
   buildArchitectureViewTree,
@@ -313,93 +315,126 @@ export function ViewsTabPane({
         key={view.id}
         data-testid={`view-tree-row-${view.id}`}
         style={{ paddingLeft: `${preserveIndent ? depth * 14 + 4 : 4}px` }}
-        className={`group flex items-center justify-between rounded-lg pr-1 transition ${
-          active
-            ? 'bg-sky-500/15 text-sky-400'
-            : isDark
-              ? 'hover:bg-slate-800/70'
-              : 'hover:bg-slate-100'
+        className={`group flex items-center justify-between gap-1 rounded-lg pr-1.5 transition ${
+          isRenaming
+            ? isDark
+              ? 'bg-sky-500/[0.12] text-slate-100 ring-1 ring-sky-400/50'
+              : 'bg-sky-50 text-slate-900 ring-1 ring-sky-400/70'
+            : active
+              ? 'bg-sky-500/15 text-sky-400'
+              : isDark
+                ? 'hover:bg-slate-800/70'
+                : 'hover:bg-slate-100'
         }`}
       >
         {isRenaming ? (
-          <div className="flex min-w-0 flex-1 items-center gap-1.5 py-1 pl-1.5">
-            {preserveIndent && depth > 0 && (
-              <span className="font-mono text-[10px] opacity-40">↳</span>
-            )}
-            {rowIcon}
-            <input
-              data-testid="view-tree-rename-input"
-              type="text"
-              autoFocus
-              value={renameViewDraft}
-              onChange={(e) => setRenameViewDraft(e.target.value)}
-              onBlur={commitRename}
-              onKeyDown={(e) => {
-                e.stopPropagation();
-                if (e.key === 'Enter') {
-                  e.preventDefault();
-                  commitRename();
-                } else if (e.key === 'Escape') {
-                  e.preventDefault();
-                  setRenamingViewId(null);
-                }
-              }}
-              className={`min-w-0 flex-1 rounded border px-1.5 py-0.5 text-[11.5px] font-medium outline-none ${inputClass}`}
-            />
-          </div>
+          <>
+            <div className="flex min-w-0 flex-1 items-center gap-1.5 py-1.5 pl-1.5">
+              {preserveIndent && depth > 0 && (
+                <span className="font-mono text-[10px] opacity-40">↳</span>
+              )}
+              {rowIcon}
+              <input
+                data-testid="view-tree-rename-input"
+                type="text"
+                autoFocus
+                value={renameViewDraft}
+                onFocus={(e) => e.currentTarget.select()}
+                onChange={(e) => setRenameViewDraft(e.target.value)}
+                onBlur={commitRename}
+                onKeyDown={(e) => {
+                  e.stopPropagation();
+                  if (e.key === 'Enter') {
+                    e.preventDefault();
+                    commitRename();
+                  } else if (e.key === 'Escape') {
+                    e.preventDefault();
+                    setRenamingViewId(null);
+                  }
+                }}
+                className={`min-w-0 flex-1 bg-transparent p-0 text-[11.5px] font-medium leading-tight outline-none selection:bg-sky-500/35 ${
+                  isDark ? 'text-slate-100 placeholder:text-slate-500' : 'text-slate-900 placeholder:text-slate-400'
+                }`}
+              />
+            </div>
+            <div className="flex shrink-0 items-center gap-0.5">
+              <button
+                type="button"
+                onMouseDown={(e) => e.preventDefault()}
+                onClick={commitRename}
+                className="rounded p-1 text-sky-400 transition hover:bg-sky-500/20"
+                title="确认重命名 (Enter)"
+              >
+                <Check className="h-3 w-3" />
+              </button>
+              <button
+                type="button"
+                onMouseDown={(e) => e.preventDefault()}
+                onClick={() => setRenamingViewId(null)}
+                className={`rounded p-1 transition ${
+                  isDark
+                    ? 'text-slate-400 hover:bg-white/[0.08] hover:text-slate-200'
+                    : 'text-slate-500 hover:bg-slate-200/80 hover:text-slate-800'
+                }`}
+                title="取消 (Esc)"
+              >
+                <X className="h-3 w-3" />
+              </button>
+            </div>
+          </>
         ) : (
-          <button
-            type="button"
-            onClick={() => {
-              setActiveView(view.id);
-              if (isSeq) {
-                setActiveFlow(view.defaultFlowId ?? null);
-              }
-            }}
-            onDoubleClick={(e) => {
-              e.stopPropagation();
-              startRename();
-            }}
-            className="flex min-w-0 flex-1 items-center gap-1.5 py-1.5 pl-1.5 text-left"
-          >
-            {preserveIndent && depth > 0 && (
-              <span className="font-mono text-[10px] opacity-40">↳</span>
-            )}
-            {rowIcon}
-            <span className="truncate text-[11.5px] font-medium" title={`${displayName}（双击重命名）`}>
-              {displayName}
-            </span>
-          </button>
-        )}
-        <div className="flex shrink-0 items-center gap-1">
-          {!isRenaming && (
+          <>
             <button
               type="button"
-              data-testid={`view-tree-rename-${view.id}`}
-              onClick={(e) => {
+              onClick={() => {
+                setActiveView(view.id);
+                if (isSeq) {
+                  setActiveFlow(view.defaultFlowId ?? null);
+                }
+              }}
+              onDoubleClick={(e) => {
                 e.stopPropagation();
                 startRename();
               }}
-              className="rounded p-1 opacity-0 transition group-hover:opacity-60 hover:!bg-sky-500/15 hover:!text-sky-400 hover:!opacity-100"
-              title={`重命名 ${displayName}`}
+              className="flex min-w-0 flex-1 items-center gap-1.5 py-1.5 pl-1.5 text-left"
             >
-              <Pencil className="h-3 w-3" />
+              {preserveIndent && depth > 0 && (
+                <span className="font-mono text-[10px] opacity-40">↳</span>
+              )}
+              {rowIcon}
+              <span className="truncate text-[11.5px] font-medium" title={`${displayName}（双击重命名）`}>
+                {displayName}
+              </span>
             </button>
-          )}
-          <span className={`rounded px-1.5 py-0.5 font-mono text-[9px] font-medium ${badgeTone}`}>
-            {badgeLabel}
-          </span>
-          {Object.keys(workspace.views).length > 1 && (
-            <button
-              type="button"
-              onClick={() => deleteView(view.id)}
-              className="rounded p-1 opacity-0 transition group-hover:opacity-60 hover:!bg-rose-500/15 hover:!text-rose-400 hover:!opacity-100"
-              title={`删除视图 ${displayName}`}
-            >
-              <Trash2 className="h-3 w-3" />
-            </button>
-          )}
-        </div>
+            <div className="flex shrink-0 items-center gap-1">
+              <button
+                type="button"
+                data-testid={`view-tree-rename-${view.id}`}
+                onClick={(e) => {
+                  e.stopPropagation();
+                  startRename();
+                }}
+                className="rounded p-1 opacity-0 transition group-hover:opacity-60 hover:!bg-sky-500/15 hover:!text-sky-400 hover:!opacity-100"
+                title={`重命名 ${displayName}`}
+              >
+                <Pencil className="h-3 w-3" />
+              </button>
+              <span className={`rounded px-1.5 py-0.5 font-mono text-[9px] font-medium ${badgeTone}`}>
+                {badgeLabel}
+              </span>
+              {Object.keys(workspace.views).length > 1 && (
+                <button
+                  type="button"
+                  onClick={() => deleteView(view.id)}
+                  className="rounded p-1 opacity-0 transition group-hover:opacity-60 hover:!bg-rose-500/15 hover:!text-rose-400 hover:!opacity-100"
+                  title={`删除视图 ${displayName}`}
+                >
+                  <Trash2 className="h-3 w-3" />
+                </button>
+              )}
+            </div>
+          </>
+        )}
       </div>
     );
   };

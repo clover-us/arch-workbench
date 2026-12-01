@@ -555,7 +555,7 @@
       <header class="titlebar" id="titlebar">
         <div class="titlebar-left">
           <span class="status-dot"></span>
-          <span id="titlebar-label">Arch Workbench 安装向导 · v0.17.1</span>
+          <span id="titlebar-label">Arch Workbench 安装向导 · v0.17.2</span>
         </div>
         <div class="win-controls">
           <button class="win-btn" id="btn-min" title="最小化" aria-label="最小化">
@@ -733,6 +733,8 @@
 
       let installedExePath = '';
       let uninstallTargetDir = '';
+      let resolvedDefaultInstallDir = '';
+      let bootstrapPromise = null;
 
       function showView(activeEl) {
         for (const v of [
@@ -808,9 +810,13 @@
         showView(els.viewProgress);
         setProgress(8, '正在启动安装引擎…');
         try {
+          if (bootstrapPromise) {
+            await bootstrapPromise;
+          }
+          const targetDir = (els.installDirInput.value || '').trim() || resolvedDefaultInstallDir;
           const res = await invoke('installer_run_install', {
             options: {
-              installDir: els.installDirInput.value,
+              installDir: targetDir,
               createDesktopShortcut: els.chkDesktop.checked,
               createStartMenuShortcut: els.chkStartMenu.checked,
             },
@@ -869,7 +875,8 @@
           });
 
           const info = await invoke('installer_get_bootstrap');
-          els.installDirInput.value = info.existingInstallDir || info.defaultInstallDir;
+          resolvedDefaultInstallDir = info.existingInstallDir || info.defaultInstallDir || '';
+          els.installDirInput.value = resolvedDefaultInstallDir;
           els.sizeHint.textContent = `所需空间 ~${info.payloadSizeMb} MB`;
 
           if (info.mode === 'uninstall') {
@@ -897,7 +904,7 @@
         });
       }
 
-      void bootstrap();
+      bootstrapPromise = bootstrap();
     </script>
   </body>
 </html>

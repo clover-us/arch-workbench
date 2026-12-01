@@ -459,6 +459,7 @@ export interface WorkspaceStoreState {
   openOrCreateDomainL2View: (groupId: string) => string | null;
   spawnDownstreamEntity: (sourceEntityId: string) => string | null;
   groupSelectedEntities: (mode: 'visual_group' | 'domain') => boolean;
+  assignEntitiesToDomain: (entityIds: string[], targetDomainId: string | null) => number;
   dispatchCommand: (envelope: CommandEnvelope) => void;
   updateEntity: (entityId: string, updater: (prev: Entity) => Entity, label?: string) => void;
   updateActiveView: (updater: (prev: ViewDocument) => ViewDocument, label: string) => void;
@@ -2383,6 +2384,53 @@ export const useWorkspaceStore = create<WorkspaceStoreState>((set, get) => {
         return null;
       }
       const autoParentId = placement.autoParentId;
+      const grid = state.workspace.config.preferences.gridSize || 20;
+      const snappedX = Math.round(worldX / grid) * grid;
+      const snappedY = Math.round(worldY / grid) * grid;
+
+      // 在 L1 架构图中：若新建落点位于某个业务域 VisualGroup 框内，自动把新实体归入该业务域并同步落位到其 L2 视图
+      let dropDomainId: string | undefined;
+      let dropDomainGroup: VisualGroup | undefined;
+      if (
+        autoParentId === undefined &&
+        view.kind === 'architecture' &&
+        view.rootEntityId === undefined &&
+        kind !== 'domain' &&
+        view.visualGroups !== undefined &&
+        view.visualGroups.length > 0
+      ) {
+        const probeX = snappedX + 110;
+        const probeY = snappedY + 48;
+        let bestArea = Number.POSITIVE_INFINITY;
+        for (const grp of view.visualGroups) {
+          const hit =
+            (snappedX >= grp.x &&
+              snappedX <= grp.x + grp.width &&
+              snappedY >= grp.y &&
+              snappedY <= grp.y + grp.height) ||
+            (probeX >= grp.x &&
+              probeX <= grp.x + grp.width &&
+              probeY >= grp.y &&
+              probeY <= grp.y + grp.height);
+          if (!hit) continue;
+          const domId = resolveVisualGroupLinkedDomainId(
+            view,
+            grp,
+            state.workspace.model.entities,
+            state.workspace.views,
+            'standard',
+          );
+          if (domId !== undefined) {
+            const area = Math.max(1, grp.width * grp.height);
+            if (area < bestArea) {
+              bestArea = area;
+              dropDomainId = domId;
+              dropDomainGroup = grp;
+            }
+          }
+        }
+      }
+      const effectiveParentId = autoParentId ?? dropDomainId;
 
       const usedIds = new Set<string>([
         state.workspace.config.id,
@@ -2538,6 +2586,7 @@ export const useWorkspaceStore = create<WorkspaceStoreState>((set, get) => {
             id: newId,
             kind: 'database',
             name: `${label} ${seq}`,
+            ...(effectiveParentId !== undefined ? { parentId: effectiveParentId } : {}),
             tech: ['PostgreSQL 16'],
             spec: { engine: 'PostgreSQL 16', topology: 'Multi-AZ' },
           } satisfies BaseEntity<'database'>;
@@ -2547,6 +2596,7 @@ export const useWorkspaceStore = create<WorkspaceStoreState>((set, get) => {
             id: newId,
             kind: 'cache',
             name: `${label} ${seq}`,
+            ...(effectiveParentId !== undefined ? { parentId: effectiveParentId } : {}),
             tech: ['Redis 7.2'],
             spec: { engine: 'Redis 7.2', topology: 'Cluster', evictionPolicy: 'allkeys-lru' },
           } satisfies BaseEntity<'cache'>;
@@ -2556,6 +2606,7 @@ export const useWorkspaceStore = create<WorkspaceStoreState>((set, get) => {
             id: newId,
             kind: 'queue',
             name: `${label} ${seq}`,
+            ...(effectiveParentId !== undefined ? { parentId: effectiveParentId } : {}),
             tech: ['Kafka 3.7'],
             spec: { engine: 'Kafka 3.7', deliverySemantics: 'At-least-once', retention: '7d' },
           } satisfies BaseEntity<'queue'>;
@@ -2565,6 +2616,7 @@ export const useWorkspaceStore = create<WorkspaceStoreState>((set, get) => {
             id: newId,
             kind: 'gateway',
             name: `${label} ${seq}`,
+            ...(effectiveParentId !== undefined ? { parentId: effectiveParentId } : {}),
             tech: ['Envoy 1.31', 'HTTP/2'],
             spec: { runtime: 'Envoy 1.31', authMode: 'JWT' },
           } satisfies BaseEntity<'gateway'>;
@@ -2574,6 +2626,7 @@ export const useWorkspaceStore = create<WorkspaceStoreState>((set, get) => {
             id: newId,
             kind: 'external',
             name: `${label} ${seq}`,
+            ...(effectiveParentId !== undefined ? { parentId: effectiveParentId } : {}),
             spec: { vendor: 'Third-Party', degradable: true },
           } satisfies BaseEntity<'external'>;
           break;
@@ -2582,7 +2635,7 @@ export const useWorkspaceStore = create<WorkspaceStoreState>((set, get) => {
             id: newId,
             kind: 'component',
             name: preset?.name !== undefined && preset.name.trim() !== '' ? `${preset.name} ${seq}` : `${label} ${seq}`,
-            ...(autoParentId !== undefined ? { parentId: autoParentId } : {}),
+            ...(effectiveParentId !== undefined ? { parentId: effectiveParentId } : {}),
             spec: { responsibility: preset?.responsibility ?? 'Core Module' },
           } satisfies BaseEntity<'component'>;
           break;
@@ -2600,38 +2653,84 @@ export const useWorkspaceStore = create<WorkspaceStoreState>((set, get) => {
             id: newId,
             kind: 'service',
             name: `${label} ${seq}`,
+            ...(effectiveParentId !== undefined ? { parentId: effectiveParentId } : {}),
             tech: ['Go 1.23', 'gRPC'],
             spec: { runtime: 'Go 1.23', deployKind: 'Stateless', tier: 'P1' },
           } satisfies BaseEntity<'service'>;
           break;
       }
 
-      const grid = state.workspace.config.preferences.gridSize || 20;
-      const snappedX = Math.round(worldX / grid) * grid;
-      const snappedY = Math.round(worldY / grid) * grid;
-
       const nodeProj: NodeProjection = { x: snappedX, y: snappedY, pinned: true };
+      const doOps: PatchOp[] = [
+        { target: 'entity', action: 'upsert', id: newId, value: structuredClone(newEntity) },
+        { target: 'view_node', action: 'upsert', viewId: view.id, id: newId, value: nodeProj },
+      ];
+      const undoOps: PatchOp[] = [
+        { target: 'view_node', action: 'delete', viewId: view.id, id: newId },
+        { target: 'entity', action: 'delete', id: newId },
+      ];
+
+      // 若新建于 L1 某个业务域框内，且该域已有 L2 视图，同步原子写入对应 L2 视图节点
+      let syncedL2ViewName: string | undefined;
+      if (dropDomainId !== undefined) {
+        const l2View = Object.values(state.workspace.views).find(
+          (v) => v.kind === 'architecture' && v.rootEntityId === dropDomainId,
+        );
+        if (l2View !== undefined && l2View.id !== view.id && l2View.nodes[newId] === undefined) {
+          const existingCoords = Object.values(l2View.nodes);
+          let l2X = 140;
+          let l2Y = 140;
+          if (dropDomainGroup !== undefined) {
+            l2X = Math.max(80, Math.round((snappedX - dropDomainGroup.x + 120) / grid) * grid);
+            l2Y = Math.max(80, Math.round((snappedY - dropDomainGroup.y + 120) / grid) * grid);
+            // 若目标位置恰好与已有卡片重叠，自动向下微移避让
+            while (
+              existingCoords.some(
+                (n) => Math.abs(n.x - l2X) < 180 && Math.abs(n.y - l2Y) < 88,
+              )
+            ) {
+              l2Y += 120;
+            }
+          } else if (existingCoords.length > 0) {
+            const maxY = Math.max(...existingCoords.map((n) => n.y));
+            const minX = Math.min(...existingCoords.map((n) => n.x));
+            l2X = Math.round(minX / grid) * grid;
+            l2Y = Math.round((maxY + 140) / grid) * grid;
+          }
+          doOps.push({
+            target: 'view_node',
+            action: 'upsert',
+            viewId: l2View.id,
+            id: newId,
+            value: { x: l2X, y: l2Y, pinned: true },
+          });
+          undoOps.unshift({ target: 'view_node', action: 'delete', viewId: l2View.id, id: newId });
+          syncedL2ViewName = state.workspace.model.entities[dropDomainId]?.name ?? l2View.name;
+        }
+      }
 
       get().dispatchCommand({
         commandId: nextCommandId('model'),
         timestamp: Date.now(),
         track: 'model',
         viewId: view.id,
-        label: `新建 ${newEntity.name}`,
-        doOps: [
-          { target: 'entity', action: 'upsert', id: newId, value: structuredClone(newEntity) },
-          { target: 'view_node', action: 'upsert', viewId: view.id, id: newId, value: nodeProj },
-        ],
-        undoOps: [
-          { target: 'view_node', action: 'delete', viewId: view.id, id: newId },
-          { target: 'entity', action: 'delete', id: newId },
-        ],
+        label:
+          syncedL2ViewName !== undefined
+            ? `新建 ${newEntity.name}（归入 ${syncedL2ViewName}）`
+            : `新建 ${newEntity.name}`,
+        doOps,
+        undoOps,
       });
 
       set({
         selectedEntityId: newId,
         selectedEntityIds: [newId],
         selectedEdgeId: null,
+        ...(syncedL2ViewName !== undefined
+          ? {
+              lastRuleNotice: `已新建「${newEntity.name}」并自动归入业务域「${syncedL2ViewName}」（已同步至 L2 视图）`,
+            }
+          : {}),
       });
       return newId;
     },
@@ -3457,6 +3556,119 @@ export const useWorkspaceStore = create<WorkspaceStoreState>((set, get) => {
       });
       get().clearSelection();
       return true;
+    },
+
+    assignEntitiesToDomain: (entityIds, targetDomainId) => {
+      const state = get();
+      if (targetDomainId !== null) {
+        const targetDom = state.workspace.model.entities[targetDomainId];
+        if (targetDom === undefined || targetDom.kind !== 'domain') return 0;
+      }
+
+      const uniqueIds = Array.from(new Set(entityIds)).filter((id) => {
+        const ent = state.workspace.model.entities[id];
+        if (ent === undefined || ent.kind === 'domain') return false;
+        const nextParent = targetDomainId ?? undefined;
+        return ent.parentId !== nextParent;
+      });
+      if (uniqueIds.length === 0) return 0;
+
+      const allViews = Object.values(state.workspace.views);
+      const findDomainL2View = (domId: string): ViewDocument | undefined =>
+        allViews.find((v) => v.kind === 'architecture' && v.rootEntityId === domId);
+
+      const targetL2View = targetDomainId !== null ? findDomainL2View(targetDomainId) : undefined;
+      const grid = state.workspace.config.preferences.gridSize || 20;
+      const placedCoords =
+        targetL2View !== undefined ? Object.values(targetL2View.nodes).map((n) => ({ x: n.x, y: n.y })) : [];
+
+      const doOps: PatchOp[] = [];
+      const undoOps: PatchOp[] = [];
+
+      for (const eid of uniqueIds) {
+        const prevEnt = state.workspace.model.entities[eid]!;
+        const prevParentId = prevEnt.parentId;
+        const nextEnt = structuredClone(prevEnt);
+        if (targetDomainId !== null) {
+          nextEnt.parentId = targetDomainId;
+        } else {
+          delete nextEnt.parentId;
+        }
+        doOps.push({ target: 'entity', action: 'upsert', id: eid, value: nextEnt });
+        undoOps.push({ target: 'entity', action: 'upsert', id: eid, value: structuredClone(prevEnt) });
+
+        // 若此前属于其他业务域且存在该域的 L2 视图，同步从旧 L2 视图移除节点
+        if (
+          prevParentId !== undefined &&
+          prevParentId !== targetDomainId &&
+          state.workspace.model.entities[prevParentId]?.kind === 'domain'
+        ) {
+          const oldL2View = findDomainL2View(prevParentId);
+          const oldNode = oldL2View?.nodes[eid];
+          if (oldL2View !== undefined && oldNode !== undefined) {
+            doOps.push({ target: 'view_node', action: 'delete', viewId: oldL2View.id, id: eid });
+            undoOps.push({
+              target: 'view_node',
+              action: 'upsert',
+              viewId: oldL2View.id,
+              id: eid,
+              value: structuredClone(oldNode),
+            });
+          }
+        }
+
+        // 若目标业务域已有 L2 视图且节点尚未入图，自动计算非重叠位置同步写入 L2 视图
+        if (targetL2View !== undefined && targetL2View.nodes[eid] === undefined) {
+          let nx = 140;
+          let ny = 140;
+          if (placedCoords.length > 0) {
+            const minX = Math.min(...placedCoords.map((p) => p.x));
+            const maxY = Math.max(...placedCoords.map((p) => p.y));
+            nx = Math.round(minX / grid) * grid;
+            ny = Math.round((maxY + 130) / grid) * grid;
+          }
+          placedCoords.push({ x: nx, y: ny });
+          doOps.push({
+            target: 'view_node',
+            action: 'upsert',
+            viewId: targetL2View.id,
+            id: eid,
+            value: { x: nx, y: ny, pinned: true },
+          });
+          undoOps.push({ target: 'view_node', action: 'delete', viewId: targetL2View.id, id: eid });
+        }
+      }
+
+      const targetDomName =
+        targetDomainId !== null
+          ? (state.workspace.model.entities[targetDomainId]?.name ?? targetDomainId)
+          : null;
+      const firstEntName = state.workspace.model.entities[uniqueIds[0]!]?.name ?? uniqueIds[0]!;
+      const subject = uniqueIds.length === 1 ? `「${firstEntName}」` : `${uniqueIds.length} 个实体`;
+      const label =
+        targetDomName !== null
+          ? `将 ${subject} 归入业务域「${targetDomName}」`
+          : `将 ${subject} 移出业务域`;
+
+      get().dispatchCommand({
+        commandId: nextCommandId('model'),
+        timestamp: Date.now(),
+        track: 'model',
+        viewId: state.activeViewId,
+        label,
+        doOps,
+        undoOps,
+      });
+
+      set({
+        lastRuleNotice:
+          targetDomName !== null
+            ? targetL2View !== undefined
+              ? `已将 ${subject} 归入业务域「${targetDomName}」并同步至 L2 视图`
+              : `已将 ${subject} 归入业务域「${targetDomName}」`
+            : `已将 ${subject} 移出当前业务域`,
+      });
+      return uniqueIds.length;
     },
 
     dispatchCommand: (envelope) => {
