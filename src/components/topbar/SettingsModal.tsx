@@ -36,7 +36,11 @@ import {
   TauriNativeFsTransport,
   type BundledMcpInfo,
 } from '../../utils/tauriBridge';
-import { APP_VERSION } from '../../utils/updateChecker';
+import {
+  APP_VERSION,
+  formatBytes,
+  formatDownloadSpeed,
+} from '../../utils/updateChecker';
 
 type SettingsTab = SettingsTabId;
 
@@ -137,6 +141,7 @@ function SettingsModalDialog() {
   const updateCheckStatus = useWorkspaceStore((s) => s.updateCheckStatus);
   const updateInfo = useWorkspaceStore((s) => s.updateInfo);
   const updateError = useWorkspaceStore((s) => s.updateError);
+  const updateDownloadProgress = useWorkspaceStore((s) => s.updateDownloadProgress);
 
   const setThemePreference = useWorkspaceStore((s) => s.setThemePreference);
   const toggleStyleMode = useWorkspaceStore((s) => s.toggleStyleMode);
@@ -1073,11 +1078,21 @@ function SettingsModalDialog() {
                           <span className="text-sky-400">
                             发现新版本 v{updateInfo.latestVersion}
                             {updateInfo.assetName !== null ? ` · ${updateInfo.assetName}` : ''}
+                            {updateInfo.assetSize !== null
+                              ? ` (${formatBytes(updateInfo.assetSize)})`
+                              : ''}
                           </span>
                         )}
                         {updateCheckStatus === 'downloading' && (
                           <span className="text-sky-400">
-                            正在后台下载新版安装包并准备启动更新向导…
+                            {updateDownloadProgress?.phase === 'verifying'
+                              ? '下载完成，正在校验安装包完整性与 SHA-256 摘要…'
+                              : updateDownloadProgress?.phase === 'launching'
+                                ? '校验通过，正在启动新版安装向导…'
+                                : updateDownloadProgress?.phase === 'downloading'
+                                  ? '正在后台下载官方安装包…'
+                                  : (updateDownloadProgress?.message ??
+                                    '正在连接 GitHub Releases 并准备下载…')}
                           </span>
                         )}
                         {updateCheckStatus === 'error' && (
@@ -1134,6 +1149,111 @@ function SettingsModalDialog() {
                       </button>
                     </div>
                   </div>
+
+                  {/* 新版本下载实时进度条 */}
+                  {updateCheckStatus === 'downloading' && (
+                    <div
+                      data-testid="settings-update-progress"
+                      className={`px-4 py-3.5 ${isDark ? 'bg-sky-500/[0.04]' : 'bg-sky-50/70'}`}
+                    >
+                      {(() => {
+                        const p = updateDownloadProgress;
+                        const pct =
+                          p?.phase === 'verifying' ||
+                          p?.phase === 'launching' ||
+                          p?.phase === 'done'
+                            ? 100
+                            : (p?.percent ?? null);
+                        const phaseLabel =
+                          p?.phase === 'verifying'
+                            ? '校验 SHA-256 中'
+                            : p?.phase === 'launching'
+                              ? '正在启动安装程序'
+                              : p?.phase === 'done'
+                                ? '已完成'
+                                : p?.phase === 'downloading'
+                                  ? '下载安装包中'
+                                  : '正在连接服务器';
+                        const speedText = formatDownloadSpeed(p?.speedBps ?? null);
+                        const downloadedText =
+                          p !== null && p.downloadedBytes > 0
+                            ? formatBytes(p.downloadedBytes)
+                            : '0 B';
+                        const totalText =
+                          p?.totalBytes !== null && p?.totalBytes !== undefined
+                            ? formatBytes(p.totalBytes)
+                            : updateInfo?.assetSize !== null && updateInfo?.assetSize !== undefined
+                              ? formatBytes(updateInfo.assetSize)
+                              : null;
+
+                        return (
+                          <div className="space-y-2">
+                            <div className="flex items-center justify-between gap-2 text-[11px]">
+                              <div className="flex min-w-0 items-center gap-2">
+                                <span className="h-2 w-2 shrink-0 animate-pulse rounded-full bg-sky-400" />
+                                <span className="font-semibold text-sky-400">{phaseLabel}</span>
+                                {p?.fileName && (
+                                  <span className={`truncate font-mono text-[10.5px] ${mutedText}`}>
+                                    {p.fileName}
+                                  </span>
+                                )}
+                              </div>
+                              <div className="flex shrink-0 items-center gap-2 font-mono text-[11px] tabular-nums">
+                                <span className={mutedText}>
+                                  {totalText !== null
+                                    ? `${downloadedText} / ${totalText}`
+                                    : downloadedText}
+                                </span>
+                                {speedText !== '' && (
+                                  <span className="text-emerald-400">{speedText}</span>
+                                )}
+                                {pct !== null && (
+                                  <span className="min-w-[34px] text-right font-semibold text-sky-400">
+                                    {pct}%
+                                  </span>
+                                )}
+                              </div>
+                            </div>
+
+                            <div
+                              className={`h-2 w-full overflow-hidden rounded-full ${
+                                isDark ? 'bg-slate-800/90' : 'bg-slate-200/90'
+                              }`}
+                            >
+                              <div
+                                className={`h-full rounded-full bg-gradient-to-r from-violet-500 via-sky-400 to-cyan-400 transition-[width] duration-200 ease-out ${
+                                  pct === null ? 'w-1/3 animate-pulse' : ''
+                                }`}
+                                style={pct !== null ? { width: `${Math.max(2, Math.min(100, pct))}%` } : undefined}
+                              />
+                            </div>
+
+                            {p?.message && (
+                              <div className={`text-[10.5px] ${mutedText}`}>{p.message}</div>
+                            )}
+                          </div>
+                        );
+                      })()}
+                    </div>
+                  )}
+
+                  {/* 新版本更新说明预览 */}
+                  {updateCheckStatus === 'available' &&
+                    updateInfo !== null &&
+                    updateInfo.notes.trim() !== '' && (
+                      <div className="px-4 py-3">
+                        <div className={`mb-1.5 text-[10.5px] font-semibold uppercase tracking-wider ${mutedText}`}>
+                          v{updateInfo.latestVersion} 更新说明
+                        </div>
+                        <pre
+                          className={`max-h-28 overflow-y-auto whitespace-pre-wrap break-words rounded-xl border p-2.5 font-sans text-[11px] leading-relaxed ${borderClass} ${
+                            isDark ? 'bg-black/20 text-slate-300' : 'bg-white/80 text-slate-700'
+                          }`}
+                        >
+                          {updateInfo.notes.trim()}
+                        </pre>
+                      </div>
+                    )}
 
                   <div className="flex items-center justify-between gap-4 p-4">
                     <div>

@@ -9,6 +9,7 @@ import {
   KeyRound,
   Layers,
   LayoutGrid,
+  Pencil,
   Plus,
   Send,
   Server,
@@ -20,6 +21,7 @@ import {
   buildArchitectureViewTree,
   resolveArchitectureViewLevel,
   resolveDataModelKind,
+  resolveViewDisplayName,
 } from '../../../core/engine/viewRules';
 import {
   buildDataViewSyncList,
@@ -105,6 +107,7 @@ export function ViewsTabPane({
   const setActiveView = useWorkspaceStore((s) => s.setActiveView);
   const createView = useWorkspaceStore((s) => s.createView);
   const deleteView = useWorkspaceStore((s) => s.deleteView);
+  const renameView = useWorkspaceStore((s) => s.renameView);
   const setActiveFlow = useWorkspaceStore((s) => s.setActiveFlow);
   const setSequencePreviewMode = useWorkspaceStore((s) => s.setSequencePreviewMode);
   const openOrCreateEndpointFlow = useWorkspaceStore((s) => s.openOrCreateEndpointFlow);
@@ -114,6 +117,8 @@ export function ViewsTabPane({
   const [newViewName, setNewViewName] = useState('');
   const [newViewTemplate, setNewViewTemplate] = useState<NewViewTemplateId>('architecture');
   const [newL2DomainId, setNewL2DomainId] = useState<string>('');
+  const [renamingViewId, setRenamingViewId] = useState<string | null>(null);
+  const [renameViewDraft, setRenameViewDraft] = useState('');
   const [collapsedSeqServiceIds, setCollapsedSeqServiceIds] = useState<Set<string>>(
     () => new Set(),
   );
@@ -125,24 +130,30 @@ export function ViewsTabPane({
   const archViewRows = useMemo(() => {
     const rows = buildArchitectureViewTree(workspace.model, workspace.views);
     if (q === '') return rows;
-    return rows.filter(
-      (r) =>
+    return rows.filter((r) => {
+      const resolvedName = resolveViewDisplayName(workspace.model, r.view).toLowerCase();
+      return (
+        resolvedName.includes(q) ||
         r.view.name.toLowerCase().includes(q) ||
         r.view.id.toLowerCase().includes(q) ||
-        r.level.includes(q),
-    );
+        r.level.includes(q)
+      );
+    });
   }, [workspace.model, workspace.views, q]);
 
   const viewRows = useMemo(() => {
     const rows = buildViewTree(workspace.views, workspace.model.entities);
     if (q === '') return rows;
-    return rows.filter(
-      (r) =>
+    return rows.filter((r) => {
+      const resolvedName = resolveViewDisplayName(workspace.model, r.view).toLowerCase();
+      return (
+        resolvedName.includes(q) ||
         r.view.name.toLowerCase().includes(q) ||
         r.view.id.toLowerCase().includes(q) ||
-        r.view.kind.toLowerCase().includes(q),
-    );
-  }, [workspace.views, workspace.model.entities, q]);
+        r.view.kind.toLowerCase().includes(q)
+      );
+    });
+  }, [workspace.model, workspace.views, q]);
 
   const archRows: ViewTreeRow[] = archViewRows.map((r) => ({
     view: r.view,
@@ -228,11 +239,24 @@ export function ViewsTabPane({
                   ? `L2 · ${nodeCount}`
                   : `L1 · ${nodeCount}`;
 
+    const liveViewName = resolveViewDisplayName(workspace.model, view);
     const displayName = isL3
-      ? view.name.replace(/\s*·\s*L3\s*内部组件$/, '')
+      ? liveViewName.replace(/\s*·\s*L3\s*内部组件$/, '')
       : isL2
-        ? view.name.replace(/\s*·\s*(?:L2\s*域架构|内部架构)$/, '')
-        : view.name;
+        ? liveViewName.replace(/\s*·\s*(?:L2\s*域架构|内部架构)$/, '')
+        : liveViewName;
+    const isRenaming = renamingViewId === view.id;
+    const startRename = (): void => {
+      setRenamingViewId(view.id);
+      setRenameViewDraft(displayName);
+    };
+    const commitRename = (): void => {
+      const trimmed = renameViewDraft.trim();
+      setRenamingViewId(null);
+      if (trimmed !== '' && trimmed !== displayName) {
+        renameView(view.id, trimmed);
+      }
+    };
 
     const badgeTone = isSeq
       ? isDark
@@ -297,25 +321,71 @@ export function ViewsTabPane({
               : 'hover:bg-slate-100'
         }`}
       >
-        <button
-          type="button"
-          onClick={() => {
-            setActiveView(view.id);
-            if (isSeq) {
-              setActiveFlow(view.defaultFlowId ?? null);
-            }
-          }}
-          className="flex min-w-0 flex-1 items-center gap-1.5 py-1.5 pl-1.5 text-left"
-        >
-          {preserveIndent && depth > 0 && (
-            <span className="font-mono text-[10px] opacity-40">↳</span>
-          )}
-          {rowIcon}
-          <span className="truncate text-[11.5px] font-medium" title={view.name}>
-            {displayName}
-          </span>
-        </button>
+        {isRenaming ? (
+          <div className="flex min-w-0 flex-1 items-center gap-1.5 py-1 pl-1.5">
+            {preserveIndent && depth > 0 && (
+              <span className="font-mono text-[10px] opacity-40">↳</span>
+            )}
+            {rowIcon}
+            <input
+              data-testid="view-tree-rename-input"
+              type="text"
+              autoFocus
+              value={renameViewDraft}
+              onChange={(e) => setRenameViewDraft(e.target.value)}
+              onBlur={commitRename}
+              onKeyDown={(e) => {
+                e.stopPropagation();
+                if (e.key === 'Enter') {
+                  e.preventDefault();
+                  commitRename();
+                } else if (e.key === 'Escape') {
+                  e.preventDefault();
+                  setRenamingViewId(null);
+                }
+              }}
+              className={`min-w-0 flex-1 rounded border px-1.5 py-0.5 text-[11.5px] font-medium outline-none ${inputClass}`}
+            />
+          </div>
+        ) : (
+          <button
+            type="button"
+            onClick={() => {
+              setActiveView(view.id);
+              if (isSeq) {
+                setActiveFlow(view.defaultFlowId ?? null);
+              }
+            }}
+            onDoubleClick={(e) => {
+              e.stopPropagation();
+              startRename();
+            }}
+            className="flex min-w-0 flex-1 items-center gap-1.5 py-1.5 pl-1.5 text-left"
+          >
+            {preserveIndent && depth > 0 && (
+              <span className="font-mono text-[10px] opacity-40">↳</span>
+            )}
+            {rowIcon}
+            <span className="truncate text-[11.5px] font-medium" title={`${displayName}（双击重命名）`}>
+              {displayName}
+            </span>
+          </button>
+        )}
         <div className="flex shrink-0 items-center gap-1">
+          {!isRenaming && (
+            <button
+              type="button"
+              data-testid={`view-tree-rename-${view.id}`}
+              onClick={(e) => {
+                e.stopPropagation();
+                startRename();
+              }}
+              className="rounded p-1 opacity-0 transition group-hover:opacity-60 hover:!bg-sky-500/15 hover:!text-sky-400 hover:!opacity-100"
+              title={`重命名 ${displayName}`}
+            >
+              <Pencil className="h-3 w-3" />
+            </button>
+          )}
           <span className={`rounded px-1.5 py-0.5 font-mono text-[9px] font-medium ${badgeTone}`}>
             {badgeLabel}
           </span>
@@ -324,7 +394,7 @@ export function ViewsTabPane({
               type="button"
               onClick={() => deleteView(view.id)}
               className="rounded p-1 opacity-0 transition group-hover:opacity-60 hover:!bg-rose-500/15 hover:!text-rose-400 hover:!opacity-100"
-              title={`删除视图 ${view.name}`}
+              title={`删除视图 ${displayName}`}
             >
               <Trash2 className="h-3 w-3" />
             </button>

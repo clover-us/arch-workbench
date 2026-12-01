@@ -32,6 +32,12 @@ import {
 import { useWorkspaceStore } from '../../store/useWorkspaceStore';
 import type { ProjectEntry } from '../../utils/projectRegistry';
 import { isTauriDesktopRuntime } from '../../utils/tauriBridge';
+import { APP_VERSION } from '../../utils/updateChecker';
+import {
+  handleNativeWindowDragDoubleClick,
+  handleNativeWindowDragMouseDown,
+  WindowControls,
+} from '../window/WindowControls';
 import { HomeImportModal } from './HomeImportModal';
 
 type HomeScopeTab = 'active' | 'archived';
@@ -46,6 +52,8 @@ export function ProjectsHome() {
   const appPreferences = useWorkspaceStore((s) => s.appPreferences);
   const updateCheckStatus = useWorkspaceStore((s) => s.updateCheckStatus);
   const updateInfo = useWorkspaceStore((s) => s.updateInfo);
+  const updateDownloadProgress = useWorkspaceStore((s) => s.updateDownloadProgress);
+  const installLatestUpdate = useWorkspaceStore((s) => s.installLatestUpdate);
   const openProject = useWorkspaceStore((s) => s.openProject);
   const enterActiveWorkspace = useWorkspaceStore((s) => s.enterActiveWorkspace);
   const pickAndOpenLocalWorkspace = useWorkspaceStore((s) => s.pickAndOpenLocalWorkspace);
@@ -315,9 +323,12 @@ export function ProjectsHome() {
         </div>
       )}
 
-      {/* 顶部极简 Studio 状态条（40px） */}
+      {/* 顶部极简 Studio 状态条（40px，桌面端兼作无边框拖拽标题区） */}
       <header
-        className={`relative z-30 flex h-10 shrink-0 items-center justify-between border-b px-3.5 backdrop-blur-md ${
+        data-tauri-drag-region
+        onMouseDown={handleNativeWindowDragMouseDown}
+        onDoubleClick={handleNativeWindowDragDoubleClick}
+        className={`relative z-30 flex h-10 shrink-0 select-none items-center justify-between border-b px-3.5 backdrop-blur-md ${
           isDark
             ? 'border-white/[0.055] bg-[#0A0A11]/65'
             : 'border-slate-200/80 bg-white/75'
@@ -515,16 +526,60 @@ export function ProjectsHome() {
             {isDark ? <Sun className="h-3.5 w-3.5 shrink-0" /> : <Moon className="h-3.5 w-3.5 shrink-0" />}
           </button>
 
-          {updateCheckStatus === 'available' && updateInfo !== null ? (
+          {updateCheckStatus === 'downloading' ? (
             <button
               type="button"
+              data-testid="home-update-progress-pill"
               onClick={() => openSettings('about')}
-              className="inline-flex h-6 items-center gap-1 rounded-md border border-sky-500/35 bg-sky-500/15 px-2 font-sans text-[10.5px] font-semibold leading-none text-sky-400 transition hover:bg-sky-500/25"
-              title={`发现新版本 v${updateInfo.latestVersion}，点击查看更新`}
+              className="relative inline-flex h-6 items-center gap-1.5 overflow-hidden rounded-md border border-sky-500/40 bg-sky-500/12 px-2.5 font-sans text-[10.5px] font-semibold leading-none text-sky-400 transition hover:bg-sky-500/20"
+              title="点击查看新版安装包实时下载进度与详情"
             >
-              <span className="h-1.5 w-1.5 rounded-full bg-sky-400" />
-              <span>新版本 v{updateInfo.latestVersion}</span>
+              {updateDownloadProgress?.percent !== null &&
+                updateDownloadProgress?.percent !== undefined && (
+                  <span
+                    aria-hidden="true"
+                    className="pointer-events-none absolute inset-y-0 left-0 bg-sky-400/20 transition-[width] duration-200"
+                    style={{
+                      width: `${Math.max(4, Math.min(100, updateDownloadProgress.percent))}%`,
+                    }}
+                  />
+                )}
+              <span className="relative h-1.5 w-1.5 animate-pulse rounded-full bg-sky-400" />
+              <span className="relative tabular-nums">
+                {updateDownloadProgress?.phase === 'verifying'
+                  ? '校验中…'
+                  : updateDownloadProgress?.phase === 'launching'
+                    ? '启动安装…'
+                    : updateDownloadProgress?.percent !== null &&
+                        updateDownloadProgress?.percent !== undefined
+                      ? `下载中 ${updateDownloadProgress.percent}%`
+                      : '准备下载…'}
+              </span>
             </button>
+          ) : updateCheckStatus === 'available' && updateInfo !== null ? (
+            <div className="inline-flex items-center overflow-hidden rounded-md border border-sky-500/35 bg-sky-500/15">
+              <button
+                type="button"
+                onClick={() => openSettings('about')}
+                className="inline-flex h-6 items-center gap-1 px-2 font-sans text-[10.5px] font-semibold leading-none text-sky-400 transition hover:bg-sky-500/20"
+                title={`发现新版本 v${updateInfo.latestVersion}，点击查看更新说明`}
+              >
+                <span className="h-1.5 w-1.5 rounded-full bg-sky-400" />
+                <span>新版本 v{updateInfo.latestVersion}</span>
+              </button>
+              <button
+                type="button"
+                data-testid="home-update-quick-download"
+                onClick={() => {
+                  openSettings('about');
+                  void installLatestUpdate();
+                }}
+                className="inline-flex h-6 items-center justify-center border-l border-sky-500/30 px-1.5 text-sky-400 transition hover:bg-sky-500/25"
+                title={isDesktop ? '一键下载并启动更新向导' : '前往下载新版本'}
+              >
+                <Download className="h-3 w-3" />
+              </button>
+            </div>
           ) : (
             <button
               type="button"
@@ -532,9 +587,11 @@ export function ProjectsHome() {
               className={`inline-flex h-6 items-center rounded-md px-1.5 font-sans text-[11px] font-medium leading-none tabular-nums opacity-55 transition hover:opacity-100 ${mutedText}`}
               title="关于与检查更新"
             >
-              v0.16.0
+              v{APP_VERSION}
             </button>
           )}
+
+          <WindowControls theme={theme} variant="header" />
         </div>
       </header>
 

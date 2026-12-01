@@ -29,6 +29,7 @@ import {
   buildViewBreadcrumbs,
   resolveArchitectureViewLevel,
   resolveDataModelKind,
+  resolveViewDisplayName,
 } from '../../core/engine/viewRules';
 import type { DataModelKind, Flow, RelationKind, ViewKind } from '../../core/schema/types';
 import { resolveLodFromZoom, useWorkspaceStore } from '../../store/useWorkspaceStore';
@@ -41,6 +42,11 @@ import {
 } from '../../utils/exportDownload';
 import { isTauriDesktopRuntime } from '../../utils/tauriBridge';
 import type { ArchCanvasStats } from '../canvas/ArchCanvas';
+import {
+  handleNativeWindowDragDoubleClick,
+  handleNativeWindowDragMouseDown,
+  WindowControls,
+} from '../window/WindowControls';
 
 interface TopFloatingBarProps {
   stats: ArchCanvasStats;
@@ -266,24 +272,53 @@ export function TopFloatingBar({ stats, onFitView }: TopFloatingBarProps) {
     });
   };
 
+  const isDesktop = isTauriDesktopRuntime();
+
   if (zenMode) {
     return (
-      <div className="pointer-events-none fixed inset-x-0 top-3 z-30 flex justify-end px-4">
-        <button
-          type="button"
-          onClick={toggleZenMode}
-          className={`pointer-events-auto flex h-8 items-center gap-1.5 rounded-full border px-3 font-mono text-xs backdrop-blur-md transition opacity-45 hover:opacity-100 ${capsuleClass}`}
-          title="退出 Zen 模式 (Z / Esc)"
-        >
-          <Minimize2 className="h-3.5 w-3.5" />
-          <span>Zen · 按 Z 退出</span>
-        </button>
-      </div>
+      <>
+        {isDesktop && (
+          <div
+            data-tauri-drag-region
+            onMouseDown={handleNativeWindowDragMouseDown}
+            onDoubleClick={handleNativeWindowDragDoubleClick}
+            className="fixed inset-x-0 top-0 z-20 h-3"
+          />
+        )}
+        <div className="pointer-events-none fixed inset-x-0 top-3 z-30 flex items-center justify-end gap-1.5 px-4">
+          <button
+            type="button"
+            onClick={toggleZenMode}
+            className={`pointer-events-auto flex h-8 items-center gap-1.5 rounded-full border px-3 font-mono text-xs backdrop-blur-md transition opacity-45 hover:opacity-100 ${capsuleClass}`}
+            title="退出 Zen 模式 (Z / Esc)"
+          >
+            <Minimize2 className="h-3.5 w-3.5" />
+            <span>Zen · 按 Z 退出</span>
+          </button>
+          {isDesktop && (
+            <div
+              className={`pointer-events-auto flex h-8 items-center rounded-full border px-1 backdrop-blur-md transition opacity-45 hover:opacity-100 ${capsuleClass}`}
+            >
+              <WindowControls theme={theme} variant="capsule" withDivider={false} />
+            </div>
+          )}
+        </div>
+      </>
     );
   }
 
   return (
     <>
+      {/* 桌面端顶部 12px 极简隐形拖拽条（零视觉占用，保证无边框画布随时可拖动窗口或双击最大化） */}
+      {isDesktop && (
+        <div
+          data-tauri-drag-region
+          onMouseDown={handleNativeWindowDragMouseDown}
+          onDoubleClick={handleNativeWindowDragDoubleClick}
+          className="fixed inset-x-0 top-0 z-20 h-3"
+        />
+      )}
+
       {/* 顶部 40px 极简悬浮胶囊（自动避让左侧 44px 常驻导航栏及 264px 展开面板；窄屏安全换行，绝不挤压重叠） */}
       <div
         ref={menuContainerRef}
@@ -446,6 +481,7 @@ export function TopFloatingBar({ stats, onFitView }: TopFloatingBarProps) {
                   {Object.values(workspace.views).map((v) => {
                     const active = v.id === activeViewId;
                     const canDelete = Object.keys(workspace.views).length > 1;
+                    const liveName = resolveViewDisplayName(workspace.model, v);
                     return (
                       <div
                         key={v.id}
@@ -463,7 +499,7 @@ export function TopFloatingBar({ stats, onFitView }: TopFloatingBarProps) {
                           }}
                           className="flex min-w-0 flex-1 items-center justify-between gap-2 text-left"
                         >
-                          <span className="truncate">{v.name}</span>
+                          <span className="truncate">{liveName}</span>
                           <span className="shrink-0 rounded bg-slate-500/15 px-1.5 py-0.5 font-mono text-[9.5px] uppercase opacity-75">
                             {v.kind === 'er'
                               ? resolveDataModelKind(workspace.model, v) === 'cache'
@@ -483,7 +519,7 @@ export function TopFloatingBar({ stats, onFitView }: TopFloatingBarProps) {
                             type="button"
                             onClick={() => deleteView(v.id)}
                             className="ml-1 rounded p-1 opacity-45 hover:bg-rose-500/15 hover:text-rose-400 hover:opacity-100"
-                            title={`删除视图 ${v.name}`}
+                            title={`删除视图 ${liveName}`}
                           >
                             <Trash2 className="h-3 w-3" />
                           </button>
@@ -1045,6 +1081,8 @@ export function TopFloatingBar({ stats, onFitView }: TopFloatingBarProps) {
               <Maximize2 className="h-3 w-3" />
               <span className="hidden xl:inline">Zen</span>
             </button>
+
+            <WindowControls theme={theme} variant="capsule" />
           </div>
         </div>
 

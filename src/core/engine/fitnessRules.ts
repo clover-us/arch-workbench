@@ -739,6 +739,29 @@ export function evaluateArchitectureRules(
   const sortedEntityIds = Object.keys(entities).sort(compareAscii);
   const sortedRelationIds = Object.keys(relations).sort(compareAscii);
 
+  // 统计重名实体次数：重名实体（如不同业务域下同名的 gateway / authz-server）自动附带所属域标签，
+  // 让规则告警消息始终清晰可读，不再只吐出 svc_new_1 这类机器 ID。
+  const entityNameCounts = new Map<string, number>();
+  for (const eid of sortedEntityIds) {
+    const ent = entities[eid];
+    if (ent === undefined) continue;
+    const key = ent.name.trim().toLowerCase();
+    entityNameCounts.set(key, (entityNameCounts.get(key) ?? 0) + 1);
+  }
+  const formatEntityLabel = (entityId: string): string => {
+    const ent = entities[entityId];
+    if (ent === undefined) return entityId;
+    const name = ent.name.trim() || entityId;
+    const isDuplicateName = (entityNameCounts.get(name.toLowerCase()) ?? 0) > 1;
+    if (isDuplicateName && ent.parentId !== undefined) {
+      const parent = entities[ent.parentId];
+      if (parent !== undefined && parent.name.trim() !== '') {
+        return `${name} [${parent.name.trim()}]`;
+      }
+    }
+    return name;
+  };
+
   const violations: FitnessRuleViolation[] = [];
   const sortedRules = [...rules].sort((a, b) => compareAscii(a.id, b.id));
   let enabledRuleCount = 0;
@@ -780,7 +803,7 @@ export function evaluateArchitectureRules(
               ruleName: rule.name,
               ruleKind: rule.kind,
               severity: rule.severity,
-              message: `违反规则「${rule.name}」：禁止关系 ${rel.id}（${src.name}[${src.id}] --${rel.protocol ?? rel.kind}--> ${tgt.name}[${tgt.id}]）`,
+              message: `违反规则「${rule.name}」：禁止连线 ${formatEntityLabel(src.id)} --${rel.protocol ?? rel.kind}--> ${formatEntityLabel(tgt.id)}（${rel.id}）`,
               ...(rule.suggestion !== undefined ? { suggestion: rule.suggestion } : {}),
               filePath: WORKSPACE_FILE_PATHS.RELATIONS,
               targetId: rel.id,
@@ -806,7 +829,7 @@ export function evaluateArchitectureRules(
               ruleName: rule.name,
               ruleKind: rule.kind,
               severity: rule.severity,
-              message: `违反规则「${rule.name}」：实体 ${ent.name} (${ent.id}) 缺少必填字段 ${missing.join(', ')}`,
+              message: `违反规则「${rule.name}」：实体 ${formatEntityLabel(ent.id)} (${ent.id}) 缺少必填字段 ${missing.join(', ')}`,
               ...(rule.suggestion !== undefined ? { suggestion: rule.suggestion } : {}),
               filePath: entitySourceFilePath(ent),
               targetId: ent.id,
@@ -848,12 +871,13 @@ export function evaluateArchitectureRules(
 
         const cycles = findCyclesInGraph(scopedIds, adj);
         for (const cyclePath of cycles) {
+          const readableCycle = cyclePath.map((id) => formatEntityLabel(id)).join(' → ');
           violations.push({
             ruleId: rule.id,
             ruleName: rule.name,
             ruleKind: rule.kind,
             severity: rule.severity,
-            message: `违反规则「${rule.name}」：检测到循环依赖 ${cyclePath.join(' -> ')}`,
+            message: `违反规则「${rule.name}」：检测到同步调用成环 ${readableCycle}`,
             ...(rule.suggestion !== undefined ? { suggestion: rule.suggestion } : {}),
             filePath: WORKSPACE_FILE_PATHS.RELATIONS,
             ...(cyclePath[0] !== undefined ? { targetId: cyclePath[0] } : {}),
@@ -899,7 +923,7 @@ export function evaluateArchitectureRules(
               ruleName: rule.name,
               ruleKind: rule.kind,
               severity: rule.severity,
-              message: `违反规则「${rule.name}」：实体 ${ent.name} (${ent.id}) ${dirLabel}为 ${degree}，超过上限 ${maxAllowed}`,
+              message: `违反规则「${rule.name}」：实体 ${formatEntityLabel(ent.id)} (${ent.id}) ${dirLabel}为 ${degree}，超过上限 ${maxAllowed}`,
               ...(rule.suggestion !== undefined ? { suggestion: rule.suggestion } : {}),
               filePath: entitySourceFilePath(ent),
               targetId: ent.id,
@@ -976,7 +1000,7 @@ export function evaluateArchitectureRules(
               ruleName: rule.name,
               ruleKind: rule.kind,
               severity: rule.severity,
-              message: `违反规则「${rule.name}」：关系 ${rel.id}（${src.id} -> ${tgt.id}）${failures.join('；')}`,
+              message: `违反规则「${rule.name}」：连线 ${formatEntityLabel(src.id)} → ${formatEntityLabel(tgt.id)}（${rel.id}）${failures.join('；')}`,
               ...(rule.suggestion !== undefined ? { suggestion: rule.suggestion } : {}),
               filePath: WORKSPACE_FILE_PATHS.RELATIONS,
               targetId: rel.id,

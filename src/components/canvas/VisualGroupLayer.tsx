@@ -25,7 +25,7 @@ interface VisualGroupLayerProps {
   styleMode?: StyleMode;
   dragTransient?: GroupDragTransient | null;
   renamingGroupId?: string | null;
-  groupL2BadgeMap?: Record<string, { hasL2View: boolean; isDomain: boolean }>;
+  groupL2BadgeMap?: Record<string, { hasL2View: boolean; isDomain: boolean; domainName?: string }>;
   onGroupMovePointerDown?: (
     e: React.PointerEvent<SVGGElement>,
     group: VisualGroup,
@@ -154,13 +154,17 @@ export const VisualGroupLayer = React.memo(function VisualGroupLayer({
     if (renamingGroupId !== null) {
       renameCommittedRef.current = false;
       const target = groups.find((g) => g.id === renamingGroupId);
-      setDraftTitle(target?.title ?? '');
+      const liveTitle =
+        target !== undefined
+          ? (groupL2BadgeMap?.[target.id]?.domainName ?? target.title)
+          : '';
+      setDraftTitle(liveTitle);
       requestAnimationFrame(() => {
         inputRef.current?.focus();
         inputRef.current?.select();
       });
     }
-  }, [renamingGroupId, groups]);
+  }, [renamingGroupId, groups, groupL2BadgeMap]);
 
   if (groups.length === 0) return null;
 
@@ -179,7 +183,8 @@ export const VisualGroupLayer = React.memo(function VisualGroupLayer({
         const gy = preview?.y ?? group.y;
         const gw = preview?.width ?? group.width;
         const gh = preview?.height ?? group.height;
-        const titleWidth = Math.max(88, group.title.length * 8 + 24);
+        const displayTitle = groupL2BadgeMap?.[group.id]?.domainName ?? group.title;
+        const titleWidth = Math.max(88, displayTitle.length * 8 + 24);
         const isHovered = hoveredGroupId === group.id || preview !== null;
         const isRenaming = renamingGroupId === group.id;
 
@@ -283,7 +288,7 @@ export const VisualGroupLayer = React.memo(function VisualGroupLayer({
                   style={isSketch ? { fontFamily: SKETCH_FONT_STACK } : undefined}
                   className={isSketch ? 'select-none' : 'font-mono uppercase select-none'}
                 >
-                  {group.title}
+                  {displayTitle}
                 </text>
               </g>
             ) : (
@@ -307,7 +312,7 @@ export const VisualGroupLayer = React.memo(function VisualGroupLayer({
                       if (renameCommittedRef.current) return;
                       renameCommittedRef.current = true;
                       const trimmed = draftTitle.trim();
-                      if (trimmed !== '' && trimmed !== group.title) {
+                      if (trimmed !== '' && trimmed !== displayTitle) {
                         onCommitRenameGroup?.(group.id, trimmed);
                       } else {
                         onCancelRenameGroup?.();
@@ -322,7 +327,7 @@ export const VisualGroupLayer = React.memo(function VisualGroupLayer({
                     if (renameCommittedRef.current) return;
                     renameCommittedRef.current = true;
                     const trimmed = draftTitle.trim();
-                    if (trimmed !== '' && trimmed !== group.title) {
+                    if (trimmed !== '' && trimmed !== displayTitle) {
                       onCommitRenameGroup?.(group.id, trimmed);
                     } else {
                       onCancelRenameGroup?.();

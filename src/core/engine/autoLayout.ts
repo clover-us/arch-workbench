@@ -215,10 +215,13 @@ function buildLayoutGraph(
     primaryIn.get(re.to)?.add(re.from);
   }
 
-  // 在移动节点前捕获 VisualGroup 成员归属，用于层内聚类与重排后紧凑框选
+  // 在移动节点前捕获 VisualGroup 成员归属，用于分组隔离泳道排版与重排后紧凑框选；
+  // 优先依据语义 domain parentId 绑定（即便此前曾因旧布局导致域框重叠，也能准确把节点归回所属域），
+  // 纯视觉分组回退到几何中心命中判定。
   const groupMembersByGroupId = new Map<string, string[]>();
   const groupIdOf = new Map<string, string>();
   if (view.visualGroups !== undefined && view.visualGroups.length > 0) {
+    const geoMembersByGroupId = new Map<string, string[]>();
     for (const group of view.visualGroups) {
       const members: string[] = [];
       for (const nid of Object.keys(view.nodes).sort(compareAscii)) {
@@ -249,12 +252,81 @@ function buildLayoutGraph(
           cy <= group.y + group.height
         ) {
           members.push(nid);
-          if (!groupIdOf.has(nid)) {
-            groupIdOf.set(nid, group.id);
+        }
+      }
+      geoMembersByGroupId.set(group.id, members);
+      groupMembersByGroupId.set(group.id, []);
+    }
+
+    // 建立 domain 实体 ID -> VisualGroup ID 映射（先标题精确匹配，再按框内多数 parentId 推断）
+    const domainToGroupId = new Map<string, string>();
+    const claimedGroupIds = new Set<string>();
+    const domainEntities = Object.values(model.entities).filter((e) => e.kind === 'domain');
+    for (const group of view.visualGroups) {
+      const lowerTitle = group.title.trim().toLowerCase();
+      const matchedDom = domainEntities.find(
+        (d) => !domainToGroupId.has(d.id) && d.name.trim().toLowerCase() === lowerTitle,
+      );
+      if (matchedDom !== undefined) {
+        domainToGroupId.set(matchedDom.id, group.id);
+        claimedGroupIds.add(group.id);
+      }
+    }
+    for (const group of view.visualGroups) {
+      if (claimedGroupIds.has(group.id)) continue;
+      const counts = new Map<string, number>();
+      for (const mid of geoMembersByGroupId.get(group.id) ?? []) {
+        const pId = model.entities[mid]?.parentId;
+        if (
+          pId !== undefined &&
+          model.entities[pId]?.kind === 'domain' &&
+          !domainToGroupId.has(pId)
+        ) {
+          counts.set(pId, (counts.get(pId) ?? 0) + 1);
+        }
+      }
+      let bestDom: string | undefined;
+      let bestCnt = 0;
+      for (const [domId, cnt] of counts.entries()) {
+        if (cnt > bestCnt || (cnt === bestCnt && bestDom !== undefined && compareAscii(domId, bestDom) < 0)) {
+          bestDom = domId;
+          bestCnt = cnt;
+        }
+      }
+      if (bestDom !== undefined) {
+        domainToGroupId.set(bestDom, group.id);
+        claimedGroupIds.add(group.id);
+      }
+    }
+
+    // 按优先级分配每个节点的所属 VisualGroup：语义域归属优先，其次几何框选（重叠时取最小面积外框）
+    const groupAreaById = new Map<string, number>();
+    for (const group of view.visualGroups) {
+      groupAreaById.set(group.id, Math.max(1, group.width * group.height));
+    }
+    for (const nid of Object.keys(view.nodes).sort(compareAscii)) {
+      const ent = model.entities[nid];
+      let assignedGroupId: string | undefined;
+      if (ent?.parentId !== undefined && domainToGroupId.has(ent.parentId)) {
+        assignedGroupId = domainToGroupId.get(ent.parentId);
+      }
+      if (assignedGroupId === undefined) {
+        let bestArea = Number.POSITIVE_INFINITY;
+        for (const group of view.visualGroups) {
+          const geo = geoMembersByGroupId.get(group.id);
+          if (geo !== undefined && geo.includes(nid)) {
+            const area = groupAreaById.get(group.id) ?? Number.POSITIVE_INFINITY;
+            if (area < bestArea) {
+              bestArea = area;
+              assignedGroupId = group.id;
+            }
           }
         }
       }
-      groupMembersByGroupId.set(group.id, members);
+      if (assignedGroupId !== undefined) {
+        groupIdOf.set(nid, assignedGroupId);
+        groupMembersByGroupId.get(assignedGroupId)?.push(nid);
+      }
     }
   }
 
@@ -841,13 +913,13 @@ function evaluateLayerOrderCost(
   cost += countCrossingsWith(prevLayer, true) * 12;
   cost += countCrossingsWith(nextLayer, false) * 12;
 
-  // 3. VisualGroup 分组连续性（避免同一分组被非成员撕裂）
+  // 3. VisualGroup 分组连续性（强力避免同一分组被非成员撕裂）
   const seenGroups = new Set<string>();
   let prevGroup = '';
   for (const id of layer) {
     const g = graph.groupIdOf.get(id) ?? '';
     if (g !== '' && g !== prevGroup && seenGroups.has(g)) {
-      cost += 10;
+      cost += 120;
     }
     if (g !== '') seenGroups.add(g);
     prevGroup = g;
@@ -1015,6 +1087,38 @@ function runConcreteAutoLayout(
 
   const targetIds = contentIds.length > 0 ? contentIds : domainIds;
   const graph = buildLayoutGraph(model, view, nextNodes, targetIds, lod);
+
+  // 0. 多分组泳道隔离排版：若视图存在 >= 2 个非空 VisualGroup（如 SAAS / PAAS 多业务域），
+  // 各分组内部独立执行分层排版，再按原相对顺序沿副轴拉开充裕走廊（LR 上下泳道，TB 左右分栏），
+  // 数学上彻底杜绝跨框拉扯导致的节点越界与域框重叠。
+  if (
+    !keepPinned &&
+    view.visualGroups !== undefined &&
+    view.visualGroups.length >= 2
+  ) {
+    const nonEmptyGroups = view.visualGroups.filter((g) => {
+      const members = (graph.groupMembersByGroupId.get(g.id) ?? []).filter((mid) =>
+        graph.targetSet.has(mid),
+      );
+      return members.length > 0;
+    });
+    if (nonEmptyGroups.length >= 2) {
+      return runGroupPartitionedAutoLayout(
+        model,
+        view,
+        nextNodes,
+        targetIds,
+        domainIds,
+        contentIds,
+        addedCount,
+        graph,
+        nonEmptyGroups,
+        direction,
+        strategy,
+        options,
+      );
+    }
+  }
 
   // 1. 按选定策略分层
   const layerOf =
@@ -1472,6 +1576,283 @@ function runConcreteAutoLayout(
   };
 }
 
+/**
+ * 多业务域 / 多视觉分组的泳道隔离排版：
+ * - 每个非空 VisualGroup 独立构成封闭子图，内部按选定方向与策略执行完整分层排版；
+ * - 未归属任何分组的公共节点按原位置自然排在独立泳道中；
+ * - 所有泳道按原副轴位置升序排列（LR 为自上而下泳道、TB 为自左向右分栏），
+ *   相邻分组外框之间保留 72px 充裕跨边界走廊，确保零域框重叠、零节点误入其他域。
+ */
+function runGroupPartitionedAutoLayout(
+  model: SemanticModel,
+  view: ViewDocument,
+  baseNodes: Record<string, NodeProjection>,
+  targetIds: string[],
+  domainIds: string[],
+  contentIds: string[],
+  addedCount: number,
+  graph: LayoutGraph,
+  nonEmptyGroups: NonNullable<ViewDocument['visualGroups']>,
+  direction: LayoutDirection,
+  strategy: ConcreteStrategy,
+  options: AutoLayoutOptions,
+): AutoLayoutResult {
+  const lod: LodLevel = options.lod ?? (view.kind === 'er' ? 'detail' : 'standard');
+  const originX = options.originX ?? 80;
+  const originY = options.originY ?? 80;
+  const gridSize = Math.max(1, options.gridSize ?? 20);
+  const resetWaypoints = options.resetWaypoints !== false;
+  const isLR = direction === 'LR';
+
+  const padX = 36;
+  const padTop = 44;
+  const padBottom = 30;
+  const laneCorridorGap = snapToGrid(isLR ? 76 : 84, gridSize);
+
+  interface SwimlaneCluster {
+    kind: 'group' | 'ungrouped';
+    groupId?: string;
+    memberIds: string[];
+    orderPrimary: number;
+    orderSecondary: number;
+  }
+
+  const clusters: SwimlaneCluster[] = [];
+  const groupedSet = new Set<string>();
+  for (const grp of nonEmptyGroups) {
+    const members = (graph.groupMembersByGroupId.get(grp.id) ?? []).filter((id) =>
+      graph.targetSet.has(id),
+    );
+    for (const mid of members) groupedSet.add(mid);
+    clusters.push({
+      kind: 'group',
+      groupId: grp.id,
+      memberIds: members,
+      orderPrimary: isLR ? grp.y : grp.x,
+      orderSecondary: isLR ? grp.x : grp.y,
+    });
+  }
+
+  const ungroupedIds = targetIds.filter((id) => !groupedSet.has(id));
+  if (ungroupedIds.length > 0) {
+    let sumX = 0;
+    let sumY = 0;
+    for (const id of ungroupedIds) {
+      const np = baseNodes[id];
+      sumX += np?.x ?? originX;
+      sumY += np?.y ?? originY;
+    }
+    clusters.push({
+      kind: 'ungrouped',
+      memberIds: ungroupedIds,
+      orderPrimary: (isLR ? sumY : sumX) / ungroupedIds.length,
+      orderSecondary: (isLR ? sumX : sumY) / ungroupedIds.length,
+    });
+  }
+
+  // 严格保留架构师原有的相对域排列顺序（如 SAAS 在上、PAAS 在下）
+  clusters.sort(
+    (a, b) =>
+      a.orderPrimary - b.orderPrimary ||
+      a.orderSecondary - b.orderSecondary ||
+      compareAscii(a.groupId ?? '~ungrouped', b.groupId ?? '~ungrouped'),
+  );
+
+  const finalNodes: Record<string, NodeProjection> = {};
+  for (const [nid, np] of Object.entries(baseNodes)) {
+    finalNodes[nid] = { ...np };
+  }
+
+  const groupRectById = new Map<string, Rect>();
+  let maxLayerCount = 1;
+  let cursorCross = isLR ? originY + padTop : originX + padX;
+  const baseStartMain = isLR ? originX + padX : originY + padTop;
+
+  for (const cluster of clusters) {
+    const subNodes: Record<string, NodeProjection> = {};
+    for (const mid of cluster.memberIds) {
+      const np = baseNodes[mid];
+      if (np !== undefined) {
+        subNodes[mid] = { ...np };
+      }
+    }
+    const subView: ViewDocument = {
+      ...view,
+      nodes: subNodes,
+    };
+    delete subView.visualGroups;
+
+    const subResult = runConcreteAutoLayout(model, subView, direction, strategy, {
+      ...options,
+      originX: 0,
+      originY: 0,
+      populateMissing: false,
+      keepPinned: false,
+      resetWaypoints: false,
+    });
+    maxLayerCount = Math.max(maxLayerCount, subResult.layerCount);
+
+    let minX = Number.POSITIVE_INFINITY;
+    let minY = Number.POSITIVE_INFINITY;
+    let maxX = Number.NEGATIVE_INFINITY;
+    let maxY = Number.NEGATIVE_INFINITY;
+    for (const mid of cluster.memberIds) {
+      const np = subResult.view.nodes[mid];
+      if (np === undefined) continue;
+      const ent = model.entities[mid];
+      const measured =
+        ent !== undefined
+          ? measureCardBounds(ent, 0, 0, resolveEffectiveLod(lod, np.lodOverride), np.collapsed === true)
+          : { x: 0, y: 0, width: np.width ?? 230, height: np.height ?? 100 };
+      const w = np.width ?? measured.width;
+      const h = np.height ?? measured.height;
+      if (np.x < minX) minX = np.x;
+      if (np.y < minY) minY = np.y;
+      if (np.x + w > maxX) maxX = np.x + w;
+      if (np.y + h > maxY) maxY = np.y + h;
+    }
+    if (!Number.isFinite(minX)) continue;
+
+    const contentW = maxX - minX;
+    const contentH = maxY - minY;
+    const shiftX = snapToGrid((isLR ? baseStartMain : cursorCross) - minX, gridSize);
+    const shiftY = snapToGrid((isLR ? cursorCross : baseStartMain) - minY, gridSize);
+
+    let placedMinX = Number.POSITIVE_INFINITY;
+    let placedMinY = Number.POSITIVE_INFINITY;
+    let placedMaxX = Number.NEGATIVE_INFINITY;
+    let placedMaxY = Number.NEGATIVE_INFINITY;
+    for (const mid of cluster.memberIds) {
+      const np = subResult.view.nodes[mid];
+      if (np === undefined) continue;
+      const nx = snapToGrid(np.x + shiftX, gridSize);
+      const ny = snapToGrid(np.y + shiftY, gridSize);
+      finalNodes[mid] = { ...np, x: nx, y: ny };
+
+      const ent = model.entities[mid];
+      const measured =
+        ent !== undefined
+          ? measureCardBounds(ent, 0, 0, resolveEffectiveLod(lod, np.lodOverride), np.collapsed === true)
+          : { x: 0, y: 0, width: np.width ?? 230, height: np.height ?? 100 };
+      const w = np.width ?? measured.width;
+      const h = np.height ?? measured.height;
+      if (nx < placedMinX) placedMinX = nx;
+      if (ny < placedMinY) placedMinY = ny;
+      if (nx + w > placedMaxX) placedMaxX = nx + w;
+      if (ny + h > placedMaxY) placedMaxY = ny + h;
+    }
+
+    if (cluster.kind === 'group' && cluster.groupId !== undefined && Number.isFinite(placedMinX)) {
+      const boxRect: Rect = {
+        x: Math.round(placedMinX - padX),
+        y: Math.round(placedMinY - padTop),
+        width: Math.max(160, Math.round(placedMaxX - placedMinX + padX * 2)),
+        height: Math.max(110, Math.round(placedMaxY - placedMinY + padTop + padBottom)),
+      };
+      groupRectById.set(cluster.groupId, boxRect);
+      cursorCross = isLR
+        ? snapToGrid(boxRect.y + boxRect.height + laneCorridorGap + padTop, gridSize)
+        : snapToGrid(boxRect.x + boxRect.width + laneCorridorGap + padX, gridSize);
+    } else {
+      cursorCross = isLR
+        ? snapToGrid(cursorCross + contentH + laneCorridorGap + padTop, gridSize)
+        : snapToGrid(cursorCross + contentW + laneCorridorGap + padX, gridSize);
+    }
+  }
+
+  // 若视图中放置了 Domain 实体节点，将其对齐到子孙节点外框左上方
+  if (contentIds.length > 0 && domainIds.length > 0) {
+    for (const domId of domainIds) {
+      const np = finalNodes[domId];
+      if (np === undefined) continue;
+      let minX = Number.POSITIVE_INFINITY;
+      let minY = Number.POSITIVE_INFINITY;
+      for (const cid of contentIds) {
+        let cur: string | undefined = model.entities[cid]?.parentId;
+        const visited = new Set<string>([cid]);
+        let underDom = false;
+        while (cur !== undefined && !visited.has(cur)) {
+          visited.add(cur);
+          if (cur === domId) {
+            underDom = true;
+            break;
+          }
+          cur = model.entities[cur]?.parentId;
+        }
+        if (underDom) {
+          const cnp = finalNodes[cid];
+          if (cnp !== undefined) {
+            if (cnp.x < minX) minX = cnp.x;
+            if (cnp.y < minY) minY = cnp.y;
+          }
+        }
+      }
+      if (Number.isFinite(minX) && Number.isFinite(minY)) {
+        finalNodes[domId] = {
+          ...np,
+          x: snapToGrid(minX, gridSize),
+          y: snapToGrid(Math.max(20, minY - 110), gridSize),
+        };
+      }
+    }
+  }
+
+  let movedCount = 0;
+  for (const [nid, np] of Object.entries(finalNodes)) {
+    const orig = view.nodes[nid];
+    if (orig === undefined || orig.x !== np.x || orig.y !== np.y) {
+      movedCount += 1;
+    }
+  }
+
+  const nextVisualGroups = view.visualGroups?.map((group) => {
+    const rect = groupRectById.get(group.id);
+    if (rect === undefined) return structuredClone(group);
+    return {
+      ...structuredClone(group),
+      x: rect.x,
+      y: rect.y,
+      width: rect.width,
+      height: rect.height,
+    };
+  });
+
+  let nextEdges = view.edges;
+  if (resetWaypoints && view.edges !== undefined) {
+    const cleaned: NonNullable<ViewDocument['edges']> = {};
+    for (const [edgeKey, ep] of Object.entries(view.edges)) {
+      const copy = { ...ep };
+      delete copy.waypoints;
+      if (Object.keys(copy).length > 0) {
+        cleaned[edgeKey] = copy;
+      }
+    }
+    nextEdges = Object.keys(cleaned).length > 0 ? cleaned : undefined;
+  }
+
+  const nextView: ViewDocument = {
+    ...view,
+    nodes: finalNodes,
+  };
+  if (nextVisualGroups !== undefined) {
+    nextView.visualGroups = nextVisualGroups;
+  }
+  if (nextEdges !== undefined) {
+    nextView.edges = nextEdges;
+  } else {
+    delete nextView.edges;
+  }
+
+  return {
+    view: nextView,
+    movedCount,
+    addedCount,
+    layerCount: maxLayerCount,
+    direction,
+    lod,
+  };
+}
+
 interface CandidateScoreDetail {
   score: number;
   hasRoutingDefect: boolean;
@@ -1593,13 +1974,24 @@ function scoreLayoutCandidate(
   const flowAestheticCost =
     sameLayerEdgeCount * 165 + backwardPrimaryEdgeCount * 200 - alignedStraightEdgeCount * 32;
 
-  // 检查 VisualGroup 重排后是否意外框住了非成员节点
+  // 检查 VisualGroup 重排后是否意外框住非成员节点，或两个分组框彼此重叠
   let groupIntruderCount = 0;
+  let groupOverlapCount = 0;
   if (
     origView.visualGroups !== undefined &&
     candidate.view.visualGroups !== undefined &&
     origView.visualGroups.length > 0
   ) {
+    const cGroups = candidate.view.visualGroups;
+    for (let i = 0; i < cGroups.length; i += 1) {
+      const ga = cGroups[i]!;
+      for (let j = i + 1; j < cGroups.length; j += 1) {
+        const gb = cGroups[j]!;
+        if (rectsCollide(ga, gb, 0)) {
+          groupOverlapCount += 1;
+        }
+      }
+    }
     const origMembersByGid = new Map<string, Set<string>>();
     for (const g of origView.visualGroups) {
       const mSet = new Set<string>();
@@ -1617,7 +2009,7 @@ function scoreLayoutCandidate(
       }
       origMembersByGid.set(g.id, mSet);
     }
-    for (const cg of candidate.view.visualGroups) {
+    for (const cg of cGroups) {
       const allowed = origMembersByGid.get(cg.id);
       if (allowed === undefined) continue;
       for (const [nid, rect] of rects.entries()) {
@@ -1641,7 +2033,8 @@ function scoreLayoutCandidate(
       lint.crossingCount * 160 +
       lint.totalBends * 14 +
       (lint.totalEdgeLength / 100) * 5 +
-      groupIntruderCount * 650 +
+      groupOverlapCount * 12000 +
+      groupIntruderCount * 6000 +
       flowAestheticCost +
       lopsidedWallPenalty +
       degenerateChainPenalty +
@@ -1656,7 +2049,8 @@ function scoreLayoutCandidate(
 
   return {
     score:
-      groupIntruderCount * 650 +
+      groupOverlapCount * 12000 +
+      groupIntruderCount * 6000 +
       flowAestheticCost +
       lopsidedWallPenalty +
       degenerateChainPenalty +

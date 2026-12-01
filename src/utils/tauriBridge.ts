@@ -5,6 +5,7 @@ import type {
   GitStatusInfo,
   NativeFsTransport,
 } from '../core/storage/nativeFs';
+import type { UpdateDownloadProgress } from './updateChecker';
 
 interface TauriInternals {
   invoke<T>(cmd: string, args?: Record<string, unknown>): Promise<T>;
@@ -145,16 +146,110 @@ export class TauriNativeFsTransport implements NativeFsTransport {
     downloadUrl: string,
     fileName: string,
     expectedSha256?: string | null,
+    expectedSize?: number | null,
   ): Promise<void> {
     await this.getInternals().invoke('arch_download_and_run_installer', {
       downloadUrl,
       fileName,
       expectedSha256: expectedSha256 ?? null,
+      expectedSize: expectedSize ?? null,
     });
+  }
+
+  public subscribeUpdateDownloadProgress(
+    handler: (progress: UpdateDownloadProgress) => void,
+  ): () => void {
+    const listen =
+      typeof window !== 'undefined' ? window.__TAURI__?.event?.listen : undefined;
+    if (listen === undefined) {
+      return () => undefined;
+    }
+
+    let disposed = false;
+    let unlistenFn: (() => void) | null = null;
+
+    void listen<UpdateDownloadProgress>('arch://update-download-progress', (evt) => {
+      if (!disposed) {
+        handler(evt.payload);
+      }
+    })
+      .then((unlisten) => {
+        if (disposed) {
+          unlisten();
+        } else {
+          unlistenFn = unlisten;
+        }
+      })
+      .catch(() => {
+        // 忽略非桌面环境或窗口关闭期间的监听初始化失败
+      });
+
+    return () => {
+      disposed = true;
+      if (unlistenFn !== null) {
+        unlistenFn();
+        unlistenFn = null;
+      }
+    };
   }
 
   public async getBundledMcpInfo(): Promise<BundledMcpInfo> {
     return this.getInternals().invoke('arch_get_bundled_mcp_info');
+  }
+
+  public async startWindowDragging(): Promise<void> {
+    await this.getInternals().invoke('arch_window_start_dragging');
+  }
+
+  public async minimizeWindow(): Promise<void> {
+    await this.getInternals().invoke('arch_window_minimize');
+  }
+
+  public async toggleWindowMaximize(): Promise<boolean> {
+    return this.getInternals().invoke('arch_window_toggle_maximize');
+  }
+
+  public async isWindowMaximized(): Promise<boolean> {
+    return this.getInternals().invoke('arch_window_is_maximized');
+  }
+
+  public async closeWindow(): Promise<void> {
+    await this.getInternals().invoke('arch_window_close');
+  }
+
+  public subscribeWindowMaximized(handler: (maximized: boolean) => void): () => void {
+    const listen =
+      typeof window !== 'undefined' ? window.__TAURI__?.event?.listen : undefined;
+    if (listen === undefined) {
+      return () => undefined;
+    }
+
+    let disposed = false;
+    let unlistenFn: (() => void) | null = null;
+
+    void listen<boolean>('arch://window-maximized-changed', (evt) => {
+      if (!disposed) {
+        handler(evt.payload);
+      }
+    })
+      .then((unlisten) => {
+        if (disposed) {
+          unlisten();
+        } else {
+          unlistenFn = unlisten;
+        }
+      })
+      .catch(() => {
+        // 忽略非桌面环境或窗口关闭期间的监听初始化失败
+      });
+
+    return () => {
+      disposed = true;
+      if (unlistenFn !== null) {
+        unlistenFn();
+        unlistenFn = null;
+      }
+    };
   }
 
   public subscribeExternalChange(

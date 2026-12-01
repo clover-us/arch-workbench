@@ -1,9 +1,11 @@
 import { describe, expect, it } from 'vitest';
+import { buildViewBreadcrumbs, resolveViewDisplayName } from '../core/engine/viewRules';
 import {
   buildDataViewSyncList,
   buildSequenceViewSyncTree,
 } from '../core/engine/viewSyncTree';
 import { createSeedWorkspace } from '../core/schema/seedWorkspace';
+import { formatBytes, formatDownloadSpeed } from '../utils/updateChecker';
 
 describe('v0.15 · 左侧视图面板「数据 / 时序」与架构语义实时同步树', () => {
   it('buildDataViewSyncList 自动为未建模的 DB/Cache/Queue 生成虚拟占位，创建视图后自动转正，删除实体后自动消失', () => {
@@ -110,5 +112,50 @@ describe('v0.15 · 左侧视图面板「数据 / 时序」与架构语义实时�
     expect(tree.globalViews.map((v) => v.id)).toEqual(['view_seq_global']);
     expect(tree.globalFlows.map((f) => f.id)).not.toContain('flow_place_order');
     expect(tree.globalFlows.map((f) => f.id)).toContain('flow_refund');
+  });
+
+  it('resolveViewDisplayName 与面包屑实时读取业务域/服务实体最新名称（零视图脏写）', () => {
+    const ws = createSeedWorkspace();
+    ws.model.entities['dom_saas'] = {
+      id: 'dom_saas',
+      kind: 'domain',
+      name: 'Domain 1',
+    };
+    ws.views['view_l2_saas'] = {
+      schemaVersion: '0.2',
+      id: 'view_l2_saas',
+      name: 'Domain 1 · L2 域架构',
+      kind: 'architecture',
+      rootEntityId: 'dom_saas',
+      nodes: {},
+    };
+    ws.views['view_l3_order'] = {
+      schemaVersion: '0.2',
+      id: 'view_l3_order',
+      name: 'Order Service · L3 内部组件',
+      kind: 'architecture',
+      rootEntityId: 'svc_order',
+      nodes: {},
+    };
+
+    // 重命名语义实体后（不修改 view.name 字段），实时显示名与面包屑立刻同步
+    ws.model.entities['dom_saas'].name = 'SAAS';
+    ws.model.entities['svc_order']!.name = 'Order Core';
+
+    expect(resolveViewDisplayName(ws.model, ws.views['view_l2_saas'])).toBe('SAAS');
+    expect(resolveViewDisplayName(ws.model, ws.views['view_l3_order'])).toBe('Order Core');
+    // 顶层无 rootEntityId 的 L1 视图保持自身 view.name
+    const defaultView = ws.views[ws.config.defaultViewId]!;
+    expect(resolveViewDisplayName(ws.model, defaultView)).toBe(defaultView.name);
+
+    const crumbs = buildViewBreadcrumbs(ws.model, ws.views, ws.views['view_l2_saas']!);
+    expect(crumbs[crumbs.length - 1]?.name).toBe('SAAS');
+
+    // 格式化下载体积与速率工具纯函数校验
+    expect(formatBytes(0)).toBe('0 B');
+    expect(formatBytes(1536)).toBe('1.5 KB');
+    expect(formatBytes(18 * 1024 * 1024)).toBe('18.00 MB');
+    expect(formatDownloadSpeed(2.5 * 1024 * 1024)).toBe('2.50 MB/s');
+    expect(formatDownloadSpeed(null)).toBe('');
   });
 });

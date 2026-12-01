@@ -28,6 +28,7 @@ export function LintDiagnosticsTab() {
   const runHealWorkspace = useWorkspaceStore((s) => s.runHealWorkspace);
   const loadPresetArchitectureRules = useWorkspaceStore((s) => s.loadPresetArchitectureRules);
   const focusCanvasTarget = useWorkspaceStore((s) => s.focusCanvasTarget);
+  const setSelectedEntityIds = useWorkspaceStore((s) => s.setSelectedEntityIds);
   const autoLayoutActiveView = useWorkspaceStore((s) => s.autoLayoutActiveView);
   const injectSoftWarningTest = useWorkspaceStore((s) => s.injectSoftWarningTest);
   const injectCycleHardErrorTest = useWorkspaceStore((s) => s.injectCycleHardErrorTest);
@@ -340,11 +341,11 @@ export function LintDiagnosticsTab() {
                           }`}
                         >
                           <ShieldAlert className="h-3.5 w-3.5 shrink-0" />
-                          <span className="font-semibold">{rv.ruleId}</span>
+                          <span className="font-semibold">{rv.ruleName}</span>
                           <span className="rounded bg-slate-500/20 px-1 py-0.5 text-[9.5px] uppercase">
                             {rv.severity}
                           </span>
-                          <span className="opacity-70">({rv.filePath})</span>
+                          <span className="opacity-60">{rv.ruleId}</span>
                         </div>
                         {focusId !== undefined && (
                           <button
@@ -355,6 +356,19 @@ export function LintDiagnosticsTab() {
                                 const fallback = rv.relatedIds.find((rid) => focusCanvasTarget(rid));
                                 if (fallback === undefined) {
                                   setActionBanner(`目标 "${focusId}" 不在当前视图中。`);
+                                }
+                              }
+                              // 若该条违规关联多个实体（如循环依赖环路），在画布中同步多选高亮全部相关节点
+                              if (rv.relatedIds !== undefined && activeView !== undefined) {
+                                const visibleRelated = Array.from(
+                                  new Set(
+                                    rv.relatedIds.filter(
+                                      (rid) => activeView.nodes[rid] !== undefined,
+                                    ),
+                                  ),
+                                );
+                                if (visibleRelated.length > 1) {
+                                  setSelectedEntityIds(visibleRelated);
                                 }
                               }
                             }}

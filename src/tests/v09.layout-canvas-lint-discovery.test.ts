@@ -533,4 +533,99 @@ message ChargeRequest { int64 amount = 1; }
     expect(l3Layout.view.nodes['cmp_domain']!.x).toBeLessThan(l3Layout.view.nodes['cmp_worker']!.x);
     expect(lintViewCanvas(l3Model, l3Layout.view, { lod: 'standard' }).overlapCount).toBe(0);
   });
+
+  it('多业务域（SAAS + PAAS）存在跨域调用时，左右分层与上下分层严守分组泳道隔离，绝不重叠或串域', () => {
+    const multiDomainModel: SemanticModel = {
+      schemaVersion: '0.2',
+      entities: {
+        dom_saas: { id: 'dom_saas', kind: 'domain', name: 'SAAS' },
+        dom_paas: { id: 'dom_paas', kind: 'domain', name: 'PAAS' },
+        gw_saas: { id: 'gw_saas', kind: 'gateway', name: 'gateway', parentId: 'dom_saas' },
+        svc_tenant: { id: 'svc_tenant', kind: 'service', name: 'tenant-server', parentId: 'dom_saas' },
+        svc_asset: { id: 'svc_asset', kind: 'service', name: 'asset-connect', parentId: 'dom_saas' },
+        svc_authz_saas: { id: 'svc_authz_saas', kind: 'service', name: 'authz-server', parentId: 'dom_saas' },
+        db_tenant: { id: 'db_tenant', kind: 'database', name: 'tenant_db', parentId: 'dom_saas' },
+        gw_paas: { id: 'gw_paas', kind: 'gateway', name: 'gateway', parentId: 'dom_paas' },
+        gw_ingress: { id: 'gw_ingress', kind: 'gateway', name: 'Ingress', parentId: 'dom_paas' },
+        svc_platform: { id: 'svc_platform', kind: 'service', name: 'platform-admin', parentId: 'dom_paas' },
+        db_platform: { id: 'db_platform', kind: 'database', name: 'platform_db', parentId: 'dom_paas' },
+      },
+      relations: {
+        r1: { id: 'r1', kind: 'sync', source: { entityId: 'gw_saas' }, target: { entityId: 'svc_tenant' }, protocol: 'gRPC' },
+        r2: { id: 'r2', kind: 'sync', source: { entityId: 'gw_saas' }, target: { entityId: 'svc_asset' }, protocol: 'gRPC' },
+        r3: { id: 'r3', kind: 'sync', source: { entityId: 'gw_saas' }, target: { entityId: 'svc_authz_saas' }, protocol: 'gRPC' },
+        r4: { id: 'r4', kind: 'data_rw', source: { entityId: 'svc_tenant' }, target: { entityId: 'db_tenant' }, protocol: 'SQL' },
+        r5: { id: 'r5', kind: 'data_rw', source: { entityId: 'svc_authz_saas' }, target: { entityId: 'db_tenant' }, protocol: 'SQL' },
+        // 跨域调用：SAAS 内两个节点依赖 PAAS 内的 Ingress
+        r_cross_1: { id: 'r_cross_1', kind: 'sync', source: { entityId: 'gw_saas' }, target: { entityId: 'gw_ingress' }, protocol: 'HTTP/2' },
+        r_cross_2: { id: 'r_cross_2', kind: 'sync', source: { entityId: 'svc_asset' }, target: { entityId: 'gw_ingress' }, protocol: 'gRPC' },
+        // PAAS 内部调用
+        r6: { id: 'r6', kind: 'sync', source: { entityId: 'gw_paas' }, target: { entityId: 'svc_platform' }, protocol: 'gRPC' },
+        r7: { id: 'r7', kind: 'async', source: { entityId: 'svc_platform' }, target: { entityId: 'gw_ingress' }, protocol: 'gRPC' },
+        r8: { id: 'r8', kind: 'data_rw', source: { entityId: 'svc_platform' }, target: { entityId: 'db_platform' }, protocol: 'SQL' },
+      },
+      flows: {},
+    };
+
+    const multiDomainView: ViewDocument = {
+      schemaVersion: '0.2',
+      id: 'view_multi_domain',
+      name: 'L1 系统上下文',
+      kind: 'architecture',
+      visualGroups: [
+        { id: 'vg_saas', title: 'SAAS', x: 40, y: 40, width: 920, height: 420, tone: 'blue' },
+        { id: 'vg_paas', title: 'PAAS', x: 40, y: 520, width: 920, height: 320, tone: 'violet' },
+      ],
+      nodes: {
+        gw_saas: { x: 80, y: 200 },
+        svc_tenant: { x: 380, y: 80 },
+        svc_asset: { x: 380, y: 200 },
+        svc_authz_saas: { x: 380, y: 320 },
+        db_tenant: { x: 700, y: 200 },
+        gw_paas: { x: 80, y: 660 },
+        gw_ingress: { x: 380, y: 560 },
+        svc_platform: { x: 380, y: 680 },
+        db_platform: { x: 700, y: 680 },
+      },
+    };
+
+    // 1. 左右分层 (LR)：SAAS 居上、PAAS 居下，两框零重叠，Ingress 严格落在 PAAS 框内且绝不落入 SAAS 框
+    const lrRes = computeAutoLayout(multiDomainModel, multiDomainView, {
+      direction: 'LR',
+      lod: 'standard',
+    });
+    const lrSaas = lrRes.view.visualGroups!.find((g) => g.id === 'vg_saas')!;
+    const lrPaas = lrRes.view.visualGroups!.find((g) => g.id === 'vg_paas')!;
+    expect(lrSaas.y + lrSaas.height).toBeLessThan(lrPaas.y);
+
+    const lrIngress = lrRes.view.nodes['gw_ingress']!;
+    expect(lrIngress.y).toBeGreaterThanOrEqual(lrPaas.y);
+    expect(lrIngress.y).toBeLessThanOrEqual(lrPaas.y + lrPaas.height);
+    expect(lrIngress.y).toBeGreaterThan(lrSaas.y + lrSaas.height);
+    expect(lintViewCanvas(multiDomainModel, lrRes.view, { lod: 'standard' }).overlapCount).toBe(0);
+
+    // 2. 即使从已经串域重叠的破损坐标再次执行自动布局，也能按语义 parentId 把 Ingress 拉回 PAAS
+    const brokenView: ViewDocument = structuredClone(multiDomainView);
+    brokenView.nodes['gw_ingress'] = { x: 80, y: 120 }; // 强行塞进 SAAS 框里
+    const healed = computeAutoLayout(multiDomainModel, brokenView, {
+      direction: 'LR',
+      lod: 'standard',
+    });
+    const hSaas = healed.view.visualGroups!.find((g) => g.id === 'vg_saas')!;
+    const hPaas = healed.view.visualGroups!.find((g) => g.id === 'vg_paas')!;
+    expect(hSaas.y + hSaas.height).toBeLessThan(hPaas.y);
+    expect(healed.view.nodes['gw_ingress']!.y).toBeGreaterThan(hSaas.y + hSaas.height);
+
+    // 3. 上下分层 (TB)：两框水平分栏零重叠
+    const tbRes = computeAutoLayout(multiDomainModel, multiDomainView, {
+      direction: 'TB',
+      lod: 'standard',
+    });
+    const tbSaas = tbRes.view.visualGroups!.find((g) => g.id === 'vg_saas')!;
+    const tbPaas = tbRes.view.visualGroups!.find((g) => g.id === 'vg_paas')!;
+    const tbBoxesDisjoint =
+      tbSaas.x + tbSaas.width < tbPaas.x || tbPaas.x + tbPaas.width < tbSaas.x;
+    expect(tbBoxesDisjoint).toBe(true);
+    expect(lintViewCanvas(multiDomainModel, tbRes.view, { lod: 'standard' }).overlapCount).toBe(0);
+  });
 });

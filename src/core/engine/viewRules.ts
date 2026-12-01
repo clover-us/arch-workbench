@@ -255,7 +255,27 @@ export function buildArchitectureViewTree(
   return rows;
 }
 
-/** 构建当前视图的完整层级面包屑（如 L1 系统上下文 > Domain 3 > Order Service），带 visited 防环 */
+/**
+ * 解析视图的实时展示名称：
+ * 对于绑定了领域（L2）或服务/网关（L3）根实体的架构视图，直接读取根实体最新 `name`（单源真理，修改实体名零脏标视图文件）。
+ */
+export function resolveViewDisplayName(
+  model: SemanticModel,
+  view: ViewDocument,
+): string {
+  if (view.kind === 'architecture' && view.rootEntityId !== undefined) {
+    const root = model.entities[view.rootEntityId];
+    if (
+      root !== undefined &&
+      (root.kind === 'domain' || root.kind === 'service' || root.kind === 'gateway')
+    ) {
+      return root.name;
+    }
+  }
+  return view.name;
+}
+
+/** 构建当前视图的完整层级面包屑（如 L1 系统上下文 > SAAS > Order Service），带 visited 防环 */
 export function buildViewBreadcrumbs(
   model: SemanticModel,
   views: Record<string, ViewDocument>,
@@ -268,7 +288,7 @@ export function buildViewBreadcrumbs(
 
   while (curr !== undefined && !visited.has(curr.id)) {
     visited.add(curr.id);
-    chain.unshift({ id: curr.id, name: curr.name });
+    chain.unshift({ id: curr.id, name: resolveViewDisplayName(model, curr) });
     const parentId = resolveParentViewId(model, views, curr);
     curr = parentId !== null ? views[parentId] : undefined;
   }

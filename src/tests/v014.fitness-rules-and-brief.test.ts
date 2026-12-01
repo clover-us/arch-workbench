@@ -186,7 +186,14 @@ describe('v0.14 · AI 治理中枢与架构契约规则引擎 (.arch/rules.yaml 
     expect(report.errorCount).toBeGreaterThanOrEqual(3);
     expect(report.violations.some((v) => v.ruleId === 'rule_no_external_to_db' && v.targetId === 'rel_gw_db_illegal')).toBe(true);
     expect(report.violations.some((v) => v.ruleId === 'rule_p0_require_owner_sla' && v.targetId === 'svc_b')).toBe(true);
-    expect(report.violations.some((v) => v.ruleId === 'rule_no_sync_cycle' && (v.relatedIds?.includes('svc_b') ?? false))).toBe(true);
+    const cycleViolation = report.violations.find(
+      (v) => v.ruleId === 'rule_no_sync_cycle' && (v.relatedIds?.includes('svc_b') ?? false),
+    );
+    expect(cycleViolation).toBeDefined();
+    // 循环依赖消息必须使用人类可读的实体名称而非原始机器 ID
+    expect(cycleViolation?.message).toContain('Order Service');
+    expect(cycleViolation?.message).toContain('Service B');
+    expect(cycleViolation?.message).not.toContain('svc_b');
     expect(report.violations.some((v) => v.ruleId === 'rule_max_out_degree' && v.targetId === 'svc_order')).toBe(true);
     expect(report.violations.some((v) => v.ruleId === 'rule_cross_domain_policy' && v.targetId === 'rel_order_to_b')).toBe(true);
     expect(report.violations.some((v) => v.ruleId === 'rule_cross_domain_policy' && v.targetId === 'rel_b_to_order')).toBe(true);

@@ -1731,6 +1731,20 @@ export function ArchCanvas({ onFitViewRef, onStatsChange }: ArchCanvasProps) {
     [handlePortPointerDown],
   );
 
+  const handleSelectHostEntity = useCallback(
+    (eid: string) => {
+      selectEntity(eid, { openInspector: true });
+    },
+    [selectEntity],
+  );
+
+  const handleRenameHostEntity = useCallback(
+    (eid: string, nextName: string) => {
+      updateEntity(eid, (prev) => ({ ...prev, name: nextName }), `重命名 ${nextName}`);
+    },
+    [updateEntity],
+  );
+
   const handleOpenGroupL2 = useCallback(
     (gid: string) => {
       openOrCreateDomainL2View(gid);
@@ -2027,6 +2041,8 @@ export function ArchCanvas({ onFitViewRef, onStatsChange }: ArchCanvasProps) {
               hoveredConnectStubId={portDragPreview?.hoveredTargetId ?? null}
               onSelectStub={handleSelectStub}
               onDoubleClickStub={handleDoubleClickStub}
+              onSelectHostEntity={handleSelectHostEntity}
+              onRenameHostEntity={handleRenameHostEntity}
               onStartStubConnect={handleStartStubConnect}
             />
           )}

@@ -1,4 +1,4 @@
-import React from 'react';
+import React, { useEffect, useState } from 'react';
 import type { ServiceBoundaryContext } from '../../core/engine/boundaryContext';
 import { ENTITY_ACCENT_COLORS } from '../../core/schema/constants';
 import type { NodeProjection } from '../../core/schema/types';
@@ -13,6 +13,10 @@ interface ServiceBoundaryLayerProps {
   hoveredConnectStubId?: string | null;
   onSelectStub: (entityId: string) => void;
   onDoubleClickStub: (entityId: string) => void;
+  /** 单击 L2/L3 边界顶部宿主胶囊：选中宿主域/服务并在右侧检查器展示 */
+  onSelectHostEntity?: (entityId: string) => void;
+  /** 双击 L2/L3 边界顶部宿主胶囊后直接原地重命名宿主域/服务 */
+  onRenameHostEntity?: (entityId: string, nextName: string) => void;
   /** 从外部边界桩端口拖线连接至内部组件 */
   onStartStubConnect?: (
     e: React.PointerEvent<SVGCircleElement>,
@@ -30,12 +34,20 @@ export const ServiceBoundaryLayer = React.memo(function ServiceBoundaryLayer({
   hoveredConnectStubId = null,
   onSelectStub,
   onDoubleClickStub,
+  onSelectHostEntity,
+  onRenameHostEntity,
   onStartStubConnect,
 }: ServiceBoundaryLayerProps) {
   const isDark = theme === 'dark';
   const isSketch = styleMode === 'sketch';
   const { boundaryLevel, hostEntity, scopeRect, exposedEndpoints, upstreamStubs, downstreamStubs } =
     context;
+  const [editingHostName, setEditingHostName] = useState(false);
+  const [hostNameDraft, setHostNameDraft] = useState(hostEntity.name);
+  useEffect(() => {
+    setEditingHostName(false);
+    setHostNameDraft(hostEntity.name);
+  }, [hostEntity.id, hostEntity.name]);
   const isL2Domain = boundaryLevel === 'l2_domain';
   const hostAccent = ENTITY_ACCENT_COLORS[hostEntity.kind];
 
@@ -95,29 +107,98 @@ export const ServiceBoundaryLayer = React.memo(function ServiceBoundaryLayer({
           filter={isSketch ? 'url(#arch-sketch-stroke)' : undefined}
         />
 
-        {/* 服务边界顶部标题与对外暴露接口（Endpoints）摘要 */}
-        <rect
-          x={scopeRect.x + 16}
-          y={scopeRect.y - 14}
-          width={Math.min(scopeRect.width - 32, Math.max(210, hostEntity.name.length * 9 + 150))}
-          height={26}
-          rx={8}
-          fill={headerBg}
-          stroke={scopeStroke}
-          strokeWidth={1.1}
-          filter={isSketch ? 'url(#arch-sketch-stroke)' : undefined}
-        />
-        <circle cx={scopeRect.x + 30} cy={scopeRect.y - 1} r={4} fill={hostAccent} />
-        <text
-          x={scopeRect.x + 40}
-          y={scopeRect.y + 3}
-          fill={headerTitleColor}
-          fontSize={11}
-          fontWeight={600}
-          className="font-mono"
-        >
-          {hostEntity.name} · {isL2Domain ? 'L2 业务域边界' : 'L3 内部组件边界'}
-        </text>
+        {/* 服务/域边界顶部标题（单击打开右侧属性检查器，双击直接原地重命名） */}
+        {(() => {
+          const pillW = Math.min(
+            scopeRect.width - 32,
+            Math.max(220, hostEntity.name.length * 10 + 160),
+          );
+          const pillX = scopeRect.x + 16;
+          const pillY = scopeRect.y - 14;
+          const commitHostRename = (): void => {
+            const trimmed = hostNameDraft.trim();
+            setEditingHostName(false);
+            if (trimmed !== '' && trimmed !== hostEntity.name) {
+              onRenameHostEntity?.(hostEntity.id, trimmed);
+            } else {
+              setHostNameDraft(hostEntity.name);
+            }
+          };
+          return (
+            <g
+              data-testid="boundary-host-header"
+              pointerEvents="auto"
+              style={{ cursor: 'pointer' }}
+              onPointerDown={(e) => e.stopPropagation()}
+              onClick={(e) => {
+                e.stopPropagation();
+                if (!editingHostName) {
+                  onSelectHostEntity?.(hostEntity.id);
+                }
+              }}
+              onDoubleClick={(e) => {
+                e.stopPropagation();
+                if (onRenameHostEntity !== undefined) {
+                  setHostNameDraft(hostEntity.name);
+                  setEditingHostName(true);
+                }
+              }}
+            >
+              <title>单击查看域/服务属性；双击原地重命名</title>
+              <rect
+                x={pillX}
+                y={pillY}
+                width={pillW}
+                height={26}
+                rx={8}
+                fill={headerBg}
+                stroke={editingHostName ? '#38BDF8' : scopeStroke}
+                strokeWidth={editingHostName ? 1.6 : 1.1}
+                filter={isSketch ? 'url(#arch-sketch-stroke)' : undefined}
+              />
+              <circle cx={pillX + 14} cy={pillY + 13} r={4} fill={hostAccent} />
+              {editingHostName ? (
+                <foreignObject x={pillX + 24} y={pillY + 2} width={pillW - 32} height={22}>
+                  <input
+                    data-testid="boundary-host-rename-input"
+                    type="text"
+                    autoFocus
+                    value={hostNameDraft}
+                    onChange={(e) => setHostNameDraft(e.target.value)}
+                    onBlur={commitHostRename}
+                    onKeyDown={(e) => {
+                      e.stopPropagation();
+                      if (e.key === 'Enter') {
+                        e.preventDefault();
+                        commitHostRename();
+                      } else if (e.key === 'Escape') {
+                        e.preventDefault();
+                        setEditingHostName(false);
+                        setHostNameDraft(hostEntity.name);
+                      }
+                    }}
+                    className={`h-[20px] w-full rounded px-1.5 font-mono text-[11px] font-semibold outline-none ${
+                      isDark
+                        ? 'bg-[#0B0F17] text-slate-100 ring-1 ring-sky-400/70'
+                        : 'bg-white text-slate-900 ring-1 ring-sky-500/70'
+                    }`}
+                  />
+                </foreignObject>
+              ) : (
+                <text
+                  x={pillX + 24}
+                  y={pillY + 17}
+                  fill={headerTitleColor}
+                  fontSize={11}
+                  fontWeight={600}
+                  className="font-mono select-none"
+                >
+                  {hostEntity.name} · {isL2Domain ? 'L2 业务域边界' : 'L3 内部组件边界'}
+                </text>
+              )}
+            </g>
+          );
+        })()}
 
         {isL2Domain && domainMetaSummary !== '' && (
           <g transform={`translate(${scopeRect.x + 18}, ${scopeRect.y + 20})`}>
@@ -144,73 +225,126 @@ export const ServiceBoundaryLayer = React.memo(function ServiceBoundaryLayer({
         const stubPortX = isUp ? stub.rect.x + stub.rect.width : stub.rect.x;
         const stubPortY = stub.rect.y + stub.rect.height / 2;
 
-        // 若有内部具体目标组件则直连该组件，否则锚定至服务边界框边缘
-        const directTargetId = stub.links.find((l) => l.internalTargetId !== undefined)?.internalTargetId;
-        const directNode = directTargetId !== undefined ? nodes[directTargetId] : undefined;
-        const boundaryX = isUp
-          ? directNode !== undefined
-            ? directNode.x
-            : scopeRect.x
-          : directNode !== undefined
-            ? directNode.x + (directNode.width ?? 230)
-            : scopeRect.x + scopeRect.width;
-        const boundaryY =
-          directNode !== undefined
-            ? directNode.y + (directNode.height ?? 96) / 2
-            : Math.max(
-                scopeRect.y + 40,
-                Math.min(scopeRect.y + scopeRect.height - 40, stubPortY),
-              );
+        // 按内部关联节点分组：确保同一外部桩关联多个内部节点（如 gateway + asset-connect 同时依赖 Ingress）时
+        // 为每个内部节点分别绘制独立跨边界连线与各自协议标签，不再只取第一个节点吞掉其余连线
+        const linksByInternal = new Map<string, typeof stub.links>();
+        for (const link of stub.links) {
+          const key =
+            link.internalTargetId !== undefined && nodes[link.internalTargetId] !== undefined
+              ? link.internalTargetId
+              : '__boundary__';
+          const arr = linksByInternal.get(key) ?? [];
+          arr.push(link);
+          linksByInternal.set(key, arr);
+        }
 
-        const midX = (stubPortX + boundaryX) / 2;
-        const primaryLink = stub.links[0];
-        const linkBadge =
-          stub.links.length > 1
-            ? `${primaryLink?.protocol ?? ''} · ${stub.links.length}`
-            : (primaryLink?.protocol ?? primaryLink?.label ?? '');
-        const lineColor =
-          primaryLink?.kind === 'async'
-            ? '#10B981'
-            : primaryLink?.kind === 'data_rw'
-              ? '#F59E0B'
-              : '#38BDF8';
+        const connectionEntries = Array.from(linksByInternal.entries()).map(([key, groupLinks]) => {
+          const directNode = key !== '__boundary__' ? nodes[key] : undefined;
+          const boundaryX = isUp
+            ? directNode !== undefined
+              ? directNode.x
+              : scopeRect.x
+            : directNode !== undefined
+              ? directNode.x + (directNode.width ?? 230)
+              : scopeRect.x + scopeRect.width;
+          const boundaryY =
+            directNode !== undefined
+              ? directNode.y + (directNode.height ?? 96) / 2
+              : Math.max(
+                  scopeRect.y + 40,
+                  Math.min(scopeRect.y + scopeRect.height - 40, stubPortY),
+                );
+          return { key, groupLinks, boundaryX, boundaryY };
+        });
 
-        const arrowTipX = isUp ? boundaryX : stubPortX;
-        const arrowTipY = isUp ? boundaryY : stubPortY;
-        const arrowDir = 1; // 上游向右指边界，下游向右指外部桩
+        // 按内部节点纵坐标升序分配桩端接入点，避免多条连线进入同一外部桩时发生无谓交叉
+        connectionEntries.sort((a, b) => a.boundaryY - b.boundaryY);
+        const connCount = connectionEntries.length;
 
         return (
           <g key={`stub-${stub.side}-${stub.entityId}`} data-boundary-stub={stub.entityId}>
-            {/* 跨边界虚线连线 */}
-            <path
-              d={`M ${stubPortX} ${stubPortY} C ${midX} ${stubPortY}, ${midX} ${boundaryY}, ${boundaryX} ${boundaryY}`}
-              fill="none"
-              stroke={lineColor}
-              strokeWidth={1.4}
-              strokeOpacity={0.7}
-              strokeDasharray="5 4"
-              filter={isSketch ? 'url(#arch-sketch-stroke)' : undefined}
-              pointerEvents="none"
-            />
-            <path
-              d={`M ${arrowTipX} ${arrowTipY} L ${arrowTipX - arrowDir * 7} ${arrowTipY - 3.5} L ${arrowTipX - arrowDir * 7} ${arrowTipY + 3.5} Z`}
-              fill={lineColor}
-              fillOpacity={0.8}
-              pointerEvents="none"
-            />
-            {linkBadge !== '' && (
-              <text
-                x={midX}
-                y={(stubPortY + boundaryY) / 2 - 6}
-                textAnchor="middle"
-                fill={textMuted}
-                fontSize={9.5}
-                className="font-mono"
-                pointerEvents="none"
-              >
-                {linkBadge}
-              </text>
-            )}
+            {/* 跨边界虚线连线（每个关联的内部节点各一条） */}
+            {connectionEntries.map(({ key, groupLinks, boundaryX, boundaryY }, idx) => {
+              const spread = Math.min(28, Math.max(0, (connCount - 1) * 12));
+              const localStubY =
+                connCount <= 1
+                  ? stubPortY
+                  : stubPortY - spread / 2 + (spread * idx) / (connCount - 1);
+              const midX = (stubPortX + boundaryX) / 2;
+              const primaryLink = groupLinks[0];
+              const uniqueProtocols = Array.from(
+                new Set(
+                  groupLinks
+                    .map((l) => l.protocol || l.label)
+                    .filter((s) => s !== ''),
+                ),
+              );
+              const linkBadge =
+                groupLinks.length > 1
+                  ? uniqueProtocols.length > 1
+                    ? uniqueProtocols.slice(0, 2).join(' / ')
+                    : `${uniqueProtocols[0] ?? ''} · ${groupLinks.length}`
+                  : (primaryLink?.protocol ?? primaryLink?.label ?? '');
+              const lineColor =
+                primaryLink?.kind === 'async'
+                  ? '#10B981'
+                  : primaryLink?.kind === 'data_rw'
+                    ? '#F59E0B'
+                    : '#38BDF8';
+
+              const arrowTipX = isUp ? boundaryX : stubPortX;
+              const arrowTipY = isUp ? boundaryY : localStubY;
+              const arrowDir = 1; // 上游向右指边界，下游向右指外部桩
+
+              // 在三次贝塞尔曲线上按索引错开标签采样点，避免多条连线标签重叠
+              const t = connCount <= 1 ? 0.5 : 0.34 + ((idx % 3) * 0.14);
+              const omt = 1 - t;
+              const labelX =
+                omt * omt * omt * stubPortX +
+                3 * omt * omt * t * midX +
+                3 * omt * t * t * midX +
+                t * t * t * boundaryX;
+              const labelY =
+                omt * omt * omt * localStubY +
+                3 * omt * omt * t * localStubY +
+                3 * omt * t * t * boundaryY +
+                t * t * t * boundaryY;
+
+              return (
+                <g
+                  key={`stub-link-${stub.side}-${stub.entityId}-${key}`}
+                  data-testid={`boundary-stub-link-${stub.entityId}-${key}`}
+                  pointerEvents="none"
+                >
+                  <path
+                    d={`M ${stubPortX} ${localStubY} C ${midX} ${localStubY}, ${midX} ${boundaryY}, ${boundaryX} ${boundaryY}`}
+                    fill="none"
+                    stroke={lineColor}
+                    strokeWidth={1.4}
+                    strokeOpacity={0.72}
+                    strokeDasharray="5 4"
+                    filter={isSketch ? 'url(#arch-sketch-stroke)' : undefined}
+                  />
+                  <path
+                    d={`M ${arrowTipX} ${arrowTipY} L ${arrowTipX - arrowDir * 7} ${arrowTipY - 3.5} L ${arrowTipX - arrowDir * 7} ${arrowTipY + 3.5} Z`}
+                    fill={lineColor}
+                    fillOpacity={0.85}
+                  />
+                  {linkBadge !== '' && (
+                    <text
+                      x={labelX}
+                      y={labelY - 6}
+                      textAnchor="middle"
+                      fill={textMuted}
+                      fontSize={9.5}
+                      className="font-mono"
+                    >
+                      {linkBadge}
+                    </text>
+                  )}
+                </g>
+              );
+            })}
 
             {/* 外部实体边界桩卡片（单击查看属性，双击跳转/下钻，支持作为内部组件拖线目标与源端） */}
             <g

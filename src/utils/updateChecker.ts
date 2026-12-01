@@ -1,4 +1,4 @@
-export const APP_VERSION = '0.16.0';
+export const APP_VERSION = '0.17.0';
 export const GITHUB_REPO = 'clover-us/arch-workbench';
 export const GITHUB_RELEASES_API = `https://api.github.com/repos/${GITHUB_REPO}/releases/latest`;
 export const GITHUB_RELEASES_URL = `https://github.com/${GITHUB_REPO}/releases/latest`;
@@ -10,10 +10,44 @@ export interface UpdateCheckResult {
   releaseUrl: string;
   downloadUrl: string | null;
   assetName: string | null;
+  assetSize: number | null;
   expectedSha256: string | null;
   publishedAt: string | null;
   notes: string;
   checkedAt: number;
+}
+
+export type UpdateDownloadPhase =
+  | 'connecting'
+  | 'downloading'
+  | 'verifying'
+  | 'launching'
+  | 'done'
+  | 'error';
+
+export interface UpdateDownloadProgress {
+  phase: UpdateDownloadPhase;
+  downloadedBytes: number;
+  totalBytes: number | null;
+  percent: number | null;
+  speedBps: number | null;
+  fileName: string;
+  message: string | null;
+}
+
+export function formatBytes(bytes: number): string {
+  if (!Number.isFinite(bytes) || bytes < 0) return '0 B';
+  if (bytes < 1024) return `${Math.round(bytes)} B`;
+  const kb = bytes / 1024;
+  if (kb < 1024) return `${kb.toFixed(kb >= 100 ? 0 : 1)} KB`;
+  const mb = kb / 1024;
+  if (mb < 1024) return `${mb.toFixed(mb >= 100 ? 1 : 2)} MB`;
+  return `${(mb / 1024).toFixed(2)} GB`;
+}
+
+export function formatDownloadSpeed(bps: number | null): string {
+  if (bps === null || !Number.isFinite(bps) || bps <= 0) return '';
+  return `${formatBytes(bps)}/s`;
 }
 
 interface ParsedSemver {
@@ -78,6 +112,7 @@ export function compareSemver(a: string, b: string): number {
 interface ReleaseAssetItem {
   name: string;
   browser_download_url: string;
+  size?: number;
   digest?: string;
 }
 
@@ -205,6 +240,9 @@ export async function checkLatestRelease(): Promise<UpdateCheckResult> {
           name: item['name'],
           browser_download_url: item['browser_download_url'],
         };
+        if (typeof item['size'] === 'number' && Number.isFinite(item['size']) && item['size'] > 0) {
+          entry.size = Math.round(item['size']);
+        }
         if (typeof item['digest'] === 'string') {
           entry.digest = item['digest'];
         }
@@ -248,6 +286,7 @@ export async function checkLatestRelease(): Promise<UpdateCheckResult> {
     releaseUrl,
     downloadUrl: matched?.browser_download_url ?? null,
     assetName: matched?.name ?? null,
+    assetSize: matched?.size ?? null,
     expectedSha256,
     publishedAt,
     notes,

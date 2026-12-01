@@ -61,7 +61,7 @@ import type {
   WorkspaceState,
 } from '../core/schema/types';
 import { ID_PATTERN, SUPPORTED_SCHEMA_VERSION } from '../core/schema/constants';
-import type { UpdateCheckResult } from '../utils/updateChecker';
+import type { UpdateCheckResult, UpdateDownloadProgress } from '../utils/updateChecker';
 import {
   isTauriDesktopRuntime,
   TauriNativeFsTransport,
@@ -343,6 +343,7 @@ export interface WorkspaceStoreState {
   updateCheckStatus: UpdateCheckStatus;
   updateInfo: UpdateCheckResult | null;
   updateError: string | null;
+  updateDownloadProgress: UpdateDownloadProgress | null;
 
   // 打开本地目录缺失 .arch/ 确认或解析失败弹窗（严禁静默覆盖或初始化）
   workspaceOpenPrompt: WorkspaceOpenPromptState | null;
@@ -419,6 +420,7 @@ export interface WorkspaceStoreState {
     defaultFlowId?: string;
   }) => string;
   deleteView: (viewId: string) => boolean;
+  renameView: (viewId: string, nextName: string) => boolean;
   toggleEdgeHidden: (edgeKey: string) => void;
   setEdgeWaypoints: (edgeId: string, waypoints: Point[]) => void;
   resetEdgeToAutoRoute: (edgeId: string) => void;
@@ -715,6 +717,7 @@ export const useWorkspaceStore = create<WorkspaceStoreState>((set, get) => {
     updateCheckStatus: 'idle',
     updateInfo: null,
     updateError: null,
+    updateDownloadProgress: null,
     workspaceOpenPrompt: null,
 
     setActiveView: (viewId) => {
@@ -2099,6 +2102,40 @@ export const useWorkspaceStore = create<WorkspaceStoreState>((set, get) => {
       return true;
     },
 
+    renameView: (viewId, nextName) => {
+      const trimmed = nextName.trim();
+      if (trimmed === '') return false;
+      const state = get();
+      const view = state.workspace.views[viewId];
+      if (view === undefined) return false;
+
+      // 绑定业务域/服务/网关的 L2/L3 架构视图：改名直接更新宿主语义实体，严格遵守 Model/View 物理隔离
+      if (view.kind === 'architecture' && view.rootEntityId !== undefined) {
+        const rootEntity = state.workspace.model.entities[view.rootEntityId];
+        if (
+          rootEntity !== undefined &&
+          (rootEntity.kind === 'domain' ||
+            rootEntity.kind === 'service' ||
+            rootEntity.kind === 'gateway')
+        ) {
+          if (rootEntity.name === trimmed) return false;
+          get().updateEntity(
+            rootEntity.id,
+            (prev) => ({ ...prev, name: trimmed }),
+            `重命名 ${trimmed}`,
+          );
+          return true;
+        }
+      }
+
+      if (view.name === trimmed) return false;
+      const nextView: ViewDocument = { ...structuredClone(view), name: trimmed };
+      get().dispatchCommand(
+        createViewMutationCommand(view.id, `重命名视图 ${trimmed}`, view, nextView),
+      );
+      return true;
+    },
+
     reverseRelationDirection: (relationId) => {
       const state = get();
       const prevRel = state.workspace.model.relations[relationId];
@@ -2839,6 +2876,58 @@ export const useWorkspaceStore = create<WorkspaceStoreState>((set, get) => {
           nextView,
         ),
       );
+
+      // 若用户显式修改了「绑定业务域的分组」标题，自动同步对应业务域实体的 name，确保左侧 L2 视图树与 L2 边界标题实时一致；
+      // 纯视觉分组（非业务域）严格保持 Model / View 物理隔离，绝不脏标 model/*.yaml
+      const prevTitle = prevGroup.title.trim();
+      const nextTitle = nextGroup.title.trim();
+      if (nextTitle !== '' && nextTitle !== prevTitle) {
+        const prevLower = prevTitle.toLowerCase();
+        let linkedDomainId = Object.values(state.workspace.model.entities).find(
+          (e) => e.kind === 'domain' && e.name.trim().toLowerCase() === prevLower,
+        )?.id;
+        if (linkedDomainId === undefined) {
+          const lod: LodLevel = view.kind === 'er' ? 'detail' : 'standard';
+          const domainCandidates = new Set<string>();
+          for (const [nid, node] of Object.entries(view.nodes)) {
+            const ent = state.workspace.model.entities[nid];
+            if (ent === undefined) continue;
+            const b = measureCardBounds(ent, node.x, node.y, lod, node.collapsed === true);
+            const cx = node.x + (node.width ?? b.width) / 2;
+            const cy = node.y + (node.height ?? b.height) / 2;
+            if (
+              cx >= prevGroup.x &&
+              cx <= prevGroup.x + prevGroup.width &&
+              cy >= prevGroup.y &&
+              cy <= prevGroup.y + prevGroup.height
+            ) {
+              const pId = ent.parentId;
+              if (pId !== undefined && state.workspace.model.entities[pId]?.kind === 'domain') {
+                domainCandidates.add(pId);
+              }
+            }
+          }
+          if (domainCandidates.size === 1) {
+            const candidateId = [...domainCandidates][0]!;
+            const hasL2View = Object.values(state.workspace.views).some(
+              (v) => v.kind === 'architecture' && v.rootEntityId === candidateId,
+            );
+            if (prevGroup.tone === 'violet' || hasL2View) {
+              linkedDomainId = candidateId;
+            }
+          }
+        }
+        if (linkedDomainId !== undefined) {
+          const domEnt = get().workspace.model.entities[linkedDomainId];
+          if (domEnt !== undefined && domEnt.name !== nextTitle) {
+            get().updateEntity(
+              linkedDomainId,
+              (prev) => ({ ...prev, name: nextTitle }),
+              `同步重命名业务域 ${nextTitle}`,
+            );
+          }
+        }
+      }
     },
 
     moveVisualGroup: (groupId, nextX, nextY, moveContainedNodes = true) => {

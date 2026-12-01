@@ -199,8 +199,27 @@ test.describe('Arch Workbench 核心架构工作台回归套件', () => {
     await expect(inspector).toBeVisible();
     await page.getByTestId('inspector-create-drilldown-svc_order').click();
 
-    // L3 视图应呈现服务边界上下文层
+    // L3 视图应呈现服务边界上下文层，并支持直接双击边界顶部宿主胶囊原地重命名并实时同步左侧视图树
     await expect(page.getByTestId('service-boundary-layer')).toBeVisible();
+    const boundaryHeader = page.getByTestId('boundary-host-header');
+    await expect(boundaryHeader).toBeVisible();
+    await boundaryHeader.dblclick();
+    const boundaryInput = page.getByTestId('boundary-host-rename-input');
+    await expect(boundaryInput).toBeVisible();
+    await boundaryInput.fill('Order Core');
+    await boundaryInput.press('Enter');
+    await expect(boundaryHeader).toContainText('Order Core');
+
+    // 打开左侧「视图树」，校验 L3 视图名已实时同步为 Order Core，且可点击视图树重命名按钮直接改名
+    await page.getByTestId('left-nav-btn-views').click();
+    const l3TreeRow = page.locator('[data-testid^="view-tree-row-"]', { hasText: 'Order Core' });
+    await expect(l3TreeRow).toBeVisible();
+    await l3TreeRow.locator('[data-testid^="view-tree-rename-"]').click({ force: true });
+    const treeRenameInput = page.getByTestId('view-tree-rename-input');
+    await expect(treeRenameInput).toBeVisible();
+    await treeRenameInput.fill('Order Platform');
+    await treeRenameInput.press('Enter');
+    await expect(boundaryHeader).toContainText('Order Platform');
 
     // 打开左侧「组件库」面板：仅允许服务内部 4 类预设模块 + 通用组件
     await page.getByTestId('left-nav-btn-palette').click();

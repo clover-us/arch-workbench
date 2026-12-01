@@ -205,7 +205,11 @@ export function createPreferencesActions(
         return;
       }
       if (options?.silent !== true) {
-        set({ updateCheckStatus: 'checking', updateError: null });
+        set({
+          updateCheckStatus: 'checking',
+          updateError: null,
+          updateDownloadProgress: null,
+        });
       }
       try {
         const info = await checkLatestRelease();
@@ -234,21 +238,40 @@ export function createPreferencesActions(
       if (isTauriDesktopRuntime()) {
         const transport = new TauriNativeFsTransport();
         if (info?.downloadUrl !== null && info?.downloadUrl !== undefined) {
-          set({ updateCheckStatus: 'downloading', updateError: null });
+          set({
+            updateCheckStatus: 'downloading',
+            updateError: null,
+            updateDownloadProgress: {
+              phase: 'connecting',
+              downloadedBytes: 0,
+              totalBytes: info.assetSize,
+              percent: 0,
+              speedBps: null,
+              fileName: assetName,
+              message: '正在连接 GitHub Releases…',
+            },
+          });
+          const unsubscribe = transport.subscribeUpdateDownloadProgress((progress) => {
+            set({ updateDownloadProgress: progress });
+          });
           try {
             await get().flushPersistNow();
             await transport.downloadAndRunInstaller(
               info.downloadUrl,
               assetName,
               info.expectedSha256,
+              info.assetSize,
             );
             return;
           } catch (err) {
             set({
               updateCheckStatus: 'error',
               updateError: err instanceof Error ? err.message : String(err),
+              updateDownloadProgress: null,
             });
             return;
+          } finally {
+            unsubscribe();
           }
         }
         try {

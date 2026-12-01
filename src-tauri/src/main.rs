@@ -412,12 +412,31 @@ fn arch_open_external_url(url: String) -> Result<(), String> {
     }
 }
 
+#[cfg(target_os = "windows")]
+#[derive(Clone, Serialize)]
+#[serde(rename_all = "camelCase")]
+struct UpdateDownloadProgressPayload {
+    phase: &'static str,
+    downloaded_bytes: u64,
+    total_bytes: Option<u64>,
+    percent: Option<u8>,
+    speed_bps: Option<u64>,
+    file_name: String,
+    message: Option<String>,
+}
+
+#[cfg(target_os = "windows")]
+fn emit_update_progress(app: &AppHandle, payload: UpdateDownloadProgressPayload) {
+    let _ = app.emit("arch://update-download-progress", payload);
+}
+
 #[tauri::command]
 async fn arch_download_and_run_installer(
     app: AppHandle,
     download_url: String,
     file_name: String,
     expected_sha256: Option<String>,
+    expected_size: Option<u64>,
 ) -> Result<(), String> {
     let url = validate_safe_https_url(&download_url)?;
     // 严格收紧白名单：仅允许本仓库官方 Releases 下载路径，禁止任意 objects.githubusercontent.com 附件
@@ -447,6 +466,10 @@ async fn arch_download_and_run_installer(
 
     #[cfg(target_os = "windows")]
     {
+        use std::io::Read;
+        use std::process::Stdio;
+        use std::time::{Duration, Instant};
+
         let seq = UPDATE_TMP_SEQ.fetch_add(1, Ordering::Relaxed);
         let pid = std::process::id();
         let target_path = std::env::temp_dir().join(&final_name);
@@ -455,12 +478,103 @@ async fn arch_download_and_run_installer(
         let expected_hash = expected_sha256
             .map(|s| s.trim().to_lowercase())
             .filter(|s| s.len() == 64 && s.chars().all(|c| c.is_ascii_hexdigit()));
+        let total_bytes = expected_size.filter(|&s| s > 0);
+        let app_for_emit = app.clone();
+        let file_name_for_emit = final_name.clone();
 
         tauri::async_runtime::spawn_blocking(move || {
-            let _ = std::fs::remove_file(&part_path);
+            let emit = |phase: &'static str,
+                        downloaded_bytes: u64,
+                        total: Option<u64>,
+                        percent: Option<u8>,
+                        speed_bps: Option<u64>,
+                        message: Option<String>| {
+                emit_update_progress(
+                    &app_for_emit,
+                    UpdateDownloadProgressPayload {
+                        phase,
+                        downloaded_bytes,
+                        total_bytes: total,
+                        percent,
+                        speed_bps,
+                        file_name: file_name_for_emit.clone(),
+                        message,
+                    },
+                );
+            };
 
-            // 优先使用 Windows 内置 curl.exe（支持严格超时、无 PowerShell 拼接风险）
-            let curl_out = Command::new("curl.exe")
+            let run_child_with_progress = |mut child: std::process::Child,
+                                           part_path_ref: &PathBuf|
+             -> Result<(bool, String), String> {
+                let mut last_bytes: u64 = 0;
+                let mut last_tick = Instant::now();
+                let mut last_emit = Instant::now() - Duration::from_millis(500);
+                let mut smoothed_bps: f64 = 0.0;
+
+                loop {
+                    match child.try_wait() {
+                        Ok(Some(status)) => {
+                            let mut err_buf = String::new();
+                            if let Some(mut stderr) = child.stderr.take() {
+                                let _ = stderr.read_to_string(&mut err_buf);
+                            }
+                            let final_downloaded = std::fs::metadata(part_path_ref)
+                                .map(|m| m.len())
+                                .unwrap_or(last_bytes);
+                            if status.success() && final_downloaded > 0 {
+                                let effective_total = total_bytes.or(Some(final_downloaded));
+                                emit("downloading", final_downloaded, effective_total, Some(99), None, None);
+                            }
+                            return Ok((status.success(), err_buf));
+                        }
+                        Ok(None) => {
+                            std::thread::sleep(Duration::from_millis(120));
+                            let now = Instant::now();
+                            let downloaded = std::fs::metadata(part_path_ref)
+                                .map(|m| m.len())
+                                .unwrap_or(0);
+                            let dt = now.duration_since(last_tick).as_secs_f64();
+                            if dt >= 0.12 {
+                                let delta = downloaded.saturating_sub(last_bytes);
+                                let instant_bps = if dt > 0.0 { (delta as f64) / dt } else { 0.0 };
+                                smoothed_bps = if smoothed_bps <= 0.0 {
+                                    instant_bps
+                                } else {
+                                    smoothed_bps * 0.65 + instant_bps * 0.35
+                                };
+                                last_bytes = downloaded;
+                                last_tick = now;
+                            }
+                            if downloaded > 0 || now.duration_since(last_emit) >= Duration::from_millis(360) {
+                                let percent = total_bytes.map(|t| {
+                                    ((downloaded.saturating_mul(100)) / t).min(99) as u8
+                                });
+                                let speed = if smoothed_bps >= 1.0 {
+                                    Some(smoothed_bps.round() as u64)
+                                } else {
+                                    None
+                                };
+                                emit(
+                                    if downloaded == 0 { "connecting" } else { "downloading" },
+                                    downloaded,
+                                    total_bytes,
+                                    percent,
+                                    speed,
+                                    None,
+                                );
+                                last_emit = now;
+                            }
+                        }
+                        Err(e) => return Err(format!("监控更新下载进程失败: {e}")),
+                    }
+                }
+            };
+
+            let _ = std::fs::remove_file(&part_path);
+            emit("connecting", 0, total_bytes, Some(0), None, Some("正在连接 GitHub Releases…".to_string()));
+
+            // 优先使用 Windows 内置 curl.exe（支持严格超时、无 PowerShell 拼接风险，并实时采集 .part 体积推送进度）
+            let curl_spawn = Command::new("curl.exe")
                 .args([
                     "-fsSL",
                     "--proto",
@@ -475,15 +589,26 @@ async fn arch_download_and_run_installer(
                     &part_str,
                     &url,
                 ])
+                .stdout(Stdio::null())
+                .stderr(Stdio::piped())
                 .creation_flags(CREATE_NO_WINDOW)
-                .output();
+                .spawn();
 
-            let curl_ok = curl_out
-                .as_ref()
-                .map(|o| o.status.success())
-                .unwrap_or(false);
+            let (curl_ok, curl_err) = match curl_spawn {
+                Ok(child) => run_child_with_progress(child, &part_path)?,
+                Err(e) => (false, e.to_string()),
+            };
 
             if !curl_ok || !part_path.exists() {
+                let _ = std::fs::remove_file(&part_path);
+                emit(
+                    "connecting",
+                    0,
+                    total_bytes,
+                    Some(0),
+                    None,
+                    Some("正在切换备用下载通道…".to_string()),
+                );
                 // 兜底：PowerShell（url 已通过严格纯 ASCII 校验，且设置 -TimeoutSec 180）
                 let url_esc = url.replace('\'', "''");
                 let dst_esc = part_str.replace('\'', "''");
@@ -492,7 +617,7 @@ async fn arch_download_and_run_installer(
                      $ProgressPreference = 'SilentlyContinue'; \
                      Invoke-WebRequest -Uri '{url_esc}' -OutFile '{dst_esc}' -TimeoutSec 180 -UseBasicParsing"
                 );
-                let ps_out = Command::new("powershell")
+                let ps_child = Command::new("powershell")
                     .args([
                         "-NoProfile",
                         "-NonInteractive",
@@ -501,63 +626,101 @@ async fn arch_download_and_run_installer(
                         "-Command",
                         &script,
                     ])
+                    .stdout(Stdio::null())
+                    .stderr(Stdio::piped())
                     .creation_flags(CREATE_NO_WINDOW)
-                    .output()
+                    .spawn()
                     .map_err(|e| format!("下载更新失败: {e}"))?;
 
-                if !ps_out.status.success() || !part_path.exists() {
+                let (ps_ok, ps_err) = run_child_with_progress(ps_child, &part_path)?;
+                if !ps_ok || !part_path.exists() {
                     let _ = std::fs::remove_file(&part_path);
-                    let curl_err = curl_out
-                        .map(|o| String::from_utf8_lossy(&o.stderr).to_string())
-                        .unwrap_or_default();
-                    let ps_err = String::from_utf8_lossy(&ps_out.stderr);
-                    return Err(format!(
-                        "下载更新失败：{} {}",
-                        curl_err.trim(),
-                        ps_err.trim()
-                    ));
+                    let msg = format!("下载更新失败：{} {}", curl_err.trim(), ps_err.trim());
+                    emit("error", 0, total_bytes, None, None, Some(msg.clone()));
+                    return Err(msg);
                 }
             }
 
             // 校验文件大小、头部魔数与可选 SHA-256 摘要
-            let bytes = std::fs::read(&part_path)
-                .map_err(|e| format!("读取已下载安装包失败: {e}"))?;
+            let part_len = std::fs::metadata(&part_path).map(|m| m.len()).unwrap_or(0);
+            let verified_total = total_bytes.or(if part_len > 0 { Some(part_len) } else { None });
+            emit(
+                "verifying",
+                part_len,
+                verified_total,
+                Some(100),
+                None,
+                Some("正在校验安装包完整性与 SHA-256 摘要…".to_string()),
+            );
+
+            let bytes = std::fs::read(&part_path).map_err(|e| {
+                let msg = format!("读取已下载安装包失败: {e}");
+                emit("error", part_len, verified_total, None, None, Some(msg.clone()));
+                msg
+            })?;
             if bytes.len() < 100 * 1024 {
                 let _ = std::fs::remove_file(&part_path);
-                return Err("下载的安装包体积异常偏小，已中止安装".to_string());
+                let msg = "下载的安装包体积异常偏小，已中止安装".to_string();
+                emit("error", bytes.len() as u64, verified_total, None, None, Some(msg.clone()));
+                return Err(msg);
             }
             if is_exe && !bytes.starts_with(b"MZ") {
                 let _ = std::fs::remove_file(&part_path);
-                return Err("下载的 .exe 安装包格式校验失败，已中止安装".to_string());
+                let msg = "下载的 .exe 安装包格式校验失败，已中止安装".to_string();
+                emit("error", bytes.len() as u64, verified_total, None, None, Some(msg.clone()));
+                return Err(msg);
             }
             if is_msi && !bytes.starts_with(&[0xD0, 0xCF, 0x11, 0xE0, 0xA1, 0xB1, 0x1A, 0xE1]) {
                 let _ = std::fs::remove_file(&part_path);
-                return Err("下载的 .msi 安装包格式校验失败，已中止安装".to_string());
+                let msg = "下载的 .msi 安装包格式校验失败，已中止安装".to_string();
+                emit("error", bytes.len() as u64, verified_total, None, None, Some(msg.clone()));
+                return Err(msg);
             }
             if let Some(ref exp) = expected_hash {
                 let actual = compute_sha256_hex(&bytes);
                 if &actual != exp {
                     let _ = std::fs::remove_file(&part_path);
-                    return Err(format!(
+                    let msg = format!(
                         "安装包 SHA-256 校验不匹配（期望 {exp}，实际 {actual}），已中止安装"
-                    ));
+                    );
+                    emit("error", bytes.len() as u64, verified_total, None, None, Some(msg.clone()));
+                    return Err(msg);
                 }
             }
 
+            emit(
+                "launching",
+                bytes.len() as u64,
+                Some(bytes.len() as u64),
+                Some(100),
+                None,
+                Some("校验通过，正在启动安装向导…".to_string()),
+            );
+
             let _ = std::fs::remove_file(&target_path);
-            std::fs::rename(&part_path, &target_path)
-                .map_err(|e| format!("落盘安装包失败: {e}"))?;
+            std::fs::rename(&part_path, &target_path).map_err(|e| {
+                let msg = format!("落盘安装包失败: {e}");
+                emit("error", bytes.len() as u64, verified_total, None, None, Some(msg.clone()));
+                msg
+            })?;
 
             if is_msi {
                 Command::new("msiexec")
                     .args(["/i", &target_path.to_string_lossy()])
                     .spawn()
-                    .map_err(|e| format!("启动 MSI 安装程序失败: {e}"))?;
+                    .map_err(|e| {
+                        let msg = format!("启动 MSI 安装程序失败: {e}");
+                        emit("error", bytes.len() as u64, verified_total, None, None, Some(msg.clone()));
+                        msg
+                    })?;
             } else {
-                Command::new(&target_path)
-                    .spawn()
-                    .map_err(|e| format!("启动更新安装程序失败: {e}"))?;
+                Command::new(&target_path).spawn().map_err(|e| {
+                    let msg = format!("启动更新安装程序失败: {e}");
+                    emit("error", bytes.len() as u64, verified_total, None, None, Some(msg.clone()));
+                    msg
+                })?;
             }
+            emit("done", bytes.len() as u64, Some(bytes.len() as u64), Some(100), None, None);
             Ok::<(), String>(())
         })
         .await
@@ -569,9 +732,51 @@ async fn arch_download_and_run_installer(
 
     #[cfg(not(target_os = "windows"))]
     {
-        let _ = (app, final_name, expected_sha256, is_exe, is_msi);
+        let _ = (app, final_name, expected_sha256, expected_size, is_exe, is_msi);
         arch_open_external_url(url)
     }
+}
+
+#[tauri::command]
+fn arch_window_start_dragging(window: tauri::WebviewWindow) -> Result<(), String> {
+    window
+        .start_dragging()
+        .map_err(|e| format!("窗口拖拽失败: {e}"))
+}
+
+#[tauri::command]
+fn arch_window_minimize(window: tauri::WebviewWindow) -> Result<(), String> {
+    window.minimize().map_err(|e| format!("最小化窗口失败: {e}"))
+}
+
+#[tauri::command]
+fn arch_window_toggle_maximize(window: tauri::WebviewWindow) -> Result<bool, String> {
+    let is_max = window
+        .is_maximized()
+        .map_err(|e| format!("读取窗口最大化状态失败: {e}"))?;
+    if is_max {
+        window
+            .unmaximize()
+            .map_err(|e| format!("还原窗口失败: {e}"))?;
+        Ok(false)
+    } else {
+        window
+            .maximize()
+            .map_err(|e| format!("最大化窗口失败: {e}"))?;
+        Ok(true)
+    }
+}
+
+#[tauri::command]
+fn arch_window_is_maximized(window: tauri::WebviewWindow) -> Result<bool, String> {
+    window
+        .is_maximized()
+        .map_err(|e| format!("读取窗口最大化状态失败: {e}"))
+}
+
+#[tauri::command]
+fn arch_window_close(window: tauri::WebviewWindow) -> Result<(), String> {
+    window.close().map_err(|e| format!("关闭窗口失败: {e}"))
 }
 
 fn main() {
@@ -594,6 +799,17 @@ fn main() {
                     let _ = window.set_icon(icon);
                 }
                 let _ = window.center();
+
+                // 监听窗口尺寸变化，实时通知前端同步最大化/还原图标状态（兼容 Win+↑ / 拖边贴靠）
+                let win_for_evt = window.clone();
+                let app_for_evt = app.handle().clone();
+                window.on_window_event(move |event| {
+                    if matches!(event, tauri::WindowEvent::Resized(_)) {
+                        if let Ok(maximized) = win_for_evt.is_maximized() {
+                            let _ = app_for_evt.emit("arch://window-maximized-changed", maximized);
+                        }
+                    }
+                });
 
                 // 兜底显现：若前端首帧信号异常延迟，800ms 后自动显现窗口防隐身卡死
                 let app_handle = app.handle().clone();
@@ -629,6 +845,11 @@ fn main() {
             arch_get_bundled_mcp_info,
             arch_open_external_url,
             arch_download_and_run_installer,
+            arch_window_start_dragging,
+            arch_window_minimize,
+            arch_window_toggle_maximize,
+            arch_window_is_maximized,
+            arch_window_close,
         ])
         .run(tauri::generate_context!())
         .expect("error while running Arch Workbench Tauri application");

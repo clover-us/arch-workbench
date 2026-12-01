@@ -19,7 +19,7 @@ export const DEFAULT_ROUTER_OPTIONS: RouterOptions = {
 };
 
 export const ENTITY_ACCENT_COLORS: Record<EntityKind, string> = {
-  domain: '#64748B',
+  domain: '#A855F7',
   gateway: '#06B6D4',
   service: '#6366F1',
   component: '#8B5CF6',
