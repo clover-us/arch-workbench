@@ -33,6 +33,7 @@ interface EdgeLayerProps {
   manualWaypointEdgeIds: ReadonlySet<string>;
   edgeDiffStatusMap?: ReadonlyMap<string, 'added' | 'modified'>;
   onSelectEdge: (edgeId: string) => void;
+  onDoubleClickEdge?: (edgeId: string) => void;
   onSegmentPointerDown: (
     e: React.PointerEvent<SVGLineElement>,
     edgeId: string,
@@ -245,6 +246,7 @@ export const EdgeLayer = React.memo(function EdgeLayer({
   manualWaypointEdgeIds,
   edgeDiffStatusMap,
   onSelectEdge,
+  onDoubleClickEdge,
   onSegmentPointerDown,
   onEdgeContextMenu,
 }: EdgeLayerProps) {
@@ -366,6 +368,10 @@ export const EdgeLayer = React.memo(function EdgeLayer({
                     e.stopPropagation();
                     onSelectEdge(edge.id);
                   }}
+                  onDoubleClick={(e) => {
+                    e.stopPropagation();
+                    onDoubleClickEdge?.(edge.id);
+                  }}
                 />
               );
             })}
@@ -454,6 +460,10 @@ export const EdgeLayer = React.memo(function EdgeLayer({
                 onClick={(e) => {
                   e.stopPropagation();
                   onSelectEdge(edge.id);
+                }}
+                onDoubleClick={(e) => {
+                  e.stopPropagation();
+                  onDoubleClickEdge?.(edge.id);
                 }}
               >
                 <rect

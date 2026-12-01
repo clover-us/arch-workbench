@@ -243,11 +243,11 @@ export function VisualDiffFloatingBar({
   return (
     <div
       data-testid="visual-diff-bar"
-      className="pointer-events-none fixed left-1/2 top-14 z-30 flex -translate-x-1/2 flex-col items-center gap-2"
+      className="pointer-events-none fixed inset-x-0 top-14 z-30 flex flex-col items-center gap-2 px-14"
     >
-      {/* 主悬浮控制胶囊（全元素统一 h-6 = 24px 中心线对齐，中文按钮使用 font-sans 避免 Windows 等宽中文字体基线偏移） */}
+      {/* 主悬浮控制胶囊（全元素统一 h-6 = 24px 单行中心线对齐，中文按钮使用 font-sans 避免 Windows 等宽中文字体基线偏移） */}
       <div
-        className={`pointer-events-auto flex max-w-[calc(100vw-88px)] flex-wrap items-center gap-1.5 rounded-full border px-3 py-1.5 font-sans text-[11px] leading-none backdrop-blur-xl ${pillClass}`}
+        className={`pointer-events-auto flex max-w-full flex-nowrap items-center gap-1.5 overflow-x-auto whitespace-nowrap rounded-full border px-3 py-1.5 font-sans text-[11px] leading-none backdrop-blur-xl ${pillClass}`}
       >
         <span className="inline-flex h-6 shrink-0 items-center gap-1.5 font-mono font-semibold leading-none text-emerald-400">
           <GitCompareArrows className="h-3.5 w-3.5 shrink-0" />

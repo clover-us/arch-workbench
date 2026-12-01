@@ -93,9 +93,10 @@ function collectEntityFamily(
 export function FloatingInspector() {
   const selectedEntityId = useWorkspaceStore((s) => s.selectedEntityId);
   const selectedEdgeId = useWorkspaceStore((s) => s.selectedEdgeId);
+  const inspectorOpen = useWorkspaceStore((s) => s.inspectorOpen);
   const zenMode = useWorkspaceStore((s) => s.zenMode);
 
-  if (zenMode || (selectedEntityId === null && selectedEdgeId === null)) {
+  if (zenMode || !inspectorOpen || (selectedEntityId === null && selectedEdgeId === null)) {
     return null;
   }
 
@@ -129,7 +130,7 @@ function FloatingInspectorContent({
   const drawerOpen = useWorkspaceStore((s) => s.drawerOpen);
   const drawerHeight = useWorkspaceStore((s) => s.drawerHeight);
 
-  const clearSelection = useWorkspaceStore((s) => s.clearSelection);
+  const closeInspector = useWorkspaceStore((s) => s.closeInspector);
   const updateEntity = useWorkspaceStore((s) => s.updateEntity);
   const updateRelation = useWorkspaceStore((s) => s.updateRelation);
   const addStepToFlow = useWorkspaceStore((s) => s.addStepToFlow);
@@ -1031,7 +1032,7 @@ function FloatingInspectorContent({
           </div>
           <button
             type="button"
-            onClick={clearSelection}
+            onClick={closeInspector}
             className="rounded p-1 opacity-60 hover:bg-slate-500/15 hover:opacity-100"
             title="关闭检查器 (Esc)"
           >
@@ -1348,7 +1349,7 @@ function FloatingInspectorContent({
         </div>
         <button
           type="button"
-          onClick={clearSelection}
+          onClick={closeInspector}
           className="rounded p-1 opacity-60 hover:bg-slate-500/15 hover:opacity-100"
           title="关闭检查器 (Esc)"
         >
@@ -1628,6 +1629,7 @@ function FloatingInspectorContent({
           <label className="block">
             <span className={`text-[10px] font-mono ${mutedText}`}>name（严禁修改 id）</span>
             <input
+              data-testid="inspector-entity-name-input"
               type="text"
               value={selectedEntity.name}
               onChange={(e) =>

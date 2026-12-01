@@ -111,6 +111,13 @@ export interface SequenceControlFrame {
   orders: number[];
   /** REF 框关联的子时序 ID */
   refFlowId?: string;
+  /** 语义归属消息的最小必包矩形（用于限制前端框体微调时绝不脱离所归属的消息步骤） */
+  contentBounds?: {
+    minX: number;
+    maxX: number;
+    minY: number;
+    maxY: number;
+  };
 }
 
 export interface SequenceDiagramLayout {
@@ -604,10 +611,11 @@ export function computeSequenceLayout(
       cursorY += rowHeight;
       if (newRefCount > 0) cursorY += newRefCount * 36;
       if (isParallelStart) cursorY += 38;
-      if (hasOwnFrame) cursorY += 30;
+      if (hasOwnFrame) cursorY += 32;
     } else {
       if (newRefCount > 0) cursorY += newRefCount * 32;
-      if (isParallelStart || hasOwnFrame) cursorY += 32;
+      if (isParallelStart) cursorY += 32;
+      if (hasOwnFrame) cursorY += 30;
     }
 
     rowYs.push(cursorY);
@@ -708,12 +716,164 @@ export function computeSequenceLayout(
     });
   }
 
-  // 5. 生成控制流组合片段框（先绘制外层 REF，再绘制 PAR / LOOP / FALLBACK / ALT）
-  const frames: SequenceControlFrame[] = [];
+  // 5. 生成控制流组合片段框（先由内向外计算精确嵌套几何：单步 LOOP/FALLBACK/ALT -> PAR -> REF，确保嵌套标题与边框零重叠；渲染顺序保持外层在前、内层在后）
   const framePadX = 48;
+  const NEST_HEADER_GAP = 28; // 外层标题栏高 18px + 10px 视觉呼吸间距
+  const NEST_SIDE_PAD = 16;
+  const NEST_BOTTOM_PAD = 12;
 
-  // 5a. REF 展开子时序外框
-  for (const [groupId, meta] of refGroups.entries()) {
+  // 5a. 先计算最内层单步 LOOP / FALLBACK / ALT 框（并记录每条消息索引对应的内层框）
+  const innerFrames: SequenceControlFrame[] = [];
+  const innerFrameByMsgIdx = new Map<number, SequenceControlFrame>();
+  for (let i = 0; i < messages.length; i += 1) {
+    const m = messages[i]!;
+    const minX = Math.min(m.fromX, m.toX) - (m.isSelfCall ? 32 : 36);
+    const maxX = Math.max(m.fromX, m.toX) + (m.isSelfCall ? 128 : 36);
+    const boxX = Math.max(24, Math.round(minX));
+    const boxW = Math.max(180, Math.round(maxX - boxX));
+
+    const contentBounds = {
+      minX: Math.round(Math.min(m.fromX, m.toX) - 14),
+      maxX: Math.round(Math.max(m.fromX, m.toX) + (m.isSelfCall ? 96 : 14)),
+      minY: Math.round(m.y - 38),
+      maxY: Math.round(m.y + (m.isSelfCall ? 42 : 22)),
+    };
+
+    let created: SequenceControlFrame | null = null;
+    if (m.loop !== undefined) {
+      created = {
+        id: `frame_loop_${i}`,
+        kind: 'loop',
+        badge: 'LOOP',
+        label: formatLoopLabel(m.loop),
+        x: boxX,
+        y: Math.round(m.y - 46),
+        width: boxW,
+        height: m.isSelfCall ? 96 : 76,
+        orders: [m.order],
+        contentBounds,
+      };
+    } else if (m.branch === 'fallback') {
+      created = {
+        id: `frame_fallback_${i}`,
+        kind: 'fallback',
+        badge: 'FALLBACK',
+        label: m.condition ?? '降级回退分支',
+        x: boxX,
+        y: Math.round(m.y - 46),
+        width: boxW,
+        height: m.isSelfCall ? 96 : 76,
+        orders: [m.order],
+        contentBounds,
+      };
+    } else if (m.condition !== undefined) {
+      created = {
+        id: `frame_alt_${i}`,
+        kind: 'alt',
+        badge: 'ALT',
+        label: `[${m.condition}]`,
+        x: boxX,
+        y: Math.round(m.y - 46),
+        width: boxW,
+        height: m.isSelfCall ? 96 : 76,
+        orders: [m.order],
+        contentBounds,
+      };
+    }
+    if (created !== null) {
+      innerFrames.push(created);
+      innerFrameByMsgIdx.set(i, created);
+    }
+  }
+
+  // 5b. 计算 PAR 并发框：自动外包组内所有消息及其内层 LOOP/FALLBACK/ALT 框，标题栏严格上移 >= 28px 杜绝重叠
+  const parFrames: SequenceControlFrame[] = [];
+  const parFrameByMsgIdx = new Map<number, SequenceControlFrame>();
+  const seenParKeys = new Set<string>();
+  for (let i = 0; i < resolved.length; i += 1) {
+    const item = resolved[i]!;
+    const pk = parGroupKey(item);
+    if ((parCounts.get(pk) ?? 0) < 2 || seenParKeys.has(pk)) continue;
+    seenParKeys.add(pk);
+
+    const groupIndices: number[] = [];
+    const groupMsgs: SequenceMessage[] = [];
+    for (let j = 0; j < resolved.length; j += 1) {
+      if (parGroupKey(resolved[j]!) === pk && messages[j] !== undefined) {
+        groupIndices.push(j);
+        groupMsgs.push(messages[j]!);
+      }
+    }
+    if (groupMsgs.length < 2) continue;
+
+    const containedInner = groupIndices
+      .map((idx) => innerFrameByMsgIdx.get(idx))
+      .filter((f): f is SequenceControlFrame => f !== undefined);
+
+    let minX = Math.min(...groupMsgs.map((m) => Math.min(m.fromX, m.toX))) - framePadX;
+    let maxX = Math.max(...groupMsgs.map((m) => Math.max(m.fromX, m.toX))) + framePadX;
+    let minY = Math.min(...groupMsgs.map((m) => m.y)) - 50;
+    let maxY = Math.max(...groupMsgs.map((m) => m.y)) + 34;
+
+    for (const inf of containedInner) {
+      minX = Math.min(minX, inf.x - NEST_SIDE_PAD);
+      maxX = Math.max(maxX, inf.x + inf.width + NEST_SIDE_PAD);
+      minY = Math.min(minY, inf.y - NEST_HEADER_GAP);
+      maxY = Math.max(maxY, inf.y + inf.height + NEST_BOTTOM_PAD);
+    }
+
+    const parContentBounds = {
+      minX: Math.round(
+        Math.min(
+          ...groupMsgs.map((m) => Math.min(m.fromX, m.toX) - 16),
+          ...containedInner.map((inf) => inf.x - 8),
+        ),
+      ),
+      maxX: Math.round(
+        Math.max(
+          ...groupMsgs.map((m) => Math.max(m.fromX, m.toX) + (m.isSelfCall ? 96 : 16)),
+          ...containedInner.map((inf) => inf.x + inf.width + 8),
+        ),
+      ),
+      minY: Math.round(
+        Math.min(
+          ...groupMsgs.map((m) => m.y - 40),
+          ...containedInner.map((inf) => inf.y - 24),
+        ),
+      ),
+      maxY: Math.round(
+        Math.max(
+          ...groupMsgs.map((m) => m.y + 24),
+          ...containedInner.map((inf) => inf.y + inf.height + 8),
+        ),
+      ),
+    };
+
+    const x = Math.max(16, Math.round(minX));
+    const y = Math.round(minY);
+    const parFrame: SequenceControlFrame = {
+      id: `frame_par_${pk}`,
+      kind: 'par',
+      badge: 'PAR',
+      label: `并发步骤 #${item.displayOrder} (${groupMsgs.length} 路)`,
+      x,
+      y,
+      width: Math.max(200, Math.round(maxX - x)),
+      height: Math.round(maxY - y),
+      orders: [item.order],
+      contentBounds: parContentBounds,
+    };
+    parFrames.push(parFrame);
+    for (const idx of groupIndices) {
+      parFrameByMsgIdx.set(idx, parFrame);
+    }
+  }
+
+  // 5c. 计算最外层 REF 展开子时序外框（按深度由内向外计算，确保多层 REF 嵌套同样零重叠）
+  const refFrames: SequenceControlFrame[] = [];
+  const refEntries = Array.from(refGroups.entries()).sort((a, b) => b[1].depth - a[1].depth);
+  const refFrameByGroupId = new Map<string, SequenceControlFrame>();
+  for (const [groupId, meta] of refEntries) {
     const memberIndices: number[] = [];
     for (let i = 0; i < resolved.length; i += 1) {
       if (resolved[i]!.refGroupIds.includes(groupId)) {
@@ -725,102 +885,99 @@ export function computeSequenceLayout(
       .map((idx) => messages[idx])
       .filter((m): m is SequenceMessage => m !== undefined);
     if (subMsgs.length === 0) continue;
+
+    const containedChildren: SequenceControlFrame[] = [];
+    const seenChildIds = new Set<string>();
+    for (const idx of memberIndices) {
+      const pf = parFrameByMsgIdx.get(idx);
+      if (pf !== undefined && !seenChildIds.has(pf.id)) {
+        seenChildIds.add(pf.id);
+        containedChildren.push(pf);
+      }
+      const inf = innerFrameByMsgIdx.get(idx);
+      if (inf !== undefined && !seenChildIds.has(inf.id)) {
+        seenChildIds.add(inf.id);
+        containedChildren.push(inf);
+      }
+      for (const gid of resolved[idx]!.refGroupIds) {
+        if (gid === groupId) continue;
+        const childRef = refFrameByGroupId.get(gid);
+        if (childRef !== undefined && !seenChildIds.has(childRef.id)) {
+          seenChildIds.add(childRef.id);
+          containedChildren.push(childRef);
+        }
+      }
+    }
+
     const padX = framePadX + Math.max(0, 2 - meta.depth) * 14;
-    const minX = Math.min(...subMsgs.map((m) => Math.min(m.fromX, m.toX))) - padX;
-    const maxX = Math.max(...subMsgs.map((m) => Math.max(m.fromX, m.toX))) + padX;
-    const minY = Math.min(...subMsgs.map((m) => m.y)) - 54;
-    const maxY = Math.max(...subMsgs.map((m) => m.y)) + 34;
-    frames.push({
+    let minX = Math.min(...subMsgs.map((m) => Math.min(m.fromX, m.toX))) - padX;
+    let maxX = Math.max(...subMsgs.map((m) => Math.max(m.fromX, m.toX))) + padX;
+    let minY = Math.min(...subMsgs.map((m) => m.y)) - 54;
+    let maxY = Math.max(...subMsgs.map((m) => m.y)) + 34;
+
+    for (const child of containedChildren) {
+      minX = Math.min(minX, child.x - NEST_SIDE_PAD);
+      maxX = Math.max(maxX, child.x + child.width + NEST_SIDE_PAD);
+      minY = Math.min(minY, child.y - NEST_HEADER_GAP);
+      maxY = Math.max(maxY, child.y + child.height + NEST_BOTTOM_PAD);
+    }
+
+    const refContentBounds = {
+      minX: Math.round(
+        Math.min(
+          ...subMsgs.map((m) => Math.min(m.fromX, m.toX) - 16),
+          ...containedChildren.map((c) => c.x - 8),
+        ),
+      ),
+      maxX: Math.round(
+        Math.max(
+          ...subMsgs.map((m) => Math.max(m.fromX, m.toX) + (m.isSelfCall ? 96 : 16)),
+          ...containedChildren.map((c) => c.x + c.width + 8),
+        ),
+      ),
+      minY: Math.round(
+        Math.min(
+          ...subMsgs.map((m) => m.y - 42),
+          ...containedChildren.map((c) => c.y - 24),
+        ),
+      ),
+      maxY: Math.round(
+        Math.max(
+          ...subMsgs.map((m) => m.y + 24),
+          ...containedChildren.map((c) => c.y + c.height + 8),
+        ),
+      ),
+    };
+
+    const x = Math.max(12, Math.round(minX));
+    const y = Math.round(minY);
+    const rf: SequenceControlFrame = {
       id: `frame_${groupId}`,
       kind: 'ref',
       badge: 'REF',
       label: `${meta.refFlowName} (${subMsgs.length} 步)`,
-      x: Math.max(16, Math.round(minX)),
-      y: Math.round(minY),
-      width: Math.max(220, Math.round(maxX - Math.max(16, minX))),
-      height: Math.round(maxY - minY),
+      x,
+      y,
+      width: Math.max(220, Math.round(maxX - x)),
+      height: Math.round(maxY - y),
       orders: [meta.parentOrder],
       refFlowId: meta.refFlowId,
-    });
+      contentBounds: refContentBounds,
+    };
+    refFrameByGroupId.set(groupId, rf);
+    refFrames.push(rf);
   }
+  // 外层 REF 在前、中层 PAR 次之、内层 LOOP/FALLBACK/ALT 在后（符合 SVG Z-order 绘制）
+  refFrames.reverse();
+  const frames: SequenceControlFrame[] = [...refFrames, ...parFrames, ...innerFrames];
 
-  // 5b. PAR 并发框（同一局部流程内相同 order ≥ 2 条消息）
-  const seenParKeys = new Set<string>();
-  for (let i = 0; i < resolved.length; i += 1) {
-    const item = resolved[i]!;
-    const pk = parGroupKey(item);
-    if ((parCounts.get(pk) ?? 0) < 2 || seenParKeys.has(pk)) continue;
-    seenParKeys.add(pk);
-
-    const groupMsgs: SequenceMessage[] = [];
-    for (let j = 0; j < resolved.length; j += 1) {
-      if (parGroupKey(resolved[j]!) === pk && messages[j] !== undefined) {
-        groupMsgs.push(messages[j]!);
-      }
-    }
-    if (groupMsgs.length < 2) continue;
-
-    const minX = Math.min(...groupMsgs.map((m) => Math.min(m.fromX, m.toX))) - framePadX;
-    const maxX = Math.max(...groupMsgs.map((m) => Math.max(m.fromX, m.toX))) + framePadX;
-    const minY = Math.min(...groupMsgs.map((m) => m.y)) - 52;
-    const maxY = Math.max(...groupMsgs.map((m) => m.y)) + 34;
-    frames.push({
-      id: `frame_par_${pk}`,
-      kind: 'par',
-      badge: 'PAR',
-      label: `并发步骤 #${item.displayOrder} (${groupMsgs.length} 路)`,
-      x: Math.max(20, Math.round(minX)),
-      y: Math.round(minY),
-      width: Math.max(200, Math.round(maxX - Math.max(20, minX))),
-      height: Math.round(maxY - minY),
-      orders: [item.order],
-    });
-  }
-
-  // 5c. 单步 LOOP / FALLBACK / ALT 框
-  for (let i = 0; i < messages.length; i += 1) {
-    const m = messages[i]!;
-    const minX = Math.min(m.fromX, m.toX) - (m.isSelfCall ? 32 : 36);
-    const maxX = Math.max(m.fromX, m.toX) + (m.isSelfCall ? 128 : 36);
-    const boxX = Math.max(24, Math.round(minX));
-    const boxW = Math.max(180, Math.round(maxX - boxX));
-
-    if (m.loop !== undefined) {
-      frames.push({
-        id: `frame_loop_${i}`,
-        kind: 'loop',
-        badge: 'LOOP',
-        label: formatLoopLabel(m.loop),
-        x: boxX,
-        y: Math.round(m.y - 48),
-        width: boxW,
-        height: m.isSelfCall ? 96 : 76,
-        orders: [m.order],
-      });
-    } else if (m.branch === 'fallback') {
-      frames.push({
-        id: `frame_fallback_${i}`,
-        kind: 'fallback',
-        badge: 'FALLBACK',
-        label: m.condition ?? '降级回退分支',
-        x: boxX,
-        y: Math.round(m.y - 48),
-        width: boxW,
-        height: m.isSelfCall ? 96 : 76,
-        orders: [m.order],
-      });
-    } else if (m.condition !== undefined) {
-      frames.push({
-        id: `frame_alt_${i}`,
-        kind: 'alt',
-        badge: 'ALT',
-        label: `[${m.condition}]`,
-        x: boxX,
-        y: Math.round(m.y - 48),
-        width: boxW,
-        height: m.isSelfCall ? 96 : 76,
-        orders: [m.order],
-      });
+  // 确保底部生命线收口框始终位于所有组合片段框下方，绝不碰撞
+  const maxFrameBottom = frames.reduce((acc, f) => Math.max(acc, f.y + f.height), 0);
+  const effectiveFooterY = Math.max(footerY, maxFrameBottom + 24);
+  if (effectiveFooterY > footerY) {
+    for (const lf of lifelines) {
+      lf.lineEndY = effectiveFooterY;
+      lf.footerRect.y = effectiveFooterY;
     }
   }
 
@@ -829,9 +986,10 @@ export function computeSequenceLayout(
       ? Math.max(
           720,
           (lifelines[lifelines.length - 1]?.headerRect.x ?? 0) + headerWidth + leftMargin,
+          ...frames.map((f) => f.x + f.width + 32),
         )
       : 720;
-  const totalHeight = Math.max(420, footerY + 34 + topMargin);
+  const totalHeight = Math.max(420, effectiveFooterY + 34 + topMargin);
 
   const result: SequenceDiagramLayout = {
     flowId: flow.id,

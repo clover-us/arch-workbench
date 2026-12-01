@@ -4,12 +4,14 @@ import {
   ArrowLeft,
   ArrowUp,
   ChevronRight,
+  GitBranch,
   GitFork,
   Maximize2,
   Pencil,
   Plus,
-  Route,
+  Repeat,
   Search,
+  ShieldAlert,
   Trash2,
   UserPlus,
   X,
@@ -21,7 +23,7 @@ import {
   type SequenceMessage,
 } from '../../core/engine/sequenceLayout';
 import { ENTITY_ACCENT_COLORS } from '../../core/schema/constants';
-import type { RelationKind } from '../../core/schema/types';
+import type { FlowLoopKind, FlowStepLoop, RelationKind } from '../../core/schema/types';
 import { useWorkspaceStore } from '../../store/useWorkspaceStore';
 import { getZoomFactorForSensitivity } from '../../utils/appPreferences';
 
@@ -187,6 +189,8 @@ export function SequenceViewCanvas({
   const styleMode = useWorkspaceStore((s) => s.styleMode);
   const zenMode = useWorkspaceStore((s) => s.zenMode);
   const leftNavOpen = useWorkspaceStore((s) => s.leftNavOpen);
+  const drawerOpen = useWorkspaceStore((s) => s.drawerOpen);
+  const drawerHeight = useWorkspaceStore((s) => s.drawerHeight);
   const appPreferences = useWorkspaceStore((s) => s.appPreferences);
 
   const setViewport = useWorkspaceStore((s) => s.setViewport);
@@ -263,6 +267,31 @@ export function SequenceViewCanvas({
   } | null>(null);
   const justReorderedLifelineRef = useRef(false);
 
+  // 控制流片段框（PAR / FALLBACK / LOOP / ALT / REF）手工拖拽平移与四角缩放微调（纯瞬态画布排版，不污染语义模型）
+  type FrameRectOffset = { dx: number; dy: number; dw: number; dh: number };
+  type FrameResizeCorner = 'nw' | 'ne' | 'sw' | 'se';
+  const [frameOffsetsByFlow, setFrameOffsetsByFlow] = useState<
+    Record<string, Record<string, FrameRectOffset>>
+  >({});
+  const [hoveredFrameId, setHoveredFrameId] = useState<string | null>(null);
+  const [selectedFrameId, setSelectedFrameId] = useState<string | null>(null);
+  const frameDragRef = useRef<{
+    pointerId: number;
+    flowId: string;
+    frameId: string;
+    mode: 'move' | 'resize';
+    corner?: FrameResizeCorner;
+    startClientX: number;
+    startClientY: number;
+    baseX: number;
+    baseY: number;
+    baseWidth: number;
+    baseHeight: number;
+    contentBounds?: { minX: number; maxX: number; minY: number; maxY: number };
+    origOffset: FrameRectOffset;
+    moved: boolean;
+  } | null>(null);
+
   // 生命线拖线松手后瞬间弹出的「文案 + 目标接口 + 协议」一步到位浮层
   const [postDropEdit, setPostDropEdit] = useState<{
     flowId: string;
@@ -321,6 +350,27 @@ export function SequenceViewCanvas({
     screenY: number;
   } | null>(null);
   const editingMsgCommittedRef = useRef(false);
+
+  // 右键快速设置 ALT 条件分支 / LOOP 循环重试的轻量浮层
+  const [fragmentEditor, setFragmentEditor] = useState<
+    | {
+        mode: 'alt';
+        flowId: string;
+        stepIndex: number;
+        condition: string;
+        hasExisting: boolean;
+      }
+    | {
+        mode: 'loop';
+        flowId: string;
+        stepIndex: number;
+        kind: FlowLoopKind;
+        maxAttempts: string;
+        condition: string;
+        hasExisting: boolean;
+      }
+    | null
+  >(null);
 
   // 快速插入消息步骤弹窗态
   const [quickStepDraft, setQuickStepDraft] = useState<{
@@ -538,7 +588,6 @@ export function SequenceViewCanvas({
       if (e.button !== 0 || resolvedFlow === undefined) return;
       e.stopPropagation();
       setContextMenu(null);
-      svgRef.current?.setPointerCapture(e.pointerId);
       lifelineDragRef.current = {
         pointerId: e.pointerId,
         sourceEntityId: entityId,
@@ -567,11 +616,71 @@ export function SequenceViewCanvas({
     [resolvedFlow],
   );
 
+  const startFrameDrag = useCallback(
+    (
+      e: React.PointerEvent<SVGElement>,
+      frame: {
+        id: string;
+        x: number;
+        y: number;
+        width: number;
+        height: number;
+        contentBounds?: { minX: number; maxX: number; minY: number; maxY: number };
+      },
+      mode: 'move' | 'resize',
+      corner?: FrameResizeCorner,
+    ) => {
+      if (e.button !== 0 || resolvedFlowId === null) return;
+      e.stopPropagation();
+      setContextMenu(null);
+      setParticipantPickerOpen(false);
+      setSelectedFrameId(frame.id);
+      const currentOffset = frameOffsetsByFlow[resolvedFlowId]?.[frame.id] ?? {
+        dx: 0,
+        dy: 0,
+        dw: 0,
+        dh: 0,
+      };
+      frameDragRef.current = {
+        pointerId: e.pointerId,
+        flowId: resolvedFlowId,
+        frameId: frame.id,
+        mode,
+        ...(corner !== undefined ? { corner } : {}),
+        startClientX: e.clientX,
+        startClientY: e.clientY,
+        baseX: frame.x,
+        baseY: frame.y,
+        baseWidth: frame.width,
+        baseHeight: frame.height,
+        ...(frame.contentBounds !== undefined ? { contentBounds: frame.contentBounds } : {}),
+        origOffset: { ...currentOffset },
+        moved: false,
+      };
+    },
+    [frameOffsetsByFlow, resolvedFlowId],
+  );
+
+  const resetFrameOffset = useCallback(
+    (frameId: string) => {
+      if (resolvedFlowId === null) return;
+      setFrameOffsetsByFlow((prev) => {
+        const flowMap = prev[resolvedFlowId];
+        if (flowMap === undefined || flowMap[frameId] === undefined) return prev;
+        const nextFlowMap = { ...flowMap };
+        delete nextFlowMap[frameId];
+        return { ...prev, [resolvedFlowId]: nextFlowMap };
+      });
+    },
+    [resolvedFlowId],
+  );
+
   const handlePointerDown = useCallback(
     (e: React.PointerEvent<SVGSVGElement>) => {
       if (e.button !== 0 && e.button !== 1) return;
       setParticipantPickerOpen(false);
       setContextMenu(null);
+      setSelectedFrameId(null);
       e.currentTarget.setPointerCapture(e.pointerId);
       panRef.current = {
         pointerId: e.pointerId,
@@ -587,10 +696,101 @@ export function SequenceViewCanvas({
 
   const handlePointerMove = useCallback(
     (e: React.PointerEvent<SVGSVGElement>) => {
+      const fDrag = frameDragRef.current;
+      if (fDrag !== null && fDrag.pointerId === e.pointerId) {
+        const rawDx = e.clientX - fDrag.startClientX;
+        const rawDy = e.clientY - fDrag.startClientY;
+        if (!fDrag.moved && Math.hypot(rawDx, rawDy) < 3) {
+          return;
+        }
+        if (!fDrag.moved) {
+          fDrag.moved = true;
+          if (!e.currentTarget.hasPointerCapture(e.pointerId)) {
+            e.currentTarget.setPointerCapture(e.pointerId);
+          }
+        }
+        const worldDx = Math.round(rawDx / viewport.zoom);
+        const worldDy = Math.round(rawDy / viewport.zoom);
+        const MAX_PAD_EXPAND = 140;
+        const cb = fDrag.contentBounds;
+
+        let rectX = fDrag.baseX + fDrag.origOffset.dx;
+        let rectY = fDrag.baseY + fDrag.origOffset.dy;
+        let rectRight = rectX + Math.max(160, fDrag.baseWidth + fDrag.origOffset.dw);
+        let rectBottom = rectY + Math.max(64, fDrag.baseHeight + fDrag.origOffset.dh);
+
+        // 语义围栏约束：始终保证片段框完整包住其归属的消息步骤，并限制外扩上限，绝不脱离语义漂移到无关区域
+        const minAllowedX = fDrag.baseX - MAX_PAD_EXPAND;
+        const maxAllowedRight = fDrag.baseX + fDrag.baseWidth + MAX_PAD_EXPAND;
+        const minAllowedY = fDrag.baseY - MAX_PAD_EXPAND;
+        const maxAllowedBottom = fDrag.baseY + fDrag.baseHeight + MAX_PAD_EXPAND;
+
+        if (fDrag.mode === 'move') {
+          const curW = rectRight - rectX;
+          const curH = rectBottom - rectY;
+          let nextX = rectX + worldDx;
+          let nextY = rectY + worldDy;
+          if (cb !== undefined) {
+            // 框左边界不能超过归属内容左缘，框右边界不能小于归属内容右缘
+            const maxX = cb.minX;
+            const minX = Math.max(minAllowedX, cb.maxX - curW);
+            nextX = Math.max(minX, Math.min(maxX, nextX));
+            const maxY = cb.minY;
+            const minY = Math.max(minAllowedY, cb.maxY - curH);
+            nextY = Math.max(minY, Math.min(maxY, nextY));
+          } else {
+            nextX = Math.max(minAllowedX, Math.min(maxAllowedRight - curW, nextX));
+            nextY = Math.max(minAllowedY, Math.min(maxAllowedBottom - curH, nextY));
+          }
+          rectX = nextX;
+          rectY = nextY;
+          rectRight = nextX + curW;
+          rectBottom = nextY + curH;
+        } else {
+          const minW = 160;
+          const minH = 64;
+          const c = fDrag.corner ?? 'se';
+          if (c === 'se' || c === 'ne') {
+            const minRight = Math.max(rectX + minW, cb?.maxX ?? rectX + minW);
+            rectRight = Math.max(minRight, Math.min(maxAllowedRight, rectRight + worldDx));
+          }
+          if (c === 'sw' || c === 'nw') {
+            const maxLeft = Math.min(rectRight - minW, cb?.minX ?? rectRight - minW);
+            rectX = Math.max(minAllowedX, Math.min(maxLeft, rectX + worldDx));
+          }
+          if (c === 'se' || c === 'sw') {
+            const minBottom = Math.max(rectY + minH, cb?.maxY ?? rectY + minH);
+            rectBottom = Math.max(minBottom, Math.min(maxAllowedBottom, rectBottom + worldDy));
+          }
+          if (c === 'ne' || c === 'nw') {
+            const maxTop = Math.min(rectBottom - minH, cb?.minY ?? rectBottom - minH);
+            rectY = Math.max(minAllowedY, Math.min(maxTop, rectY + worldDy));
+          }
+        }
+
+        const nextOffset: FrameRectOffset = {
+          dx: Math.round(rectX - fDrag.baseX),
+          dy: Math.round(rectY - fDrag.baseY),
+          dw: Math.round(rectRight - rectX - fDrag.baseWidth),
+          dh: Math.round(rectBottom - rectY - fDrag.baseHeight),
+        };
+        setFrameOffsetsByFlow((prev) => ({
+          ...prev,
+          [fDrag.flowId]: {
+            ...(prev[fDrag.flowId] ?? {}),
+            [fDrag.frameId]: nextOffset,
+          },
+        }));
+        return;
+      }
+
       const lfDrag = lifelineDragRef.current;
       if (lfDrag !== null && lfDrag.pointerId === e.pointerId) {
         if (!lfDrag.dragging && Math.abs(e.clientX - lfDrag.startClientX) > 8) {
           lfDrag.dragging = true;
+          if (!e.currentTarget.hasPointerCapture(e.pointerId)) {
+            e.currentTarget.setPointerCapture(e.pointerId);
+          }
         }
         if (lfDrag.dragging) {
           const curX = (e.clientX - viewport.x) / viewport.zoom;
@@ -707,6 +907,15 @@ export function SequenceViewCanvas({
 
   const handlePointerUp = useCallback(
     (e: React.PointerEvent<SVGSVGElement>) => {
+      const fDrag = frameDragRef.current;
+      if (fDrag !== null && fDrag.pointerId === e.pointerId) {
+        frameDragRef.current = null;
+        if (e.currentTarget.hasPointerCapture(e.pointerId)) {
+          e.currentTarget.releasePointerCapture(e.pointerId);
+        }
+        return;
+      }
+
       const lfDrag = lifelineDragRef.current;
       if (lfDrag !== null && lfDrag.pointerId === e.pointerId) {
         lifelineDragRef.current = null;
@@ -868,6 +1077,7 @@ export function SequenceViewCanvas({
     setReorderGhost(null);
     lifelineDragRef.current = null;
     setLifelineReorderGhost(null);
+    frameDragRef.current = null;
   }, []);
 
   // 原生 non-passive wheel 监听，消除 Chromium/WebView2 passive listener 控制台警告
@@ -1068,55 +1278,142 @@ export function SequenceViewCanvas({
               )}
             </g>
 
-            {/* 1. 控制流片段框（PAR / LOOP / ALT / FALLBACK） */}
+            {/* 1. 控制流片段框（PAR / LOOP / ALT / FALLBACK / REF，支持拖拽标题栏平移、四角缩放与双击还原） */}
             <g data-layer="sequence-frames">
               {layout.frames.map((frame) => {
                 const st = getFrameStyle(frame.kind, isDark);
                 const dimmed =
                   activeFlowStepOrder !== null && !frame.orders.includes(activeFlowStepOrder);
+                const offset =
+                  resolvedFlowId !== null ? frameOffsetsByFlow[resolvedFlowId]?.[frame.id] : undefined;
+                const fx = frame.x + (offset?.dx ?? 0);
+                const fy = frame.y + (offset?.dy ?? 0);
+                const fw = Math.max(160, frame.width + (offset?.dw ?? 0));
+                const fh = Math.max(64, frame.height + (offset?.dh ?? 0));
                 const badgeW = Math.max(46, frame.badge.length * 8 + 14);
+                const isActiveFrame = selectedFrameId === frame.id || hoveredFrameId === frame.id;
+                const hasManualOffset =
+                  offset !== undefined &&
+                  (offset.dx !== 0 || offset.dy !== 0 || offset.dw !== 0 || offset.dh !== 0);
+                const corners: Array<{
+                  id: FrameResizeCorner;
+                  cx: number;
+                  cy: number;
+                  cursor: string;
+                }> = [
+                  { id: 'nw', cx: fx, cy: fy, cursor: 'nwse-resize' },
+                  { id: 'ne', cx: fx + fw, cy: fy, cursor: 'nesw-resize' },
+                  { id: 'sw', cx: fx, cy: fy + fh, cursor: 'nesw-resize' },
+                  { id: 'se', cx: fx + fw, cy: fy + fh, cursor: 'nwse-resize' },
+                ];
                 return (
-                  <g key={frame.id} opacity={dimmed ? 0.2 : 1}>
+                  <g
+                    key={frame.id}
+                    data-sequence-frame={frame.id}
+                    opacity={dimmed ? 0.2 : 1}
+                    onPointerEnter={() => setHoveredFrameId(frame.id)}
+                    onPointerLeave={() =>
+                      setHoveredFrameId((prev) => (prev === frame.id ? null : prev))
+                    }
+                  >
                     <rect
-                      x={frame.x}
-                      y={frame.y}
-                      width={frame.width}
-                      height={frame.height}
+                      x={fx}
+                      y={fy}
+                      width={fw}
+                      height={fh}
                       rx={isSketch ? 12 : 8}
                       fill={st.fill}
                       stroke={st.stroke}
-                      strokeWidth={isSketch ? 1.6 : 1.2}
+                      strokeWidth={isActiveFrame ? 1.8 : isSketch ? 1.6 : 1.2}
                       strokeDasharray={frame.kind === 'par' ? '6 4' : undefined}
                       filter={isSketch ? 'url(#seq-sketch-stroke)' : undefined}
+                      onPointerDown={(e) => startFrameDrag(e, frame, 'move')}
+                      style={{ cursor: 'grab' }}
                     />
-                    <rect
-                      x={frame.x}
-                      y={frame.y}
-                      width={badgeW}
-                      height={18}
-                      rx={4}
-                      fill={st.badgeBg}
-                    />
-                    <text
-                      x={frame.x + badgeW / 2}
-                      y={frame.y + 12.5}
-                      textAnchor="middle"
-                      fill={st.badgeText}
-                      fontSize={9.5}
-                      fontWeight={700}
-                      className="font-mono"
+                    {/* 顶部可拖拽标题条（在语义归属范围内微调边距；双击还原自动位置与尺寸） */}
+                    <g
+                      data-testid={`seq-frame-drag-${frame.id}`}
+                      style={{ cursor: 'grab' }}
+                      onPointerDown={(e) => startFrameDrag(e, frame, 'move')}
+                      onDoubleClick={(e) => {
+                        e.stopPropagation();
+                        resetFrameOffset(frame.id);
+                      }}
                     >
-                      {frame.badge}
-                    </text>
-                    <text
-                      x={frame.x + badgeW + 8}
-                      y={frame.y + 12.5}
-                      fill={st.badgeText}
-                      fontSize={10}
-                      className="font-mono"
-                    >
-                      {frame.label}
-                    </text>
+                      <title>
+                        {hasManualOffset
+                          ? '在所属步骤范围内微调框体 · 拖四角调整边距 · 双击还原自动布局'
+                          : '在所属步骤范围内微调框体 · 拖四角调整边距（锁定不脱离步骤）'}
+                      </title>
+                      <rect
+                        x={fx}
+                        y={fy}
+                        width={fw}
+                        height={22}
+                        rx={4}
+                        fill="transparent"
+                      />
+                      <rect
+                        x={fx}
+                        y={fy}
+                        width={badgeW}
+                        height={18}
+                        rx={4}
+                        fill={st.badgeBg}
+                      />
+                      <text
+                        x={fx + badgeW / 2}
+                        y={fy + 12.5}
+                        textAnchor="middle"
+                        fill={st.badgeText}
+                        fontSize={9.5}
+                        fontWeight={700}
+                        className="font-mono select-none"
+                      >
+                        {frame.badge}
+                      </text>
+                      <text
+                        x={fx + badgeW + 8}
+                        y={fy + 12.5}
+                        fill={st.badgeText}
+                        fontSize={10}
+                        className="font-mono select-none"
+                      >
+                        {frame.label}
+                      </text>
+                      {hasManualOffset && isActiveFrame && (
+                        <text
+                          x={fx + fw - 8}
+                          y={fy + 12.5}
+                          textAnchor="end"
+                          fill={st.badgeText}
+                          fontSize={9}
+                          opacity={0.75}
+                          className="font-mono select-none"
+                        >
+                          双击还原
+                        </text>
+                      )}
+                    </g>
+
+                    {/* 四角缩放手柄（悬停或选中片段框时显露） */}
+                    {isActiveFrame &&
+                      corners.map((corner) => (
+                        <rect
+                          key={corner.id}
+                          data-testid={`seq-frame-resize-${frame.id}-${corner.id}`}
+                          x={corner.cx - 4.5}
+                          y={corner.cy - 4.5}
+                          width={9}
+                          height={9}
+                          rx={2}
+                          fill={isDark ? '#0F172A' : '#FFFFFF'}
+                          stroke={st.stroke}
+                          strokeWidth={1.6}
+                          style={{ cursor: corner.cursor }}
+                          onPointerDown={(e) => startFrameDrag(e, frame, 'resize', corner.id)}
+                        />
+                      ))}
                   </g>
                 );
               })}
@@ -1239,7 +1536,7 @@ export function SequenceViewCanvas({
                       />
                     )}
 
-                    {/* 生命线顶部实体卡（单击选中检查器，左右拖拽重排列顺序） */}
+                    {/* 生命线顶部实体卡（单击仅选中，双击打开右侧检查器，左右拖拽重排列顺序） */}
                     <g
                       data-sequence-lifeline-header={lf.entityId}
                       style={{ cursor: 'grab' }}
@@ -1249,8 +1546,12 @@ export function SequenceViewCanvas({
                         if (justReorderedLifelineRef.current) return;
                         selectEntity(lf.entityId);
                       }}
+                      onDoubleClick={(e) => {
+                        e.stopPropagation();
+                        selectEntity(lf.entityId, { openInspector: true });
+                      }}
                     >
-                      <title>{`单击选中「${lf.name}」；左右拖拽可调整生命线列顺序`}</title>
+                      <title>{`单击选中「${lf.name}」；双击打开右侧详情；左右拖拽可调整生命线列顺序`}</title>
                       {isSketch && (
                         <rect
                           x={lf.headerRect.x + 4}
@@ -2273,12 +2574,291 @@ export function SequenceViewCanvas({
         </div>
       )}
 
+      {/* 右键快捷编辑 ALT 条件分支 / LOOP 循环重试浮层 */}
+      {fragmentEditor !== null && (
+        <div
+          data-testid="seq-fragment-editor-modal"
+          onPointerDown={(e) => e.stopPropagation()}
+          className={`fixed left-1/2 top-1/2 z-50 w-[300px] -translate-x-1/2 -translate-y-1/2 rounded-2xl border p-4 text-xs shadow-2xl backdrop-blur-xl ${
+            isDark
+              ? 'border-sky-500/40 bg-[#111827]/96 text-slate-200'
+              : 'border-sky-400/50 bg-white/96 text-slate-800'
+          }`}
+        >
+          <div className="mb-3 flex items-center justify-between">
+            <span className="font-mono text-[11px] font-semibold text-sky-400">
+              {fragmentEditor.mode === 'alt'
+                ? '条件分支框 (ALT)'
+                : '循环 / 重试框 (LOOP)'}
+            </span>
+            <button
+              type="button"
+              onClick={() => setFragmentEditor(null)}
+              className="rounded p-0.5 opacity-60 hover:opacity-100"
+            >
+              <X className="h-3.5 w-3.5" />
+            </button>
+          </div>
+
+          {fragmentEditor.mode === 'alt' ? (
+            <div className="space-y-2.5">
+              <label className="block space-y-1">
+                <span className="block font-mono text-[10px] opacity-70">
+                  触发条件（留空点击保存将移除 ALT 框）
+                </span>
+                <input
+                  data-testid="seq-alt-condition-input"
+                  type="text"
+                  autoFocus
+                  value={fragmentEditor.condition}
+                  onChange={(e) =>
+                    setFragmentEditor((prev) =>
+                      prev !== null && prev.mode === 'alt'
+                        ? { ...prev, condition: e.target.value }
+                        : prev,
+                    )
+                  }
+                  onKeyDown={(e) => {
+                    if (e.key === 'Escape') {
+                      setFragmentEditor(null);
+                    } else if (e.key === 'Enter') {
+                      e.preventDefault();
+                      const trimmed = fragmentEditor.condition.trim();
+                      updateFlowStep(fragmentEditor.flowId, fragmentEditor.stepIndex, (prev) => {
+                        const next = { ...prev };
+                        if (trimmed === '') {
+                          delete next.condition;
+                        } else {
+                          next.condition = trimmed;
+                          if (next.branch === 'fallback') next.branch = 'main';
+                          delete next.loop;
+                        }
+                        return next;
+                      });
+                      setFragmentEditor(null);
+                    }
+                  }}
+                  placeholder="例如：库存充足 / 金额 > 1000"
+                  className={`w-full rounded-lg border px-2.5 py-1.5 text-xs outline-none ${
+                    isDark
+                      ? 'border-slate-700 bg-[#0B0F17] text-slate-100'
+                      : 'border-slate-300 bg-slate-50 text-slate-900'
+                  }`}
+                />
+              </label>
+              <div className="flex items-center justify-between pt-1">
+                {fragmentEditor.hasExisting ? (
+                  <button
+                    type="button"
+                    data-testid="seq-fragment-remove-btn"
+                    onClick={() => {
+                      updateFlowStep(fragmentEditor.flowId, fragmentEditor.stepIndex, (prev) => {
+                        const next = { ...prev };
+                        delete next.condition;
+                        return next;
+                      });
+                      setFragmentEditor(null);
+                    }}
+                    className="rounded-lg px-2 py-1 text-[11px] text-rose-400 hover:bg-rose-500/15"
+                  >
+                    移除 ALT
+                  </button>
+                ) : (
+                  <span />
+                )}
+                <div className="flex items-center gap-1.5">
+                  <button
+                    type="button"
+                    onClick={() => setFragmentEditor(null)}
+                    className="rounded-lg border border-slate-600/40 px-2.5 py-1 text-[11px] hover:bg-slate-500/15"
+                  >
+                    取消
+                  </button>
+                  <button
+                    type="button"
+                    data-testid="seq-fragment-save-btn"
+                    onClick={() => {
+                      const trimmed = fragmentEditor.condition.trim();
+                      updateFlowStep(fragmentEditor.flowId, fragmentEditor.stepIndex, (prev) => {
+                        const next = { ...prev };
+                        if (trimmed === '') {
+                          delete next.condition;
+                        } else {
+                          next.condition = trimmed;
+                          if (next.branch === 'fallback') next.branch = 'main';
+                          delete next.loop;
+                        }
+                        return next;
+                      });
+                      setFragmentEditor(null);
+                    }}
+                    className="rounded-lg bg-sky-500 px-3 py-1 text-[11px] font-semibold text-slate-950 hover:bg-sky-400"
+                  >
+                    应用
+                  </button>
+                </div>
+              </div>
+            </div>
+          ) : (
+            <div className="space-y-2.5">
+              <div className="grid grid-cols-2 gap-2">
+                <label className="space-y-1">
+                  <span className="block font-mono text-[10px] opacity-70">循环类型</span>
+                  <select
+                    data-testid="seq-loop-kind-select"
+                    value={fragmentEditor.kind}
+                    onChange={(e) => {
+                      const v = e.target.value;
+                      if (v === 'retry' || v === 'for_each' || v === 'while') {
+                        setFragmentEditor((prev) =>
+                          prev !== null && prev.mode === 'loop' ? { ...prev, kind: v } : prev,
+                        );
+                      }
+                    }}
+                    className={`w-full rounded-lg border px-2 py-1 font-mono text-[11px] outline-none ${
+                      isDark
+                        ? 'border-slate-700 bg-[#0B0F17] text-slate-100'
+                        : 'border-slate-300 bg-slate-50 text-slate-900'
+                    }`}
+                  >
+                    <option value="retry">retry (重试)</option>
+                    <option value="for_each">for_each (遍历)</option>
+                    <option value="while">while (条件循环)</option>
+                  </select>
+                </label>
+                <label className="space-y-1">
+                  <span className="block font-mono text-[10px] opacity-70">最大次数 (可选)</span>
+                  <input
+                    data-testid="seq-loop-attempts-input"
+                    type="number"
+                    min={1}
+                    max={99}
+                    value={fragmentEditor.maxAttempts}
+                    onChange={(e) =>
+                      setFragmentEditor((prev) =>
+                        prev !== null && prev.mode === 'loop'
+                          ? { ...prev, maxAttempts: e.target.value }
+                          : prev,
+                      )
+                    }
+                    placeholder="3"
+                    className={`w-full rounded-lg border px-2 py-1 font-mono text-[11px] outline-none ${
+                      isDark
+                        ? 'border-slate-700 bg-[#0B0F17] text-slate-100'
+                        : 'border-slate-300 bg-slate-50 text-slate-900'
+                    }`}
+                  />
+                </label>
+              </div>
+              <label className="block space-y-1">
+                <span className="block font-mono text-[10px] opacity-70">循环条件 / 说明（可选）</span>
+                <input
+                  data-testid="seq-loop-condition-input"
+                  type="text"
+                  autoFocus
+                  value={fragmentEditor.condition}
+                  onChange={(e) =>
+                    setFragmentEditor((prev) =>
+                      prev !== null && prev.mode === 'loop'
+                        ? { ...prev, condition: e.target.value }
+                        : prev,
+                    )
+                  }
+                  onKeyDown={(e) => {
+                    if (e.key === 'Escape') {
+                      setFragmentEditor(null);
+                    } else if (e.key === 'Enter') {
+                      e.preventDefault();
+                      const loopSpec: FlowStepLoop = { kind: fragmentEditor.kind };
+                      const parsedMax = Number.parseInt(fragmentEditor.maxAttempts, 10);
+                      if (Number.isFinite(parsedMax) && parsedMax > 0) {
+                        loopSpec.maxAttempts = parsedMax;
+                      }
+                      const overVal = fragmentEditor.condition.trim();
+                      if (overVal !== '') loopSpec.over = overVal;
+                      updateFlowStep(fragmentEditor.flowId, fragmentEditor.stepIndex, (prev) => ({
+                        ...prev,
+                        loop: loopSpec,
+                      }));
+                      setFragmentEditor(null);
+                    }
+                  }}
+                  placeholder={
+                    fragmentEditor.kind === 'for_each'
+                      ? '例如：item in orderItems'
+                      : fragmentEditor.kind === 'while'
+                        ? '例如：status == PENDING'
+                        : '例如：超时或 5xx 重试'
+                  }
+                  className={`w-full rounded-lg border px-2.5 py-1.5 text-xs outline-none ${
+                    isDark
+                      ? 'border-slate-700 bg-[#0B0F17] text-slate-100'
+                      : 'border-slate-300 bg-slate-50 text-slate-900'
+                  }`}
+                />
+              </label>
+              <div className="flex items-center justify-between pt-1">
+                {fragmentEditor.hasExisting ? (
+                  <button
+                    type="button"
+                    data-testid="seq-fragment-remove-btn"
+                    onClick={() => {
+                      updateFlowStep(fragmentEditor.flowId, fragmentEditor.stepIndex, (prev) => {
+                        const next = { ...prev };
+                        delete next.loop;
+                        return next;
+                      });
+                      setFragmentEditor(null);
+                    }}
+                    className="rounded-lg px-2 py-1 text-[11px] text-rose-400 hover:bg-rose-500/15"
+                  >
+                    移除 LOOP
+                  </button>
+                ) : (
+                  <span />
+                )}
+                <div className="flex items-center gap-1.5">
+                  <button
+                    type="button"
+                    onClick={() => setFragmentEditor(null)}
+                    className="rounded-lg border border-slate-600/40 px-2.5 py-1 text-[11px] hover:bg-slate-500/15"
+                  >
+                    取消
+                  </button>
+                  <button
+                    type="button"
+                    data-testid="seq-fragment-save-btn"
+                    onClick={() => {
+                      const loopSpec: FlowStepLoop = { kind: fragmentEditor.kind };
+                      const parsedMax = Number.parseInt(fragmentEditor.maxAttempts, 10);
+                      if (Number.isFinite(parsedMax) && parsedMax > 0) {
+                        loopSpec.maxAttempts = parsedMax;
+                      }
+                      const overVal = fragmentEditor.condition.trim();
+                      if (overVal !== '') loopSpec.over = overVal;
+                      updateFlowStep(fragmentEditor.flowId, fragmentEditor.stepIndex, (prev) => ({
+                        ...prev,
+                        loop: loopSpec,
+                      }));
+                      setFragmentEditor(null);
+                    }}
+                    className="rounded-lg bg-sky-500 px-3 py-1 text-[11px] font-semibold text-slate-950 hover:bg-sky-400"
+                  >
+                    应用
+                  </button>
+                </div>
+              </div>
+            </div>
+          )}
+        </div>
+      )}
+
       {/* 时序图专属右键上下文菜单（支持画布 / 生命线 / 消息行三态） */}
       {contextMenu !== null && (() => {
         const vw = typeof window !== 'undefined' ? window.innerWidth : 1280;
         const vh = typeof window !== 'undefined' ? window.innerHeight : 800;
-        const menuX = Math.min(contextMenu.x, vw - 224);
-        const menuY = Math.min(contextMenu.y, vh - 260);
+        const menuX = Math.min(contextMenu.x, vw - 248);
+        const menuY = Math.min(contextMenu.y, vh - 390);
         const itemBtnClass = `flex w-full items-center gap-2 rounded-lg px-2.5 py-1.5 text-left text-[11.5px] transition ${
           isDark ? 'hover:bg-slate-800/90 text-slate-200' : 'hover:bg-slate-100 text-slate-800'
         }`;
@@ -2290,7 +2870,7 @@ export function SequenceViewCanvas({
             style={{ left: `${Math.max(12, menuX)}px`, top: `${Math.max(12, menuY)}px` }}
             onPointerDown={(e) => e.stopPropagation()}
             onContextMenu={(e) => e.preventDefault()}
-            className={`fixed z-50 w-[212px] rounded-xl border p-1.5 shadow-2xl backdrop-blur-xl ${
+            className={`fixed z-50 w-[236px] rounded-xl border p-1.5 shadow-2xl backdrop-blur-xl ${
               isDark
                 ? 'border-[#1F2937] bg-[#111827]/96 text-slate-200'
                 : 'border-slate-200 bg-white/96 text-slate-800'
@@ -2298,12 +2878,21 @@ export function SequenceViewCanvas({
           >
             {contextMenu.kind === 'message' && resolvedFlow !== undefined && (() => {
               const stepCount = resolvedFlow.steps.length;
+              const currentStep = resolvedFlow.steps[contextMenu.stepIndex];
               const prevStep =
                 contextMenu.stepIndex > 0
                   ? resolvedFlow.steps[contextMenu.stepIndex - 1]
                   : undefined;
               const isParallelWithPrev =
                 prevStep !== undefined && prevStep.order === contextMenu.order;
+              const isFallback = currentStep?.branch === 'fallback';
+              const hasLoop = currentStep?.loop !== undefined;
+              const hasAlt =
+                !hasLoop &&
+                !isFallback &&
+                currentStep?.condition !== undefined &&
+                currentStep.condition.trim() !== '';
+              const relKind = workspace.model.relations[contextMenu.relationId]?.kind;
               return (
                 <>
                   <div className="px-2.5 py-1 font-mono text-[9.5px] uppercase tracking-wider opacity-55">
@@ -2407,6 +2996,98 @@ export function SequenceViewCanvas({
                       </span>
                     </button>
                   )}
+
+                  <div className={dividerCls} />
+                  <div className="px-2.5 py-0.5 font-mono text-[9.5px] uppercase tracking-wider opacity-50">
+                    控制流片段 (Fragment)
+                  </div>
+
+                  <button
+                    type="button"
+                    data-testid="seq-ctx-toggle-fallback"
+                    className={`${itemBtnClass} justify-between`}
+                    onClick={() => {
+                      updateFlowStep(resolvedFlow.id, contextMenu.stepIndex, (prev) => {
+                        const next = { ...prev };
+                        if (isFallback) {
+                          next.branch = relKind === 'async' ? 'async' : 'main';
+                        } else {
+                          next.branch = 'fallback';
+                          delete next.loop;
+                        }
+                        return next;
+                      });
+                      setContextMenu(null);
+                    }}
+                  >
+                    <span className="flex items-center gap-2">
+                      <ShieldAlert className="h-3.5 w-3.5 text-rose-400" />
+                      <span>{isFallback ? '取消降级分支 (FALLBACK)' : '设为降级分支 (FALLBACK)'}</span>
+                    </span>
+                    {isFallback && (
+                      <span className="rounded bg-rose-500/20 px-1 py-0.5 font-mono text-[9px] text-rose-400">
+                        已开
+                      </span>
+                    )}
+                  </button>
+
+                  <button
+                    type="button"
+                    data-testid="seq-ctx-toggle-alt"
+                    className={`${itemBtnClass} justify-between`}
+                    onClick={() => {
+                      setFragmentEditor({
+                        mode: 'alt',
+                        flowId: resolvedFlow.id,
+                        stepIndex: contextMenu.stepIndex,
+                        condition: currentStep?.condition ?? '',
+                        hasExisting: hasAlt,
+                      });
+                      setContextMenu(null);
+                    }}
+                  >
+                    <span className="flex items-center gap-2">
+                      <GitBranch className="h-3.5 w-3.5 text-sky-400" />
+                      <span>{hasAlt ? '编辑条件分支 (ALT)…' : '设为条件分支 (ALT)…'}</span>
+                    </span>
+                    {hasAlt && (
+                      <span className="rounded bg-sky-500/20 px-1 py-0.5 font-mono text-[9px] text-sky-400">
+                        已开
+                      </span>
+                    )}
+                  </button>
+
+                  <button
+                    type="button"
+                    data-testid="seq-ctx-toggle-loop"
+                    className={`${itemBtnClass} justify-between`}
+                    onClick={() => {
+                      setFragmentEditor({
+                        mode: 'loop',
+                        flowId: resolvedFlow.id,
+                        stepIndex: contextMenu.stepIndex,
+                        kind: currentStep?.loop?.kind ?? 'retry',
+                        maxAttempts:
+                          currentStep?.loop?.maxAttempts !== undefined
+                            ? String(currentStep.loop.maxAttempts)
+                            : '3',
+                        condition: currentStep?.loop?.over ?? '',
+                        hasExisting: hasLoop,
+                      });
+                      setContextMenu(null);
+                    }}
+                  >
+                    <span className="flex items-center gap-2">
+                      <Repeat className="h-3.5 w-3.5 text-amber-400" />
+                      <span>{hasLoop ? '编辑循环重试 (LOOP)…' : '设为循环重试 (LOOP)…'}</span>
+                    </span>
+                    {hasLoop && (
+                      <span className="rounded bg-amber-500/20 px-1 py-0.5 font-mono text-[9px] text-amber-400">
+                        已开
+                      </span>
+                    )}
+                  </button>
+
                   <div className={dividerCls} />
                   <button
                     type="button"
@@ -2513,7 +3194,7 @@ export function SequenceViewCanvas({
                     type="button"
                     className={itemBtnClass}
                     onClick={() => {
-                      selectEntity(contextMenu.entityId);
+                      selectEntity(contextMenu.entityId, { openInspector: true });
                       setContextMenu(null);
                     }}
                   >
@@ -2655,78 +3336,33 @@ export function SequenceViewCanvas({
         </div>
       )}
 
-      {/* 时序视图专属悬浮控制条（固定右下角避开顶部 Flow Lens 与左下角缩放胶囊） */}
-      {!zenMode && (
+      {/* 时序视图专属精简编辑条（仅保留创作/编排/保存动作，链路切换与返回统一收口至顶栏单排，零重复零杂乱） */}
+      {!zenMode && resolvedFlow !== undefined && (
         <div
           data-testid="sequence-mode-bar"
-          className={`fixed bottom-11 right-4 z-[25] flex items-center gap-2 rounded-full border px-3 py-1.5 text-xs backdrop-blur-xl shadow-lg ${
+          style={{ bottom: `${drawerOpen ? drawerHeight + 40 : 40}px` }}
+          className={`fixed right-4 z-[25] flex h-10 items-center gap-1.5 rounded-full border px-2 font-sans text-[11px] leading-none backdrop-blur-xl shadow-xl ${
             isDark
-              ? 'border-sky-500/35 bg-[#111827]/92 text-slate-200'
-              : 'border-sky-500/35 bg-white/95 text-slate-800'
+              ? 'border-sky-500/35 bg-[#111827]/94 text-slate-200 shadow-black/45'
+              : 'border-sky-500/35 bg-white/95 text-slate-800 shadow-slate-900/10'
           }`}
         >
-          {isTransientPreview && (
-            <button
-              type="button"
-              data-testid="exit-sequence-preview-btn"
-              onClick={() => setSequencePreviewMode(false)}
-              className="inline-flex items-center gap-1 rounded-full bg-sky-500/20 px-2.5 py-0.5 font-mono text-[11px] font-medium text-sky-400 hover:bg-sky-500/30"
-            >
-              <ArrowLeft className="h-3 w-3" />
-              <span>返回架构图</span>
-            </button>
-          )}
+          <button
+            type="button"
+            data-testid="seq-add-participant-btn"
+            onClick={() => setParticipantPickerOpen((open) => !open)}
+            className={`inline-flex h-7 shrink-0 items-center gap-1 rounded-full border px-2.5 text-[11px] font-medium leading-none transition ${
+              participantPickerOpen
+                ? 'border-sky-400 bg-sky-500/25 text-sky-300'
+                : 'border-sky-500/35 bg-sky-500/12 text-sky-400 hover:bg-sky-500/22'
+            }`}
+            title="向当前时序图添加参与者生命线（也可在画布右键菜单添加）"
+          >
+            <UserPlus className="h-3.5 w-3.5 shrink-0" />
+            <span className="leading-none">参与者</span>
+          </button>
 
-          <span className="inline-flex items-center gap-1 font-mono text-[10.5px] font-semibold text-sky-400">
-            <Route className="h-3.5 w-3.5" />
-            <span>时序图</span>
-          </span>
-
-          {allFlows.length > 0 && (
-            <select
-              value={resolvedFlowId ?? ''}
-              onChange={(e) => {
-                const nextId = e.target.value;
-                setActiveFlow(nextId || null);
-                if (!isTransientPreview && activeView?.kind === 'flow' && nextId !== '') {
-                  updateActiveView(
-                    (prev) => ({ ...prev, defaultFlowId: nextId }),
-                    `切换时序视图默认链路`,
-                  );
-                }
-              }}
-              className={`rounded-full border px-2 py-0.5 font-mono text-[11px] outline-none ${
-                isDark
-                  ? 'border-slate-700 bg-[#0B0F17] text-slate-100'
-                  : 'border-slate-300 bg-slate-50 text-slate-900'
-              }`}
-            >
-              {allFlows.map((f) => (
-                <option key={f.id} value={f.id}>
-                  {f.name} ({f.steps.length} 步)
-                </option>
-              ))}
-            </select>
-          )}
-
-          {resolvedFlow !== undefined && (
-            <button
-              type="button"
-              data-testid="seq-add-participant-btn"
-              onClick={() => setParticipantPickerOpen((open) => !open)}
-              className={`inline-flex items-center gap-1 rounded-full border px-2 py-0.5 font-mono text-[10.5px] transition ${
-                participantPickerOpen
-                  ? 'border-sky-400 bg-sky-500/25 text-sky-300'
-                  : 'border-sky-500/35 bg-sky-500/12 text-sky-400 hover:bg-sky-500/22'
-              }`}
-              title="向当前时序图添加参与者生命线（也可在画布右键菜单添加）"
-            >
-              <UserPlus className="h-3 w-3" />
-              <span>参与者</span>
-            </button>
-          )}
-
-          {resolvedFlow !== undefined && layout !== null && layout.lifelines.length > 0 && (
+          {layout !== null && layout.lifelines.length > 0 && (
             <button
               type="button"
               data-testid="seq-quick-add-step-btn"
@@ -2740,37 +3376,43 @@ export function SequenceViewCanvas({
                   parallelWithPrevious: false,
                 });
               }}
-              className="inline-flex items-center gap-1 rounded-full border border-sky-500/35 bg-sky-500/12 px-2 py-0.5 font-mono text-[10.5px] text-sky-400 hover:bg-sky-500/22"
+              className="inline-flex h-7 shrink-0 items-center gap-1 rounded-full border border-sky-500/35 bg-sky-500/12 px-2.5 text-[11px] font-medium leading-none text-sky-400 transition hover:bg-sky-500/22"
               title="新增一条消息步骤（也可直接按住生命线拖拽连线）"
             >
-              <Plus className="h-3 w-3" />
-              <span>消息</span>
+              <Plus className="h-3.5 w-3.5 shrink-0" />
+              <span className="leading-none">消息</span>
             </button>
           )}
 
-          {resolvedFlow !== undefined && (
-            <button
-              type="button"
-              onClick={() => {
-                setActiveFlow(resolvedFlow.id);
-                setFlowEditorOpen(true);
-              }}
-              className="inline-flex items-center gap-1 rounded-full border border-slate-500/30 px-2 py-0.5 font-mono text-[10.5px] hover:bg-slate-500/15"
-            >
-              <Pencil className="h-3 w-3" />
-              <span>编排步骤</span>
-            </button>
-          )}
+          <span
+            className={`mx-0.5 h-4 w-px shrink-0 ${isDark ? 'bg-slate-700/80' : 'bg-slate-300'}`}
+          />
 
-          {isTransientPreview && resolvedFlow !== undefined && (
+          <button
+            type="button"
+            onClick={() => {
+              setActiveFlow(resolvedFlow.id);
+              setFlowEditorOpen(true);
+            }}
+            className={`inline-flex h-7 shrink-0 items-center gap-1 rounded-full border px-2.5 text-[11px] font-medium leading-none transition ${
+              isDark
+                ? 'border-slate-700 text-slate-200 hover:bg-slate-800/80'
+                : 'border-slate-300 text-slate-700 hover:bg-slate-100'
+            }`}
+          >
+            <Pencil className="h-3.5 w-3.5 shrink-0 opacity-80" />
+            <span className="leading-none">编排步骤</span>
+          </button>
+
+          {isTransientPreview && (
             <button
               type="button"
               onClick={handleSaveAsSequenceView}
-              className="inline-flex items-center gap-1 rounded-full border border-emerald-500/35 bg-emerald-500/15 px-2 py-0.5 font-mono text-[10.5px] text-emerald-400 hover:bg-emerald-500/25"
+              className="inline-flex h-7 shrink-0 items-center gap-1 rounded-full border border-emerald-500/40 bg-emerald-500/15 px-2.5 text-[11px] font-medium leading-none text-emerald-400 transition hover:bg-emerald-500/25"
               title="将该时序图保存为独立 views/*.view.yaml 文档"
             >
-              <Plus className="h-3 w-3" />
-              <span>存为时序视图</span>
+              <Plus className="h-3.5 w-3.5 shrink-0" />
+              <span className="leading-none">存为时序视图</span>
             </button>
           )}
         </div>

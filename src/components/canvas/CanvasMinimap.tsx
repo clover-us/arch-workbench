@@ -3,6 +3,7 @@ import { X } from 'lucide-react';
 import { measureCardBounds } from '../../core/engine/router';
 import { ENTITY_ACCENT_COLORS } from '../../core/schema/constants';
 import type { SemanticModel, ViewDocument, ViewportState } from '../../core/schema/types';
+import { useWorkspaceStore } from '../../store/useWorkspaceStore';
 
 interface CanvasMinimapProps {
   model: SemanticModel;
@@ -123,13 +124,21 @@ export function CanvasMinimap({
     }
   };
 
+  const hasRightPanel = useWorkspaceStore(
+    (s) =>
+      (s.inspectorOpen && (s.selectedEntityId !== null || s.selectedEdgeId !== null)) ||
+      (s.flowEditorOpen && s.activeFlowId !== null),
+  );
   const isDark = theme === 'dark';
 
   return (
     <div
       data-testid="canvas-minimap"
-      style={{ bottom: `${bottomOffset}px` }}
-      className={`fixed left-4 z-30 overflow-hidden rounded-xl border backdrop-blur-xl select-none ${
+      style={{
+        bottom: `${bottomOffset}px`,
+        right: `${hasRightPanel ? 304 : 16}px`,
+      }}
+      className={`fixed z-30 overflow-hidden rounded-xl border backdrop-blur-xl select-none ${
         isDark
           ? 'border-[#1F2937] bg-[#0F172A]/90 text-slate-300 shadow-2xl shadow-black/50'
           : 'border-slate-200 bg-white/95 text-slate-700 shadow-xl shadow-slate-900/10'

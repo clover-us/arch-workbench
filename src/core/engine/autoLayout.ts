@@ -23,7 +23,7 @@ import { canPlaceEntityInView } from './viewRules';
 
 export type LayoutDirection = 'LR' | 'TB';
 export type SmartLayoutDirection = LayoutDirection | 'auto';
-export type LayoutStrategy = 'auto' | 'semantic' | 'compact_bfs' | 'topo';
+export type LayoutStrategy = 'auto' | 'architectural' | 'semantic' | 'compact_bfs' | 'topo';
 
 export interface AutoLayoutOptions {
   /** 主流向：LR（左→右，默认架构图）或 TB（上→下） */
@@ -58,7 +58,7 @@ export interface AutoLayoutResult {
   lod: LodLevel;
 }
 
-type ConcreteStrategy = 'semantic' | 'compact_bfs' | 'topo';
+type ConcreteStrategy = 'architectural' | 'semantic' | 'compact_bfs' | 'topo';
 
 interface LayoutGraph {
   targetIds: string[];
@@ -118,6 +118,28 @@ function rolePriorityRank(kind: EntityKind): number {
     case 'domain':
       return 0;
   }
+}
+
+/**
+ * L3 服务内部组件的语义分层顺序：
+ * Handler/API 接入层 (0) -> Domain 核心业务层 (1) -> Async Worker / Repository 持久化层 (2)
+ */
+function componentSubRank(entity: Entity | undefined): number {
+  if (entity === undefined || entity.kind !== 'component') return 1;
+  const text = `${entity.name} ${entity.spec?.responsibility ?? ''} ${entity.summary ?? ''}`.toLowerCase();
+  if (/(handler|controller|api|endpoint|router|ingress|接入|入口|路由)/.test(text)) {
+    return 0;
+  }
+  if (/(repo|repository|dao|store|storage|mapper|persistence|仓储|持久化|数据)/.test(text)) {
+    return 2;
+  }
+  if (/(worker|consumer|job|cron|scheduler|async|queue|异步|消费|任务)/.test(text)) {
+    return 2;
+  }
+  if (/(domain|service|engine|orchestrator|usecase|核心|领域|业务|编排)/.test(text)) {
+    return 1;
+  }
+  return 1;
 }
 
 function rectsCollide(a: Rect, b: Rect, pad: number): boolean {
@@ -347,6 +369,161 @@ function assignCompactBfsLayers(
 }
 
 /**
+ * 策略 0：经典架构层级分层（入口层 -> 业务服务层 -> 独立数据/消息基础设施层；L3 自动按 Handler/Domain/Worker+Repo 整洁架构分层）
+ * 让业务调用流严格自左向右（或自上向下）推进，基础设施存储与事件总线独立成列，避免“4 张混杂卡挤在同一列 + 同列垂直绕线”。
+ */
+function assignArchitecturalLayers(
+  model: SemanticModel,
+  graph: LayoutGraph,
+): Map<string, number> {
+  const layerOf = new Map<string, number>();
+  const { targetIds, primaryOut, primaryIn, allIn, allOut } = graph;
+
+  // L3 服务内部组件视图（全部或绝大多数为 component）：按 Clean Architecture 职责 + 边方向智能分层
+  const compCount = targetIds.filter((id) => model.entities[id]?.kind === 'component').length;
+  if (compCount > 0 && compCount >= Math.ceil(targetIds.length * 0.7)) {
+    const hasEdges = targetIds.some(
+      (id) => (primaryOut.get(id)?.size ?? 0) > 0 || (primaryIn.get(id)?.size ?? 0) > 0,
+    );
+    for (const id of targetIds) {
+      const ent = model.entities[id];
+      const rank =
+        ent?.kind === 'component'
+          ? componentSubRank(ent)
+          : Math.min(2, rolePriorityRank(ent?.kind ?? 'component'));
+      layerOf.set(id, rank);
+    }
+    if (hasEdges) {
+      // 按主干边顺推 2 轮，让显式调用链方向优先于静态命名（限制在 0..3 层）
+      for (let iter = 0; iter < 2; iter += 1) {
+        for (const u of targetIds) {
+          const lu = layerOf.get(u) ?? 0;
+          for (const v of primaryOut.get(u) ?? []) {
+            if (primaryOut.get(v)?.has(u)) continue;
+            const lv = layerOf.get(v) ?? 0;
+            if (lv <= lu && lu < 3) {
+              layerOf.set(v, lu + 1);
+            }
+          }
+        }
+      }
+    }
+    return layerOf;
+  }
+
+  // 1. 入口层（external / gateway）固定在 Tier 0
+  const entryIds: string[] = [];
+  for (const id of targetIds) {
+    const kind = model.entities[id]?.kind;
+    if (kind === 'external' || kind === 'gateway') {
+      layerOf.set(id, 0);
+      entryIds.push(id);
+    }
+  }
+
+  // 2. 业务服务 / 组件从入口做 BFS 最短跳数分层（不含 database / cache / queue）
+  const distFromEntry = new Map<string, number>();
+  const bfs: string[] = [];
+  if (entryIds.length > 0) {
+    for (const id of entryIds) {
+      distFromEntry.set(id, 0);
+      bfs.push(id);
+    }
+  } else {
+    const svcSeeds = targetIds
+      .filter((id) => {
+        const k = model.entities[id]?.kind;
+        return (k === 'service' || k === 'component') && (primaryIn.get(id)?.size ?? 0) === 0;
+      })
+      .sort(compareAscii);
+    for (const id of svcSeeds) {
+      distFromEntry.set(id, 1);
+      bfs.push(id);
+    }
+  }
+
+  let head = 0;
+  while (head < bfs.length) {
+    const u = bfs[head];
+    head += 1;
+    if (u === undefined) continue;
+    const du = distFromEntry.get(u) ?? 0;
+    for (const v of Array.from(primaryOut.get(u) ?? []).sort(compareAscii)) {
+      const vk = model.entities[v]?.kind;
+      if (vk === 'database' || vk === 'cache' || vk === 'queue') continue;
+      if (!distFromEntry.has(v)) {
+        distFromEntry.set(v, du + 1);
+        bfs.push(v);
+      }
+    }
+  }
+
+  const serviceIds: string[] = [];
+  for (const id of targetIds) {
+    if (layerOf.has(id)) continue;
+    const kind = model.entities[id]?.kind ?? 'service';
+    if (kind === 'service' || kind === 'component') {
+      serviceIds.push(id);
+      const d = distFromEntry.get(id);
+      if (d !== undefined) {
+        layerOf.set(id, Math.max(1, Math.min(3, d)));
+      } else {
+        const hasUpstream = (primaryIn.get(id)?.size ?? 0) > 0;
+        layerOf.set(id, hasUpstream ? 2 : 1);
+      }
+    }
+  }
+
+  // 打破业务服务之间的同层单向依赖边，让主调用流保持清晰前进方向
+  for (let pass = 0; pass < 2; pass += 1) {
+    for (const u of serviceIds) {
+      const lu = layerOf.get(u) ?? 1;
+      for (const v of primaryOut.get(u) ?? []) {
+        const vk = model.entities[v]?.kind;
+        if (vk !== 'service' && vk !== 'component') continue;
+        if (primaryOut.get(v)?.has(u)) continue;
+        const lv = layerOf.get(v) ?? 1;
+        if (lv === lu && lu < 3) {
+          layerOf.set(v, lu + 1);
+        }
+      }
+    }
+  }
+
+  let maxServiceTier = 1;
+  for (const id of serviceIds) {
+    maxServiceTier = Math.max(maxServiceTier, layerOf.get(id) ?? 1);
+  }
+
+  // 3. 基础设施骨干层（database / cache / queue）：独立成列置于业务服务下游，避免与服务混杂挤墙
+  const infraIds = targetIds.filter((id) => !layerOf.has(id));
+  const useDedicatedInfraColumn = serviceIds.length >= 2 && maxServiceTier <= 2;
+  for (const id of infraIds) {
+    const callers = Array.from(allIn.get(id) ?? []).filter((c) => layerOf.has(c));
+    const consumers = Array.from(allOut.get(id) ?? []).filter((c) => layerOf.has(c));
+    let maxCaller = 1;
+    for (const c of callers) {
+      maxCaller = Math.max(maxCaller, layerOf.get(c) ?? 1);
+    }
+    if (useDedicatedInfraColumn) {
+      layerOf.set(id, Math.max(maxServiceTier + 1, maxCaller + 1));
+    } else if (callers.length > 0) {
+      layerOf.set(id, maxCaller + 1);
+    } else if (consumers.length > 0) {
+      let minCons = maxServiceTier;
+      for (const c of consumers) {
+        minCons = Math.min(minCons, layerOf.get(c) ?? maxServiceTier);
+      }
+      layerOf.set(id, Math.max(1, minCons));
+    } else {
+      layerOf.set(id, maxServiceTier + 1);
+    }
+  }
+
+  return layerOf;
+}
+
+/**
  * 策略 B：语义架构层级分层（入口 -> 核心服务 -> 下游服务/消息总线 -> 紧邻存储层）
  * 贴合架构师手绘 C4 / 微服务分层图的阅读习惯。
  */
@@ -431,10 +608,11 @@ function assignSemanticLayers(
       for (const p of producers) {
         maxProd = Math.max(maxProd, layerOf.get(p) ?? 1);
       }
-      // 若生产者与消费者都在同一层（如都在 Tier 2），MQ 放到同层相邻位避免无谓拉长宽度
+      // 优先将 MQ 置于生产者下游一层，避免与生产者挤在同一列产生垂直绕线
       const consumerLayers = consumers.map((c) => layerOf.get(c) ?? 2);
       const maxCons = consumerLayers.length > 0 ? Math.max(...consumerLayers) : maxProd;
-      const targetTier = maxProd >= 2 && maxCons <= maxProd ? maxProd : Math.min(3, maxProd + 1);
+      const targetTier =
+        maxProd >= 3 && maxCons <= maxProd ? maxProd : Math.min(4, maxProd + 1);
       layerOf.set(id, targetTier);
     } else {
       layerOf.set(id, 2);
@@ -840,16 +1018,26 @@ function runConcreteAutoLayout(
 
   // 1. 按选定策略分层
   const layerOf =
-    strategy === 'semantic' && view.kind !== 'er'
-      ? assignSemanticLayers(model, graph)
-      : strategy === 'topo'
-        ? assignTopoLayers(model, view, graph)
-        : assignCompactBfsLayers(model, view, graph);
+    strategy === 'architectural' && view.kind !== 'er'
+      ? assignArchitecturalLayers(model, graph)
+      : strategy === 'semantic' && view.kind !== 'er'
+        ? assignSemanticLayers(model, graph)
+        : strategy === 'topo'
+          ? assignTopoLayers(model, view, graph)
+          : assignCompactBfsLayers(model, view, graph);
 
   const layers = buildCompactLayers(targetIds, layerOf);
 
   // 2. 层内排序（交叉最小化 + 同层邻接 + 分组连续）
   orderNodesWithinLayers(model, layers, graph);
+
+  // 记录最终层号（用于跨层边密度统计与动态走廊宽度计算）
+  const finalLayerOf = new Map<string, number>();
+  layers.forEach((layer, lIdx) => {
+    for (const id of layer) {
+      finalLayerOf.set(id, lIdx);
+    }
+  });
 
   // 3. 精确卡片尺寸
   const sizeById = new Map<string, { width: number; height: number }>();
@@ -865,12 +1053,37 @@ function runConcreteAutoLayout(
     });
   }
 
-  // 4. 以最宽/最密层为锚点向两侧做邻居居中对齐（大幅减少折线拐点，让核心节点自然居中于扇出群）
+  // 4. 自适应边密度通道间距 + 多轮双向坐标松弛 + 1-to-1 直线中轴对齐
   const isLR = direction === 'LR';
+  const maxNodesInAnyLayer = layers.reduce((m, l) => Math.max(m, l.length), 0);
+  const effectiveNodeGap =
+    options.nodeGap !== undefined
+      ? nodeGap
+      : isLR && layers.length >= 4 && maxNodesInAnyLayer <= 2
+        ? Math.max(nodeGap, 116)
+        : isLR && layers.length >= 4 && maxNodesInAnyLayer === 3
+          ? Math.max(nodeGap, 78)
+          : nodeGap;
   const primarySize = (id: string): number =>
     isLR ? (sizeById.get(id)?.width ?? 224) : (sizeById.get(id)?.height ?? 88);
   const secondarySize = (id: string): number =>
     isLR ? (sizeById.get(id)?.height ?? 88) : (sizeById.get(id)?.width ?? 224);
+
+  // 同一层相邻节点跨 VisualGroup / 跨 Domain 时自动增加视觉呼吸分隔
+  const extraGroupGap = isLR ? 44 : 48;
+  const gapBetweenInLayer = (prevId: string, currId: string): number => {
+    const gPrev = graph.groupIdOf.get(prevId) ?? '';
+    const gCurr = graph.groupIdOf.get(currId) ?? '';
+    if (gPrev !== gCurr && (gPrev !== '' || gCurr !== '')) {
+      return effectiveNodeGap + extraGroupGap;
+    }
+    const pPrev = model.entities[prevId]?.parentId ?? '';
+    const pCurr = model.entities[currId]?.parentId ?? '';
+    if (pPrev !== pCurr && (pPrev !== '' || pCurr !== '')) {
+      return effectiveNodeGap + Math.round(extraGroupGap * 0.75);
+    }
+    return effectiveNodeGap;
+  };
 
   const layerPrimarySpan = layers.map((layer) => {
     let maxS = isLR ? 180 : 84;
@@ -882,19 +1095,51 @@ function runConcreteAutoLayout(
 
   const layerSecondarySpan = layers.map((layer) => {
     let sum = 0;
-    layer.forEach((id, idx) => {
+    for (let idx = 0; idx < layer.length; idx += 1) {
+      const id = layer[idx];
+      if (id === undefined) continue;
       sum += secondarySize(id);
-      if (idx > 0) sum += nodeGap;
-    });
+      if (idx > 0) {
+        const prevId = layer[idx - 1];
+        sum += prevId !== undefined ? gapBetweenInLayer(prevId, id) : nodeGap;
+      }
+    }
     return sum;
   });
 
-  // 计算每层主轴起点
+  // 按每对相邻层之间的边密度动态扩充走廊宽度（繁忙扇出通道自动留足协议标签空间，简单单边通道保持紧凑）
+  const hasExplicitLayerGap = options.layerGap !== undefined;
   const layerPrimaryStart: number[] = [];
   let pCursor = isLR ? originX : originY;
   for (let l = 0; l < layers.length; l += 1) {
     layerPrimaryStart.push(pCursor);
-    pCursor = snapToGrid(pCursor + (layerPrimarySpan[l] ?? 200) + layerGap, gridSize);
+    let adaptiveGap = layerGap;
+    if (!hasExplicitLayerGap && l + 1 < layers.length) {
+      let directEdges = 0;
+      let bypassEdges = 0;
+      for (const [u, outs] of graph.allOut.entries()) {
+        const lu = finalLayerOf.get(u);
+        if (lu === undefined) continue;
+        for (const v of outs) {
+          const lv = finalLayerOf.get(v);
+          if (lv === undefined || lu === lv) continue;
+          const lo = Math.min(lu, lv);
+          const hi = Math.max(lu, lv);
+          if (lo === l && hi === l + 1) {
+            directEdges += 1;
+          } else if (lo <= l && hi >= l + 1) {
+            bypassEdges += 1;
+          }
+        }
+      }
+      const baseGap = isLR ? 112 : 100;
+      const densityBonus = Math.min(
+        110,
+        Math.max(0, directEdges - 2) * 18 + bypassEdges * 14,
+      );
+      adaptiveGap = snapToGrid(baseGap + densityBonus, gridSize);
+    }
+    pCursor = snapToGrid(pCursor + (layerPrimarySpan[l] ?? 200) + adaptiveGap, gridSize);
   }
 
   // 找到次轴跨度最大的锚点层
@@ -910,14 +1155,20 @@ function runConcreteAutoLayout(
   const secPosOf = new Map<string, number>();
   const secCenterOf = new Map<string, number>();
 
-  // 落位锚点层
+  // 落位锚点层（含分组呼吸间距）
   const anchorLayer = layers[anchorIdx] ?? [];
   let aCursor = 0;
-  for (const id of anchorLayer) {
+  for (let i = 0; i < anchorLayer.length; i += 1) {
+    const id = anchorLayer[i];
+    if (id === undefined) continue;
+    if (i > 0) {
+      const prevId = anchorLayer[i - 1];
+      aCursor += prevId !== undefined ? gapBetweenInLayer(prevId, id) : nodeGap;
+    }
     const s = secondarySize(id);
     secPosOf.set(id, aCursor);
     secCenterOf.set(id, aCursor + s / 2);
-    aCursor += s + nodeGap;
+    aCursor += s;
   }
 
   const placeLayerAligned = (layerIdx: number): void => {
@@ -928,28 +1179,40 @@ function runConcreteAutoLayout(
 
     const desiredStarts: number[] = [];
     let fallbackCursor = fallbackStart;
-    for (const id of layer) {
+    for (let i = 0; i < layer.length; i += 1) {
+      const id = layer[i];
+      if (id === undefined) continue;
+      if (i > 0) {
+        const prevId = layer[i - 1];
+        fallbackCursor += prevId !== undefined ? gapBetweenInLayer(prevId, id) : nodeGap;
+      }
       const s = secondarySize(id);
-      const placedNbrCenters: number[] = [];
-      for (const n of graph.allIn.get(id) ?? []) {
+      let weightedSum = 0;
+      let totalWeight = 0;
+
+      const accumulateNbr = (n: string): void => {
         const c = secCenterOf.get(n);
-        if (c !== undefined) placedNbrCenters.push(c);
-      }
-      for (const n of graph.allOut.get(id) ?? []) {
-        const c = secCenterOf.get(n);
-        if (c !== undefined) placedNbrCenters.push(c);
-      }
-      if (placedNbrCenters.length > 0) {
-        const avgCenter =
-          placedNbrCenters.reduce((acc, v) => acc + v, 0) / placedNbrCenters.length;
+        const nl = finalLayerOf.get(n);
+        if (c === undefined || nl === undefined || nl === layerIdx) return;
+        // 紧邻层邻居赋予高权重 1.0，跨多层绕行边降权至 0.35，避免主干被长边拉歪
+        const w = Math.abs(nl - layerIdx) === 1 ? 1.0 : 0.35;
+        weightedSum += c * w;
+        totalWeight += w;
+      };
+
+      for (const n of graph.allIn.get(id) ?? []) accumulateNbr(n);
+      for (const n of graph.allOut.get(id) ?? []) accumulateNbr(n);
+
+      if (totalWeight > 0) {
+        const avgCenter = weightedSum / totalWeight;
         desiredStarts.push(avgCenter - s / 2);
       } else {
         desiredStarts.push(fallbackCursor);
       }
-      fallbackCursor += s + nodeGap;
+      fallbackCursor += s;
     }
 
-    // 顺序防重叠排布
+    // 顺序防重叠排布（含分组呼吸间距）
     const actualStarts: number[] = [];
     for (let i = 0; i < layer.length; i += 1) {
       const id = layer[i];
@@ -960,7 +1223,8 @@ function runConcreteAutoLayout(
       } else {
         const prevId = layer[i - 1];
         const prevStart = actualStarts[i - 1] ?? 0;
-        const prevEnd = prevStart + (prevId !== undefined ? secondarySize(prevId) : 88) + nodeGap;
+        const gap = prevId !== undefined ? gapBetweenInLayer(prevId, id) : nodeGap;
+        const prevEnd = prevStart + (prevId !== undefined ? secondarySize(prevId) : 88) + gap;
         actualStarts.push(Math.max(desired, prevEnd));
       }
     }
@@ -988,11 +1252,49 @@ function runConcreteAutoLayout(
     }
   };
 
+  // 初始由锚点层向两侧展开
   for (let l = anchorIdx - 1; l >= 0; l -= 1) {
     placeLayerAligned(l);
   }
   for (let l = anchorIdx + 1; l < layers.length; l += 1) {
     placeLayerAligned(l);
+  }
+
+  // 2 轮全图双向松弛，让所有层（包括锚点层自身）收敛到最对称、拐点最少的平衡态
+  for (let relax = 0; relax < 2; relax += 1) {
+    for (let l = 0; l < layers.length; l += 1) {
+      placeLayerAligned(l);
+    }
+    for (let l = layers.length - 1; l >= 0; l -= 1) {
+      placeLayerAligned(l);
+    }
+  }
+
+  // 1-to-1 主干直线中轴吸附（如 API Gateway -> Order Service）：仅在单卡片层时精确对齐连接伙伴的中轴，杜绝 10px 阶梯折线
+  for (let l = 0; l < layers.length; l += 1) {
+    const layer = layers[l] ?? [];
+    if (layer.length !== 1) continue;
+    const onlyId = layer[0];
+    if (onlyId === undefined) continue;
+    const adjNbrs: string[] = [];
+    for (const n of graph.allOut.get(onlyId) ?? []) {
+      const nl = finalLayerOf.get(n);
+      if (nl !== undefined && Math.abs(nl - l) === 1) adjNbrs.push(n);
+    }
+    for (const n of graph.allIn.get(onlyId) ?? []) {
+      const nl = finalLayerOf.get(n);
+      if (nl !== undefined && Math.abs(nl - l) === 1) adjNbrs.push(n);
+    }
+    const uniqueAdj = Array.from(new Set(adjNbrs));
+    if (uniqueAdj.length === 1) {
+      const partnerId = uniqueAdj[0];
+      const partnerCenter = partnerId !== undefined ? secCenterOf.get(partnerId) : undefined;
+      if (partnerCenter !== undefined) {
+        const s = secondarySize(onlyId);
+        secPosOf.set(onlyId, partnerCenter - s / 2);
+        secCenterOf.set(onlyId, partnerCenter);
+      }
+    }
   }
 
   // 归一化次轴起点到 originY (LR) / originX (TB)
@@ -1096,12 +1398,12 @@ function runConcreteAutoLayout(
     }
   }
 
-  // 6. 重排后自动贴合 VisualGroup 分组外框
+  // 6. 重排后自动贴合 VisualGroup 分组外框（更充裕的标题与底部留白）
   let nextVisualGroups = view.visualGroups;
   if (view.visualGroups !== undefined && view.visualGroups.length > 0) {
-    const padX = 32;
-    const padTop = 40;
-    const padBottom = 28;
+    const padX = 36;
+    const padTop = 44;
+    const padBottom = 30;
     nextVisualGroups = view.visualGroups.map((group) => {
       const memberIds = graph.groupMembersByGroupId.get(group.id) ?? [];
       if (memberIds.length === 0) return structuredClone(group);
@@ -1170,11 +1472,16 @@ function runConcreteAutoLayout(
   };
 }
 
+interface CandidateScoreDetail {
+  score: number;
+  hasRoutingDefect: boolean;
+}
+
 function scoreLayoutCandidate(
   model: SemanticModel,
   origView: ViewDocument,
   candidate: AutoLayoutResult,
-): number {
+): CandidateScoreDetail {
   const nodeEntries = Object.entries(candidate.view.nodes).filter(
     ([nid]) => model.entities[nid] !== undefined && model.entities[nid]?.kind !== 'domain',
   );
@@ -1210,11 +1517,19 @@ function scoreLayoutCandidate(
   const spanW = Number.isFinite(minX) ? Math.max(1, maxX - minX) : 1;
   const spanH = Number.isFinite(minY) ? Math.max(1, maxY - minY) : 1;
   const aspectRatio = spanW / spanH;
-  const idealAspect = candidate.view.kind === 'er' ? 1.45 : 1.65;
-  const logRatioErr = Math.abs(Math.log(aspectRatio / idealAspect));
-  // 强力惩罚极端细长竖条（aspect < 0.65）或超宽拉面条（aspect > 3.5）
-  const aspectPenalty = Math.pow(logRatioErr, 1.5) * 280;
-  const areaPenalty = (spanW * spanH) / 140000;
+  const idealMinAspect = candidate.view.kind === 'er' ? 1.1 : 1.25;
+  const idealMaxAspect = candidate.view.kind === 'er' ? 2.4 : 3.4;
+  // 黄金宽屏舒适区（1.25..3.4）仅施加极轻的居中微调；超出舒适区才按幂次强力惩罚细长竖条或极端拉面条
+  let aspectPenalty = 0;
+  if (aspectRatio < idealMinAspect) {
+    aspectPenalty = Math.pow(Math.log(idealMinAspect / aspectRatio), 1.5) * 320;
+  } else if (aspectRatio > idealMaxAspect) {
+    aspectPenalty = Math.pow(Math.log(aspectRatio / idealMaxAspect), 1.5) * 260;
+  } else {
+    const mid = (idealMinAspect + idealMaxAspect) / 2;
+    aspectPenalty = Math.abs(Math.log(aspectRatio / mid)) * 22;
+  }
+  const areaPenalty = (spanW * spanH) / 180000;
 
   // 强力惩罚退化的“每层 1 张卡”单列面条链（如 6 节点分成 5-6 层）
   const idealMaxLayers = Math.max(2, Math.ceil(Math.sqrt(nodeCount)) + 1);
@@ -1222,6 +1537,61 @@ function scoreLayoutCandidate(
     nodeCount >= 4 && candidate.layerCount > idealMaxLayers
       ? (candidate.layerCount - idealMaxLayers) * 240
       : 0;
+
+  // 统计每层节点数分布，惩罚失衡的“单列高墙”（如 1-1-4 挤在同一列）
+  const isLR = candidate.direction === 'LR';
+  const bucketCounts = new Map<number, number>();
+  for (const rect of rects.values()) {
+    const primaryCoord = Math.round((isLR ? rect.x + rect.width / 2 : rect.y + rect.height / 2) / 140);
+    bucketCounts.set(primaryCoord, (bucketCounts.get(primaryCoord) ?? 0) + 1);
+  }
+  let maxBucketSize = 0;
+  for (const cnt of bucketCounts.values()) {
+    if (cnt > maxBucketSize) maxBucketSize = cnt;
+  }
+  const avgBucketSize = bucketCounts.size > 0 ? nodeCount / bucketCounts.size : nodeCount;
+  const lopsidedWallPenalty =
+    nodeCount >= 5 && maxBucketSize >= 4 && maxBucketSize > avgBucketSize * 1.9
+      ? (maxBucketSize - Math.ceil(avgBucketSize * 1.6)) * 120
+      : 0;
+
+  // 流向可读性评估：奖励笔直同轴主干边、惩罚同列垂直绕线与非异步逆流回退边
+  const projected = projectView(model, candidate.view);
+  let sameLayerEdgeCount = 0;
+  let backwardPrimaryEdgeCount = 0;
+  let alignedStraightEdgeCount = 0;
+  for (const edge of projected.edges) {
+    if (edge.hidden) continue;
+    const sr = rects.get(edge.sourceEntityId);
+    const tr = rects.get(edge.targetEntityId);
+    if (sr === undefined || tr === undefined) continue;
+    const sPrim = isLR ? sr.x + sr.width / 2 : sr.y + sr.height / 2;
+    const tPrim = isLR ? tr.x + tr.width / 2 : tr.y + tr.height / 2;
+    const sSec = isLR ? sr.y + sr.height / 2 : sr.x + sr.width / 2;
+    const tSec = isLR ? tr.y + tr.height / 2 : tr.x + tr.width / 2;
+    const dPrim = tPrim - sPrim;
+    const dSec = Math.abs(tSec - sSec);
+    const primOverlap = isLR
+      ? Math.min(sr.x + sr.width, tr.x + tr.width) - Math.max(sr.x, tr.x) > 10
+      : Math.min(sr.y + sr.height, tr.y + tr.height) - Math.max(sr.y, tr.y) > 10;
+
+    if (primOverlap) {
+      sameLayerEdgeCount += 1;
+    } else {
+      const expectedForward =
+        candidate.view.kind === 'er' && edge.kind === 'foreign_key' ? dPrim < -20 : dPrim > 20;
+      const isQueueAsync =
+        edge.kind === 'async' && model.entities[edge.sourceEntityId]?.kind === 'queue';
+      if (!expectedForward && !isQueueAsync) {
+        backwardPrimaryEdgeCount += 1;
+      }
+      if (dSec <= 6) {
+        alignedStraightEdgeCount += 1;
+      }
+    }
+  }
+  const flowAestheticCost =
+    sameLayerEdgeCount * 165 + backwardPrimaryEdgeCount * 200 - alignedStraightEdgeCount * 32;
 
   // 检查 VisualGroup 重排后是否意外框住了非成员节点
   let groupIntruderCount = 0;
@@ -1264,7 +1634,7 @@ function scoreLayoutCandidate(
   // <= 45 节点视图执行真实 A* 路由与画布可读性评分；超大视图使用快速几何评分防卡顿
   if (nodeCount <= 45) {
     const lint = lintViewCanvas(model, candidate.view, { lod: candidate.lod });
-    return (
+    const score =
       lint.overlapCount * 15000 +
       lint.cardPenetrationCount * 3000 +
       lint.labelCollisionCount * 450 +
@@ -1272,13 +1642,28 @@ function scoreLayoutCandidate(
       lint.totalBends * 14 +
       (lint.totalEdgeLength / 100) * 5 +
       groupIntruderCount * 650 +
+      flowAestheticCost +
+      lopsidedWallPenalty +
       degenerateChainPenalty +
       aspectPenalty +
-      areaPenalty
-    );
+      areaPenalty;
+    return {
+      score,
+      hasRoutingDefect:
+        lint.overlapCount > 0 || lint.cardPenetrationCount > 0 || lint.labelCollisionCount > 0,
+    };
   }
 
-  return groupIntruderCount * 650 + degenerateChainPenalty + aspectPenalty + areaPenalty;
+  return {
+    score:
+      groupIntruderCount * 650 +
+      flowAestheticCost +
+      lopsidedWallPenalty +
+      degenerateChainPenalty +
+      aspectPenalty +
+      areaPenalty,
+    hasRoutingDefect: false,
+  };
 }
 
 function getCandidateStrategiesForView(
@@ -1291,12 +1676,35 @@ function getCandidateStrategiesForView(
   if (view.kind === 'er') {
     return ['compact_bfs', 'topo'];
   }
-  return ['semantic', 'compact_bfs', 'topo'];
+  return ['architectural', 'semantic', 'compact_bfs', 'topo'];
+}
+
+function maybeRefineWithBreathingSpace(
+  model: SemanticModel,
+  view: ViewDocument,
+  best: AutoLayoutResult,
+  bestDetail: CandidateScoreDetail,
+  bestStrategy: ConcreteStrategy,
+  options: AutoLayoutOptions,
+): AutoLayoutResult {
+  const nodeCount = Object.keys(best.view.nodes).length;
+  if (!bestDetail.hasRoutingDefect || nodeCount > 30 || options.layerGap !== undefined) {
+    return best;
+  }
+  const baseLayerGap = best.direction === 'LR' ? 190 : 148;
+  const baseNodeGap = (options.nodeGap ?? (best.direction === 'LR' ? 56 : 64)) + 24;
+  const airyCand = runConcreteAutoLayout(model, view, best.direction, bestStrategy, {
+    ...options,
+    layerGap: baseLayerGap,
+    nodeGap: baseNodeGap,
+  });
+  const airyDetail = scoreLayoutCandidate(model, view, airyCand);
+  return airyDetail.score < bestDetail.score ? airyCand : best;
 }
 
 /**
  * 计算单视图的确定性自动合理布局：
- * - 指定方向（LR / TB）时，自动在语义分层 / 紧致 BFS / 拓扑分层之间择优，彻底杜绝面条链与边穿卡；
+ * - 指定方向（LR / TB）时，自动在经典架构分层 / 语义分层 / 紧致 BFS / 拓扑分层之间择优，彻底杜绝面条链与边穿卡；
  * - 严格遵守 Model/View 物理隔离：仅返回新 ViewDocument，绝不修改 SemanticModel。
  */
 export function computeAutoLayout(
@@ -1311,22 +1719,31 @@ export function computeAutoLayout(
   }
 
   let best: AutoLayoutResult | null = null;
-  let bestScore = Number.POSITIVE_INFINITY;
+  let bestDetail: CandidateScoreDetail = {
+    score: Number.POSITIVE_INFINITY,
+    hasRoutingDefect: false,
+  };
+  let bestStrat: ConcreteStrategy = 'architectural';
+
   for (const strat of strategies) {
     const cand = runConcreteAutoLayout(model, view, direction, strat, options);
-    const sc = scoreLayoutCandidate(model, view, cand);
-    if (sc < bestScore) {
-      bestScore = sc;
+    const detail = scoreLayoutCandidate(model, view, cand);
+    if (detail.score < bestDetail.score) {
+      bestDetail = detail;
       best = cand;
+      bestStrat = strat;
     }
   }
-  return best ?? runConcreteAutoLayout(model, view, direction, 'compact_bfs', options);
+  if (best === null) {
+    return runConcreteAutoLayout(model, view, direction, 'compact_bfs', options);
+  }
+  return maybeRefineWithBreathingSpace(model, view, best, bestDetail, bestStrat, options);
 }
 
 /**
  * 智能最佳布局引擎：
- * 综合评估 LR（左→右）与 TB（上→下）及多套分层策略的真实路由可读性代价
- *（零重叠、零穿卡、最少交叉与折线拐点、紧凑边长、反面条链、黄金宽屏长宽比与分组紧凑度），
+ * 综合评估 LR（左→右）与 TB（上→下）及 4 套架构分层策略的真实路由与美学可读性代价
+ *（零重叠、零穿卡、零同列缠绕、直线对齐、最少交叉与折线拐点、动态边密度走廊、黄金宽屏比例与分组紧凑度），
  * 自动挑选视觉最平衡清晰的最优布局返回。
  */
 export function computeSmartAutoLayout(
@@ -1341,23 +1758,34 @@ export function computeSmartAutoLayout(
 
   const strategies = getCandidateStrategiesForView(view, baseOptions.strategy ?? 'auto');
   let bestLr: AutoLayoutResult | null = null;
-  let bestLrScore = Number.POSITIVE_INFINITY;
+  let bestLrDetail: CandidateScoreDetail = {
+    score: Number.POSITIVE_INFINITY,
+    hasRoutingDefect: false,
+  };
+  let bestLrStrat: ConcreteStrategy = 'architectural';
+
   let bestTb: AutoLayoutResult | null = null;
-  let bestTbScore = Number.POSITIVE_INFINITY;
+  let bestTbDetail: CandidateScoreDetail = {
+    score: Number.POSITIVE_INFINITY,
+    hasRoutingDefect: false,
+  };
+  let bestTbStrat: ConcreteStrategy = 'architectural';
 
   for (const strat of strategies) {
     const lrCand = runConcreteAutoLayout(model, view, 'LR', strat, baseOptions);
-    const lrScore = scoreLayoutCandidate(model, view, lrCand);
-    if (lrScore < bestLrScore) {
-      bestLrScore = lrScore;
+    const lrDetail = scoreLayoutCandidate(model, view, lrCand);
+    if (lrDetail.score < bestLrDetail.score) {
+      bestLrDetail = lrDetail;
       bestLr = lrCand;
+      bestLrStrat = strat;
     }
 
     const tbCand = runConcreteAutoLayout(model, view, 'TB', strat, baseOptions);
-    const tbScore = scoreLayoutCandidate(model, view, tbCand);
-    if (tbScore < bestTbScore) {
-      bestTbScore = tbScore;
+    const tbDetail = scoreLayoutCandidate(model, view, tbCand);
+    if (tbDetail.score < bestTbDetail.score) {
+      bestTbDetail = tbDetail;
       bestTb = tbCand;
+      bestTbStrat = strat;
     }
   }
 
@@ -1365,9 +1793,12 @@ export function computeSmartAutoLayout(
     return bestTb ?? runConcreteAutoLayout(model, view, 'LR', 'compact_bfs', baseOptions);
   }
   if (bestTb === null) {
-    return bestLr;
+    return maybeRefineWithBreathingSpace(model, view, bestLr, bestLrDetail, bestLrStrat, baseOptions);
   }
 
   // 得分明显更优者胜出；相近时优先宽屏阅读更友好的 LR
-  return bestTbScore + 25 < bestLrScore ? bestTb : bestLr;
+  if (bestTbDetail.score + 25 < bestLrDetail.score) {
+    return maybeRefineWithBreathingSpace(model, view, bestTb, bestTbDetail, bestTbStrat, baseOptions);
+  }
+  return maybeRefineWithBreathingSpace(model, view, bestLr, bestLrDetail, bestLrStrat, baseOptions);
 }

@@ -444,4 +444,93 @@ message ChargeRequest { int64 amount = 1; }
     expect(lint.cardPenetrationCount).toBe(0);
     expect(lint.labelCollisionCount).toBe(0);
   });
+
+  it('智能架构布局（architectural）：默认电商 L1 呈现清晰 4 层流向与直线主干，L3 组件按职责自然分层', () => {
+    const seed = createSeedWorkspace();
+    const l1 = seed.views['view_l1_system']!;
+    const smart = computeSmartAutoLayout(seed.model, l1, { direction: 'auto', lod: 'standard' });
+    const lint = lintViewCanvas(seed.model, smart.view, { lod: 'standard' });
+
+    expect(smart.direction).toBe('LR');
+    expect(lint.overlapCount).toBe(0);
+    expect(lint.cardPenetrationCount).toBe(0);
+    expect(lint.labelCollisionCount).toBe(0);
+
+    const nGw = smart.view.nodes['gw_api']!;
+    const nOrder = smart.view.nodes['svc_order']!;
+    const nPay = smart.view.nodes['svc_payment']!;
+    const nInv = smart.view.nodes['svc_inventory']!;
+    const nDb = smart.view.nodes['db_order']!;
+    const nMq = smart.view.nodes['mq_events']!;
+
+    // 入口 -> 核心服务 -> 下游服务 -> 独立基础设施列，不再把 4 张卡挤在同一列
+    expect(nGw.x).toBeLessThan(nOrder.x);
+    expect(nOrder.x).toBeLessThan(nPay.x);
+    expect(nOrder.x).toBeLessThan(nInv.x);
+    expect(nPay.x).toBeLessThan(nMq.x);
+    expect(nOrder.x).toBeLessThan(nDb.x);
+
+    // 1-to-1 主干 API Gateway -> Order Service 保持笔直对齐（Y 差 <= 20px）
+    expect(Math.abs(nGw.y - nOrder.y)).toBeLessThanOrEqual(20);
+
+    // L3 服务内部组件视图：即使尚未连线，也应按 Handler -> Domain -> Worker / Repository 自左向右自动排布
+    const l3Model: SemanticModel = {
+      schemaVersion: '0.2',
+      entities: {
+        svc_order: seed.model.entities['svc_order']!,
+        cmp_handler: {
+          id: 'cmp_handler',
+          kind: 'component',
+          name: 'API Handler',
+          parentId: 'svc_order',
+          spec: { responsibility: 'HTTP / gRPC 入口校验与路由' },
+        },
+        cmp_domain: {
+          id: 'cmp_domain',
+          kind: 'component',
+          name: 'Domain Service',
+          parentId: 'svc_order',
+          spec: { responsibility: '核心业务规则与编排' },
+        },
+        cmp_worker: {
+          id: 'cmp_worker',
+          kind: 'component',
+          name: 'Async Worker',
+          parentId: 'svc_order',
+          spec: { responsibility: '消息消费与异步任务' },
+        },
+        cmp_repo: {
+          id: 'cmp_repo',
+          kind: 'component',
+          name: 'Repository',
+          parentId: 'svc_order',
+          spec: { responsibility: '持久化查询与事务封装' },
+        },
+      },
+      relations: {},
+      flows: {},
+    };
+    const l3View: ViewDocument = {
+      schemaVersion: '0.2',
+      id: 'view_l3_order',
+      name: 'Order Service',
+      kind: 'architecture',
+      rootEntityId: 'svc_order',
+      nodes: {
+        cmp_handler: { x: 200, y: 200 },
+        cmp_domain: { x: 200, y: 200 },
+        cmp_worker: { x: 200, y: 200 },
+        cmp_repo: { x: 200, y: 200 },
+      },
+    };
+    const l3Layout = computeAutoLayout(l3Model, l3View, {
+      direction: 'LR',
+      strategy: 'architectural',
+      lod: 'standard',
+    });
+    expect(l3Layout.view.nodes['cmp_handler']!.x).toBeLessThan(l3Layout.view.nodes['cmp_domain']!.x);
+    expect(l3Layout.view.nodes['cmp_domain']!.x).toBeLessThan(l3Layout.view.nodes['cmp_repo']!.x);
+    expect(l3Layout.view.nodes['cmp_domain']!.x).toBeLessThan(l3Layout.view.nodes['cmp_worker']!.x);
+    expect(lintViewCanvas(l3Model, l3Layout.view, { lod: 'standard' }).overlapCount).toBe(0);
+  });
 });

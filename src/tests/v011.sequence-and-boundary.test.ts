@@ -560,4 +560,29 @@ describe('v0.11 · 业务链路时序图视图 (Sequence View) + 服务内部组
       serialized['views/view_seq_ordered.view.yaml'],
     );
   });
+
+  it('嵌套控制流组合片段（PAR 嵌套 FALLBACK）标题栏与边框严格分层、绝不重叠且不碰撞底部收口', () => {
+    const ws = createSeedWorkspace();
+    const refundFlow = ws.model.flows['flow_refund']!;
+    const layout = computeSequenceLayout(ws.model, refundFlow);
+
+    const parFrame = layout.frames.find((f) => f.kind === 'par');
+    const fallbackFrame = layout.frames.find((f) => f.kind === 'fallback');
+    expect(parFrame).toBeDefined();
+    expect(fallbackFrame).toBeDefined();
+
+    // 外层 PAR 必须完整包住内层 FALLBACK，且两者顶部标题栏间隔 >= 28px（标题高 18px + 10px 留白，彻底杜绝重叠）
+    expect(fallbackFrame!.y - parFrame!.y).toBeGreaterThanOrEqual(28);
+    expect(fallbackFrame!.x - parFrame!.x).toBeGreaterThanOrEqual(16);
+    expect(parFrame!.x + parFrame!.width - (fallbackFrame!.x + fallbackFrame!.width)).toBeGreaterThanOrEqual(
+      16,
+    );
+    expect(parFrame!.y + parFrame!.height - (fallbackFrame!.y + fallbackFrame!.height)).toBeGreaterThanOrEqual(
+      12,
+    );
+
+    // 底部生命线收口框严格位于外层 PAR 底部下方，不发生擦碰
+    const firstFooterY = layout.lifelines[0]!.footerRect.y;
+    expect(firstFooterY).toBeGreaterThanOrEqual(parFrame!.y + parFrame!.height + 24);
+  });
 });

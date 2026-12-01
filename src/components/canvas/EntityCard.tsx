@@ -31,6 +31,7 @@ interface EntityCardProps {
   dragDy: number;
   onPointerDown: (e: React.PointerEvent<SVGGElement>, entityId: string) => void;
   onDoubleClick: (e: React.MouseEvent<SVGGElement>, entityId: string) => void;
+  onDrillDown?: (entityId: string) => void;
   onContextMenu: (e: React.MouseEvent<SVGGElement>, entityId: string) => void;
   onPortPointerDown?: (
     e: React.PointerEvent<SVGCircleElement>,
@@ -131,6 +132,7 @@ export const EntityCard = React.memo(function EntityCard({
   dragDy,
   onPointerDown,
   onDoubleClick,
+  onDrillDown,
   onContextMenu,
   onPortPointerDown,
   onCommitRename,
@@ -584,7 +586,17 @@ export const EntityCard = React.memo(function EntityCard({
                 const pillW = Math.max(44, drillMeta.label.length * 6.2 + 12);
                 const pillX = width - 26 - pillW;
                 return (
-                  <g transform={`translate(${pillX}, 0)`}>
+                  <g
+                    transform={`translate(${pillX}, 0)`}
+                    style={{ cursor: 'pointer' }}
+                    onPointerDown={(e) => e.stopPropagation()}
+                    onDoubleClick={(e) => e.stopPropagation()}
+                    onClick={(e) => {
+                      e.stopPropagation();
+                      onDrillDown?.(entity.id);
+                    }}
+                  >
+                    <title>点击直接下钻子视图</title>
                     <rect
                       x={0}
                       y={0}
