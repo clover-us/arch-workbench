@@ -346,6 +346,16 @@ test.describe('Arch Workbench 核心架构工作台回归套件', () => {
     await page.keyboard.press('Control+z');
     await expect(page.locator('[data-entity-id="svc_order"]')).toBeVisible();
 
+    // 双击 L1 视觉分组/业务域标题胶囊可直接原地改名（不被 pointerCapture 吞掉双击，且保留原大小写）
+    const groupHeader = page.locator('[data-testid^="visual-group-header-"]').first();
+    await expect(groupHeader).toBeVisible();
+    await groupHeader.dblclick();
+    const groupRenameInput = page.getByTestId('visual-group-rename-input');
+    await expect(groupRenameInput).toBeVisible();
+    await groupRenameInput.fill('Trade Core');
+    await groupRenameInput.press('Enter');
+    await expect(groupHeader).toContainText('Trade Core');
+
     assertZeroConsoleErrors(guard);
   });
 });

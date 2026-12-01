@@ -60,6 +60,7 @@ import type {
   VisualGroup,
   WorkspaceState,
 } from '../core/schema/types';
+import { resolveVisualGroupLinkedDomainId } from '../components/canvas/canvasHelpers';
 import { ID_PATTERN, SUPPORTED_SCHEMA_VERSION } from '../core/schema/constants';
 import type { UpdateCheckResult, UpdateDownloadProgress } from '../utils/updateChecker';
 import {
@@ -2877,46 +2878,21 @@ export const useWorkspaceStore = create<WorkspaceStoreState>((set, get) => {
         ),
       );
 
-      // 若用户显式修改了「绑定业务域的分组」标题，自动同步对应业务域实体的 name，确保左侧 L2 视图树与 L2 边界标题实时一致；
-      // 纯视觉分组（非业务域）严格保持 Model / View 物理隔离，绝不脏标 model/*.yaml
+      // 若用户显式修改了「绑定业务域的分组」标题，使用与渲染层完全一致的 resolveVisualGroupLinkedDomainId
+      // 同步更新对应业务域实体的 name，彻底杜绝 L1 改名后被旧 domain.name 覆写弹回；
+      // 纯视觉分组（非业务域）严格返回 undefined，保持 Model / View 物理隔离，绝不脏标 model/*.yaml
       const prevTitle = prevGroup.title.trim();
       const nextTitle = nextGroup.title.trim();
-      if (nextTitle !== '' && nextTitle !== prevTitle) {
-        const prevLower = prevTitle.toLowerCase();
-        let linkedDomainId = Object.values(state.workspace.model.entities).find(
-          (e) => e.kind === 'domain' && e.name.trim().toLowerCase() === prevLower,
-        )?.id;
-        if (linkedDomainId === undefined) {
-          const lod: LodLevel = view.kind === 'er' ? 'detail' : 'standard';
-          const domainCandidates = new Set<string>();
-          for (const [nid, node] of Object.entries(view.nodes)) {
-            const ent = state.workspace.model.entities[nid];
-            if (ent === undefined) continue;
-            const b = measureCardBounds(ent, node.x, node.y, lod, node.collapsed === true);
-            const cx = node.x + (node.width ?? b.width) / 2;
-            const cy = node.y + (node.height ?? b.height) / 2;
-            if (
-              cx >= prevGroup.x &&
-              cx <= prevGroup.x + prevGroup.width &&
-              cy >= prevGroup.y &&
-              cy <= prevGroup.y + prevGroup.height
-            ) {
-              const pId = ent.parentId;
-              if (pId !== undefined && state.workspace.model.entities[pId]?.kind === 'domain') {
-                domainCandidates.add(pId);
-              }
-            }
-          }
-          if (domainCandidates.size === 1) {
-            const candidateId = [...domainCandidates][0]!;
-            const hasL2View = Object.values(state.workspace.views).some(
-              (v) => v.kind === 'architecture' && v.rootEntityId === candidateId,
-            );
-            if (prevGroup.tone === 'violet' || hasL2View) {
-              linkedDomainId = candidateId;
-            }
-          }
-        }
+      const isRenameOp = nextTitle !== prevTitle || (label !== undefined && label.includes('重命名'));
+      if (nextTitle !== '' && isRenameOp) {
+        const lod: LodLevel = view.kind === 'er' ? 'detail' : 'standard';
+        const linkedDomainId = resolveVisualGroupLinkedDomainId(
+          view,
+          prevGroup,
+          state.workspace.model.entities,
+          state.workspace.views,
+          lod,
+        );
         if (linkedDomainId !== undefined) {
           const domEnt = get().workspace.model.entities[linkedDomainId];
           if (domEnt !== undefined && domEnt.name !== nextTitle) {
@@ -3332,6 +3308,27 @@ export const useWorkspaceStore = create<WorkspaceStoreState>((set, get) => {
       if (!Number.isFinite(minX)) return false;
 
       const pad = 32;
+      const targetX = Math.round(minX - pad);
+      const targetY = Math.round(minY - pad);
+      const targetW = Math.round(maxX - minX + pad * 2);
+      const targetH = Math.round(maxY - minY + pad * 2);
+
+      // 防止对同一批选中节点重复叠放完全重合的分组框
+      const existingDuplicate = (view.visualGroups ?? []).find(
+        (g) =>
+          Math.abs(g.x - targetX) <= 6 &&
+          Math.abs(g.y - targetY) <= 6 &&
+          Math.abs(g.width - targetW) <= 12 &&
+          Math.abs(g.height - targetH) <= 12,
+      );
+      if (existingDuplicate !== undefined) {
+        set({
+          lastRuleNotice: `所选节点已存在分组框「${existingDuplicate.title}」，无需重复创建`,
+        });
+        get().clearSelection();
+        return false;
+      }
+
       const existingGroupIds = new Set((view.visualGroups ?? []).map((g) => g.id));
       let gSeq = 1;
       let groupId = `vg_group_${gSeq}`;
@@ -3343,10 +3340,10 @@ export const useWorkspaceStore = create<WorkspaceStoreState>((set, get) => {
       const newGroup: VisualGroup = {
         id: groupId,
         title: mode === 'domain' ? `Domain ${gSeq}` : `Group ${gSeq}`,
-        x: Math.round(minX - pad),
-        y: Math.round(minY - pad),
-        width: Math.round(maxX - minX + pad * 2),
-        height: Math.round(maxY - minY + pad * 2),
+        x: targetX,
+        y: targetY,
+        width: targetW,
+        height: targetH,
         tone: mode === 'domain' ? 'violet' : 'emerald',
       };
 
@@ -3362,6 +3359,7 @@ export const useWorkspaceStore = create<WorkspaceStoreState>((set, get) => {
             nextView,
           ),
         );
+        get().clearSelection();
         return true;
       }
 
@@ -3457,6 +3455,7 @@ export const useWorkspaceStore = create<WorkspaceStoreState>((set, get) => {
         doOps,
         undoOps,
       });
+      get().clearSelection();
       return true;
     },
 

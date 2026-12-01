@@ -628,4 +628,118 @@ message ChargeRequest { int64 amount = 1; }
     expect(tbBoxesDisjoint).toBe(true);
     expect(lintViewCanvas(multiDomainModel, tbRes.view, { lod: 'standard' }).overlapCount).toBe(0);
   });
+
+  it('上游未分组 Web 前端 + 多业务域（PAAS/SAAS）智能自动布局自动选 LR、前端贴左对齐各自网关、域内保持紧致 3 列与齐平域框', () => {
+    const model: SemanticModel = {
+      schemaVersion: '0.2',
+      entities: {
+        dom_paas: { id: 'dom_paas', kind: 'domain', name: 'PAAS' },
+        dom_saas: { id: 'dom_saas', kind: 'domain', name: 'SAAS' },
+        web_platform: { id: 'web_platform', kind: 'service', name: 'platform-manage-web' },
+        web_tenant: { id: 'web_tenant', kind: 'service', name: 'tenant-web' },
+        web_asset: { id: 'web_asset', kind: 'service', name: 'asset-web' },
+        web_tenant_mgr: { id: 'web_tenant_mgr', kind: 'service', name: 'tenant-manage-web' },
+        gw_paas: { id: 'gw_paas', kind: 'gateway', name: 'gateway', parentId: 'dom_paas' },
+        svc_authz_p: { id: 'svc_authz_p', kind: 'service', name: 'authz-server', parentId: 'dom_paas' },
+        svc_platform: { id: 'svc_platform', kind: 'service', name: 'platform-admin', parentId: 'dom_paas' },
+        db_platform: { id: 'db_platform', kind: 'database', name: 'platform_db', parentId: 'dom_paas' },
+        gw_ingress: { id: 'gw_ingress', kind: 'gateway', name: 'Ingress', parentId: 'dom_paas' },
+        gw_saas: { id: 'gw_saas', kind: 'gateway', name: 'gateway', parentId: 'dom_saas' },
+        svc_tenant: { id: 'svc_tenant', kind: 'service', name: 'tenant-server', parentId: 'dom_saas' },
+        svc_asset: { id: 'svc_asset', kind: 'service', name: 'asset-connect', parentId: 'dom_saas' },
+        svc_authz_s: { id: 'svc_authz_s', kind: 'service', name: 'authz-server', parentId: 'dom_saas' },
+        svc_tenant_admin: { id: 'svc_tenant_admin', kind: 'service', name: 'tenant-admin', parentId: 'dom_saas' },
+        db_tenant: { id: 'db_tenant', kind: 'database', name: 'tenant_db', parentId: 'dom_saas' },
+      },
+      relations: {
+        r_w1: { id: 'r_w1', kind: 'sync', source: { entityId: 'web_platform' }, target: { entityId: 'gw_paas' }, protocol: 'HTTP/2' },
+        r_w2: { id: 'r_w2', kind: 'sync', source: { entityId: 'web_tenant' }, target: { entityId: 'gw_saas' }, protocol: 'HTTP/2' },
+        r_w3: { id: 'r_w3', kind: 'sync', source: { entityId: 'web_asset' }, target: { entityId: 'gw_saas' }, protocol: 'HTTP/2' },
+        r_w4: { id: 'r_w4', kind: 'sync', source: { entityId: 'web_tenant_mgr' }, target: { entityId: 'gw_saas' }, protocol: 'HTTP/2' },
+        r_p1: { id: 'r_p1', kind: 'sync', source: { entityId: 'gw_paas' }, target: { entityId: 'svc_authz_p' }, protocol: 'gRPC' },
+        r_p2: { id: 'r_p2', kind: 'sync', source: { entityId: 'gw_paas' }, target: { entityId: 'svc_platform' }, protocol: 'gRPC' },
+        r_p3: { id: 'r_p3', kind: 'sync', source: { entityId: 'svc_platform' }, target: { entityId: 'svc_authz_p' }, protocol: 'gRPC' },
+        r_p4: { id: 'r_p4', kind: 'async', source: { entityId: 'svc_platform' }, target: { entityId: 'gw_ingress' }, protocol: 'gRPC' },
+        r_p5: { id: 'r_p5', kind: 'data_rw', source: { entityId: 'svc_authz_p' }, target: { entityId: 'db_platform' }, protocol: 'SQL' },
+        r_p6: { id: 'r_p6', kind: 'data_rw', source: { entityId: 'svc_platform' }, target: { entityId: 'db_platform' }, protocol: 'SQL' },
+        r_s1: { id: 'r_s1', kind: 'sync', source: { entityId: 'gw_saas' }, target: { entityId: 'svc_tenant' }, protocol: 'gRPC' },
+        r_s2: { id: 'r_s2', kind: 'sync', source: { entityId: 'gw_saas' }, target: { entityId: 'svc_asset' }, protocol: 'gRPC' },
+        r_s3: { id: 'r_s3', kind: 'sync', source: { entityId: 'gw_saas' }, target: { entityId: 'svc_authz_s' }, protocol: 'gRPC' },
+        r_s4: { id: 'r_s4', kind: 'sync', source: { entityId: 'gw_saas' }, target: { entityId: 'svc_tenant_admin' }, protocol: 'gRPC' },
+        r_s5: { id: 'r_s5', kind: 'sync', source: { entityId: 'svc_tenant' }, target: { entityId: 'svc_asset' }, protocol: 'gRPC' },
+        r_s6: { id: 'r_s6', kind: 'sync', source: { entityId: 'svc_asset' }, target: { entityId: 'svc_tenant' }, protocol: 'gRPC' },
+        r_s7: { id: 'r_s7', kind: 'sync', source: { entityId: 'svc_asset' }, target: { entityId: 'svc_authz_s' }, protocol: 'gRPC' },
+        r_s8: { id: 'r_s8', kind: 'sync', source: { entityId: 'svc_tenant_admin' }, target: { entityId: 'svc_authz_s' }, protocol: 'gRPC' },
+        r_s9: { id: 'r_s9', kind: 'data_rw', source: { entityId: 'svc_tenant' }, target: { entityId: 'db_tenant' }, protocol: 'SQL' },
+        r_s10: { id: 'r_s10', kind: 'data_rw', source: { entityId: 'svc_authz_s' }, target: { entityId: 'db_tenant' }, protocol: 'SQL' },
+        r_s11: { id: 'r_s11', kind: 'data_rw', source: { entityId: 'svc_tenant_admin' }, target: { entityId: 'db_tenant' }, protocol: 'SQL' },
+        r_c1: { id: 'r_c1', kind: 'sync', source: { entityId: 'gw_saas' }, target: { entityId: 'gw_ingress' }, protocol: 'HTTP/2' },
+        r_c2: { id: 'r_c2', kind: 'sync', source: { entityId: 'svc_asset' }, target: { entityId: 'gw_ingress' }, protocol: 'gRPC' },
+      },
+      flows: {},
+    };
+
+    const view: ViewDocument = {
+      schemaVersion: '0.2',
+      id: 'view_full_multi_domain',
+      name: 'L1 系统上下文',
+      kind: 'architecture',
+      visualGroups: [
+        { id: 'vg_paas', title: 'PAAS', x: 460, y: 40, width: 880, height: 300, tone: 'violet' },
+        { id: 'vg_saas', title: 'SAAS', x: 460, y: 400, width: 880, height: 500, tone: 'blue' },
+      ],
+      nodes: {
+        web_platform: { x: 80, y: 160 },
+        web_tenant: { x: 80, y: 500 },
+        web_asset: { x: 80, y: 620 },
+        web_tenant_mgr: { x: 80, y: 740 },
+        gw_paas: { x: 500, y: 160 },
+        svc_authz_p: { x: 820, y: 100 },
+        svc_platform: { x: 820, y: 220 },
+        db_platform: { x: 1120, y: 100 },
+        gw_ingress: { x: 1120, y: 220 },
+        gw_saas: { x: 500, y: 620 },
+        svc_tenant: { x: 820, y: 460 },
+        svc_asset: { x: 820, y: 580 },
+        svc_authz_s: { x: 820, y: 700 },
+        svc_tenant_admin: { x: 820, y: 820 },
+        db_tenant: { x: 1120, y: 640 },
+      },
+    };
+
+    const smart = computeSmartAutoLayout(model, view, { direction: 'auto', lod: 'standard' });
+    expect(smart.direction).toBe('LR');
+
+    const paasBox = smart.view.visualGroups!.find((g) => g.id === 'vg_paas')!;
+    const saasBox = smart.view.visualGroups!.find((g) => g.id === 'vg_saas')!;
+    // 两域上下泳道零重叠且左右边界完全齐平
+    expect(paasBox.y + paasBox.height).toBeLessThan(saasBox.y);
+    expect(paasBox.x).toBe(saasBox.x);
+    expect(paasBox.width).toBe(saasBox.width);
+
+    // 4 个未分组 Web 前端全部自动归位到域外框左侧上游列
+    for (const wid of ['web_platform', 'web_tenant', 'web_asset', 'web_tenant_mgr']) {
+      expect(smart.view.nodes[wid]!.x).toBeLessThan(paasBox.x);
+    }
+    // platform-manage-web 与 PAAS 网关高度对齐，且位于租户前端上方
+    expect(Math.abs(smart.view.nodes['web_platform']!.y - smart.view.nodes['gw_paas']!.y)).toBeLessThanOrEqual(40);
+    expect(smart.view.nodes['web_platform']!.y).toBeLessThan(smart.view.nodes['web_tenant']!.y);
+
+    // SAAS 内网关直连的 4 个微服务保持紧致同列（gateway < services < tenant_db）
+    const saasGwX = smart.view.nodes['gw_saas']!.x;
+    const saasDbX = smart.view.nodes['db_tenant']!.x;
+    for (const sid of ['svc_tenant', 'svc_asset', 'svc_authz_s', 'svc_tenant_admin']) {
+      expect(smart.view.nodes[sid]!.x).toBeGreaterThan(saasGwX);
+      expect(smart.view.nodes[sid]!.x).toBeLessThan(saasDbX);
+    }
+    expect(smart.view.nodes['svc_tenant']!.x).toBe(smart.view.nodes['svc_authz_s']!.x);
+
+    // PAAS 内被 platform-admin 调用的 Ingress 居于右侧出口列且严格位于 PAAS 框内
+    expect(smart.view.nodes['gw_ingress']!.x).toBeGreaterThan(smart.view.nodes['svc_platform']!.x);
+    expect(smart.view.nodes['gw_ingress']!.y).toBeLessThan(paasBox.y + paasBox.height);
+
+    const lint = lintViewCanvas(model, smart.view, { lod: 'standard' });
+    expect(lint.overlapCount).toBe(0);
+    expect(lint.cardPenetrationCount).toBe(0);
+  });
 });

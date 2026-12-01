@@ -483,13 +483,25 @@ function assignArchitecturalLayers(
     return layerOf;
   }
 
-  // 1. 入口层（external / gateway）固定在 Tier 0
+  // 1. 入口层（external / gateway）固定在 Tier 0；
+  // 若某 gateway 仅被本域内部服务调用且无向下游服务的出边（如 PAAS 内部被 platform-admin 依赖的 Ingress），
+  // 则视作下游出口终端，交由下游层就近排布，不再强行拉回最左侧入口列。
   const entryIds: string[] = [];
+  const entrySet = new Set<string>();
   for (const id of targetIds) {
     const kind = model.entities[id]?.kind;
     if (kind === 'external' || kind === 'gateway') {
+      const hasInFromService = Array.from(allIn.get(id) ?? []).some((srcId) => {
+        const sk = model.entities[srcId]?.kind;
+        return sk === 'service' || sk === 'component';
+      });
+      const hasOutToTarget = (primaryOut.get(id)?.size ?? 0) > 0;
+      if (kind === 'gateway' && hasInFromService && !hasOutToTarget) {
+        continue;
+      }
       layerOf.set(id, 0);
       entryIds.push(id);
+      entrySet.add(id);
     }
   }
 
@@ -546,7 +558,14 @@ function assignArchitecturalLayers(
     }
   }
 
-  // 打破业务服务之间的同层单向依赖边，让主调用流保持清晰前进方向
+  // 仅对“非入口网关直连”的纯下游内部服务推进层级，保持「网关 -> 直连微服务层 -> 存储/下游层」清爽 3 列结构，
+  // 杜绝把网关扇出的 4 个微服务拆成 5 层绕线长链。
+  const directlyCalledByEntry = new Set<string>();
+  for (const eid of entryIds) {
+    for (const v of primaryOut.get(eid) ?? []) {
+      directlyCalledByEntry.add(v);
+    }
+  }
   for (let pass = 0; pass < 2; pass += 1) {
     for (const u of serviceIds) {
       const lu = layerOf.get(u) ?? 1;
@@ -554,6 +573,7 @@ function assignArchitecturalLayers(
         const vk = model.entities[v]?.kind;
         if (vk !== 'service' && vk !== 'component') continue;
         if (primaryOut.get(v)?.has(u)) continue;
+        if (directlyCalledByEntry.has(v)) continue;
         const lv = layerOf.get(v) ?? 1;
         if (lv === lu && lu < 3) {
           layerOf.set(v, lu + 1);
@@ -1578,10 +1598,12 @@ function runConcreteAutoLayout(
 
 /**
  * 多业务域 / 多视觉分组的泳道隔离排版：
- * - 每个非空 VisualGroup 独立构成封闭子图，内部按选定方向与策略执行完整分层排版；
- * - 未归属任何分组的公共节点按原位置自然排在独立泳道中；
- * - 所有泳道按原副轴位置升序排列（LR 为自上而下泳道、TB 为自左向右分栏），
- *   相邻分组外框之间保留 72px 充裕跨边界走廊，确保零域框重叠、零节点误入其他域。
+ * - 每个非空 VisualGroup 独立构成封闭子图，内部按选定方向与策略执行完整分层排版，相邻域框齐平等宽/等高；
+ * - 未归属分组的节点自动按拓扑方向归位：
+ *   - 调用域内节点的上游入口（如 Web 前端、外部客户端）贴靠在域外框上游一侧（LR 居左 / TB 居上），
+ *     并按各自调用目标坐标就近对齐（零跨画布飞线）；
+ *   - 被域内调用的共享下游设施贴靠在域外框下游一侧（LR 居右 / TB 居下）就近对齐；
+ *   - 其余孤立/中性节点排在独立泳道，绝不侵入任何域框。
  */
 function runGroupPartitionedAutoLayout(
   model: SemanticModel,
@@ -1598,6 +1620,7 @@ function runGroupPartitionedAutoLayout(
   options: AutoLayoutOptions,
 ): AutoLayoutResult {
   const lod: LodLevel = options.lod ?? (view.kind === 'er' ? 'detail' : 'standard');
+  const nodeGap = Math.max(24, options.nodeGap ?? (direction === 'LR' ? 56 : 64));
   const originX = options.originX ?? 80;
   const originY = options.originY ?? 80;
   const gridSize = Math.max(1, options.gridSize ?? 20);
@@ -1608,24 +1631,41 @@ function runGroupPartitionedAutoLayout(
   const padTop = 44;
   const padBottom = 30;
   const laneCorridorGap = snapToGrid(isLR ? 76 : 84, gridSize);
+  const sideBandGap = snapToGrid(isLR ? 136 : 112, gridSize);
 
-  interface SwimlaneCluster {
-    kind: 'group' | 'ungrouped';
-    groupId?: string;
+  const measureNodeSize = (nid: string, np: NodeProjection | undefined): { width: number; height: number } => {
+    const ent = model.entities[nid];
+    if (ent === undefined) {
+      return { width: np?.width ?? 230, height: np?.height ?? 100 };
+    }
+    const measured = measureCardBounds(
+      ent,
+      0,
+      0,
+      resolveEffectiveLod(lod, np?.lodOverride),
+      np?.collapsed === true,
+    );
+    return {
+      width: np?.width ?? measured.width,
+      height: np?.height ?? measured.height,
+    };
+  };
+
+  interface GroupCluster {
+    groupId: string;
     memberIds: string[];
     orderPrimary: number;
     orderSecondary: number;
   }
 
-  const clusters: SwimlaneCluster[] = [];
+  const groupClusters: GroupCluster[] = [];
   const groupedSet = new Set<string>();
   for (const grp of nonEmptyGroups) {
     const members = (graph.groupMembersByGroupId.get(grp.id) ?? []).filter((id) =>
       graph.targetSet.has(id),
     );
     for (const mid of members) groupedSet.add(mid);
-    clusters.push({
-      kind: 'group',
+    groupClusters.push({
       groupId: grp.id,
       memberIds: members,
       orderPrimary: isLR ? grp.y : grp.x,
@@ -1633,30 +1673,95 @@ function runGroupPartitionedAutoLayout(
     });
   }
 
-  const ungroupedIds = targetIds.filter((id) => !groupedSet.has(id));
-  if (ungroupedIds.length > 0) {
-    let sumX = 0;
-    let sumY = 0;
-    for (const id of ungroupedIds) {
-      const np = baseNodes[id];
-      sumX += np?.x ?? originX;
-      sumY += np?.y ?? originY;
-    }
-    clusters.push({
-      kind: 'ungrouped',
-      memberIds: ungroupedIds,
-      orderPrimary: (isLR ? sumY : sumX) / ungroupedIds.length,
-      orderSecondary: (isLR ? sumX : sumY) / ungroupedIds.length,
-    });
-  }
-
-  // 严格保留架构师原有的相对域排列顺序（如 SAAS 在上、PAAS 在下）
-  clusters.sort(
+  // 严格保留架构师原有的相对域排列顺序（如 PAAS 在上、SAAS 在下）
+  groupClusters.sort(
     (a, b) =>
       a.orderPrimary - b.orderPrimary ||
       a.orderSecondary - b.orderSecondary ||
-      compareAscii(a.groupId ?? '~ungrouped', b.groupId ?? '~ungrouped'),
+      compareAscii(a.groupId, b.groupId),
   );
+
+  // 将未归属任何分组的节点按与分组间的拓扑流向切分为：上游入口 / 下游共享 / 中性独立
+  const ungroupedIds = targetIds.filter((id) => !groupedSet.has(id));
+  const upstreamIds: string[] = [];
+  const downstreamIds: string[] = [];
+  const neutralUngroupedIds: string[] = [];
+  for (const uid of ungroupedIds) {
+    let outToGroup = 0;
+    let inFromGroup = 0;
+    for (const tgt of graph.allOut.get(uid) ?? []) {
+      if (groupedSet.has(tgt)) outToGroup += 1;
+    }
+    for (const src of graph.allIn.get(uid) ?? []) {
+      if (groupedSet.has(src)) inFromGroup += 1;
+    }
+    if (outToGroup > 0 && inFromGroup === 0) {
+      upstreamIds.push(uid);
+    } else if (inFromGroup > 0 && outToGroup === 0) {
+      downstreamIds.push(uid);
+    } else {
+      neutralUngroupedIds.push(uid);
+    }
+  }
+
+  // 预估上游列/行所需的主轴前置偏移，确保所有坐标始终保持正数且无须二次大挪移
+  let upstreamMainReserve = 0;
+  const upstreamSet = new Set(upstreamIds);
+  const upstreamHasInternalEdges = upstreamIds.some((u) =>
+    Array.from(graph.allOut.get(u) ?? []).some((v) => upstreamSet.has(v)),
+  );
+  let prelaidUpstream: AutoLayoutResult | null = null;
+  let prelaidUpstreamSpan = { width: 0, height: 0, minX: 0, minY: 0 };
+  if (upstreamIds.length > 0) {
+    if (upstreamHasInternalEdges) {
+      const subNodes: Record<string, NodeProjection> = {};
+      for (const uid of upstreamIds) {
+        if (baseNodes[uid] !== undefined) subNodes[uid] = { ...baseNodes[uid]! };
+      }
+      const subView: ViewDocument = { ...view, nodes: subNodes };
+      delete subView.visualGroups;
+      prelaidUpstream = runConcreteAutoLayout(model, subView, direction, strategy, {
+        ...options,
+        originX: 0,
+        originY: 0,
+        populateMissing: false,
+        keepPinned: false,
+        resetWaypoints: false,
+      });
+      let uMinX = Number.POSITIVE_INFINITY;
+      let uMinY = Number.POSITIVE_INFINITY;
+      let uMaxX = Number.NEGATIVE_INFINITY;
+      let uMaxY = Number.NEGATIVE_INFINITY;
+      for (const uid of upstreamIds) {
+        const np = prelaidUpstream.view.nodes[uid];
+        if (np === undefined) continue;
+        const sz = measureNodeSize(uid, np);
+        uMinX = Math.min(uMinX, np.x);
+        uMinY = Math.min(uMinY, np.y);
+        uMaxX = Math.max(uMaxX, np.x + sz.width);
+        uMaxY = Math.max(uMaxY, np.y + sz.height);
+      }
+      if (Number.isFinite(uMinX)) {
+        prelaidUpstreamSpan = {
+          width: uMaxX - uMinX,
+          height: uMaxY - uMinY,
+          minX: uMinX,
+          minY: uMinY,
+        };
+        upstreamMainReserve = snapToGrid(
+          (isLR ? prelaidUpstreamSpan.width : prelaidUpstreamSpan.height) + sideBandGap,
+          gridSize,
+        );
+      }
+    } else {
+      let maxMain = 0;
+      for (const uid of upstreamIds) {
+        const sz = measureNodeSize(uid, baseNodes[uid]);
+        maxMain = Math.max(maxMain, isLR ? sz.width : sz.height);
+      }
+      upstreamMainReserve = snapToGrid(maxMain + sideBandGap, gridSize);
+    }
+  }
 
   const finalNodes: Record<string, NodeProjection> = {};
   for (const [nid, np] of Object.entries(baseNodes)) {
@@ -1666,9 +1771,12 @@ function runGroupPartitionedAutoLayout(
   const groupRectById = new Map<string, Rect>();
   let maxLayerCount = 1;
   let cursorCross = isLR ? originY + padTop : originX + padX;
-  const baseStartMain = isLR ? originX + padX : originY + padTop;
+  const baseStartMain = isLR
+    ? snapToGrid(originX + upstreamMainReserve + padX, gridSize)
+    : snapToGrid(originY + upstreamMainReserve + padTop, gridSize);
 
-  for (const cluster of clusters) {
+  // 1. 逐域执行封闭子图自动布局并沿副轴依次落位
+  for (const cluster of groupClusters) {
     const subNodes: Record<string, NodeProjection> = {};
     for (const mid of cluster.memberIds) {
       const np = baseNodes[mid];
@@ -1699,22 +1807,14 @@ function runGroupPartitionedAutoLayout(
     for (const mid of cluster.memberIds) {
       const np = subResult.view.nodes[mid];
       if (np === undefined) continue;
-      const ent = model.entities[mid];
-      const measured =
-        ent !== undefined
-          ? measureCardBounds(ent, 0, 0, resolveEffectiveLod(lod, np.lodOverride), np.collapsed === true)
-          : { x: 0, y: 0, width: np.width ?? 230, height: np.height ?? 100 };
-      const w = np.width ?? measured.width;
-      const h = np.height ?? measured.height;
+      const sz = measureNodeSize(mid, np);
       if (np.x < minX) minX = np.x;
       if (np.y < minY) minY = np.y;
-      if (np.x + w > maxX) maxX = np.x + w;
-      if (np.y + h > maxY) maxY = np.y + h;
+      if (np.x + sz.width > maxX) maxX = np.x + sz.width;
+      if (np.y + sz.height > maxY) maxY = np.y + sz.height;
     }
     if (!Number.isFinite(minX)) continue;
 
-    const contentW = maxX - minX;
-    const contentH = maxY - minY;
     const shiftX = snapToGrid((isLR ? baseStartMain : cursorCross) - minX, gridSize);
     const shiftY = snapToGrid((isLR ? cursorCross : baseStartMain) - minY, gridSize);
 
@@ -1729,20 +1829,14 @@ function runGroupPartitionedAutoLayout(
       const ny = snapToGrid(np.y + shiftY, gridSize);
       finalNodes[mid] = { ...np, x: nx, y: ny };
 
-      const ent = model.entities[mid];
-      const measured =
-        ent !== undefined
-          ? measureCardBounds(ent, 0, 0, resolveEffectiveLod(lod, np.lodOverride), np.collapsed === true)
-          : { x: 0, y: 0, width: np.width ?? 230, height: np.height ?? 100 };
-      const w = np.width ?? measured.width;
-      const h = np.height ?? measured.height;
+      const sz = measureNodeSize(mid, np);
       if (nx < placedMinX) placedMinX = nx;
       if (ny < placedMinY) placedMinY = ny;
-      if (nx + w > placedMaxX) placedMaxX = nx + w;
-      if (ny + h > placedMaxY) placedMaxY = ny + h;
+      if (nx + sz.width > placedMaxX) placedMaxX = nx + sz.width;
+      if (ny + sz.height > placedMaxY) placedMaxY = ny + sz.height;
     }
 
-    if (cluster.kind === 'group' && cluster.groupId !== undefined && Number.isFinite(placedMinX)) {
+    if (Number.isFinite(placedMinX)) {
       const boxRect: Rect = {
         x: Math.round(placedMinX - padX),
         y: Math.round(placedMinY - padTop),
@@ -1753,10 +1847,301 @@ function runGroupPartitionedAutoLayout(
       cursorCross = isLR
         ? snapToGrid(boxRect.y + boxRect.height + laneCorridorGap + padTop, gridSize)
         : snapToGrid(boxRect.x + boxRect.width + laneCorridorGap + padX, gridSize);
+    }
+  }
+
+  // 2. 齐平所有域外框的主轴边界（LR 左右齐平，TB 上下齐平），形成规整架构蓝图
+  let groupsMinMain = Number.POSITIVE_INFINITY;
+  let groupsMaxMain = Number.NEGATIVE_INFINITY;
+  let groupsMinCross = Number.POSITIVE_INFINITY;
+  let groupsMaxCross = Number.NEGATIVE_INFINITY;
+  for (const rect of groupRectById.values()) {
+    if (isLR) {
+      groupsMinMain = Math.min(groupsMinMain, rect.x);
+      groupsMaxMain = Math.max(groupsMaxMain, rect.x + rect.width);
+      groupsMinCross = Math.min(groupsMinCross, rect.y);
+      groupsMaxCross = Math.max(groupsMaxCross, rect.y + rect.height);
     } else {
-      cursorCross = isLR
-        ? snapToGrid(cursorCross + contentH + laneCorridorGap + padTop, gridSize)
-        : snapToGrid(cursorCross + contentW + laneCorridorGap + padX, gridSize);
+      groupsMinMain = Math.min(groupsMinMain, rect.y);
+      groupsMaxMain = Math.max(groupsMaxMain, rect.y + rect.height);
+      groupsMinCross = Math.min(groupsMinCross, rect.x);
+      groupsMaxCross = Math.max(groupsMaxCross, rect.x + rect.width);
+    }
+  }
+  if (Number.isFinite(groupsMinMain) && Number.isFinite(groupsMaxMain)) {
+    for (const [gid, rect] of groupRectById.entries()) {
+      if (isLR) {
+        groupRectById.set(gid, {
+          ...rect,
+          x: groupsMinMain,
+          width: Math.max(rect.width, groupsMaxMain - groupsMinMain),
+        });
+      } else {
+        groupRectById.set(gid, {
+          ...rect,
+          y: groupsMinMain,
+          height: Math.max(rect.height, groupsMaxMain - groupsMinMain),
+        });
+      }
+    }
+  }
+
+  // 通用辅助：沿主轴一侧（上游或下游）将独立未分组节点按其调用目标副轴中心就近精准对齐
+  const placeSideBandAligned = (
+    ids: string[],
+    side: 'upstream' | 'downstream',
+    mainAnchor: number,
+  ): void => {
+    if (ids.length === 0) return;
+    const idSet = new Set(ids);
+    const hasInternal = ids.some((u) =>
+      Array.from(graph.allOut.get(u) ?? []).some((v) => idSet.has(v)),
+    );
+
+    if (hasInternal) {
+      let subRes = side === 'upstream' ? prelaidUpstream : null;
+      let span = side === 'upstream' ? prelaidUpstreamSpan : { width: 0, height: 0, minX: 0, minY: 0 };
+      if (subRes === null) {
+        const subNodes: Record<string, NodeProjection> = {};
+        for (const uid of ids) {
+          if (baseNodes[uid] !== undefined) subNodes[uid] = { ...baseNodes[uid]! };
+        }
+        const subView: ViewDocument = { ...view, nodes: subNodes };
+        delete subView.visualGroups;
+        subRes = runConcreteAutoLayout(model, subView, direction, strategy, {
+          ...options,
+          originX: 0,
+          originY: 0,
+          populateMissing: false,
+          keepPinned: false,
+          resetWaypoints: false,
+        });
+        let sMinX = Number.POSITIVE_INFINITY;
+        let sMinY = Number.POSITIVE_INFINITY;
+        let sMaxX = Number.NEGATIVE_INFINITY;
+        let sMaxY = Number.NEGATIVE_INFINITY;
+        for (const uid of ids) {
+          const np = subRes.view.nodes[uid];
+          if (np === undefined) continue;
+          const sz = measureNodeSize(uid, np);
+          sMinX = Math.min(sMinX, np.x);
+          sMinY = Math.min(sMinY, np.y);
+          sMaxX = Math.max(sMaxX, np.x + sz.width);
+          sMaxY = Math.max(sMaxY, np.y + sz.height);
+        }
+        if (Number.isFinite(sMinX)) {
+          span = { width: sMaxX - sMinX, height: sMaxY - sMinY, minX: sMinX, minY: sMinY };
+        }
+      }
+      // 计算该侧子图在域内的平均目标副轴中心
+      let crossSum = 0;
+      let crossCnt = 0;
+      for (const uid of ids) {
+        const nbrs = side === 'upstream' ? graph.allOut.get(uid) : graph.allIn.get(uid);
+        for (const n of nbrs ?? []) {
+          if (!groupedSet.has(n)) continue;
+          const nnp = finalNodes[n];
+          if (nnp === undefined) continue;
+          const nsz = measureNodeSize(n, nnp);
+          crossSum += isLR ? nnp.y + nsz.height / 2 : nnp.x + nsz.width / 2;
+          crossCnt += 1;
+        }
+      }
+      const targetCrossCenter =
+        crossCnt > 0
+          ? crossSum / crossCnt
+          : Number.isFinite(groupsMinCross)
+            ? (groupsMinCross + groupsMaxCross) / 2
+            : isLR
+              ? originY
+              : originX;
+      const crossStart = targetCrossCenter - (isLR ? span.height : span.width) / 2;
+      const shiftX = snapToGrid((isLR ? mainAnchor : crossStart) - span.minX, gridSize);
+      const shiftY = snapToGrid((isLR ? crossStart : mainAnchor) - span.minY, gridSize);
+      for (const uid of ids) {
+        const np = subRes.view.nodes[uid];
+        if (np === undefined) continue;
+        finalNodes[uid] = {
+          ...np,
+          x: snapToGrid(np.x + shiftX, gridSize),
+          y: snapToGrid(np.y + shiftY, gridSize),
+        };
+      }
+      maxLayerCount += subRes.layerCount;
+      return;
+    }
+
+    // 无内部连线的独立入口/下游列（如 4 个 Web 前端）：按所连目标簇精准对齐其中心，避免跨组拉斜线
+    interface SideItem {
+      id: string;
+      desiredCenter: number;
+      origCross: number;
+      sizeMain: number;
+      sizeCross: number;
+      targetKey: string;
+    }
+    const items: SideItem[] = ids.map((uid) => {
+      const sz = measureNodeSize(uid, baseNodes[uid]);
+      const nbrs = Array.from(
+        (side === 'upstream' ? graph.allOut.get(uid) : graph.allIn.get(uid)) ?? [],
+      )
+        .filter((n) => groupedSet.has(n))
+        .sort(compareAscii);
+      let cSum = 0;
+      let cCnt = 0;
+      for (const n of nbrs) {
+        const nnp = finalNodes[n];
+        if (nnp === undefined) continue;
+        const nsz = measureNodeSize(n, nnp);
+        cSum += isLR ? nnp.y + nsz.height / 2 : nnp.x + nsz.width / 2;
+        cCnt += 1;
+      }
+      const fallbackCenter = Number.isFinite(groupsMinCross)
+        ? (groupsMinCross + groupsMaxCross) / 2
+        : isLR
+          ? originY + 80
+          : originX + 80;
+      const origNp = baseNodes[uid];
+      return {
+        id: uid,
+        desiredCenter: cCnt > 0 ? cSum / cCnt : fallbackCenter,
+        origCross: origNp !== undefined ? (isLR ? origNp.y : origNp.x) : 0,
+        sizeMain: isLR ? sz.width : sz.height,
+        sizeCross: isLR ? sz.height : sz.width,
+        targetKey: nbrs.join(','),
+      };
+    });
+
+    items.sort(
+      (a, b) =>
+        a.desiredCenter - b.desiredCenter ||
+        a.origCross - b.origCross ||
+        compareAscii(a.id, b.id),
+    );
+
+    // 按相同目标聚类居中展开（例如 3 个租户 Web 围绕 SAAS/gateway 垂直居中排布，1 个平台 Web 与 PAAS/gateway 严格水平齐平）
+    const crossStarts: number[] = new Array(items.length).fill(0);
+    const localGap = snapToGrid(Math.max(28, Math.round(nodeGap * 0.72)), gridSize);
+    let idx = 0;
+    while (idx < items.length) {
+      let end = idx + 1;
+      while (
+        end < items.length &&
+        items[end]!.targetKey === items[idx]!.targetKey &&
+        Math.abs(items[end]!.desiredCenter - items[idx]!.desiredCenter) < 4
+      ) {
+        end += 1;
+      }
+      const clusterSize = end - idx;
+      let totalSpan = 0;
+      for (let k = idx; k < end; k += 1) {
+        totalSpan += items[k]!.sizeCross;
+        if (k > idx) totalSpan += localGap;
+      }
+      const center = items[idx]!.desiredCenter;
+      let cur = center - totalSpan / 2;
+      for (let k = idx; k < end; k += 1) {
+        crossStarts[k] = cur;
+        cur += items[k]!.sizeCross + localGap;
+      }
+      if (clusterSize > 0 && idx > 0) {
+        // 与上一个簇保持防碰撞间距
+        const prevEnd = crossStarts[idx - 1]! + items[idx - 1]!.sizeCross + localGap;
+        if (crossStarts[idx]! < prevEnd) {
+          const push = prevEnd - crossStarts[idx]!;
+          for (let k = idx; k < end; k += 1) {
+            crossStarts[k] = (crossStarts[k] ?? 0) + push;
+          }
+        }
+      }
+      idx = end;
+    }
+
+    let maxBandMain = 0;
+    for (const it of items) maxBandMain = Math.max(maxBandMain, it.sizeMain);
+
+    for (let i = 0; i < items.length; i += 1) {
+      const it = items[i]!;
+      const np = finalNodes[it.id];
+      if (np === undefined) continue;
+      const crossCoord = snapToGrid(crossStarts[i] ?? 0, gridSize);
+      const mainCoord = snapToGrid(mainAnchor + (maxBandMain - it.sizeMain) / 2, gridSize);
+      finalNodes[it.id] = {
+        ...np,
+        x: isLR ? mainCoord : crossCoord,
+        y: isLR ? crossCoord : mainCoord,
+      };
+    }
+    maxLayerCount += 1;
+  };
+
+  // 3. 落位上游入口列（LR 居左 / TB 居上）与下游共享列（LR 居右 / TB 居下）
+  if (upstreamIds.length > 0) {
+    placeSideBandAligned(upstreamIds, 'upstream', isLR ? originX : originY);
+  }
+  if (downstreamIds.length > 0 && Number.isFinite(groupsMaxMain)) {
+    const downAnchor = snapToGrid(groupsMaxMain + sideBandGap, gridSize);
+    placeSideBandAligned(downstreamIds, 'downstream', downAnchor);
+  }
+
+  // 4. 其余中性/孤立未分组节点排在最后一个域泳道之后
+  if (neutralUngroupedIds.length > 0) {
+    const subNodes: Record<string, NodeProjection> = {};
+    for (const uid of neutralUngroupedIds) {
+      if (baseNodes[uid] !== undefined) subNodes[uid] = { ...baseNodes[uid]! };
+    }
+    const subView: ViewDocument = { ...view, nodes: subNodes };
+    delete subView.visualGroups;
+    const subRes = runConcreteAutoLayout(model, subView, direction, strategy, {
+      ...options,
+      originX: 0,
+      originY: 0,
+      populateMissing: false,
+      keepPinned: false,
+      resetWaypoints: false,
+    });
+    let nMinX = Number.POSITIVE_INFINITY;
+    let nMinY = Number.POSITIVE_INFINITY;
+    for (const uid of neutralUngroupedIds) {
+      const np = subRes.view.nodes[uid];
+      if (np === undefined) continue;
+      nMinX = Math.min(nMinX, np.x);
+      nMinY = Math.min(nMinY, np.y);
+    }
+    if (Number.isFinite(nMinX)) {
+      const shiftX = snapToGrid((isLR ? baseStartMain : cursorCross) - nMinX, gridSize);
+      const shiftY = snapToGrid((isLR ? cursorCross : baseStartMain) - nMinY, gridSize);
+      for (const uid of neutralUngroupedIds) {
+        const np = subRes.view.nodes[uid];
+        if (np === undefined) continue;
+        finalNodes[uid] = {
+          ...np,
+          x: snapToGrid(np.x + shiftX, gridSize),
+          y: snapToGrid(np.y + shiftY, gridSize),
+        };
+      }
+    }
+  }
+
+  // 5. 若视图整体因上游对齐出现负坐标，统一平移确保最小坐标 >= originX / originY
+  let allMinX = Number.POSITIVE_INFINITY;
+  let allMinY = Number.POSITIVE_INFINITY;
+  for (const np of Object.values(finalNodes)) {
+    if (np.x < allMinX) allMinX = np.x;
+    if (np.y < allMinY) allMinY = np.y;
+  }
+  for (const rect of groupRectById.values()) {
+    if (rect.x < allMinX) allMinX = rect.x;
+    if (rect.y < allMinY) allMinY = rect.y;
+  }
+  const fixX = Number.isFinite(allMinX) && allMinX < originX ? snapToGrid(originX - allMinX, gridSize) : 0;
+  const fixY = Number.isFinite(allMinY) && allMinY < originY ? snapToGrid(originY - allMinY, gridSize) : 0;
+  if (fixX !== 0 || fixY !== 0) {
+    for (const [nid, np] of Object.entries(finalNodes)) {
+      finalNodes[nid] = { ...np, x: np.x + fixX, y: np.y + fixY };
+    }
+    for (const [gid, rect] of groupRectById.entries()) {
+      groupRectById.set(gid, { ...rect, x: rect.x + fixX, y: rect.y + fixY });
     }
   }
 
@@ -1931,14 +2316,17 @@ function scoreLayoutCandidate(
     if (cnt > maxBucketSize) maxBucketSize = cnt;
   }
   const avgBucketSize = bucketCounts.size > 0 ? nodeCount / bucketCounts.size : nodeCount;
+  const hasMultiGroups = (origView.visualGroups?.length ?? 0) >= 2;
   const lopsidedWallPenalty =
-    nodeCount >= 5 && maxBucketSize >= 4 && maxBucketSize > avgBucketSize * 1.9
+    !hasMultiGroups && nodeCount >= 5 && maxBucketSize >= 4 && maxBucketSize > avgBucketSize * 1.9
       ? (maxBucketSize - Math.ceil(avgBucketSize * 1.6)) * 120
       : 0;
 
-  // 流向可读性评估：奖励笔直同轴主干边、惩罚同列垂直绕线与非异步逆流回退边
+  // 流向可读性评估：奖励笔直同轴主干边；同列紧邻短边仅计轻微代价，重罚跨卡跳跃同列长边、跨多层绕行边与逆流回退边
   const projected = projectView(model, candidate.view);
-  let sameLayerEdgeCount = 0;
+  let adjacentSameLayerEdgeCount = 0;
+  let jumpingSameLayerEdgeCount = 0;
+  let longBypassEdgeCount = 0;
   let backwardPrimaryEdgeCount = 0;
   let alignedStraightEdgeCount = 0;
   for (const edge of projected.edges) {
@@ -1957,7 +2345,14 @@ function scoreLayoutCandidate(
       : Math.min(sr.y + sr.height, tr.y + tr.height) - Math.max(sr.y, tr.y) > 10;
 
     if (primOverlap) {
-      sameLayerEdgeCount += 1;
+      const adjThreshold = isLR
+        ? (sr.height + tr.height) / 2 + 92
+        : (sr.width + tr.width) / 2 + 110;
+      if (dSec <= adjThreshold) {
+        adjacentSameLayerEdgeCount += 1;
+      } else {
+        jumpingSameLayerEdgeCount += 1;
+      }
     } else {
       const expectedForward =
         candidate.view.kind === 'er' && edge.kind === 'foreign_key' ? dPrim < -20 : dPrim > 20;
@@ -1966,13 +2361,20 @@ function scoreLayoutCandidate(
       if (!expectedForward && !isQueueAsync) {
         backwardPrimaryEdgeCount += 1;
       }
+      if (Math.abs(dPrim) > (isLR ? 560 : 380)) {
+        longBypassEdgeCount += 1;
+      }
       if (dSec <= 6) {
         alignedStraightEdgeCount += 1;
       }
     }
   }
   const flowAestheticCost =
-    sameLayerEdgeCount * 165 + backwardPrimaryEdgeCount * 200 - alignedStraightEdgeCount * 32;
+    adjacentSameLayerEdgeCount * 38 +
+    jumpingSameLayerEdgeCount * 170 +
+    longBypassEdgeCount * 65 +
+    backwardPrimaryEdgeCount * 200 -
+    alignedStraightEdgeCount * 36;
 
   // 检查 VisualGroup 重排后是否意外框住非成员节点，或两个分组框彼此重叠
   let groupIntruderCount = 0;

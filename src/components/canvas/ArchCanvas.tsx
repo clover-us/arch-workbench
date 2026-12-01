@@ -258,6 +258,7 @@ export function ArchCanvas({ onFitViewRef, onStatsChange }: ArchCanvasProps) {
     lastW: number;
     lastH: number;
     containedNodeIds: string[];
+    hasMoved: boolean;
   } | null>(null);
 
   const theme = useWorkspaceStore((s) => s.theme);
@@ -1123,7 +1124,8 @@ export function ArchCanvas({ onFitViewRef, onStatsChange }: ArchCanvasProps) {
     (e: React.PointerEvent<SVGGElement>, group: VisualGroup) => {
       setGroupContextMenu(null);
       setCanvasContextMenu(null);
-      svgRef.current?.setPointerCapture(e.pointerId);
+      // 双击直接进入原地重命名，不启动拖拽也不截获指针
+      if (e.detail >= 2) return;
 
       // 预计算落在当前分组框内的可见节点，与 store.moveVisualGroup 判定口径完全一致（零 getBoundingClientRect）
       const containedNodeIds: string[] = [];
@@ -1149,6 +1151,7 @@ export function ArchCanvas({ onFitViewRef, onStatsChange }: ArchCanvasProps) {
         }
       }
 
+      // 延迟捕获指针（直到拖拽位移 >= 4px），避免吞掉标题胶囊上的双击原地改名事件
       groupDragRef.current = {
         pointerId: e.pointerId,
         mode: 'move',
@@ -1165,18 +1168,8 @@ export function ArchCanvas({ onFitViewRef, onStatsChange }: ArchCanvasProps) {
         lastW: group.width,
         lastH: group.height,
         containedNodeIds,
+        hasMoved: false,
       };
-      setGroupDragTransient({
-        groupId: group.id,
-        x: group.x,
-        y: group.y,
-        width: group.width,
-        height: group.height,
-        mode: 'move',
-        dx: 0,
-        dy: 0,
-        containedNodeIds: e.altKey ? [] : containedNodeIds,
-      });
     },
     [activeView, lod, projection.visibleNodeIds, viewport.zoom, workspace.model.entities],
   );
@@ -1208,6 +1201,7 @@ export function ArchCanvas({ onFitViewRef, onStatsChange }: ArchCanvasProps) {
         lastW: group.width,
         lastH: group.height,
         containedNodeIds: [],
+        hasMoved: true,
       };
       setGroupDragTransient({
         groupId: group.id,
@@ -1294,6 +1288,13 @@ export function ArchCanvas({ onFitViewRef, onStatsChange }: ArchCanvasProps) {
       // 0B. VisualGroup 拖拽移动 / 四角缩放瞬态更新
       const gDrag = groupDragRef.current;
       if (gDrag !== null && gDrag.pointerId === e.pointerId) {
+        if (!gDrag.hasMoved) {
+          if (Math.hypot(e.clientX - gDrag.startClientX, e.clientY - gDrag.startClientY) < 4) {
+            return;
+          }
+          gDrag.hasMoved = true;
+          svgRef.current?.setPointerCapture(e.pointerId);
+        }
         const dx = (e.clientX - gDrag.startClientX) / gDrag.zoomAtStart;
         const dy = (e.clientY - gDrag.startClientY) / gDrag.zoomAtStart;
         const snap = (v: number): number => Math.round(v / gridSize) * gridSize;
@@ -1526,7 +1527,9 @@ export function ArchCanvas({ onFitViewRef, onStatsChange }: ArchCanvasProps) {
           e.currentTarget.releasePointerCapture(e.pointerId);
         }
         if (gDrag.mode === 'move') {
-          moveVisualGroup(gDrag.groupId, gDrag.lastX, gDrag.lastY, !e.altKey);
+          if (gDrag.hasMoved && (gDrag.lastX !== gDrag.origX || gDrag.lastY !== gDrag.origY)) {
+            moveVisualGroup(gDrag.groupId, gDrag.lastX, gDrag.lastY, !e.altKey);
+          }
         } else if (
           gDrag.lastX !== gDrag.origX ||
           gDrag.lastY !== gDrag.origY ||

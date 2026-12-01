@@ -286,7 +286,7 @@ export const VisualGroupLayer = React.memo(function VisualGroupLayer({
                   fontWeight={600}
                   letterSpacing={isSketch ? '0.03em' : '0.06em'}
                   style={isSketch ? { fontFamily: SKETCH_FONT_STACK } : undefined}
-                  className={isSketch ? 'select-none' : 'font-mono uppercase select-none'}
+                  className={isSketch ? 'select-none' : 'font-mono select-none'}
                 >
                   {displayTitle}
                 </text>
@@ -333,7 +333,7 @@ export const VisualGroupLayer = React.memo(function VisualGroupLayer({
                       onCancelRenameGroup?.();
                     }
                   }}
-                  className={`h-6 w-full rounded border px-2 font-mono text-[11px] font-semibold uppercase outline-none shadow-md ${
+                  className={`h-6 w-full rounded border px-2 font-mono text-[11px] font-semibold outline-none shadow-md ${
                     isDark
                       ? 'border-sky-400 bg-[#0B0F17] text-slate-100'
                       : 'border-sky-500 bg-white text-slate-900'
