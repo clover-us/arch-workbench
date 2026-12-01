@@ -1,4 +1,4 @@
-# Arch Workbench · 研构 (v0.15.0)
+# Arch Workbench · 研构 (v0.16.0)
 
 [![CI](https://github.com/clover-us/arch-workbench/actions/workflows/ci.yml/badge.svg)](https://github.com/clover-us/arch-workbench/actions/workflows/ci.yml)
 [![Release](https://github.com/clover-us/arch-workbench/actions/workflows/release.yml/badge.svg)](https://github.com/clover-us/arch-workbench/actions/workflows/release.yml)
@@ -21,9 +21,9 @@
 ### 2. 全屏纯净自研 SVG 画布 + 稀疏可见性网格 A* 混合路由
 - **零第三方画布/布局框架：** 纯自研 SVG 引擎，默认可视画布 ≥ 95% 视口；左侧提供 `44px` 常驻极窄图标导航栏（默认收起，点击或按 `[` 展开悬浮面板），内置可拖拽落点的**上下文语义组件库**（含 L3 服务内部 Handler / Domain / Worker / Repo 专属图标与色条）、**与架构实时同步的数据/时序视图树**（DB / Cache / Queue 待建模占位与按 Service/接口归组的时序图）、全模型实体池、业务链路、ADR 决策与**架构版本与快照管理**。
 - **画布内 Git 可视化架构 Diff 与版本管理：** 支持对比 `HEAD`、`HEAD~1`、任意分支/标签/Commit 或本地快照，在画布实时叠加翠绿 `+ NEW` / 琥珀 `~ MOD` / 玫瑰红虚线 `- DEL` 残影与跨视图变更跳转；支持仅针对 `.arch/` 的隔离式 Git 版本保存（绝不夹带业务代码、绝不自动推送）与零破坏安全回退。
-- **高效手工起草手感：** 卡片四边悬浮连接句柄（拖至节点直连，拖至空白速建下游节点）、`N` 快捷新建、`Tab` 派生下游、`F2`/双击原地重命名、`Cmd/Ctrl+D` 复制、`Shift+Drag` 框选与多选局部对齐/均分、`VisualGroup` 分组框自由拖拽/四角缩放/换色/改名，以及**工程风 / 高反差无损手绘草图风**一键切换。
-- **实时避障混合路由与架构级自动布局：** 基于障碍膨胀框与端口 Stub 的稀疏正交可见性网格 A*（≤ 50 节点视图单条路由 < 1ms），支持拖拽折线段微调并持久化 `EdgeProjection.waypoints`；内置**语义分层 + 紧致 BFS + 邻居居中对齐**多策略自动合理布局（综合真实路由拐点/边长、宽屏黄金比例与反单列面条链评分）与 UI 侧画布可读性诊断。
-- **降维与链路编排体验：** `Flow Lens` 链路切片（`←/→` 单步演进）+ 可视化步骤编排与**画布点击录制**、通道滤镜、同源多边折叠、`Cmd/Ctrl+K` 全局命令面板、`Shift+X` 隐藏路由透视层（Routing X-Ray）。
+- **高效手工起草手感：** 画布**单击仅选中、双击展开右侧详情抽屉**（卡片下钻徽章支持单击直达子视图），卡片四边悬浮连接句柄（拖至节点直连，拖至空白速建下游节点）、`N` 快捷新建、`Tab` 派生下游、`F2` 原地重命名、`Cmd/Ctrl+D` 复制、`Shift+Drag` 框选与多选局部对齐/均分、`VisualGroup` 分组框自由拖拽/四角缩放/换色/改名，以及**工程风 / 高反差无损手绘草图风**一键切换。
+- **实时避障混合路由与架构级自动布局：** 基于障碍膨胀框与端口 Stub 的稀疏正交可见性网格 A*（≤ 50 节点视图单条路由 < 1ms），支持拖拽折线段微调并持久化 `EdgeProjection.waypoints`；内置**经典架构分层（含 L3 组件 Handler/Domain/Worker/Repo 职责感知）+ 语义分层 + 紧致 BFS + 动态边密度通道 + 多轮双向直线吸附**多策略自动合理布局与 UI 侧画布可读性诊断。
+- **清爽时序图与降维编排体验：** `Flow Lens` 链路切片（`←/→` 单步演进）+ 可视化步骤编排与**画布点击录制**；时序图模式采用单排顶栏（链路切换 + 步骤步进）与极简底栏，支持嵌套控制流片段（`PAR` / `FALLBACK` / `ALT` / `LOOP` / `REF`）自动分层零重叠、语义围栏内框体边距微调与消息右键一键设置 `FALLBACK / ALT / LOOP`；支持通道滤镜、同源多边折叠、`Cmd/Ctrl+K` 全局命令面板、`Shift+X` 隐藏路由透视层（Routing X-Ray）。
 
 ### 3. Local-First 原生桌面端（Tauri 2.0 + 纯 Rust 文件引擎）
 - 原生目录选择器直接打开任意代码仓库 `.arch/`（空目录自动一键初始化骨架）。
@@ -47,8 +47,8 @@
 
 ### 安装桌面端（Windows）
 直接前往 [GitHub Releases](https://github.com/clover-us/arch-workbench/releases) 下载：
-- `Arch.Workbench_0.15.0_x64-setup.exe`（无边框深黑曜石极光现代安装程序，内置 `mcp/arch-mcp-server.mjs` 与 `cli/arch-cli.mjs`）
-- `Arch.Workbench_0.15.0_x64_en-US.msi`（Windows Installer）
+- `Arch.Workbench_0.16.0_x64-setup.exe`（无边框深黑曜石极光现代安装程序，内置 `mcp/arch-mcp-server.mjs` 与 `cli/arch-cli.mjs`）
+- `Arch.Workbench_0.16.0_x64_en-US.msi`（Windows Installer）
 - `arch-cli.mjs` / `arch-mcp-server.mjs`（零依赖单文件 CLI 与 MCP Server）
 
 ### 本地开发与测试
@@ -57,7 +57,8 @@ npm install
 npm run typecheck   # TypeScript 严格模式检查
 npm run build:mcp   # 构建单文件 dist-mcp/arch-mcp-server.mjs
 npm run build:cli   # 构建单文件 dist-cli/arch-cli.mjs
-npm test            # 运行全部 25 套测试（108 项用例，含 Visual Diff、版本回退、自动布局、视图同步、规则引擎、CLI 与 MCP stdio E2E）
+npm test            # 运行全部 25 套测试（110 项用例，含 Visual Diff、版本回退、架构级自动布局、嵌套时序片段、视图同步、规则引擎、CLI 与 MCP stdio E2E）
+npm run test:e2e    # 运行 Playwright 真实浏览器关键路径 UI E2E 回归套件（0 控制台错误/警告）
 npm run dev         # 启动前端开发服务器 (http://localhost:5173)
 ```
 

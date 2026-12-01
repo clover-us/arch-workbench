@@ -532,7 +532,7 @@ export function ProjectsHome() {
               className={`inline-flex h-6 items-center rounded-md px-1.5 font-sans text-[11px] font-medium leading-none tabular-nums opacity-55 transition hover:opacity-100 ${mutedText}`}
               title="关于与检查更新"
             >
-              v0.15.0
+              v0.16.0
             </button>
           )}
         </div>
