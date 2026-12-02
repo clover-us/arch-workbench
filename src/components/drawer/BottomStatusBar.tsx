@@ -64,7 +64,9 @@ export function BottomStatusBar({ stats }: BottomStatusBarProps) {
       <button
         type="button"
         onClick={() => toggleDrawerTab(tab)}
-        className={`inline-flex h-full items-center gap-1.5 px-2.5 text-[11px] leading-none transition ${
+        title={label}
+        aria-label={label}
+        className={`inline-flex h-full shrink-0 items-center gap-1.5 whitespace-nowrap px-2 text-[11px] leading-none transition md:px-2.5 ${
           active
             ? 'bg-sky-500/20 text-sky-400 font-medium'
             : isDark
@@ -73,9 +75,9 @@ export function BottomStatusBar({ stats }: BottomStatusBarProps) {
         }`}
       >
         <span className="inline-flex shrink-0 items-center justify-center">{icon}</span>
-        <span className="leading-none">{label}</span>
+        <span className="hidden leading-none md:inline">{label}</span>
         {badge !== undefined && (
-          <span className="inline-flex items-center rounded bg-amber-500/20 px-1 py-0.5 font-mono text-[10px] leading-none tabular-nums text-amber-400">
+          <span className="inline-flex shrink-0 items-center rounded bg-amber-500/20 px-1 py-0.5 font-mono text-[10px] leading-none tabular-nums text-amber-400">
             {badge}
           </span>
         )}
@@ -86,10 +88,10 @@ export function BottomStatusBar({ stats }: BottomStatusBarProps) {
   return (
     <div
       data-testid="bottom-status-bar"
-      className={`flex h-[28px] w-full shrink-0 items-center justify-between border-t px-3 font-sans text-[11px] leading-none select-none ${barClass}`}
+      className={`flex h-[28px] w-full shrink-0 items-center justify-between gap-2 overflow-hidden whitespace-nowrap border-t px-3 font-sans text-[11px] leading-none select-none ${barClass}`}
     >
       {/* 左侧：Native Disk + Git 分支 + 视图摘要 + 降噪率 + Lint 实时状态 */}
-      <div className="flex min-w-0 items-center gap-2.5">
+      <div className="flex min-w-0 flex-1 items-center gap-2 overflow-hidden">
         {storageMode === 'native' && (
           <span className="inline-flex shrink-0 items-center rounded bg-emerald-500/15 px-1.5 py-0.5 font-mono text-[10px] font-semibold leading-none text-emerald-400">
             LOCAL DISK
@@ -105,7 +107,7 @@ export function BottomStatusBar({ stats }: BottomStatusBarProps) {
                 window.setTimeout(() => setCopiedPath(false), 1500);
               }
             }}
-            className={`hidden max-w-[260px] items-center gap-1 rounded px-1.5 py-0.5 font-mono text-[10px] leading-none transition lg:inline-flex ${
+            className={`hidden max-w-[260px] shrink-0 items-center gap-1 rounded px-1.5 py-0.5 font-mono text-[10px] leading-none transition lg:inline-flex ${
               isDark
                 ? 'bg-slate-800/70 text-slate-300 hover:bg-slate-700/80'
                 : 'bg-slate-200/80 text-slate-700 hover:bg-slate-300/80'
@@ -121,7 +123,7 @@ export function BottomStatusBar({ stats }: BottomStatusBarProps) {
           </button>
         )}
         {gitBranch !== null && (
-          <span className="inline-flex items-center gap-1 rounded bg-sky-500/15 px-1.5 py-0.5 font-mono text-[10px] leading-none text-sky-400">
+          <span className="hidden shrink-0 items-center gap-1 rounded bg-sky-500/15 px-1.5 py-0.5 font-mono text-[10px] leading-none text-sky-400 sm:inline-flex">
             <GitBranch className="h-3 w-3 shrink-0" />
             <span className="leading-none">{gitBranch}</span>
           </span>
@@ -137,13 +139,13 @@ export function BottomStatusBar({ stats }: BottomStatusBarProps) {
               seqFlow !== undefined ? new Set(seqFlow.steps.map((s) => s.order)).size : 0;
             return (
               <>
-                <span className="truncate font-medium leading-none">
+                <span className="hidden min-w-0 truncate font-medium leading-none sm:inline">
                   {activeView?.kind === 'flow'
                     ? activeView.name
                     : `时序预览 · ${seqFlow?.name ?? '未选择链路'}`}
                 </span>
-                <span className="opacity-40 leading-none">·</span>
-                <span className="tabular-nums leading-none">
+                <span className="hidden shrink-0 opacity-40 leading-none lg:inline">·</span>
+                <span className="hidden shrink-0 whitespace-nowrap tabular-nums leading-none lg:inline">
                   {stageCount} 阶段 / {stepCount} 消息
                 </span>
               </>
@@ -151,13 +153,15 @@ export function BottomStatusBar({ stats }: BottomStatusBarProps) {
           }
           return (
             <>
-              <span className="truncate font-medium leading-none">
+              <span className="hidden min-w-0 truncate font-medium leading-none sm:inline">
                 {activeView?.name ?? activeViewId}
               </span>
-              <span className="opacity-40 leading-none">·</span>
-              <span className="tabular-nums leading-none">{stats.entityCount} 实体</span>
-              <span className="opacity-40 leading-none">·</span>
-              <span className="tabular-nums leading-none">
+              <span className="hidden shrink-0 opacity-40 leading-none lg:inline">·</span>
+              <span className="hidden shrink-0 whitespace-nowrap tabular-nums leading-none lg:inline">
+                {stats.entityCount} 实体
+              </span>
+              <span className="hidden shrink-0 opacity-40 leading-none lg:inline">·</span>
+              <span className="hidden shrink-0 whitespace-nowrap tabular-nums leading-none lg:inline">
                 {stats.visibleEdgeCount}/{stats.rawEdgeCount} 边
                 {noiseReductionPct > 0 ? ` (-${noiseReductionPct}%)` : ''}
               </span>
@@ -168,7 +172,7 @@ export function BottomStatusBar({ stats }: BottomStatusBarProps) {
         <button
           type="button"
           onClick={() => toggleDrawerTab('lint')}
-          className="ml-1 inline-flex items-center gap-1.5 rounded px-1.5 py-1 leading-none hover:bg-slate-500/15"
+          className="ml-0.5 inline-flex shrink-0 items-center gap-1.5 whitespace-nowrap rounded px-1.5 py-1 leading-none hover:bg-slate-500/15"
         >
           {errorCount > 0 || fitnessReport.errorCount > 0 ? (
             <>
@@ -205,7 +209,7 @@ export function BottomStatusBar({ stats }: BottomStatusBarProps) {
       </div>
 
       {/* 右侧：抽屉页签快捷入口 */}
-      <div className="flex h-full items-center">
+      <div className="flex h-full shrink-0 items-center">
         {tabBtn(
           'yaml',
           'YAML & Diff',

@@ -17,6 +17,7 @@ import type {
   SemanticModel,
 } from '../schema/types';
 import { collectDescendantIds } from './boundaryContext';
+import { resolveEntityDomain } from './viewSyncTree';
 
 export interface SequenceLayoutOptions {
   /** 相邻生命线中心水平间距（像素，默认 270） */
@@ -46,12 +47,31 @@ export interface SequenceLifeline {
   entityKind: EntityKind;
   name: string;
   techSummary: string;
+  domainId?: string;
+  domainName?: string;
+  hasNameCollision?: boolean;
   columnIndex: number;
   centerX: number;
   headerRect: Rect;
   lineStartY: number;
   lineEndY: number;
   footerRect: Rect;
+}
+
+export interface SequenceDomainLane {
+  key: string;
+  domainId?: string;
+  domainName: string;
+  isShared: boolean;
+  startColumn: number;
+  endColumn: number;
+  x: number;
+  y: number;
+  width: number;
+  height: number;
+  bandY: number;
+  bandHeight: number;
+  colorIndex: number;
 }
 
 export interface SequenceActivationBar {
@@ -129,6 +149,7 @@ export interface SequenceDiagramLayout {
   width: number;
   height: number;
   lifelines: SequenceLifeline[];
+  domainLanes: SequenceDomainLane[];
   activations: SequenceActivationBar[];
   messages: SequenceMessage[];
   frames: SequenceControlFrame[];
@@ -570,10 +591,33 @@ export function computeSequenceLayout(
         })()
       : participantIds;
 
-  // 2. 分配每条生命线的 X 坐标与头部矩形
+  // 2. 解析各参与者的所属业务域与同名冲突，按需为顶部跨城泳道横条预留高度
+  const domainByParticipant = new Map<string, { domainId: string; domainName: string } | null>();
+  const participantNameCounts = new Map<string, number>();
+  const distinctDomainIds = new Set<string>();
+  const distinctLaneKeys = new Set<string>();
+  for (const eid of orderedParticipantIds) {
+    const ent = model.entities[eid];
+    const dom = resolveEntityDomain(model, eid);
+    domainByParticipant.set(eid, dom);
+    if (dom !== null) {
+      distinctDomainIds.add(dom.domainId);
+      distinctLaneKeys.add(dom.domainId);
+    } else {
+      distinctLaneKeys.add('__shared__');
+    }
+    const nameKey = (ent?.name ?? eid).trim().toLowerCase();
+    participantNameCounts.set(nameKey, (participantNameCounts.get(nameKey) ?? 0) + 1);
+  }
+  const showDomainLanes =
+    distinctDomainIds.size >= 1 &&
+    (distinctLaneKeys.size >= 2 || orderedParticipantIds.length >= 2);
+  const headerTopY = showDomainLanes ? topMargin + 38 : topMargin;
+
+  // 分配每条生命线的 X 坐标与头部矩形
   const lifelineById = new Map<string, SequenceLifeline>();
   const lifelines: SequenceLifeline[] = [];
-  const firstRowY = topMargin + headerHeight + 66;
+  const firstRowY = headerTopY + headerHeight + 66;
 
   // 按 (ownerFlowId + depth + step.order) 统计并发组（PAR）
   const parGroupKey = (item: ResolvedStepEntry): string =>
@@ -626,26 +670,36 @@ export function computeSequenceLayout(
   }
 
   const lastRowY = rowYs.length > 0 ? (rowYs[rowYs.length - 1] ?? firstRowY) : firstRowY + 80;
-  const lineStartY = topMargin + headerHeight;
+  const lineStartY = headerTopY + headerHeight;
   const lineEndY = lastRowY + 64;
   const footerY = lineEndY;
 
   orderedParticipantIds.forEach((eid, idx) => {
     const ent = model.entities[eid];
+    const dom = domainByParticipant.get(eid) ?? null;
+    const name = ent?.name ?? eid;
+    const hasCollision = (participantNameCounts.get(name.trim().toLowerCase()) ?? 0) > 1;
     const centerX = Math.round(leftMargin + headerWidth / 2 + idx * lifelineSpacing);
     const x = Math.round(centerX - headerWidth / 2);
     const lifeline: SequenceLifeline = {
       entityId: eid,
       entityKind: ent?.kind ?? 'service',
-      name: ent?.name ?? eid,
+      name,
       techSummary: formatTechSummary(ent),
       columnIndex: idx,
       centerX,
-      headerRect: { x, y: topMargin, width: headerWidth, height: headerHeight },
+      headerRect: { x, y: headerTopY, width: headerWidth, height: headerHeight },
       lineStartY,
       lineEndY,
       footerRect: { x, y: footerY, width: headerWidth, height: 34 },
     };
+    if (dom !== null) {
+      lifeline.domainId = dom.domainId;
+      lifeline.domainName = dom.domainName;
+    }
+    if (hasCollision) {
+      lifeline.hasNameCollision = true;
+    }
     lifelines.push(lifeline);
     lifelineById.set(eid, lifeline);
   });
@@ -981,6 +1035,59 @@ export function computeSequenceLayout(
     }
   }
 
+  // 5. 生成顶部跨城泳道横条（合并相邻同域生命线，按域名排序分配稳定色序）
+  const domainLanes: SequenceDomainLane[] = [];
+  if (showDomainLanes && lifelines.length > 0) {
+    const sortedDomainIds = Array.from(distinctDomainIds).sort((a, b) => {
+      const na = model.entities[a]?.name ?? a;
+      const nb = model.entities[b]?.name ?? b;
+      return na.localeCompare(nb) || compareAscii(a, b);
+    });
+    const colorIndexByDomain = new Map<string, number>();
+    sortedDomainIds.forEach((did, idx) => colorIndexByDomain.set(did, idx));
+
+    const LANE_PAD_X = 14;
+    const laneHeaderY = topMargin;
+    const laneHeaderHeight = 26;
+    const bandY = laneHeaderY;
+    const bandHeight = effectiveFooterY + 34 + 12 - bandY;
+
+    let runStart = 0;
+    while (runStart < lifelines.length) {
+      const firstLf = lifelines[runStart]!;
+      const runDomainId = firstLf.domainId;
+      let runEnd = runStart;
+      while (
+        runEnd + 1 < lifelines.length &&
+        lifelines[runEnd + 1]!.domainId === runDomainId
+      ) {
+        runEnd += 1;
+      }
+      const lastLf = lifelines[runEnd]!;
+      const x = Math.round(firstLf.headerRect.x - LANE_PAD_X);
+      const rightEdge = Math.round(lastLf.headerRect.x + lastLf.headerRect.width + LANE_PAD_X);
+      const lane: SequenceDomainLane = {
+        key: `${runDomainId ?? '__shared__'}_${runStart}`,
+        domainName: firstLf.domainName ?? '公共 / 域外',
+        isShared: runDomainId === undefined,
+        startColumn: runStart,
+        endColumn: runEnd,
+        x,
+        y: laneHeaderY,
+        width: Math.max(headerWidth + LANE_PAD_X * 2, rightEdge - x),
+        height: laneHeaderHeight,
+        bandY,
+        bandHeight,
+        colorIndex: runDomainId !== undefined ? (colorIndexByDomain.get(runDomainId) ?? 0) : -1,
+      };
+      if (runDomainId !== undefined) {
+        lane.domainId = runDomainId;
+      }
+      domainLanes.push(lane);
+      runStart = runEnd + 1;
+    }
+  }
+
   const totalWidth =
     lifelines.length > 0
       ? Math.max(
@@ -997,6 +1104,7 @@ export function computeSequenceLayout(
     width: totalWidth,
     height: totalHeight,
     lifelines,
+    domainLanes,
     activations,
     messages,
     frames,

@@ -110,7 +110,7 @@ function FlowEditorPanelContent({ activeFlowId }: { activeFlowId: string }) {
     <aside
       data-testid="flow-editor-panel"
       style={{ bottom: `${drawerOpen ? drawerHeight + 40 : 40}px` }}
-      className={`fixed right-3 top-16 z-30 flex w-[308px] flex-col overflow-hidden rounded-xl border backdrop-blur-xl ${panelClass}`}
+      className={`fixed right-3 top-[52px] z-30 flex w-[308px] flex-col overflow-hidden rounded-xl border backdrop-blur-xl ${panelClass}`}
     >
       {/* 头部：标题 + 录制按钮 + 关闭 */}
       <div className={`flex items-center justify-between border-b px-3 py-2.5 ${borderClass}`}>

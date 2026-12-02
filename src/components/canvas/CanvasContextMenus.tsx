@@ -653,7 +653,7 @@ export function CanvasContextMenus({
       {/* 点击连线引导横幅 */}
       {connectSourceId !== null && (
         <div
-          className={`fixed left-1/2 top-16 z-40 flex -translate-x-1/2 items-center gap-2 rounded-full border px-3.5 py-1.5 font-mono text-[11px] backdrop-blur-xl shadow-xl ${
+          className={`fixed left-1/2 top-[52px] z-40 flex -translate-x-1/2 items-center gap-2 rounded-full border px-3.5 py-1.5 font-mono text-[11px] backdrop-blur-xl shadow-xl ${
             isDark
               ? 'border-sky-500/60 bg-[#111827]/95 text-sky-300'
               : 'border-sky-600/60 bg-white/95 text-sky-700'

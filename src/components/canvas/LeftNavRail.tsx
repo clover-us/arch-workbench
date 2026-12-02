@@ -4,7 +4,6 @@ import {
   ChevronsLeft,
   Cpu,
   History,
-  Home,
   Layers,
   PanelLeftClose,
   PanelLeftOpen,
@@ -61,7 +60,6 @@ export function LeftNavRail() {
   const toggleLeftNav = useWorkspaceStore((s) => s.toggleLeftNav);
   const selectLeftNavTab = useWorkspaceStore((s) => s.selectLeftNavTab);
   const closeLeftNav = useWorkspaceStore((s) => s.closeLeftNav);
-  const goHome = useWorkspaceStore((s) => s.goHome);
   const openMcpConfig = useWorkspaceStore((s) => s.openMcpConfig);
   const openSettings = useWorkspaceStore((s) => s.openSettings);
   const createEntityAtPosition = useWorkspaceStore((s) => s.createEntityAtPosition);
@@ -150,28 +148,13 @@ export function LeftNavRail() {
 
   return (
     <>
-      {/* 左侧一列常驻极窄图标导航栏（44px Activity Rail） */}
+      {/* 左侧一列常驻极窄图标导航栏（44px Activity Rail，紧贴 40px 顶栏下沿至 28px 底部状态条） */}
       <nav
         data-testid="left-nav-rail"
         aria-label="主导航栏"
-        className={`fixed bottom-[28px] left-0 top-0 z-[35] flex w-[44px] flex-col items-center justify-between border-r py-2 select-none backdrop-blur-md ${railClass}`}
+        className={`fixed bottom-[28px] left-0 top-[40px] z-[35] flex w-[44px] flex-col items-center justify-between border-r py-2 select-none backdrop-blur-md ${railClass}`}
       >
         <div className="flex w-full flex-col items-center gap-1">
-          <button
-            type="button"
-            onClick={goHome}
-            className={`flex h-8 w-8 items-center justify-center rounded-lg transition ${
-              isDark
-                ? 'hover:bg-slate-800 hover:text-slate-100'
-                : 'hover:bg-slate-200 hover:text-slate-900'
-            }`}
-            title="返回项目主页 (Projects Hub)"
-          >
-            <Home className="h-4 w-4" />
-          </button>
-
-          <div className={`my-1 h-px w-5 ${isDark ? 'bg-slate-800' : 'bg-slate-300'}`} />
-
           {navItems.map((item) => {
             const active = leftNavOpen && leftNavTab === item.id;
             return (
@@ -249,12 +232,12 @@ export function LeftNavRail() {
         </div>
       </nav>
 
-      {/* 默认收起、点击展开的 264px 毛玻璃悬浮面板（绝不挤压画布 flex 坐标） */}
+      {/* 默认收起、点击展开的 264px 毛玻璃悬浮面板（贴合 40px 顶栏下沿，绝不挤压画布 flex 坐标） */}
       {leftNavOpen && (
         <aside
           data-testid="left-nav-panel"
           style={{ bottom: `${panelBottomPx}px` }}
-          className={`fixed left-[44px] top-0 z-[34] flex w-[264px] flex-col border-r backdrop-blur-xl ${panelClass}`}
+          className={`fixed left-[44px] top-[40px] z-[34] flex w-[264px] flex-col border-r backdrop-blur-xl ${panelClass}`}
         >
           {/* 面板顶栏 */}
           <div className={`flex h-11 shrink-0 items-center justify-between border-b px-3 ${borderClass}`}>

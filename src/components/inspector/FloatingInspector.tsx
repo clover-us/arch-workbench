@@ -1007,7 +1007,7 @@ function FloatingInspectorContent({
       <aside
         data-testid="floating-inspector"
         style={{ bottom: `${bottomOffset}px` }}
-        className={`fixed right-3 top-16 z-30 flex w-[280px] flex-col overflow-hidden rounded-xl border backdrop-blur-xl ${panelClass}`}
+        className={`fixed right-3 top-[52px] z-30 flex w-[280px] flex-col overflow-hidden rounded-xl border backdrop-blur-xl ${panelClass}`}
       >
         <div className={`flex items-center justify-between border-b px-3 py-2.5 ${sectionBorder}`}>
           <div className="min-w-0">
@@ -1329,7 +1329,7 @@ function FloatingInspectorContent({
     <aside
       data-testid="floating-inspector"
       style={{ bottom: `${bottomOffset}px` }}
-      className={`fixed right-3 top-16 z-30 flex w-[280px] flex-col overflow-hidden rounded-xl border backdrop-blur-xl ${panelClass}`}
+      className={`fixed right-3 top-[52px] z-30 flex w-[280px] flex-col overflow-hidden rounded-xl border backdrop-blur-xl ${panelClass}`}
     >
       {/* 头部：语义色点 + 类型 + 只读 ID */}
       <div className={`flex items-start justify-between border-b px-3 py-2.5 ${sectionBorder}`}>

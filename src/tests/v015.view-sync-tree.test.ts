@@ -1,8 +1,10 @@
 import { describe, expect, it } from 'vitest';
+import { computeSequenceLayout } from '../core/engine/sequenceLayout';
 import { buildViewBreadcrumbs, resolveViewDisplayName } from '../core/engine/viewRules';
 import {
   buildDataViewSyncList,
   buildSequenceViewSyncTree,
+  resolveEntityDomain,
 } from '../core/engine/viewSyncTree';
 import { createSeedWorkspace } from '../core/schema/seedWorkspace';
 import { useWorkspaceStore } from '../store/useWorkspaceStore';
@@ -211,5 +213,93 @@ describe('v0.15 · 左侧视图面板「数据 / 时序」与架构语义实时�
       tradeDomainId,
     );
     expect(useWorkspaceStore.getState().workspace.views[l2ViewId!]?.nodes[outsideId!]).toBeDefined();
+  });
+
+  it('多域同名服务自动按「公共未分域置顶 → 业务域升序」分组消歧，并在时序图中生成跨城泳道横条与防环保护', () => {
+    const ws = createSeedWorkspace();
+    ws.model.entities = {
+      gw_ingress: { id: 'gw_ingress', kind: 'gateway', name: 'Ingress' },
+      dom_paas: { id: 'dom_paas', kind: 'domain', name: 'Paas' },
+      dom_saas: { id: 'dom_saas', kind: 'domain', name: 'Saas' },
+      gw_paas: { id: 'gw_paas', kind: 'gateway', name: 'gateway', parentId: 'dom_paas' },
+      svc_authz_paas: {
+        id: 'svc_authz_paas',
+        kind: 'service',
+        name: 'authz-server',
+        parentId: 'dom_paas',
+      },
+      gw_saas: { id: 'gw_saas', kind: 'gateway', name: 'gateway', parentId: 'dom_saas' },
+      svc_authz_saas: {
+        id: 'svc_authz_saas',
+        kind: 'service',
+        name: 'authz-server',
+        parentId: 'dom_saas',
+      },
+      // 人工构造异常 parentId 环，校验 resolveEntityDomain 绝不死循环
+      svc_cycle_a: { id: 'svc_cycle_a', kind: 'service', name: 'cycle-a', parentId: 'svc_cycle_b' },
+      svc_cycle_b: { id: 'svc_cycle_b', kind: 'service', name: 'cycle-b', parentId: 'svc_cycle_a' },
+    };
+    ws.model.relations = {
+      rel_1: {
+        id: 'rel_1',
+        kind: 'sync',
+        source: { entityId: 'gw_ingress' },
+        target: { entityId: 'gw_saas' },
+        protocol: 'HTTP/2',
+      },
+      rel_2: {
+        id: 'rel_2',
+        kind: 'sync',
+        source: { entityId: 'gw_saas' },
+        target: { entityId: 'gw_paas' },
+        protocol: 'gRPC',
+      },
+      rel_3: {
+        id: 'rel_3',
+        kind: 'sync',
+        source: { entityId: 'gw_paas' },
+        target: { entityId: 'svc_authz_paas' },
+        protocol: 'gRPC',
+      },
+    };
+    ws.model.flows = {
+      flow_cross_domain: {
+        id: 'flow_cross_domain',
+        name: '跨城鉴权链路',
+        steps: [
+          { order: 1, relationId: 'rel_1' },
+          { order: 2, relationId: 'rel_2' },
+          { order: 3, relationId: 'rel_3' },
+        ],
+      },
+    };
+
+    // 防环校验
+    expect(resolveEntityDomain(ws.model, 'svc_cycle_a')).toBeNull();
+    expect(resolveEntityDomain(ws.model, 'gw_paas')?.domainName).toBe('Paas');
+
+    // 视图树时序按「公共置顶 → Paas → Saas」分组，同名服务标记 hasNameCollision
+    const tree = buildSequenceViewSyncTree(ws.model, {});
+    expect(tree.hasDomains).toBe(true);
+    expect(tree.domainBuckets.map((b) => b.domainName)).toEqual(['公共 / 顶层', 'Paas', 'Saas']);
+    expect(tree.domainBuckets[0]?.isShared).toBe(true);
+    expect(tree.domainBuckets[0]?.groups[0]?.entityId).toBe('gw_ingress');
+
+    const paasGw = tree.domainBuckets[1]?.groups.find((g) => g.entityId === 'gw_paas');
+    const saasGw = tree.domainBuckets[2]?.groups.find((g) => g.entityId === 'gw_saas');
+    expect(paasGw?.hasNameCollision).toBe(true);
+    expect(saasGw?.hasNameCollision).toBe(true);
+
+    // 跨城时序图布局自动生成 3 个顶部泳道横条（公共 / 域外 -> Saas -> Paas）并标记重名生命线
+    const seqLayout = computeSequenceLayout(ws.model, ws.model.flows['flow_cross_domain']!);
+    expect(seqLayout.domainLanes.map((l) => l.domainName)).toEqual([
+      '公共 / 域外',
+      'Saas',
+      'Paas',
+    ]);
+    expect(seqLayout.domainLanes[2]?.startColumn).toBe(2);
+    expect(seqLayout.domainLanes[2]?.endColumn).toBe(3);
+    expect(seqLayout.lifelines.find((l) => l.entityId === 'gw_paas')?.hasNameCollision).toBe(true);
+    expect(seqLayout.lifelines.find((l) => l.entityId === 'gw_saas')?.domainName).toBe('Saas');
   });
 });

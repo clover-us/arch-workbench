@@ -268,16 +268,18 @@ export const EntityCard = React.memo(function EntityCard({
           >
             {macroKindTag}
           </text>
-          <text
-            x={16}
-            y={40}
-            fill={textPrimary}
-            fontSize={13.5}
-            fontWeight={600}
-            className="font-mono"
-          >
-            {truncate(headerTitle, 19)}
-          </text>
+          {!isRenaming && (
+            <text
+              x={16}
+              y={40}
+              fill={textPrimary}
+              fontSize={13.5}
+              fontWeight={600}
+              className="font-mono"
+            >
+              {truncate(headerTitle, 19)}
+            </text>
+          )}
         </>
       );
     }
@@ -297,16 +299,18 @@ export const EntityCard = React.memo(function EntityCard({
           height={ER_CARD_HEADER_HEIGHT}
           fill={headerSubBg}
         />
-        <text
-          x={14}
-          y={23.5}
-          fill={textPrimary}
-          fontSize={isCacheKey || isEventSchema ? 12 : 13}
-          fontWeight={600}
-          className="font-mono"
-        >
-          {truncate(headerTitle, titleMaxChars)}
-        </text>
+        {!isRenaming && (
+          <text
+            x={14}
+            y={23.5}
+            fill={textPrimary}
+            fontSize={isCacheKey || isEventSchema ? 12 : 13}
+            fontWeight={600}
+            className="font-mono"
+          >
+            {truncate(headerTitle, titleMaxChars)}
+          </text>
+        )}
         <rect
           x={badgeX}
           y={10}
@@ -447,16 +451,18 @@ export const EntityCard = React.memo(function EntityCard({
           >
             {kindLabel}
           </text>
-          <text
-            x={16}
-            y={42}
-            fill={textPrimary}
-            fontSize={14}
-            fontWeight={600}
-            className="font-sans"
-          >
-            {truncate(entity.name, 16)}
-          </text>
+          {!isRenaming && (
+            <text
+              x={16}
+              y={42}
+              fill={textPrimary}
+              fontSize={14}
+              fontWeight={600}
+              className="font-sans"
+            >
+              {truncate(entity.name, 16)}
+            </text>
+          )}
         </>
       );
     }
@@ -491,16 +497,18 @@ export const EntityCard = React.memo(function EntityCard({
             </text>
           )}
 
-          <text
-            x={14}
-            y={42}
-            fill={textPrimary}
-            fontSize={13.5}
-            fontWeight={600}
-            className="font-sans"
-          >
-            {truncate(entity.name, 20)}
-          </text>
+          {!isRenaming && (
+            <text
+              x={14}
+              y={42}
+              fill={textPrimary}
+              fontSize={13.5}
+              fontWeight={600}
+              className="font-sans"
+            >
+              {truncate(entity.name, 20)}
+            </text>
+          )}
 
           {!collapsed && (
             <g transform="translate(14, 54)">
@@ -657,16 +665,18 @@ export const EntityCard = React.memo(function EntityCard({
             {truncate(tierBadge, 16)}
           </text>
         )}
-        <text
-          x={14}
-          y={41}
-          fill={textPrimary}
-          fontSize={14}
-          fontWeight={600}
-          className="font-sans"
-        >
-          {truncate(entity.name, 24)}
-        </text>
+        {!isRenaming && (
+          <text
+            x={14}
+            y={41}
+            fill={textPrimary}
+            fontSize={14}
+            fontWeight={600}
+            className="font-sans"
+          >
+            {truncate(entity.name, 24)}
+          </text>
+        )}
         {techBadges.length > 0 && (
           <text
             x={14}
@@ -886,32 +896,59 @@ export const EntityCard = React.memo(function EntityCard({
         {isDataSchemaEntityKind(entity.kind) ? renderTableCard() : renderArchitectureCard()}
       </g>
 
-      {/* F2 原地重命名输入框 */}
-      {isRenaming && (
-        <foreignObject
-          x={12}
-          y={isDataSchemaEntityKind(entity.kind) ? 6 : 22}
-          width={Math.max(120, width - 24)}
-          height={28}
-          onPointerDown={(e) => e.stopPropagation()}
-        >
-          <div
-            className={`flex h-6 w-full items-center rounded-md border px-2 transition ${
-              isDark
-                ? 'border-sky-400/65 bg-[#111827]/95 ring-2 ring-sky-400/15'
-                : 'border-sky-500/75 bg-white/95 ring-2 ring-sky-500/15'
-            }`}
+      {/* F2 / 双击原地无缝重命名输入框（隐藏原 SVG 标题并像素对齐，消除重影与多层套框） */}
+      {isRenaming && (() => {
+        const isSchemaCard = isDataSchemaEntityKind(entity.kind);
+        const renameX = isSchemaCard && effectiveLod === 'macro' ? 12 : 10;
+        const renameY = isSchemaCard
+          ? effectiveLod === 'macro'
+            ? 24
+            : 7
+          : 25;
+        const renameWidth = isSchemaCard && effectiveLod !== 'macro'
+          ? Math.max(96, width - 112)
+          : Math.max(110, width - 20);
+        const renameHeight = isSchemaCard && effectiveLod === 'macro' ? 22 : 24;
+        return (
+          <foreignObject
+            x={renameX}
+            y={renameY}
+            width={renameWidth}
+            height={renameHeight}
+            onPointerDown={(e) => e.stopPropagation()}
           >
-            <input
-              ref={renameInputRef}
-              data-testid="entity-inline-rename-input"
-              type="text"
-              value={draftName}
-              onChange={(e) => setDraftName(e.target.value)}
-              onKeyDown={(e) => {
-                e.stopPropagation();
-                if (e.key === 'Enter') {
-                  e.preventDefault();
+            <div
+              className={`flex h-full w-full items-center rounded-[5px] border-b-[1.5px] px-1 transition-colors ${
+                isDark
+                  ? 'border-sky-400/80 bg-white/[0.07]'
+                  : 'border-sky-500/85 bg-slate-100/95'
+              }`}
+            >
+              <input
+                ref={renameInputRef}
+                data-testid="entity-inline-rename-input"
+                type="text"
+                value={draftName}
+                onChange={(e) => setDraftName(e.target.value)}
+                onKeyDown={(e) => {
+                  e.stopPropagation();
+                  if (e.key === 'Enter') {
+                    e.preventDefault();
+                    if (renameCommittedRef.current) return;
+                    renameCommittedRef.current = true;
+                    const trimmed = draftName.trim();
+                    if (trimmed !== '' && trimmed !== entity.name) {
+                      onCommitRename?.(entity.id, trimmed);
+                    } else {
+                      onCancelRename?.();
+                    }
+                  } else if (e.key === 'Escape') {
+                    e.preventDefault();
+                    renameCommittedRef.current = true;
+                    onCancelRename?.();
+                  }
+                }}
+                onBlur={() => {
                   if (renameCommittedRef.current) return;
                   renameCommittedRef.current = true;
                   const trimmed = draftName.trim();
@@ -920,29 +957,21 @@ export const EntityCard = React.memo(function EntityCard({
                   } else {
                     onCancelRename?.();
                   }
-                } else if (e.key === 'Escape') {
-                  e.preventDefault();
-                  renameCommittedRef.current = true;
-                  onCancelRename?.();
-                }
-              }}
-              onBlur={() => {
-                if (renameCommittedRef.current) return;
-                renameCommittedRef.current = true;
-                const trimmed = draftName.trim();
-                if (trimmed !== '' && trimmed !== entity.name) {
-                  onCommitRename?.(entity.id, trimmed);
-                } else {
-                  onCancelRename?.();
-                }
-              }}
-              className={`h-full w-full bg-transparent p-0 text-[12.5px] font-semibold tracking-tight outline-none selection:bg-sky-500/35 ${
-                isDark ? 'text-slate-100' : 'text-slate-900'
-              }`}
-            />
-          </div>
-        </foreignObject>
-      )}
+                }}
+                className={`h-full w-full bg-transparent p-0 font-semibold leading-none outline-none caret-sky-400 ${
+                  isSchemaCard
+                    ? 'font-mono text-[12.5px]'
+                    : 'font-sans text-[13.5px]'
+                } ${
+                  isDark
+                    ? 'text-slate-100 selection:bg-sky-400/30'
+                    : 'text-slate-900 selection:bg-sky-500/20'
+                }`}
+              />
+            </div>
+          </foreignObject>
+        );
+      })()}
 
       {/* v0.15 画布可视化 Diff 状态微徽章（+ NEW / ~ MOD，浮于卡片右上角） */}
       {diffStatus !== undefined && (

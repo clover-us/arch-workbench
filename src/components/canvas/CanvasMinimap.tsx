@@ -16,9 +16,9 @@ interface CanvasMinimapProps {
   onClose: () => void;
 }
 
-const MINI_W = 216;
-const MINI_H = 128;
-const PAD = 32;
+const MINI_W = 204;
+const MINI_H = 148;
+const PAD = 36;
 
 export function CanvasMinimap({
   model,
@@ -130,6 +130,7 @@ export function CanvasMinimap({
       (s.flowEditorOpen && s.activeFlowId !== null),
   );
   const isDark = theme === 'dark';
+  const zoomPercent = Math.round(viewport.zoom * 100);
 
   return (
     <div
@@ -138,27 +139,34 @@ export function CanvasMinimap({
         bottom: `${bottomOffset}px`,
         right: `${hasRightPanel ? 304 : 16}px`,
       }}
-      className={`fixed z-30 overflow-hidden rounded-xl border backdrop-blur-xl select-none ${
+      className={`group fixed z-30 overflow-hidden rounded-2xl border backdrop-blur-xl select-none transition-[right,bottom] ${
         isDark
-          ? 'border-[#1F2937] bg-[#0F172A]/90 text-slate-300 shadow-2xl shadow-black/50'
-          : 'border-slate-200 bg-white/95 text-slate-700 shadow-xl shadow-slate-900/10'
+          ? 'border-[#1F2937] bg-[#111827]/92 text-slate-300 shadow-[0_10px_30px_rgba(0,0,0,0.45)]'
+          : 'border-slate-200/90 bg-white/95 text-slate-700 shadow-[0_8px_28px_rgba(15,23,42,0.10)]'
       }`}
     >
+      {/* 极简无头卡片：平时零杂字干扰，悬停时角落淡显缩放比/节点数与收起按钮 */}
       <div
-        className={`flex items-center justify-between border-b px-2.5 py-1 font-mono text-[10px] ${
-          isDark ? 'border-slate-800 text-slate-400' : 'border-slate-200 text-slate-500'
+        className={`pointer-events-none absolute left-2 top-1.5 z-10 rounded-md px-1.5 py-0.5 font-mono text-[9.5px] opacity-0 transition-opacity group-hover:opacity-100 ${
+          isDark ? 'bg-[#0B0F17]/75 text-slate-300' : 'bg-white/85 text-slate-600'
         }`}
       >
-        <span>概览导航 · {visibleNodeIds.length} 节点</span>
-        <button
-          type="button"
-          onClick={onClose}
-          className="rounded p-0.5 opacity-60 hover:bg-slate-500/20 hover:opacity-100"
-          title="隐藏概览图 (M)"
-        >
-          <X className="h-3 w-3" />
-        </button>
+        {zoomPercent}% · {visibleNodeIds.length} 节点
       </div>
+      <button
+        type="button"
+        onClick={onClose}
+        className={`absolute right-1.5 top-1.5 z-10 flex h-5 w-5 items-center justify-center rounded-full opacity-0 transition group-hover:opacity-80 hover:!opacity-100 ${
+          isDark
+            ? 'bg-[#0B0F17]/75 text-slate-300 hover:bg-slate-800'
+            : 'bg-white/85 text-slate-500 hover:bg-slate-100 hover:text-slate-800'
+        }`}
+        title="收起迷你概览图 (M)"
+        aria-label="收起迷你概览图"
+      >
+        <X className="h-3 w-3" />
+      </button>
+
       <svg
         width={MINI_W}
         height={MINI_H}
@@ -173,11 +181,11 @@ export function CanvasMinimap({
             key={r.id}
             x={r.x * layout.scale + layout.offsetX}
             y={r.y * layout.scale + layout.offsetY}
-            width={Math.max(3, r.w * layout.scale)}
-            height={Math.max(2.5, r.h * layout.scale)}
-            rx={1.5}
+            width={Math.max(4, r.w * layout.scale)}
+            height={Math.max(3, r.h * layout.scale)}
+            rx={3}
             fill={r.color}
-            fillOpacity={isDark ? 0.72 : 0.78}
+            fillOpacity={isDark ? 0.78 : 0.82}
           />
         ))}
         <rect
@@ -185,10 +193,10 @@ export function CanvasMinimap({
           y={vpMiniY}
           width={vpMiniW}
           height={vpMiniH}
-          rx={2}
-          fill={isDark ? 'rgba(56,189,248,0.12)' : 'rgba(2,132,199,0.12)'}
-          stroke={isDark ? '#38BDF8' : '#0284C7'}
-          strokeWidth={1.2}
+          rx={4}
+          fill={isDark ? 'rgba(139,92,246,0.10)' : 'rgba(124,58,237,0.08)'}
+          stroke={isDark ? 'rgba(167,139,250,0.65)' : 'rgba(124,58,237,0.45)'}
+          strokeWidth={1.1}
         />
       </svg>
     </div>

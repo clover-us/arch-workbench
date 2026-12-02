@@ -243,7 +243,7 @@ export function VisualDiffFloatingBar({
   return (
     <div
       data-testid="visual-diff-bar"
-      className="pointer-events-none fixed inset-x-0 top-14 z-30 flex flex-col items-center gap-2 px-14"
+      className="pointer-events-none fixed inset-x-0 top-[52px] z-30 flex flex-col items-center gap-2 px-14"
     >
       {/* 主悬浮控制胶囊（全元素统一 h-6 = 24px 单行中心线对齐，中文按钮使用 font-sans 避免 Windows 等宽中文字体基线偏移） */}
       <div

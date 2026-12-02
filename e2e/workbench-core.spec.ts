@@ -153,29 +153,26 @@ test.describe('Arch Workbench 核心架构工作台回归套件', () => {
     await expect(page.getByTestId('sequence-canvas')).toBeVisible({ timeout: 10_000 });
     await expect(epPlaceholder).toHaveCount(0);
 
-    // 校验时序图底部悬浮编辑条与左下缩放栏同基线且绝不重叠；顶栏单排链路选择器可正常开合
+    // 校验时序图顶栏居中创作条、左下链路步进栏与右下竖排缩放条均可见且互不重叠
     const zoomBarBox = await page.getByTestId('bottom-zoom-bar').boundingBox();
+    const filterBarBox = await page.getByTestId('bottom-filter-bar').boundingBox();
     const seqModeBarBox = await page.getByTestId('sequence-mode-bar').boundingBox();
     expect(zoomBarBox).not.toBeNull();
+    expect(filterBarBox).not.toBeNull();
     expect(seqModeBarBox).not.toBeNull();
-    expect(zoomBarBox!.x + zoomBarBox!.width).toBeLessThanOrEqual(seqModeBarBox!.x);
-    expect(
-      Math.abs(
-        zoomBarBox!.y + zoomBarBox!.height / 2 - (seqModeBarBox!.y + seqModeBarBox!.height / 2),
-      ),
-    ).toBeLessThanOrEqual(2);
+    expect(filterBarBox!.x + filterBarBox!.width).toBeLessThanOrEqual(zoomBarBox!.x);
 
     const seqBarIds = ['seq-add-participant-btn', 'seq-quick-add-step-btn'];
     const seqCenters: number[] = [];
     for (const id of seqBarIds) {
       const box = await page.getByTestId(id).boundingBox();
-      expect(box, `时序底部栏控件 ${id} 不可见`).not.toBeNull();
+      expect(box, `时序顶栏创作控件 ${id} 不可见`).not.toBeNull();
       seqCenters.push(box!.y + box!.height / 2);
     }
     const seqSpread = Math.max(...seqCenters) - Math.min(...seqCenters);
-    expect(seqSpread, `时序底部栏中心线偏移过大: ${seqSpread.toFixed(2)}px`).toBeLessThanOrEqual(2);
+    expect(seqSpread, `时序顶栏创作控件中心线偏移过大: ${seqSpread.toFixed(2)}px`).toBeLessThanOrEqual(2);
 
-    // 顶栏单排链路选择器（无架构专属 Sync/Async 按钮）
+    // 左下链路选择器可正常向上展开并按 Esc 关闭
     await expect(page.getByTestId('seq-flow-select-btn')).toBeVisible();
     await page.getByTestId('seq-flow-select-btn').click();
     await expect(page.getByTestId('seq-flow-dropdown-menu')).toBeVisible();

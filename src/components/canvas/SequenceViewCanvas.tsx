@@ -22,6 +22,7 @@ import {
   type SequenceFrameKind,
   type SequenceMessage,
 } from '../../core/engine/sequenceLayout';
+import { resolveEntityDomain } from '../../core/engine/viewSyncTree';
 import { ENTITY_ACCENT_COLORS } from '../../core/schema/constants';
 import type { FlowLoopKind, FlowStepLoop, RelationKind } from '../../core/schema/types';
 import { useWorkspaceStore } from '../../store/useWorkspaceStore';
@@ -189,8 +190,6 @@ export function SequenceViewCanvas({
   const styleMode = useWorkspaceStore((s) => s.styleMode);
   const zenMode = useWorkspaceStore((s) => s.zenMode);
   const leftNavOpen = useWorkspaceStore((s) => s.leftNavOpen);
-  const drawerOpen = useWorkspaceStore((s) => s.drawerOpen);
-  const drawerHeight = useWorkspaceStore((s) => s.drawerHeight);
   const appPreferences = useWorkspaceStore((s) => s.appPreferences);
 
   const setViewport = useWorkspaceStore((s) => s.setViewport);
@@ -244,7 +243,10 @@ export function SequenceViewCanvas({
   const [expandedSubFlowKeys, setExpandedSubFlowKeys] = useState<Set<string>>(() => new Set());
   const [flowCallStack, setFlowCallStack] = useState<string[]>([]);
   const [stagedParticipantIds, setStagedParticipantIds] = useState<string[]>([]);
-  const [participantPickerOpen, setParticipantPickerOpen] = useState(false);
+  const participantPickerOpen = useWorkspaceStore((s) => s.sequenceParticipantPickerOpen);
+  const setParticipantPickerOpen = useWorkspaceStore((s) => s.setSequenceParticipantPickerOpen);
+  const sequenceQuickStepNonce = useWorkspaceStore((s) => s.sequenceQuickStepNonce);
+  const sequenceSaveViewNonce = useWorkspaceStore((s) => s.sequenceSaveViewNonce);
   const [participantQuery, setParticipantQuery] = useState('');
   const [hoveredLifeline, setHoveredLifeline] = useState<{
     entityId: string;
@@ -505,15 +507,28 @@ export function SequenceViewCanvas({
       .filter((ent) => {
         if (existing.has(ent.id)) return false;
         if (ent.kind === 'domain') return false;
+        const dom = resolveEntityDomain(workspace.model, ent.id);
         if (q === '') return true;
         return (
           ent.name.toLowerCase().includes(q) ||
           ent.id.toLowerCase().includes(q) ||
-          ent.kind.toLowerCase().includes(q)
+          ent.kind.toLowerCase().includes(q) ||
+          (dom?.domainName.toLowerCase().includes(q) ?? false)
         );
       })
-      .sort((a, b) => a.name.localeCompare(b.name));
-  }, [layout?.lifelines, participantQuery, workspace.model.entities]);
+      .map((ent) => ({
+        entity: ent,
+        domainName: resolveEntityDomain(workspace.model, ent.id)?.domainName,
+      }))
+      .sort((a, b) => {
+        const aShared = a.domainName === undefined ? 0 : 1;
+        const bShared = b.domainName === undefined ? 0 : 1;
+        if (aShared !== bShared) return aShared - bShared;
+        const domCmp = (a.domainName ?? '').localeCompare(b.domainName ?? '');
+        if (domCmp !== 0) return domCmp;
+        return a.entity.name.localeCompare(b.entity.name);
+      });
+  }, [layout?.lifelines, participantQuery, workspace.model]);
 
   const viewportKey = isTransientPreview ? `__seq_${resolvedFlowId ?? 'none'}` : activeViewId;
   const viewport = viewports[viewportKey] ?? { x: 80, y: 76, zoom: 1 };
@@ -1175,6 +1190,39 @@ export function SequenceViewCanvas({
     setActiveFlow(resolvedFlow.id);
   };
 
+  // 响应顶栏正中央「+ 消息」与「存为视图」按钮的瞬态触发信号
+  const lastQuickStepNonceRef = useRef(sequenceQuickStepNonce);
+  useEffect(() => {
+    if (sequenceQuickStepNonce === lastQuickStepNonceRef.current) return;
+    lastQuickStepNonceRef.current = sequenceQuickStepNonce;
+    if (layout !== null && layout.lifelines.length > 0) {
+      const firstId = layout.lifelines[0]!.entityId;
+      const secondId = layout.lifelines[1]?.entityId ?? firstId;
+      setParticipantPickerOpen(false);
+      setQuickStepDraft({
+        fromEntityId: firstId,
+        toEntityId: secondId,
+        label: '',
+        parallelWithPrevious: false,
+      });
+    }
+  }, [layout, sequenceQuickStepNonce, setParticipantPickerOpen]);
+
+  const lastSaveViewNonceRef = useRef(sequenceSaveViewNonce);
+  const saveAsSequenceViewRef = useRef(handleSaveAsSequenceView);
+  saveAsSequenceViewRef.current = handleSaveAsSequenceView;
+  useEffect(() => {
+    if (sequenceSaveViewNonce === lastSaveViewNonceRef.current) return;
+    lastSaveViewNonceRef.current = sequenceSaveViewNonce;
+    saveAsSequenceViewRef.current();
+  }, [sequenceSaveViewNonce]);
+
+  useEffect(() => {
+    return () => {
+      setParticipantPickerOpen(false);
+    };
+  }, [setParticipantPickerOpen]);
+
   return (
     <div className="relative h-full w-full overflow-hidden">
       <svg
@@ -1277,6 +1325,143 @@ export function SequenceViewCanvas({
                 </text>
               )}
             </g>
+
+            {/* 0. 顶部跨城泳道横条与极轻纵向域分区底带（跨多域或域外→域内调用时自动浮现，零写盘） */}
+            {layout.domainLanes.length > 0 && (
+              <g data-layer="sequence-domain-lanes" pointerEvents="none">
+                {layout.domainLanes.map((lane) => {
+                  const palettes = isDark
+                    ? [
+                        {
+                          accent: '#A78BFA',
+                          headerFill: 'rgba(139, 92, 246, 0.14)',
+                          bandFill: 'rgba(139, 92, 246, 0.04)',
+                          stroke: 'rgba(167, 139, 250, 0.34)',
+                          text: '#DDD6FE',
+                        },
+                        {
+                          accent: '#38BDF8',
+                          headerFill: 'rgba(56, 189, 248, 0.13)',
+                          bandFill: 'rgba(56, 189, 248, 0.038)',
+                          stroke: 'rgba(56, 189, 248, 0.34)',
+                          text: '#BAE6FD',
+                        },
+                        {
+                          accent: '#34D399',
+                          headerFill: 'rgba(16, 185, 129, 0.13)',
+                          bandFill: 'rgba(16, 185, 129, 0.038)',
+                          stroke: 'rgba(52, 211, 153, 0.34)',
+                          text: '#A7F3D0',
+                        },
+                        {
+                          accent: '#FBBF24',
+                          headerFill: 'rgba(245, 158, 11, 0.13)',
+                          bandFill: 'rgba(245, 158, 11, 0.038)',
+                          stroke: 'rgba(251, 191, 36, 0.34)',
+                          text: '#FDE68A',
+                        },
+                      ]
+                    : [
+                        {
+                          accent: '#7C3AED',
+                          headerFill: 'rgba(124, 58, 237, 0.09)',
+                          bandFill: 'rgba(124, 58, 237, 0.03)',
+                          stroke: 'rgba(124, 58, 237, 0.25)',
+                          text: '#5B21B6',
+                        },
+                        {
+                          accent: '#0284C7',
+                          headerFill: 'rgba(2, 132, 199, 0.09)',
+                          bandFill: 'rgba(2, 132, 199, 0.03)',
+                          stroke: 'rgba(2, 132, 199, 0.25)',
+                          text: '#075985',
+                        },
+                        {
+                          accent: '#059669',
+                          headerFill: 'rgba(5, 150, 105, 0.09)',
+                          bandFill: 'rgba(5, 150, 105, 0.03)',
+                          stroke: 'rgba(5, 150, 105, 0.25)',
+                          text: '#065F46',
+                        },
+                        {
+                          accent: '#D97706',
+                          headerFill: 'rgba(217, 119, 6, 0.09)',
+                          bandFill: 'rgba(217, 119, 6, 0.03)',
+                          stroke: 'rgba(217, 119, 6, 0.25)',
+                          text: '#92400E',
+                        },
+                      ];
+                  const sharedPalette = isDark
+                    ? {
+                        accent: '#94A3B8',
+                        headerFill: 'rgba(51, 65, 85, 0.35)',
+                        bandFill: 'rgba(148, 163, 184, 0.022)',
+                        stroke: 'rgba(148, 163, 184, 0.24)',
+                        text: '#94A3B8',
+                      }
+                    : {
+                        accent: '#64748B',
+                        headerFill: 'rgba(226, 232, 240, 0.65)',
+                        bandFill: 'rgba(148, 163, 184, 0.04)',
+                        stroke: 'rgba(148, 163, 184, 0.35)',
+                        text: '#475569',
+                      };
+                  const style = lane.isShared
+                    ? sharedPalette
+                    : palettes[Math.abs(lane.colorIndex) % palettes.length]!;
+                  const labelText =
+                    lane.domainName.length > 24
+                      ? `${lane.domainName.slice(0, 23)}…`
+                      : lane.domainName;
+
+                  return (
+                    <g key={lane.key} data-sequence-domain-lane={lane.key}>
+                      {/* 纵向极轻域底色带 + 虚线侧界 */}
+                      <rect
+                        x={lane.x}
+                        y={lane.bandY}
+                        width={lane.width}
+                        height={lane.bandHeight}
+                        rx={12}
+                        fill={style.bandFill}
+                        stroke={style.stroke}
+                        strokeWidth={1}
+                        strokeDasharray="5 4"
+                      />
+                      {/* 顶部域横条头 */}
+                      <rect
+                        x={lane.x}
+                        y={lane.y}
+                        width={lane.width}
+                        height={lane.height}
+                        rx={10}
+                        fill={style.headerFill}
+                        stroke={style.stroke}
+                        strokeWidth={1}
+                      />
+                      {/* 顶部色点 + 域名标签 */}
+                      <circle
+                        cx={lane.x + 14}
+                        cy={lane.y + lane.height / 2}
+                        r={3}
+                        fill={style.accent}
+                      />
+                      <text
+                        x={lane.x + 24}
+                        y={lane.y + lane.height / 2 + 3.5}
+                        fill={style.text}
+                        fontSize={10.5}
+                        fontWeight={600}
+                        letterSpacing="0.03em"
+                        className="font-sans select-none"
+                      >
+                        {labelText}
+                      </text>
+                    </g>
+                  );
+                })}
+              </g>
+            )}
 
             {/* 1. 控制流片段框（PAR / LOOP / ALT / FALLBACK / REF，支持拖拽标题栏平移、四角缩放与双击还原） */}
             <g data-layer="sequence-frames">
@@ -1590,8 +1775,43 @@ export function SequenceViewCanvas({
                         fontWeight={600}
                         className="font-sans"
                       >
-                        {lf.name.length > 18 ? `${lf.name.slice(0, 17)}…` : lf.name}
+                        {lf.name.length > (lf.domainName !== undefined ? 13 : 18)
+                          ? `${lf.name.slice(0, lf.domainName !== undefined ? 12 : 17)}…`
+                          : lf.name}
                       </text>
+                      {lf.domainName !== undefined && (() => {
+                        const shortDom =
+                          lf.domainName.length > 8
+                            ? `${lf.domainName.slice(0, 7)}…`
+                            : lf.domainName;
+                        const pillW = Math.min(64, Math.max(30, estimateLabelWidth(shortDom, 8.5) + 10));
+                        const pillX = lf.headerRect.x + lf.headerRect.width - pillW - 8;
+                        return (
+                          <g pointerEvents="none">
+                            <rect
+                              x={pillX}
+                              y={lf.headerRect.y + 10}
+                              width={pillW}
+                              height={15}
+                              rx={4}
+                              fill={isDark ? 'rgba(139, 92, 246, 0.18)' : 'rgba(124, 58, 237, 0.10)'}
+                              stroke={isDark ? 'rgba(167, 139, 250, 0.35)' : 'rgba(124, 58, 237, 0.25)'}
+                              strokeWidth={0.75}
+                            />
+                            <text
+                              x={pillX + pillW / 2}
+                              y={lf.headerRect.y + 20.5}
+                              textAnchor="middle"
+                              fill={isDark ? '#C4B5FD' : '#6D28D9'}
+                              fontSize={8.5}
+                              fontWeight={600}
+                              className="font-mono"
+                            >
+                              {shortDom}
+                            </text>
+                          </g>
+                        );
+                      })()}
                       <text
                         x={lf.headerRect.x + 14}
                         y={lf.headerRect.y + 41}
@@ -1626,7 +1846,13 @@ export function SequenceViewCanvas({
                       fontSize={11}
                       fontWeight={500}
                     >
-                      {lf.name.length > 18 ? `${lf.name.slice(0, 17)}…` : lf.name}
+                      {(() => {
+                        const footerText =
+                          lf.hasNameCollision === true && lf.domainName !== undefined
+                            ? `${lf.domainName}/${lf.name}`
+                            : lf.name;
+                        return footerText.length > 18 ? `${footerText.slice(0, 17)}…` : footerText;
+                      })()}
                     </text>
                   </g>
                 );
@@ -2346,14 +2572,14 @@ export function SequenceViewCanvas({
         </div>
       )}
 
-      {/* 「+ 添加参与者」浮层选择器（贴靠右下角时序控制条弹出） */}
+      {/* 「+ 添加参与者」浮层选择器（正对顶栏正中央「参与者」按钮下方弹出） */}
       {participantPickerOpen && (
         <div
           data-testid="seq-participant-picker"
-          className={`fixed bottom-24 right-4 z-40 w-[260px] rounded-xl border p-2.5 text-xs shadow-2xl backdrop-blur-xl ${
+          className={`fixed left-1/2 top-[48px] z-40 w-[268px] -translate-x-1/2 rounded-xl border p-2.5 text-xs shadow-2xl backdrop-blur-xl ${
             isDark
-              ? 'border-[#1F2937] bg-[#111827]/95 text-slate-200'
-              : 'border-slate-200 bg-white/95 text-slate-800'
+              ? 'border-[#1F2937] bg-[#111827] text-slate-200'
+              : 'border-slate-200 bg-white text-slate-800'
           }`}
         >
           <div className="mb-2 flex items-center justify-between">
@@ -2390,7 +2616,7 @@ export function SequenceViewCanvas({
                 所有模型实体已在画布中，或无匹配项
               </div>
             ) : (
-              availableParticipants.map((ent) => (
+              availableParticipants.map(({ entity: ent, domainName }) => (
                 <button
                   key={ent.id}
                   type="button"
@@ -2402,7 +2628,7 @@ export function SequenceViewCanvas({
                     setParticipantPickerOpen(false);
                     setParticipantQuery('');
                   }}
-                  className={`flex w-full items-center justify-between rounded-lg px-2 py-1.5 text-left transition ${
+                  className={`flex w-full items-center justify-between gap-1 rounded-lg px-2 py-1.5 text-left transition ${
                     isDark ? 'hover:bg-slate-800/80' : 'hover:bg-slate-100'
                   }`}
                 >
@@ -2413,8 +2639,22 @@ export function SequenceViewCanvas({
                     />
                     <span className="truncate font-medium">{ent.name}</span>
                   </span>
-                  <span className="ml-1 shrink-0 rounded bg-slate-500/15 px-1 py-0.5 font-mono text-[9px] uppercase opacity-75">
-                    {ent.kind}
+                  <span className="flex shrink-0 items-center gap-1">
+                    {domainName !== undefined && (
+                      <span
+                        className={`max-w-[72px] truncate rounded px-1 py-0.5 font-mono text-[8.5px] ${
+                          isDark
+                            ? 'bg-purple-500/18 text-purple-300'
+                            : 'bg-purple-100 text-purple-700'
+                        }`}
+                        title={`所属业务域：${domainName}`}
+                      >
+                        {domainName}
+                      </span>
+                    )}
+                    <span className="rounded bg-slate-500/15 px-1 py-0.5 font-mono text-[9px] uppercase opacity-75">
+                      {ent.kind}
+                    </span>
                   </span>
                 </button>
               ))
@@ -2467,7 +2707,7 @@ export function SequenceViewCanvas({
                 >
                   {layout.lifelines.map((lf) => (
                     <option key={lf.entityId} value={lf.entityId}>
-                      {lf.name}
+                      {lf.domainName !== undefined ? `${lf.name} (${lf.domainName})` : lf.name}
                     </option>
                   ))}
                 </select>
@@ -2490,7 +2730,7 @@ export function SequenceViewCanvas({
                 >
                   {layout.lifelines.map((lf) => (
                     <option key={lf.entityId} value={lf.entityId}>
-                      {lf.name}
+                      {lf.domainName !== undefined ? `${lf.name} (${lf.domainName})` : lf.name}
                     </option>
                   ))}
                 </select>
@@ -3333,88 +3573,6 @@ export function SequenceViewCanvas({
             </React.Fragment>
           ))}
           <span className="max-w-[160px] truncate font-semibold">{resolvedFlow.name}</span>
-        </div>
-      )}
-
-      {/* 时序视图专属精简编辑条（仅保留创作/编排/保存动作，链路切换与返回统一收口至顶栏单排，零重复零杂乱） */}
-      {!zenMode && resolvedFlow !== undefined && (
-        <div
-          data-testid="sequence-mode-bar"
-          style={{ bottom: `${drawerOpen ? drawerHeight + 40 : 40}px` }}
-          className={`fixed right-4 z-[25] flex h-10 items-center gap-1.5 rounded-full border px-2 font-sans text-[11px] leading-none backdrop-blur-xl shadow-xl ${
-            isDark
-              ? 'border-sky-500/35 bg-[#111827]/94 text-slate-200 shadow-black/45'
-              : 'border-sky-500/35 bg-white/95 text-slate-800 shadow-slate-900/10'
-          }`}
-        >
-          <button
-            type="button"
-            data-testid="seq-add-participant-btn"
-            onClick={() => setParticipantPickerOpen((open) => !open)}
-            className={`inline-flex h-7 shrink-0 items-center gap-1 rounded-full border px-2.5 text-[11px] font-medium leading-none transition ${
-              participantPickerOpen
-                ? 'border-sky-400 bg-sky-500/25 text-sky-300'
-                : 'border-sky-500/35 bg-sky-500/12 text-sky-400 hover:bg-sky-500/22'
-            }`}
-            title="向当前时序图添加参与者生命线（也可在画布右键菜单添加）"
-          >
-            <UserPlus className="h-3.5 w-3.5 shrink-0" />
-            <span className="leading-none">参与者</span>
-          </button>
-
-          {layout !== null && layout.lifelines.length > 0 && (
-            <button
-              type="button"
-              data-testid="seq-quick-add-step-btn"
-              onClick={() => {
-                const firstId = layout.lifelines[0]!.entityId;
-                const secondId = layout.lifelines[1]?.entityId ?? firstId;
-                setQuickStepDraft({
-                  fromEntityId: firstId,
-                  toEntityId: secondId,
-                  label: '',
-                  parallelWithPrevious: false,
-                });
-              }}
-              className="inline-flex h-7 shrink-0 items-center gap-1 rounded-full border border-sky-500/35 bg-sky-500/12 px-2.5 text-[11px] font-medium leading-none text-sky-400 transition hover:bg-sky-500/22"
-              title="新增一条消息步骤（也可直接按住生命线拖拽连线）"
-            >
-              <Plus className="h-3.5 w-3.5 shrink-0" />
-              <span className="leading-none">消息</span>
-            </button>
-          )}
-
-          <span
-            className={`mx-0.5 h-4 w-px shrink-0 ${isDark ? 'bg-slate-700/80' : 'bg-slate-300'}`}
-          />
-
-          <button
-            type="button"
-            onClick={() => {
-              setActiveFlow(resolvedFlow.id);
-              setFlowEditorOpen(true);
-            }}
-            className={`inline-flex h-7 shrink-0 items-center gap-1 rounded-full border px-2.5 text-[11px] font-medium leading-none transition ${
-              isDark
-                ? 'border-slate-700 text-slate-200 hover:bg-slate-800/80'
-                : 'border-slate-300 text-slate-700 hover:bg-slate-100'
-            }`}
-          >
-            <Pencil className="h-3.5 w-3.5 shrink-0 opacity-80" />
-            <span className="leading-none">编排步骤</span>
-          </button>
-
-          {isTransientPreview && (
-            <button
-              type="button"
-              onClick={handleSaveAsSequenceView}
-              className="inline-flex h-7 shrink-0 items-center gap-1 rounded-full border border-emerald-500/40 bg-emerald-500/15 px-2.5 text-[11px] font-medium leading-none text-emerald-400 transition hover:bg-emerald-500/25"
-              title="将该时序图保存为独立 views/*.view.yaml 文档"
-            >
-              <Plus className="h-3.5 w-3.5 shrink-0" />
-              <span className="leading-none">存为时序视图</span>
-            </button>
-          )}
         </div>
       )}
 

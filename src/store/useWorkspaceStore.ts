@@ -138,6 +138,13 @@ export type { ArchitectureVersionEntry, VersionHistoryState, VisualDiffState };
 
 export type ThemeMode = 'dark' | 'light';
 export type StyleMode = 'engineering' | 'sketch';
+export type CanvasToolMode = 'select' | 'connect' | 'draw';
+export interface FreehandStroke {
+  id: string;
+  color: string;
+  width: number;
+  points: Point[];
+}
 export type DrawerTab = 'yaml' | 'sql' | 'assets' | 'lint';
 export type LeftNavTab = 'views' | 'palette' | 'entities' | 'flows' | 'adrs' | 'versions';
 export type AlignMode =
@@ -329,6 +336,9 @@ export interface WorkspaceStoreState {
   flowEditorOpen: boolean;
   flowRecordingMode: boolean;
   sequencePreviewMode: boolean;
+  sequenceParticipantPickerOpen: boolean;
+  sequenceQuickStepNonce: number;
+  sequenceSaveViewNonce: number;
   /** 跨视图实体放置/连线规则阻断时的瞬态提示文案（绝不写盘） */
   lastRuleNotice: string | null;
 
@@ -336,6 +346,11 @@ export interface WorkspaceStoreState {
   theme: ThemeMode;
   styleMode: StyleMode;
   zenMode: boolean;
+  /** 画布交互模式与纯瞬态推演草图层（仅存内存，绝不写盘或污染 YAML） */
+  canvasToolMode: CanvasToolMode;
+  freehandColor: string;
+  freehandStrokeWidth: number;
+  freehandStrokesByView: Record<string, FreehandStroke[]>;
   routerOptions: RouterOptions;
   appPreferences: AppPreferences;
   commandPaletteOpen: boolean;
@@ -486,6 +501,15 @@ export interface WorkspaceStoreState {
   setActiveEnvOverlay: (envId: string | null) => void;
   toggleDomainSummaryMode: () => void;
   toggleMinimap: () => void;
+  setCanvasToolMode: (mode: CanvasToolMode) => void;
+  setFreehandColor: (color: string) => void;
+  setFreehandStrokeWidth: (width: number) => void;
+  addFreehandStroke: (viewId: string, stroke: FreehandStroke) => void;
+  undoFreehandStroke: (viewId: string) => void;
+  clearFreehandStrokes: (viewId: string) => void;
+  setSequenceParticipantPickerOpen: (open: boolean) => void;
+  triggerSequenceQuickStep: () => void;
+  triggerSequenceSaveView: () => void;
   setActiveFlowStepOrder: (order: number | null) => void;
   stepActiveFlow: (direction: 1 | -1) => void;
   setEgoFocus: (focus: { entityId: string; hops: 1 | 2 } | null) => void;
@@ -704,11 +728,18 @@ export const useWorkspaceStore = create<WorkspaceStoreState>((set, get) => {
     flowEditorOpen: false,
     flowRecordingMode: false,
     sequencePreviewMode: false,
+    sequenceParticipantPickerOpen: false,
+    sequenceQuickStepNonce: 0,
+    sequenceSaveViewNonce: 0,
     lastRuleNotice: null,
 
     theme: initialEffectiveTheme,
     styleMode: initialAppPrefs.styleMode,
     zenMode: false,
+    canvasToolMode: 'select',
+    freehandColor: '#10B981',
+    freehandStrokeWidth: 3.2,
+    freehandStrokesByView: {},
     routerOptions: {
       ...DEFAULT_ROUTER_OPTIONS,
       crossingStyle: initialAppPrefs.crossingStyle,
@@ -3910,6 +3941,62 @@ export const useWorkspaceStore = create<WorkspaceStoreState>((set, get) => {
 
     toggleMinimap: () => {
       set((state) => ({ minimapOpen: !state.minimapOpen }));
+    },
+
+    setCanvasToolMode: (mode) => {
+      set({ canvasToolMode: mode });
+    },
+
+    setFreehandColor: (color) => {
+      set({ freehandColor: color });
+    },
+
+    setFreehandStrokeWidth: (width) => {
+      const clamped = Math.max(1, Math.min(16, width));
+      set({ freehandStrokeWidth: clamped });
+    },
+
+    addFreehandStroke: (viewId, stroke) => {
+      set((state) => ({
+        freehandStrokesByView: {
+          ...state.freehandStrokesByView,
+          [viewId]: [...(state.freehandStrokesByView[viewId] ?? []), stroke],
+        },
+      }));
+    },
+
+    undoFreehandStroke: (viewId) => {
+      set((state) => {
+        const list = state.freehandStrokesByView[viewId];
+        if (list === undefined || list.length === 0) return state;
+        return {
+          freehandStrokesByView: {
+            ...state.freehandStrokesByView,
+            [viewId]: list.slice(0, -1),
+          },
+        };
+      });
+    },
+
+    clearFreehandStrokes: (viewId) => {
+      set((state) => {
+        if ((state.freehandStrokesByView[viewId]?.length ?? 0) === 0) return state;
+        const next = { ...state.freehandStrokesByView };
+        delete next[viewId];
+        return { freehandStrokesByView: next };
+      });
+    },
+
+    setSequenceParticipantPickerOpen: (open) => {
+      set({ sequenceParticipantPickerOpen: open });
+    },
+
+    triggerSequenceQuickStep: () => {
+      set((state) => ({ sequenceQuickStepNonce: state.sequenceQuickStepNonce + 1 }));
+    },
+
+    triggerSequenceSaveView: () => {
+      set((state) => ({ sequenceSaveViewNonce: state.sequenceSaveViewNonce + 1 }));
     },
 
     setActiveFlowStepOrder: (order) => {

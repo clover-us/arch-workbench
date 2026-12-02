@@ -257,12 +257,24 @@ export function ProjectsHome() {
 
   const renderCardIcon = (proj: ProjectEntry, index: number): React.ReactNode => {
     if (proj.kind === 'local') {
-      return <Network className="h-4 w-4 text-violet-300" />;
+      return (
+        <Network
+          className={`h-4 w-4 ${isDark ? 'text-violet-300' : 'text-violet-500'}`}
+        />
+      );
     }
     if (index % 2 === 1) {
-      return <GitFork className="h-4 w-4 text-indigo-300" />;
+      return (
+        <GitFork
+          className={`h-4 w-4 ${isDark ? 'text-indigo-300' : 'text-indigo-500'}`}
+        />
+      );
     }
-    return <Boxes className="h-4 w-4 text-sky-300" />;
+    return (
+      <Boxes
+        className={`h-4 w-4 ${isDark ? 'text-sky-300' : 'text-sky-500'}`}
+      />
+    );
   };
 
   return (
@@ -596,8 +608,8 @@ export function ProjectsHome() {
       </header>
 
       {/* 主内容滚动区 */}
-      <div className="relative z-10 flex-1 overflow-y-auto px-6 pb-14 pt-12">
-        <div className="mx-auto flex w-full max-w-[960px] flex-col items-center">
+      <div className="relative z-10 flex-1 overflow-y-auto px-6 pb-24 pt-12">
+        <div className="mx-auto flex w-full max-w-[980px] flex-col items-center">
           {/* 居中 Hero 品牌区 */}
           <div className="flex flex-col items-center text-center">
             <div className="flex items-center gap-3.5">
@@ -771,34 +783,38 @@ export function ProjectsHome() {
             </div>
           )}
 
-          {/* 3 列项目卡片网格（首卡固定为「新建空白项目」） */}
+          {/* 响应式紧凑项目卡片网格（桌面宽屏 4 列，首卡固定为「新建空白项目」） */}
           <div
             ref={menuContainerRef}
-            className="mt-5 grid w-full grid-cols-1 gap-4 md:grid-cols-3"
+            className="mt-5 grid w-full grid-cols-1 gap-3.5 sm:grid-cols-2 md:grid-cols-3 lg:grid-cols-4"
           >
             {scopeTab === 'active' && (
               <button
                 type="button"
                 onClick={() => openCreateModal('blank')}
-                className={`group flex min-h-[116px] flex-col justify-between rounded-2xl border px-5 py-4 text-left backdrop-blur-md transition ${cardSurface}`}
+                className={`group flex min-h-[96px] flex-col justify-between rounded-xl border px-4 py-3.5 text-left backdrop-blur-md transition ${cardSurface}`}
               >
-                <div className="flex items-center gap-3">
+                <div className="flex items-center gap-2.5">
                   <div
-                    className={`flex h-9 w-9 shrink-0 items-center justify-center rounded-xl border transition ${
+                    className={`flex h-8 w-8 shrink-0 items-center justify-center rounded-lg border transition ${
                       isDark
                         ? 'border-indigo-400/25 bg-indigo-500/15 text-indigo-300 group-hover:border-sky-400/40 group-hover:bg-sky-500/20 group-hover:text-sky-300'
-                        : 'border-indigo-200 bg-indigo-50 text-indigo-600 group-hover:bg-sky-50 group-hover:text-sky-600'
+                        : 'border-indigo-200 bg-indigo-50 text-indigo-600 group-hover:border-indigo-300 group-hover:bg-indigo-100/80 group-hover:text-indigo-700'
                     }`}
                   >
                     <Plus className="h-4 w-4" />
                   </div>
-                  <div className="truncate text-[14px] font-semibold tracking-tight group-hover:text-sky-400">
+                  <div
+                    className={`truncate text-[13.5px] font-semibold tracking-tight transition ${
+                      isDark ? 'group-hover:text-sky-400' : 'group-hover:text-indigo-600'
+                    }`}
+                  >
                     新建空白项目
                   </div>
                 </div>
 
-                <p className={`mt-3 text-xs leading-relaxed ${mutedText}`}>
-                  创建空白架构画布，自由组合服务、数据与链路
+                <p className={`mt-2.5 truncate text-[11.5px] leading-snug ${mutedText}`}>
+                  空白架构画布，自由组合服务与链路
                 </p>
               </button>
             )}
@@ -817,6 +833,10 @@ export function ProjectsHome() {
               metaParts.push(`${proj.entityCount} 实体`);
               metaParts.push(`${proj.viewCount} 视图`);
 
+              const menuItemHover = isDark
+                ? 'hover:bg-sky-500/15 hover:text-sky-300'
+                : 'hover:bg-indigo-50 hover:text-indigo-600';
+
               return (
                 <div
                   key={proj.id}
@@ -827,55 +847,79 @@ export function ProjectsHome() {
                     }
                   }}
                   title={proj.rootDir ?? proj.description ?? proj.name}
-                  className={`group relative flex min-h-[116px] cursor-pointer flex-col justify-between rounded-2xl border px-5 py-4 backdrop-blur-md transition ${cardSurface}`}
+                  className={`group relative flex min-h-[96px] cursor-pointer flex-col justify-between rounded-xl border px-4 py-3.5 backdrop-blur-md transition ${
+                    isMenuOpen ? 'z-40' : 'hover:z-10'
+                  } ${cardSurface}`}
                 >
-                  {/* 顶部：图标徽章 + 项目名称（+ 置顶标记） + 极简 ⋮ 菜单 */}
-                  <div className="flex items-center justify-between gap-2">
-                    <div className="flex min-w-0 flex-1 items-center gap-3">
+                  {/* 顶部：图标徽章 + 项目名称 + 右上角置顶微章与 ⋮ 菜单 */}
+                  <div className="flex items-center justify-between gap-1.5">
+                    <div className="flex min-w-0 flex-1 items-center gap-2.5">
                       <div
-                        className={`flex h-9 w-9 shrink-0 items-center justify-center rounded-xl border ${
+                        className={`flex h-8 w-8 shrink-0 items-center justify-center rounded-lg border ${
                           isDark
                             ? 'border-white/[0.08] bg-white/[0.04]'
-                            : 'border-slate-200 bg-slate-100/80'
+                            : 'border-slate-200/90 bg-slate-100/80'
                         }`}
                       >
                         {renderCardIcon(proj, idx)}
                       </div>
-                      <div className="flex min-w-0 flex-1 items-center gap-1.5">
-                        <div className="truncate text-[14px] font-semibold tracking-tight group-hover:text-sky-400">
-                          {proj.name}
-                        </div>
-                        {proj.pinned && (
-                          <Pin className="h-3.5 w-3.5 shrink-0 text-amber-400" />
-                        )}
+                      <div
+                        className={`min-w-0 flex-1 truncate text-[13.5px] font-semibold tracking-tight transition ${
+                          isDark ? 'group-hover:text-sky-400' : 'group-hover:text-indigo-600'
+                        }`}
+                      >
+                        {proj.name}
                       </div>
                     </div>
 
                     <div
-                      className="relative shrink-0"
+                      className="relative flex shrink-0 items-center gap-1"
                       onClick={(e) => e.stopPropagation()}
                     >
+                      {proj.pinned && (
+                        <button
+                          type="button"
+                          onClick={() => toggleProjectPinned(proj.id)}
+                          title="已置顶（点击取消置顶）"
+                          className={`flex h-6 w-6 items-center justify-center rounded-md border transition ${
+                            isDark
+                              ? 'border-indigo-400/25 bg-indigo-400/12 text-indigo-300 hover:border-indigo-400/45 hover:bg-indigo-400/20'
+                              : 'border-indigo-200/80 bg-indigo-50/90 text-indigo-500 hover:border-indigo-300 hover:bg-indigo-100/90'
+                          }`}
+                        >
+                          <Pin
+                            className="h-3 w-3 rotate-45"
+                            fill="currentColor"
+                            fillOpacity={0.22}
+                          />
+                        </button>
+                      )}
+
                       <button
                         type="button"
                         onClick={() =>
                           setMenuOpenId((prev) => (prev === proj.id ? null : proj.id))
                         }
-                        className={`flex h-7 w-7 items-center justify-center rounded-lg transition ${
+                        className={`flex h-6 w-6 items-center justify-center rounded-md transition ${
                           isMenuOpen
-                            ? 'bg-white/[0.1] opacity-100'
-                            : 'opacity-45 hover:bg-white/[0.08] hover:opacity-100'
+                            ? isDark
+                              ? 'bg-white/[0.12] text-slate-100 opacity-100'
+                              : 'bg-slate-200/80 text-slate-800 opacity-100'
+                            : isDark
+                              ? 'text-slate-400 opacity-60 hover:bg-white/[0.08] hover:text-slate-100 hover:opacity-100'
+                              : 'text-slate-400 hover:bg-slate-100 hover:text-slate-700'
                         }`}
                         title="项目操作"
                       >
-                        <MoreVertical className="h-4 w-4" />
+                        <MoreVertical className="h-3.5 w-3.5" />
                       </button>
 
                       {isMenuOpen && (
                         <div
-                          className={`absolute right-0 top-8 z-40 w-44 rounded-xl border p-1.5 text-xs shadow-2xl backdrop-blur-xl ${
+                          className={`absolute right-0 top-7 z-50 w-40 rounded-xl border p-1 text-xs ${
                             isDark
-                              ? 'border-white/[0.1] bg-[#141726]/95 text-slate-200'
-                              : 'border-slate-200 bg-white/95 text-slate-800'
+                              ? 'border-white/[0.12] bg-[#161929] text-slate-200 shadow-[0_14px_36px_rgba(0,0,0,0.55)]'
+                              : 'border-slate-200 bg-white text-slate-700 shadow-[0_12px_30px_rgba(15,23,42,0.14)]'
                           }`}
                         >
                           <button
@@ -884,7 +928,7 @@ export function ProjectsHome() {
                               setMenuOpenId(null);
                               toggleProjectPinned(proj.id);
                             }}
-                            className="flex w-full items-center gap-2 rounded-lg px-2.5 py-1.5 text-left transition hover:bg-sky-500/15 hover:text-sky-400"
+                            className={`flex w-full items-center gap-2 rounded-lg px-2.5 py-1.5 text-left transition ${menuItemHover}`}
                           >
                             <Pin className="h-3.5 w-3.5" />
                             <span>{proj.pinned ? '取消置顶' : '置顶项目'}</span>
@@ -893,7 +937,7 @@ export function ProjectsHome() {
                           <button
                             type="button"
                             onClick={() => startEditing(proj)}
-                            className="flex w-full items-center gap-2 rounded-lg px-2.5 py-1.5 text-left transition hover:bg-sky-500/15 hover:text-sky-400"
+                            className={`flex w-full items-center gap-2 rounded-lg px-2.5 py-1.5 text-left transition ${menuItemHover}`}
                           >
                             <Pencil className="h-3.5 w-3.5" />
                             <span>重命名</span>
@@ -905,7 +949,7 @@ export function ProjectsHome() {
                               setMenuOpenId(null);
                               toggleProjectArchived(proj.id);
                             }}
-                            className="flex w-full items-center gap-2 rounded-lg px-2.5 py-1.5 text-left transition hover:bg-sky-500/15 hover:text-sky-400"
+                            className={`flex w-full items-center gap-2 rounded-lg px-2.5 py-1.5 text-left transition ${menuItemHover}`}
                           >
                             {proj.archived ? (
                               <>
@@ -928,7 +972,11 @@ export function ProjectsHome() {
                               setMenuOpenId(null);
                               removeProjectFromList(proj.id);
                             }}
-                            className="flex w-full items-center gap-2 rounded-lg px-2.5 py-1.5 text-left text-rose-400 transition hover:bg-rose-500/15"
+                            className={`flex w-full items-center gap-2 rounded-lg px-2.5 py-1.5 text-left transition ${
+                              isDark
+                                ? 'text-rose-400 hover:bg-rose-500/15'
+                                : 'text-rose-600 hover:bg-rose-50'
+                            }`}
                           >
                             <Trash2 className="h-3.5 w-3.5" />
                             <span>
@@ -943,7 +991,7 @@ export function ProjectsHome() {
                   {/* 底部：极简单行元信息 / 内联重命名 */}
                   {isEditing ? (
                     <div
-                      className="mt-3 space-y-2"
+                      className="mt-2.5 space-y-2"
                       onClick={(e) => e.stopPropagation()}
                     >
                       <input
@@ -962,7 +1010,9 @@ export function ProjectsHome() {
                         <button
                           type="button"
                           onClick={() => setEditingId(null)}
-                          className={`rounded-md px-2 py-1 text-[11px] ${mutedText} hover:bg-white/[0.06]`}
+                          className={`rounded-md px-2 py-1 text-[11px] ${mutedText} ${
+                            isDark ? 'hover:bg-white/[0.06]' : 'hover:bg-slate-100'
+                          }`}
                         >
                           取消
                         </button>
@@ -977,7 +1027,7 @@ export function ProjectsHome() {
                       </div>
                     </div>
                   ) : (
-                    <div className={`mt-3 truncate font-mono text-[11.5px] tabular-nums ${mutedText}`}>
+                    <div className={`mt-2.5 truncate font-mono text-[11px] tabular-nums ${mutedText}`}>
                       {isOpening ? '正在载入工作区…' : metaParts.join(' · ')}
                     </div>
                   )}

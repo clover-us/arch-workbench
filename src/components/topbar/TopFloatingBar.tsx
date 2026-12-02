@@ -9,20 +9,26 @@ import {
   FolderOpen,
   GitBranch,
   GitCompareArrows,
+  Home,
   Layers,
+  LayoutGrid,
   Map as MapIcon,
   Maximize2,
   Minimize2,
+  Minus,
   Moon,
+  MoreHorizontal,
   Pencil,
   PenTool,
   Plus,
   Redo2,
   Route,
+  Scan,
   SlidersHorizontal,
   Sun,
   Trash2,
   Undo2,
+  UserPlus,
   X,
 } from 'lucide-react';
 import {
@@ -32,7 +38,7 @@ import {
   resolveViewDisplayName,
 } from '../../core/engine/viewRules';
 import type { DataModelKind, Flow, RelationKind, ViewKind } from '../../core/schema/types';
-import { resolveLodFromZoom, useWorkspaceStore } from '../../store/useWorkspaceStore';
+import { useWorkspaceStore } from '../../store/useWorkspaceStore';
 import {
   downloadDualThemePng,
   downloadDualThemeSvg,
@@ -42,6 +48,7 @@ import {
 } from '../../utils/exportDownload';
 import { isTauriDesktopRuntime } from '../../utils/tauriBridge';
 import type { ArchCanvasStats } from '../canvas/ArchCanvas';
+import { FreehandPalettePill, TopbarToolSwitcher } from '../canvas/CanvasToolDock';
 import {
   handleNativeWindowDragDoubleClick,
   handleNativeWindowDragMouseDown,
@@ -84,12 +91,34 @@ export function TopFloatingBar({ stats, onFitView }: TopFloatingBarProps) {
   const activeEnvOverlayId = useWorkspaceStore((s) => s.activeEnvOverlayId);
   const domainSummaryMode = useWorkspaceStore((s) => s.domainSummaryMode);
   const minimapOpen = useWorkspaceStore((s) => s.minimapOpen);
+  const hasRightPanel = useWorkspaceStore(
+    (s) =>
+      (s.inspectorOpen && (s.selectedEntityId !== null || s.selectedEdgeId !== null)) ||
+      (s.flowEditorOpen && s.activeFlowId !== null),
+  );
   const setActiveEnvOverlay = useWorkspaceStore((s) => s.setActiveEnvOverlay);
   const toggleDomainSummaryMode = useWorkspaceStore((s) => s.toggleDomainSummaryMode);
   const toggleMinimap = useWorkspaceStore((s) => s.toggleMinimap);
   const theme = useWorkspaceStore((s) => s.theme);
   const styleMode = useWorkspaceStore((s) => s.styleMode);
   const zenMode = useWorkspaceStore((s) => s.zenMode);
+  const canvasToolMode = useWorkspaceStore((s) => s.canvasToolMode);
+  const freehandColor = useWorkspaceStore((s) => s.freehandColor);
+  const freehandStrokeWidth = useWorkspaceStore((s) => s.freehandStrokeWidth);
+  const activeViewStrokeCount = useWorkspaceStore(
+    (s) => s.freehandStrokesByView[s.activeViewId]?.length ?? 0,
+  );
+  const setCanvasToolMode = useWorkspaceStore((s) => s.setCanvasToolMode);
+  const setFreehandColor = useWorkspaceStore((s) => s.setFreehandColor);
+  const setFreehandStrokeWidth = useWorkspaceStore((s) => s.setFreehandStrokeWidth);
+  const sequenceParticipantPickerOpen = useWorkspaceStore((s) => s.sequenceParticipantPickerOpen);
+  const setSequenceParticipantPickerOpen = useWorkspaceStore(
+    (s) => s.setSequenceParticipantPickerOpen,
+  );
+  const triggerSequenceQuickStep = useWorkspaceStore((s) => s.triggerSequenceQuickStep);
+  const triggerSequenceSaveView = useWorkspaceStore((s) => s.triggerSequenceSaveView);
+  const undoFreehandStroke = useWorkspaceStore((s) => s.undoFreehandStroke);
+  const clearFreehandStrokes = useWorkspaceStore((s) => s.clearFreehandStrokes);
   const drawerOpen = useWorkspaceStore((s) => s.drawerOpen);
   const drawerHeight = useWorkspaceStore((s) => s.drawerHeight);
   const routerOptions = useWorkspaceStore((s) => s.routerOptions);
@@ -111,6 +140,7 @@ export function TopFloatingBar({ stats, onFitView }: TopFloatingBarProps) {
   const toggleTheme = useWorkspaceStore((s) => s.toggleTheme);
   const toggleStyleMode = useWorkspaceStore((s) => s.toggleStyleMode);
   const toggleZenMode = useWorkspaceStore((s) => s.toggleZenMode);
+  const goHome = useWorkspaceStore((s) => s.goHome);
   const openCommandPalette = useWorkspaceStore((s) => s.openCommandPalette);
   const visualDiffActive = useWorkspaceStore((s) => s.visualDiff.active);
   const openVisualDiff = useWorkspaceStore((s) => s.openVisualDiff);
@@ -123,6 +153,7 @@ export function TopFloatingBar({ stats, onFitView }: TopFloatingBarProps) {
   const [viewMenuOpen, setViewMenuOpen] = useState(false);
   const [flowMenuOpen, setFlowMenuOpen] = useState(false);
   const [exportMenuOpen, setExportMenuOpen] = useState(false);
+  const [moreMenuOpen, setMoreMenuOpen] = useState(false);
   const [newViewName, setNewViewName] = useState('');
   const [newViewTemplate, setNewViewTemplate] = useState<
     'architecture' | 'er_relational' | 'er_cache' | 'er_event' | 'er_lineage' | 'flow'
@@ -130,17 +161,20 @@ export function TopFloatingBar({ stats, onFitView }: TopFloatingBarProps) {
   const [newFlowName, setNewFlowName] = useState('');
   const [newFlowCrit, setNewFlowCrit] = useState<'P0' | 'P1' | 'P2'>('P1');
   const menuContainerRef = useRef<HTMLDivElement | null>(null);
+  const filterDockRef = useRef<HTMLDivElement | null>(null);
 
   useEffect(() => {
     const onPointerDown = (e: PointerEvent): void => {
-      if (
-        menuContainerRef.current !== null &&
-        e.target instanceof Node &&
-        !menuContainerRef.current.contains(e.target)
-      ) {
+      if (!(e.target instanceof Node)) return;
+      const insideHeader =
+        menuContainerRef.current !== null && menuContainerRef.current.contains(e.target);
+      const insideFilterDock =
+        filterDockRef.current !== null && filterDockRef.current.contains(e.target);
+      if (!insideHeader && !insideFilterDock) {
         setViewMenuOpen(false);
         setFlowMenuOpen(false);
         setExportMenuOpen(false);
+        setMoreMenuOpen(false);
       }
     };
     const onKeyDown = (e: KeyboardEvent): void => {
@@ -148,6 +182,7 @@ export function TopFloatingBar({ stats, onFitView }: TopFloatingBarProps) {
         setViewMenuOpen(false);
         setFlowMenuOpen(false);
         setExportMenuOpen(false);
+        setMoreMenuOpen(false);
       }
     };
     window.addEventListener('pointerdown', onPointerDown);
@@ -159,7 +194,6 @@ export function TopFloatingBar({ stats, onFitView }: TopFloatingBarProps) {
   }, []);
 
   const activeView = workspace.views[activeViewId];
-  const currentLod = resolveLodFromZoom(activeViewportZoom);
   const zoomPercent = Math.round(activeViewportZoom * 100);
 
   const isConsolidated =
@@ -249,16 +283,20 @@ export function TopFloatingBar({ stats, onFitView }: TopFloatingBarProps) {
     : 'text-slate-500 hover:text-slate-900 hover:bg-slate-100';
   const dividerClass = isDark ? 'bg-slate-800' : 'bg-slate-200';
   const dropdownClass = isDark
-    ? 'bg-[#111827]/95 border-[#1F2937] text-slate-200 shadow-2xl shadow-black/50'
-    : 'bg-white/95 border-slate-200 text-slate-800 shadow-xl shadow-slate-900/10';
+    ? 'bg-[#111827] border-[#1F2937] text-slate-200 shadow-2xl shadow-black/55'
+    : 'bg-white border-slate-200 text-slate-800 shadow-[0_12px_32px_rgba(15,23,42,0.14)]';
 
-  const applyZoomPreset = (targetZoom: number): void => {
+  const stepZoom = (factor: number): void => {
     const store = useWorkspaceStore.getState();
     const vpKey =
       activeView?.kind !== 'flow' && sequencePreviewMode && activeFlowId !== null
         ? `__seq_${activeFlowId}`
         : activeViewId;
     const viewport = store.viewports[vpKey] ?? { x: 100, y: 80, zoom: 1 };
+    const targetZoom = Math.max(
+      0.25,
+      Math.min(2.5, Math.round(viewport.zoom * factor * 100) / 100),
+    );
     const vw = typeof window !== 'undefined' ? window.innerWidth : 1280;
     const vh = typeof window !== 'undefined' ? window.innerHeight : 800;
     const cx = vw / 2;
@@ -307,30 +345,182 @@ export function TopFloatingBar({ stats, onFitView }: TopFloatingBarProps) {
     );
   }
 
+  const headerBarClass = isDark
+    ? 'border-[#1F2937] bg-[#0D131F]/92 text-slate-200'
+    : 'border-slate-200/90 bg-white/92 text-slate-800';
+  const railEdgeBorder = isDark ? 'border-[#1F2937]' : 'border-slate-200/90';
+  const segmentTrackClass = isDark
+    ? 'border-white/[0.06] bg-white/[0.035]'
+    : 'border-slate-200/80 bg-slate-100/80';
+
+  const renderFlowDropdown = (direction: 'down' | 'up'): React.ReactNode => {
+    if (!flowMenuOpen) return null;
+    const posClass = direction === 'up' ? 'left-0 bottom-12' : 'left-0 top-[42px]';
+    return (
+      <div
+        data-testid={isSequenceMode ? 'seq-flow-dropdown-menu' : 'flow-lens-dropdown-menu'}
+        className={`absolute ${posClass} z-50 w-72 rounded-xl border p-1.5 ${dropdownClass}`}
+      >
+        <div className="flex items-center justify-between px-2 py-1">
+          <span className="font-mono text-[10px] uppercase tracking-wider opacity-50">
+            Business Flows
+          </span>
+          {activeFlow !== undefined && (
+            <button
+              type="button"
+              onClick={() => {
+                setActiveFlow(null);
+                setFlowMenuOpen(false);
+              }}
+              className="font-mono text-[10px] text-sky-400 hover:underline"
+            >
+              重置全图
+            </button>
+          )}
+        </div>
+
+        {groupedFlows.map(([category, flows]) => (
+          <div key={category} className="mt-1">
+            <div className="px-2 py-0.5 text-[10px] font-medium opacity-50">
+              {category}
+            </div>
+            {flows.map((flow) => {
+              const isActive = flow.id === displayFlow?.id;
+              return (
+                <div
+                  key={flow.id}
+                  className={`mt-0.5 flex items-center justify-between rounded-lg px-2 py-1 text-xs transition ${
+                    isActive
+                      ? 'bg-sky-500/15 text-sky-400 font-medium'
+                      : subtleBtnClass
+                  }`}
+                >
+                  <button
+                    type="button"
+                    onClick={() => {
+                      if (isSequenceMode) {
+                        setActiveFlow(flow.id);
+                        if (isStandaloneSequenceView) {
+                          updateActiveView(
+                            (prev) => ({ ...prev, defaultFlowId: flow.id }),
+                            '切换时序视图默认链路',
+                          );
+                        }
+                      } else {
+                        setActiveFlow(isActive ? null : flow.id);
+                      }
+                      setFlowMenuOpen(false);
+                    }}
+                    className="flex min-w-0 flex-1 items-center justify-between text-left"
+                  >
+                    <span className="truncate">{flow.name}</span>
+                    {flow.criticality !== undefined && (
+                      <span
+                        className={`ml-2 shrink-0 rounded px-1.5 py-0.5 font-mono text-[10px] font-semibold ${
+                          flow.criticality === 'P0'
+                            ? 'bg-rose-500/15 text-rose-400'
+                            : 'bg-amber-500/15 text-amber-400'
+                        }`}
+                      >
+                        {flow.criticality}
+                      </span>
+                    )}
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => deleteFlow(flow.id)}
+                    className="ml-1 rounded p-1 opacity-45 hover:bg-rose-500/15 hover:text-rose-400 hover:opacity-100"
+                    title={`删除链路 ${flow.name}`}
+                  >
+                    <Trash2 className="h-3 w-3" />
+                  </button>
+                </div>
+              );
+            })}
+          </div>
+        ))}
+
+        {/* 内联新建业务链路 */}
+        <div className={`mt-2 flex items-center gap-1 border-t pt-2 ${isDark ? 'border-slate-800' : 'border-slate-200'}`}>
+          <input
+            type="text"
+            value={newFlowName}
+            onChange={(e) => setNewFlowName(e.target.value)}
+            placeholder="新建业务链路名称…"
+            className={`min-w-0 flex-1 rounded border px-2 py-1 text-[11px] outline-none ${
+              isDark
+                ? 'border-slate-700 bg-[#0B0F17] text-slate-100'
+                : 'border-slate-300 bg-slate-50 text-slate-900'
+            }`}
+          />
+          <select
+            value={newFlowCrit}
+            onChange={(e) => {
+              const v = e.target.value;
+              if (v === 'P0' || v === 'P1' || v === 'P2') setNewFlowCrit(v);
+            }}
+            className={`rounded border px-1.5 py-1 font-mono text-[10px] outline-none ${
+              isDark
+                ? 'border-slate-700 bg-[#0B0F17] text-slate-200'
+                : 'border-slate-300 bg-slate-50 text-slate-800'
+            }`}
+          >
+            <option value="P0">P0</option>
+            <option value="P1">P1</option>
+            <option value="P2">P2</option>
+          </select>
+          <button
+            type="button"
+            onClick={() => {
+              if (newFlowName.trim() === '') return;
+              createFlow({
+                name: newFlowName.trim(),
+                category: '自定义链路',
+                criticality: newFlowCrit,
+              });
+              setNewFlowName('');
+              setFlowMenuOpen(false);
+            }}
+            className="flex h-7 w-7 shrink-0 items-center justify-center rounded border border-sky-500/40 bg-sky-500/15 text-sky-400 hover:bg-sky-500/25"
+            title="新建业务链路"
+          >
+            <Plus className="h-3.5 w-3.5" />
+          </button>
+        </div>
+      </div>
+    );
+  };
+
   return (
     <>
-      {/* 桌面端顶部 12px 极简隐形拖拽条（零视觉占用，保证无边框画布随时可拖动窗口或双击最大化） */}
-      {isDesktop && (
-        <div
-          data-tauri-drag-region
-          onMouseDown={handleNativeWindowDragMouseDown}
-          onDoubleClick={handleNativeWindowDragDoubleClick}
-          className="fixed inset-x-0 top-0 z-20 h-3"
-        />
-      )}
-
-      {/* 顶部 40px 极简悬浮胶囊（自动避让左侧 44px 常驻导航栏及 264px 展开面板；窄屏安全换行，绝不挤压重叠） */}
-      <div
+      {/* 顶部 40px 极薄统一顶栏（与主页顶栏及左侧 44px 导航栏几何对齐，桌面端空白区直接拖窗/双击最大化，Zen 模式自动隐藏） */}
+      <header
         ref={menuContainerRef}
-        style={{ paddingLeft: `${leftNavOpen ? 320 : 56}px` }}
-        className="pointer-events-none fixed inset-x-0 top-3 z-30 flex flex-col items-center gap-2 pr-3"
+        data-testid="workspace-topbar"
+        data-tauri-drag-region
+        onMouseDown={handleNativeWindowDragMouseDown}
+        onDoubleClick={handleNativeWindowDragDoubleClick}
+        className={`fixed inset-x-0 top-0 z-40 grid h-10 select-none grid-cols-[minmax(0,1fr)_auto_minmax(0,1fr)] items-center gap-2 border-b backdrop-blur-md ${headerBarClass}`}
       >
-        <div className="flex w-full min-w-0 flex-wrap items-center justify-between gap-x-2 gap-y-2">
-          {/* 左上：工作区名 + 面包屑 + 视图切换（外层 relative 承载下拉菜单，内层胶囊 overflow-hidden + 最小可读宽度防挤压重叠） */}
-          <div className="pointer-events-auto relative min-w-[132px] max-w-full shrink">
+        {/* 左侧：44px 主页槽位（竖线贯通下方左栏）+ 工作区名 + 环境 Overlay + 面包屑视图切换 */}
+        <div className="flex h-full w-full min-w-0 items-center justify-self-start">
+          <div
+            className={`flex h-full w-[44px] shrink-0 items-center justify-center border-r ${railEdgeBorder}`}
+          >
+            <button
+              type="button"
+              onClick={goHome}
+              className={`flex h-7 w-7 items-center justify-center rounded-md transition ${subtleBtnClass}`}
+              title="返回项目主页 (Projects Hub)"
+            >
+              <Home className="h-4 w-4" />
+            </button>
+          </div>
+
+          <div className="relative flex h-full min-w-0 flex-1 items-center pl-2.5 pr-1">
             <div
               data-testid="topbar-left-capsule"
-              className={`flex h-10 min-w-0 items-center gap-1.5 overflow-hidden whitespace-nowrap rounded-full border px-3 backdrop-blur-md ${capsuleClass}`}
+              className="flex h-7 min-w-0 max-w-full items-center gap-1.5 overflow-hidden whitespace-nowrap"
             >
               {isTransientSequencePreview && (
                 <>
@@ -338,20 +528,22 @@ export function TopFloatingBar({ stats, onFitView }: TopFloatingBarProps) {
                     type="button"
                     data-testid="exit-sequence-preview-btn"
                     onClick={() => setSequencePreviewMode(false)}
-                    className="inline-flex h-7 shrink-0 items-center gap-1 rounded-full bg-sky-500/18 px-2.5 text-[11px] font-medium leading-none text-sky-400 transition hover:bg-sky-500/28"
+                    className="inline-flex h-6 shrink-0 items-center gap-1 rounded-md bg-sky-500/18 px-2 text-[11px] font-medium leading-none text-sky-400 transition hover:bg-sky-500/28"
                     title="退出时序预览并返回架构画布"
                   >
                     <ArrowLeft className="h-3.5 w-3.5 shrink-0" />
                     <span className="leading-none">返回架构图</span>
                   </button>
-                  <span className={`mx-0.5 h-3.5 w-px shrink-0 ${dividerClass}`} />
+                  <span className={`mx-0.5 hidden h-3.5 w-px shrink-0 lg:inline-block ${dividerClass}`} />
                 </>
               )}
-              <Layers className="h-3.5 w-3.5 shrink-0 text-sky-400" />
-              <span
-                className={`hidden truncate text-xs font-semibold tracking-tight ${
-                  leftNavOpen ? '2xl:inline max-w-[120px]' : 'lg:inline max-w-[160px]'
+              <Layers
+                className={`h-3.5 w-3.5 shrink-0 text-sky-400 ${
+                  isTransientSequencePreview ? 'hidden lg:inline-block' : ''
                 }`}
+              />
+              <span
+                className="hidden max-w-[160px] truncate text-xs font-semibold tracking-tight lg:inline"
                 title={workspace.config.name}
               >
                 {workspace.config.name}
@@ -359,9 +551,7 @@ export function TopFloatingBar({ stats, onFitView }: TopFloatingBarProps) {
               {availableOverlays.length > 0 && (
                 <>
                   <span
-                    className={`mx-0.5 hidden h-3.5 w-px shrink-0 ${
-                      leftNavOpen ? '2xl:inline-block' : 'lg:inline-block'
-                    } ${dividerClass}`}
+                    className={`mx-0.5 hidden h-3.5 w-px shrink-0 lg:inline-block ${dividerClass}`}
                   />
                   <select
                     value={activeEnvOverlayId ?? ''}
@@ -387,13 +577,13 @@ export function TopFloatingBar({ stats, onFitView }: TopFloatingBarProps) {
                 </>
               )}
               <span
-                className={`mx-0.5 hidden h-3.5 w-px shrink-0 ${
-                  leftNavOpen ? '2xl:inline-block' : 'lg:inline-block'
-                } ${dividerClass}`}
+                className={`mx-0.5 hidden h-3.5 w-px shrink-0 lg:inline-block ${dividerClass}`}
               />
 
               <nav
-                className="flex min-w-0 items-center gap-0.5 whitespace-nowrap text-xs"
+                className={`min-w-0 items-center gap-0.5 whitespace-nowrap text-xs ${
+                  isTransientSequencePreview ? 'hidden lg:flex' : 'flex'
+                }`}
                 aria-label="Breadcrumb"
               >
                 {breadcrumbs.map((crumb, idx) => {
@@ -401,16 +591,10 @@ export function TopFloatingBar({ stats, onFitView }: TopFloatingBarProps) {
                   return (
                     <div
                       key={crumb.id}
-                      className={`min-w-0 items-center gap-0.5 ${
-                        !isLast && leftNavOpen ? 'hidden xl:flex' : 'flex'
-                      }`}
+                      className="flex min-w-0 items-center gap-0.5"
                     >
                       {idx > 0 && (
-                        <ChevronRight
-                          className={`h-3 w-3 shrink-0 opacity-45 ${
-                            leftNavOpen && idx === breadcrumbs.length - 1 ? 'hidden xl:block' : ''
-                          }`}
-                        />
+                        <ChevronRight className="h-3 w-3 shrink-0 opacity-45" />
                       )}
                       {isLast ? (
                         <button
@@ -418,15 +602,12 @@ export function TopFloatingBar({ stats, onFitView }: TopFloatingBarProps) {
                           onClick={() => {
                             setViewMenuOpen((v) => !v);
                             setFlowMenuOpen(false);
+                            setExportMenuOpen(false);
                           }}
                           title={crumb.name}
-                          className={`flex min-w-0 items-center gap-1 whitespace-nowrap rounded-md px-1.5 py-1 font-medium transition ${subtleBtnClass}`}
+                          className={`flex h-7 min-w-0 items-center gap-1 whitespace-nowrap rounded-md px-1.5 font-medium transition ${subtleBtnClass}`}
                         >
-                          <span
-                            className={`truncate ${
-                              leftNavOpen ? 'max-w-[120px] xl:max-w-[140px]' : 'max-w-[180px]'
-                            }`}
-                          >
+                          <span className="max-w-[180px] truncate">
                             {crumb.name}
                           </span>
                           <ChevronDown className="h-3 w-3 shrink-0 opacity-70" />
@@ -436,9 +617,7 @@ export function TopFloatingBar({ stats, onFitView }: TopFloatingBarProps) {
                           type="button"
                           onClick={() => setActiveView(crumb.id)}
                           title={crumb.name}
-                          className={`truncate whitespace-nowrap rounded-md px-1.5 py-1 transition ${
-                            leftNavOpen ? 'max-w-[76px]' : 'max-w-[120px]'
-                          } ${subtleBtnClass}`}
+                          className={`h-7 max-w-[120px] truncate whitespace-nowrap rounded-md px-1.5 transition ${subtleBtnClass}`}
                         >
                           {crumb.name}
                         </button>
@@ -451,7 +630,7 @@ export function TopFloatingBar({ stats, onFitView }: TopFloatingBarProps) {
 
             {viewMenuOpen && (
               <div
-                className={`absolute left-2 top-12 z-40 w-72 rounded-xl border p-2 backdrop-blur-xl ${dropdownClass}`}
+                className={`absolute left-2.5 top-[42px] z-50 w-72 rounded-xl border p-2 ${dropdownClass}`}
               >
                 {isTauriDesktopRuntime() && (
                   <div className={`mb-2 border-b pb-2 ${isDark ? 'border-slate-800' : 'border-slate-200'}`}>
@@ -601,403 +780,326 @@ export function TopFloatingBar({ stats, onFitView }: TopFloatingBarProps) {
               </div>
             )}
           </div>
+        </div>
 
-          {/* 中上：架构模式为降维工具栏（Flow Lens/通道/折叠）；时序模式精简为单排「链路选择 + 步骤步进」；ER 数据视图自动隐藏以保持画布纯净 */}
-          {(isSequenceMode || activeView?.kind !== 'er') && (
-          <div
-            data-testid="topbar-center-capsule"
-            className={`pointer-events-auto relative flex h-10 shrink-0 items-center gap-1 whitespace-nowrap rounded-full border px-2 backdrop-blur-md ${capsuleClass}`}
-          >
-            {/* Flow Lens / 时序链路下拉触发器 */}
-            <button
-              type="button"
-              data-testid={isSequenceMode ? 'seq-flow-select-btn' : 'topbar-flow-lens-btn'}
-              onClick={() => {
-                setFlowMenuOpen((v) => !v);
-                setViewMenuOpen(false);
-              }}
-              className={`inline-flex h-7 shrink-0 items-center gap-1.5 whitespace-nowrap rounded-full px-2.5 text-xs font-medium leading-none transition ${
-                displayFlow !== undefined
-                  ? 'bg-sky-500/20 text-sky-400 ring-1 ring-sky-500/40'
-                  : subtleBtnClass
+        {/* 中央：常规画布模式为「选择 · 推演连线 · 自由落绘」；时序模式为同款「参与者 · 消息 · 编排 · 保存」创作胶囊 */}
+        <div
+          data-testid="topbar-center-capsule"
+          className="relative flex h-full shrink-0 items-center justify-self-center gap-1 whitespace-nowrap"
+        >
+          {isSequenceMode ? (
+            <div
+              data-testid="sequence-mode-bar"
+              className={`inline-flex h-8 shrink-0 items-center gap-0.5 whitespace-nowrap rounded-full border p-0.5 font-sans text-[11.5px] ${
+                isDark
+                  ? 'border-white/[0.08] bg-white/[0.035] shadow-[inset_0_1px_0_rgba(255,255,255,0.04)]'
+                  : 'border-slate-200/90 bg-slate-100/85 shadow-[inset_0_1px_2px_rgba(15,23,42,0.04)]'
               }`}
-              title={isSequenceMode ? '切换当前时序链路' : '链路切片器 (Flow Lens)'}
             >
-              <Route className="h-3.5 w-3.5 shrink-0" />
-              <span
-                className={`truncate leading-none ${
-                  leftNavOpen ? 'max-w-[96px]' : 'max-w-[150px]'
-                }`}
-              >
-                {displayFlow !== undefined ? displayFlow.name : 'Flow Lens'}
-              </span>
-              {isSequenceMode && displayFlow !== undefined && (
-                <span
-                  className={`shrink-0 rounded px-1 py-0.5 font-mono text-[9.5px] leading-none ${
-                    isDark ? 'bg-sky-500/20 text-sky-300' : 'bg-sky-100 text-sky-700'
-                  }`}
-                >
-                  {displayFlow.steps.length}步
-                </span>
-              )}
-              <ChevronDown
-                className={`h-3 w-3 shrink-0 opacity-70 transition-transform ${
-                  flowMenuOpen ? 'rotate-180' : ''
-                }`}
-              />
-            </button>
-
-            {!isSequenceMode && activeFlow !== undefined && (
               <button
                 type="button"
-                onClick={() => setActiveFlow(null)}
-                className={`flex h-6 w-6 shrink-0 items-center justify-center rounded-full transition ${subtleBtnClass}`}
-                title="关闭链路切片"
+                data-testid="seq-add-participant-btn"
+                onClick={() =>
+                  setSequenceParticipantPickerOpen(!sequenceParticipantPickerOpen)
+                }
+                className={`inline-flex h-[26px] shrink-0 items-center justify-center gap-1.5 rounded-full px-2.5 font-medium leading-none transition md:px-3 ${
+                  sequenceParticipantPickerOpen
+                    ? 'bg-gradient-to-r from-violet-600 to-indigo-500 text-white shadow-sm shadow-indigo-600/35'
+                    : isDark
+                      ? 'text-slate-300 hover:bg-white/[0.07] hover:text-slate-100'
+                      : 'text-slate-700 hover:bg-white/80 hover:text-slate-900'
+                }`}
+                title="向当前时序图添加参与者生命线"
+                aria-label="添加参与者"
               >
-                <X className="h-3 w-3" />
+                <UserPlus
+                  className={`h-3.5 w-3.5 shrink-0 ${
+                    sequenceParticipantPickerOpen ? 'text-white' : 'text-sky-400'
+                  }`}
+                />
+                <span className="hidden md:inline">参与者</span>
               </button>
-            )}
 
-            {isSequenceMode ? (
-              activeFlowOrders.length > 0 && (
-                <>
-                  <span className={`mx-0.5 h-3.5 w-px shrink-0 ${dividerClass}`} />
-                  <div className="flex shrink-0 items-center gap-0.5">
-                    <button
-                      type="button"
-                      onClick={() => stepActiveFlow(-1)}
-                      className={`flex h-7 w-6 items-center justify-center rounded-full transition ${subtleBtnClass}`}
-                      title="上一步 (←)"
-                    >
-                      <ChevronLeft className="h-3.5 w-3.5" />
-                    </button>
-                    <button
-                      type="button"
-                      onClick={() => setActiveFlowStepOrder(null)}
-                      className={`inline-flex h-7 items-center rounded-full px-2 text-[11px] leading-none transition ${
-                        activeFlowStepOrder === null
-                          ? 'bg-sky-500 font-semibold text-slate-950'
-                          : subtleBtnClass
-                      }`}
-                    >
-                      全链路
-                    </button>
-                    {activeFlowOrders.slice(0, 7).map((order) => {
-                      const active = activeFlowStepOrder === order;
-                      return (
-                        <button
-                          key={order}
-                          type="button"
-                          onClick={() => setActiveFlowStepOrder(active ? null : order)}
-                          className={`inline-flex h-7 min-w-6 items-center justify-center rounded-full px-1.5 font-mono text-[11px] leading-none transition ${
-                            active
-                              ? 'bg-sky-500 font-semibold text-slate-950'
-                              : subtleBtnClass
-                          }`}
-                        >
-                          #{order}
-                        </button>
-                      );
-                    })}
-                    <button
-                      type="button"
-                      onClick={() => stepActiveFlow(1)}
-                      className={`flex h-7 w-6 items-center justify-center rounded-full transition ${subtleBtnClass}`}
-                      title="下一步 (→)"
-                    >
-                      <ChevronRight className="h-3.5 w-3.5" />
-                    </button>
-                  </div>
-                </>
-              )
-            ) : (
-              <>
-                <span className={`mx-0.5 h-3.5 w-px shrink-0 ${dividerClass}`} />
-
-                {/* 通道滤镜（仅架构视图生效） */}
-                <div className="flex shrink-0 items-center gap-0.5">
-                  {CHANNEL_BUTTONS.map(({ kind, label, dotClass }) => {
-                    const active = enabledChannels.includes(kind);
-                    return (
-                      <button
-                        key={kind}
-                        type="button"
-                        onClick={() => toggleChannel(kind)}
-                        className={`flex h-7 shrink-0 items-center gap-1 whitespace-nowrap rounded-full font-mono text-[11px] transition ${
-                          leftNavOpen ? 'px-1.5' : 'px-2'
-                        } ${
-                          active
-                            ? isDark
-                              ? 'bg-slate-800 text-slate-100'
-                              : 'bg-slate-200/80 text-slate-900'
-                            : 'opacity-40 hover:opacity-75'
-                        }`}
-                      >
-                        <span className={`h-1.5 w-1.5 shrink-0 rounded-full ${dotClass}`} />
-                        <span>{label}</span>
-                      </button>
-                    );
-                  })}
-                </div>
-
-                {activeView?.kind !== 'er' && (
-                  <>
-                    <span className={`mx-0.5 h-3.5 w-px shrink-0 ${dividerClass}`} />
-                    <button
-                      type="button"
-                      onClick={toggleConsolidateEdges}
-                      className={`flex h-7 shrink-0 items-center gap-1 whitespace-nowrap rounded-full px-2 font-mono text-[11px] transition ${
-                        isConsolidated
-                          ? 'bg-sky-500/15 text-sky-400'
-                          : subtleBtnClass
-                      }`}
-                      title="切换同源多边自动折叠"
-                    >
-                      <GitBranch className="h-3 w-3 shrink-0" />
-                      <span className={leftNavOpen ? 'hidden 2xl:inline' : ''}>折叠</span>
-                      <span className="opacity-70">
-                        {stats.visibleEdgeCount}/{stats.rawEdgeCount}
-                      </span>
-                    </button>
-                  </>
-                )}
-              </>
-            )}
-
-            {/* Flow Lens / 时序链路下拉菜单 */}
-            {flowMenuOpen && (
-              <div
-                data-testid={isSequenceMode ? 'seq-flow-dropdown-menu' : 'flow-lens-dropdown-menu'}
-                className={`absolute left-0 top-12 z-40 w-72 rounded-xl border p-1.5 backdrop-blur-xl ${dropdownClass}`}
+              <button
+                type="button"
+                data-testid="seq-quick-add-step-btn"
+                onClick={triggerSequenceQuickStep}
+                className={`inline-flex h-[26px] shrink-0 items-center justify-center gap-1.5 rounded-full px-2.5 font-medium leading-none transition md:px-3 ${
+                  isDark
+                    ? 'text-slate-300 hover:bg-white/[0.07] hover:text-slate-100'
+                    : 'text-slate-700 hover:bg-white/80 hover:text-slate-900'
+                }`}
+                title="新增一条消息步骤（也可直接按住生命线拖拽连线）"
+                aria-label="新增消息"
               >
-                <div className="flex items-center justify-between px-2 py-1">
-                  <span className="font-mono text-[10px] uppercase tracking-wider opacity-50">
-                    Business Flows
-                  </span>
-                  {activeFlow !== undefined && (
-                    <button
-                      type="button"
-                      onClick={() => {
-                        setActiveFlow(null);
-                        setFlowMenuOpen(false);
-                      }}
-                      className="font-mono text-[10px] text-sky-400 hover:underline"
-                    >
-                      重置全图
-                    </button>
-                  )}
-                </div>
+                <Plus className="h-3.5 w-3.5 shrink-0 text-violet-400" />
+                <span className="hidden md:inline">消息</span>
+              </button>
 
-                {groupedFlows.map(([category, flows]) => (
-                  <div key={category} className="mt-1">
-                    <div className="px-2 py-0.5 text-[10px] font-medium opacity-50">
-                      {category}
-                    </div>
-                    {flows.map((flow) => {
-                      const isActive = flow.id === displayFlow?.id;
-                      return (
-                        <div
-                          key={flow.id}
-                          className={`mt-0.5 flex items-center justify-between rounded-lg px-2 py-1 text-xs transition ${
-                            isActive
-                              ? 'bg-sky-500/15 text-sky-400 font-medium'
-                              : subtleBtnClass
-                          }`}
-                        >
-                          <button
-                            type="button"
-                            onClick={() => {
-                              if (isSequenceMode) {
-                                setActiveFlow(flow.id);
-                                if (isStandaloneSequenceView) {
-                                  updateActiveView(
-                                    (prev) => ({ ...prev, defaultFlowId: flow.id }),
-                                    '切换时序视图默认链路',
-                                  );
-                                }
-                              } else {
-                                setActiveFlow(isActive ? null : flow.id);
-                              }
-                              setFlowMenuOpen(false);
-                            }}
-                            className="flex min-w-0 flex-1 items-center justify-between text-left"
-                          >
-                            <span className="truncate">{flow.name}</span>
-                            {flow.criticality !== undefined && (
-                              <span
-                                className={`ml-2 shrink-0 rounded px-1.5 py-0.5 font-mono text-[10px] font-semibold ${
-                                  flow.criticality === 'P0'
-                                    ? 'bg-rose-500/15 text-rose-400'
-                                    : 'bg-amber-500/15 text-amber-400'
-                                }`}
-                              >
-                                {flow.criticality}
-                              </span>
-                            )}
-                          </button>
-                          <button
-                            type="button"
-                            onClick={() => deleteFlow(flow.id)}
-                            className="ml-1 rounded p-1 opacity-45 hover:bg-rose-500/15 hover:text-rose-400 hover:opacity-100"
-                            title={`删除链路 ${flow.name}`}
-                          >
-                            <Trash2 className="h-3 w-3" />
-                          </button>
-                        </div>
-                      );
-                    })}
-                  </div>
-                ))}
+              {displayFlow !== undefined && (
+                <button
+                  type="button"
+                  onClick={() => {
+                    setActiveFlow(displayFlow.id);
+                    setFlowEditorOpen(!flowEditorOpen);
+                  }}
+                  className={`inline-flex h-[26px] shrink-0 items-center justify-center gap-1.5 rounded-full px-2.5 font-medium leading-none transition md:px-3 ${
+                    flowEditorOpen
+                      ? 'bg-sky-500/20 text-sky-400'
+                      : isDark
+                        ? 'text-slate-300 hover:bg-white/[0.07] hover:text-slate-100'
+                        : 'text-slate-700 hover:bg-white/80 hover:text-slate-900'
+                  }`}
+                  title="打开或收起业务链路步骤编排面板"
+                  aria-label="编排步骤"
+                >
+                  <Pencil className="h-3.5 w-3.5 shrink-0 opacity-80" />
+                  <span className="hidden lg:inline">编排</span>
+                </button>
+              )}
 
-                {/* 内联新建业务链路 */}
-                <div className={`mt-2 flex items-center gap-1 border-t pt-2 ${isDark ? 'border-slate-800' : 'border-slate-200'}`}>
-                  <input
-                    type="text"
-                    value={newFlowName}
-                    onChange={(e) => setNewFlowName(e.target.value)}
-                    placeholder="新建业务链路名称…"
-                    className={`min-w-0 flex-1 rounded border px-2 py-1 text-[11px] outline-none ${
-                      isDark
-                        ? 'border-slate-700 bg-[#0B0F17] text-slate-100'
-                        : 'border-slate-300 bg-slate-50 text-slate-900'
-                    }`}
-                  />
-                  <select
-                    value={newFlowCrit}
-                    onChange={(e) => {
-                      const v = e.target.value;
-                      if (v === 'P0' || v === 'P1' || v === 'P2') setNewFlowCrit(v);
-                    }}
-                    className={`rounded border px-1.5 py-1 font-mono text-[10px] outline-none ${
-                      isDark
-                        ? 'border-slate-700 bg-[#0B0F17] text-slate-200'
-                        : 'border-slate-300 bg-slate-50 text-slate-800'
-                    }`}
-                  >
-                    <option value="P0">P0</option>
-                    <option value="P1">P1</option>
-                    <option value="P2">P2</option>
-                  </select>
+              {isTransientSequencePreview && displayFlow !== undefined && (
+                <button
+                  type="button"
+                  onClick={triggerSequenceSaveView}
+                  className="inline-flex h-[26px] shrink-0 items-center justify-center gap-1 rounded-full bg-emerald-500/18 px-2.5 font-medium leading-none text-emerald-400 transition hover:bg-emerald-500/28 md:px-3"
+                  title="将该时序图保存为独立 views/*.view.yaml 文档"
+                  aria-label="存为时序视图"
+                >
+                  <Plus className="h-3.5 w-3.5 shrink-0" />
+                  <span className="hidden md:inline">存为视图</span>
+                </button>
+              )}
+            </div>
+          ) : (
+            <TopbarToolSwitcher
+              mode={canvasToolMode}
+              onChangeMode={setCanvasToolMode}
+              theme={theme}
+            />
+          )}
+        </div>
+
+        {/* 右侧：Undo/Redo · Diff · Cmd+K · 工程/草图 · 导出 · 暗/亮 · Zen（< md 自动收折次要操作进 ··· 更多菜单，杜绝窄屏重叠） */}
+        <div
+          data-testid="topbar-right-capsule"
+          className="flex h-full min-w-0 items-center justify-end justify-self-end gap-0.5 whitespace-nowrap pr-2.5"
+        >
+          {/* 窄屏（< 768px）溢出收折菜单：收纳 Undo/Redo、Diff、⌘K、风格与导出 */}
+          <div className="relative md:hidden">
+            <button
+              type="button"
+              data-testid="topbar-more-menu-btn"
+              onClick={() => {
+                setMoreMenuOpen((v) => !v);
+                setViewMenuOpen(false);
+                setFlowMenuOpen(false);
+                setExportMenuOpen(false);
+              }}
+              className={`flex h-7 w-7 items-center justify-center rounded-md transition ${
+                moreMenuOpen ? 'bg-sky-500/15 text-sky-400' : subtleBtnClass
+              }`}
+              title="更多画布操作"
+              aria-label="更多画布操作"
+            >
+              <MoreHorizontal className="h-4 w-4" />
+            </button>
+            {moreMenuOpen && (
+              <div
+                className={`absolute right-0 top-[36px] z-50 w-52 rounded-xl border p-1.5 text-xs ${dropdownClass}`}
+              >
+                <button
+                  type="button"
+                  disabled={!history.canUndo}
+                  onClick={() => {
+                    undo();
+                    setMoreMenuOpen(false);
+                  }}
+                  className={`flex w-full items-center gap-2 rounded-lg px-2.5 py-1.5 text-left transition disabled:opacity-35 ${subtleBtnClass}`}
+                >
+                  <Undo2 className="h-3.5 w-3.5 shrink-0" />
+                  <span>撤销</span>
+                </button>
+                <button
+                  type="button"
+                  disabled={!history.canRedo}
+                  onClick={() => {
+                    redo();
+                    setMoreMenuOpen(false);
+                  }}
+                  className={`flex w-full items-center gap-2 rounded-lg px-2.5 py-1.5 text-left transition disabled:opacity-35 ${subtleBtnClass}`}
+                >
+                  <Redo2 className="h-3.5 w-3.5 shrink-0" />
+                  <span>重做</span>
+                </button>
+                <div className={`my-1 border-t ${dividerClass}`} />
+                {!isSequenceMode && (
                   <button
                     type="button"
                     onClick={() => {
-                      if (newFlowName.trim() === '') return;
-                      createFlow({
-                        name: newFlowName.trim(),
-                        category: '自定义链路',
-                        criticality: newFlowCrit,
-                      });
-                      setNewFlowName('');
-                      setFlowMenuOpen(false);
+                      if (visualDiffActive) {
+                        closeVisualDiff();
+                      } else {
+                        void openVisualDiff();
+                      }
+                      setMoreMenuOpen(false);
                     }}
-                    className="flex h-7 w-7 shrink-0 items-center justify-center rounded border border-sky-500/40 bg-sky-500/15 text-sky-400 hover:bg-sky-500/25"
-                    title="新建业务链路"
+                    className={`flex w-full items-center gap-2 rounded-lg px-2.5 py-1.5 text-left transition ${
+                      visualDiffActive ? 'bg-emerald-500/15 text-emerald-400' : subtleBtnClass
+                    }`}
                   >
-                    <Plus className="h-3.5 w-3.5" />
+                    <GitCompareArrows className="h-3.5 w-3.5 shrink-0" />
+                    <span>{visualDiffActive ? '关闭架构 Diff' : '可视化架构 Diff'}</span>
                   </button>
-                </div>
+                )}
+                <button
+                  type="button"
+                  onClick={() => {
+                    openCommandPalette();
+                    setMoreMenuOpen(false);
+                  }}
+                  className={`flex w-full items-center gap-2 rounded-lg px-2.5 py-1.5 text-left transition ${subtleBtnClass}`}
+                >
+                  <Command className="h-3.5 w-3.5 shrink-0" />
+                  <span>命令面板 (⌘K)</span>
+                </button>
+                <button
+                  type="button"
+                  onClick={() => {
+                    toggleStyleMode();
+                    setMoreMenuOpen(false);
+                  }}
+                  className={`flex w-full items-center gap-2 rounded-lg px-2.5 py-1.5 text-left transition ${subtleBtnClass}`}
+                >
+                  {styleMode === 'engineering' ? (
+                    <PenTool className="h-3.5 w-3.5 shrink-0" />
+                  ) : (
+                    <SlidersHorizontal className="h-3.5 w-3.5 shrink-0" />
+                  )}
+                  <span>
+                    {styleMode === 'engineering' ? '切换手绘草图风' : '切换精密工程风'}
+                  </span>
+                </button>
+                <div className={`my-1 border-t ${dividerClass}`} />
+                <button
+                  type="button"
+                  onClick={() => {
+                    downloadDualThemeSvg(workspace, activeViewId, { routerOptions });
+                    setMoreMenuOpen(false);
+                  }}
+                  className={`flex w-full items-center gap-2 rounded-lg px-2.5 py-1.5 text-left transition ${subtleBtnClass}`}
+                >
+                  <Download className="h-3.5 w-3.5 shrink-0" />
+                  <span>导出双主题 SVG</span>
+                </button>
+                <button
+                  type="button"
+                  onClick={() => {
+                    void downloadDualThemePng(workspace, activeViewId, { routerOptions });
+                    setMoreMenuOpen(false);
+                  }}
+                  className={`flex w-full items-center gap-2 rounded-lg px-2.5 py-1.5 text-left transition ${subtleBtnClass}`}
+                >
+                  <Download className="h-3.5 w-3.5 shrink-0 text-emerald-400" />
+                  <span>导出双主题 PNG (2x)</span>
+                </button>
               </div>
             )}
           </div>
-          )}
 
-          {/* 右上：Undo/Redo · Cmd+K · 工程/草图 · 暗/亮 · Zen（窄屏换行时靠右对齐） */}
-          <div
-            data-testid="topbar-right-capsule"
-            className={`pointer-events-auto ml-auto flex h-10 shrink-0 items-center gap-0.5 whitespace-nowrap rounded-full border px-2 backdrop-blur-md ${capsuleClass}`}
+          <button
+            type="button"
+            onClick={undo}
+            disabled={!history.canUndo}
+            className={`hidden h-7 w-7 items-center justify-center rounded-md transition disabled:opacity-30 md:flex ${subtleBtnClass}`}
+            title={history.lastUndoLabel !== undefined ? `撤销：${history.lastUndoLabel} (Ctrl+Z)` : '撤销 (Ctrl+Z)'}
           >
+            <Undo2 className="h-3.5 w-3.5" />
+          </button>
+          <button
+            type="button"
+            onClick={redo}
+            disabled={!history.canRedo}
+            className={`hidden h-7 w-7 items-center justify-center rounded-md transition disabled:opacity-30 md:flex ${subtleBtnClass}`}
+            title={history.lastRedoLabel !== undefined ? `重做：${history.lastRedoLabel} (Ctrl+Shift+Z)` : '重做 (Ctrl+Shift+Z)'}
+          >
+            <Redo2 className="h-3.5 w-3.5" />
+          </button>
+
+          <span className={`mx-1 hidden h-3.5 w-px md:inline-block ${dividerClass}`} />
+
+          {!isSequenceMode && (
             <button
               type="button"
-              onClick={undo}
-              disabled={!history.canUndo}
-              className={`flex h-7 w-7 items-center justify-center rounded-full transition disabled:opacity-30 ${subtleBtnClass}`}
-              title={history.lastUndoLabel !== undefined ? `撤销：${history.lastUndoLabel} (Ctrl+Z)` : '撤销 (Ctrl+Z)'}
-            >
-              <Undo2 className="h-3.5 w-3.5" />
-            </button>
-            <button
-              type="button"
-              onClick={redo}
-              disabled={!history.canRedo}
-              className={`flex h-7 w-7 items-center justify-center rounded-full transition disabled:opacity-30 ${subtleBtnClass}`}
-              title={history.lastRedoLabel !== undefined ? `重做：${history.lastRedoLabel} (Ctrl+Shift+Z)` : '重做 (Ctrl+Shift+Z)'}
-            >
-              <Redo2 className="h-3.5 w-3.5" />
-            </button>
-
-            <span className={`mx-1 h-3.5 w-px ${dividerClass}`} />
-
-            {!isSequenceMode && (
-              <button
-                type="button"
-                data-testid="topbar-visual-diff-btn"
-                onClick={() => {
-                  if (visualDiffActive) {
-                    closeVisualDiff();
-                  } else {
-                    void openVisualDiff();
-                  }
-                }}
-                className={`relative flex h-7 w-7 items-center justify-center rounded-full transition ${
-                  visualDiffActive
-                    ? 'bg-emerald-500/20 text-emerald-400 ring-1 ring-emerald-500/45'
-                    : subtleBtnClass
-                }`}
-                title={
-                  visualDiffActive
-                    ? '关闭画布可视化架构 Diff'
-                    : '开启画布可视化架构 Diff（对比 Git 分支/提交或会话基线）'
+              data-testid="topbar-visual-diff-btn"
+              onClick={() => {
+                if (visualDiffActive) {
+                  closeVisualDiff();
+                } else {
+                  void openVisualDiff();
                 }
-              >
-                <GitCompareArrows className="h-3.5 w-3.5" />
-              </button>
-            )}
-
-            <button
-              type="button"
-              onClick={openCommandPalette}
-              className={`hidden h-7 w-7 items-center justify-center rounded-full transition md:flex ${subtleBtnClass}`}
-              title="打开全局命令面板 (Cmd/Ctrl + K)"
-            >
-              <Command className="h-3.5 w-3.5" />
-            </button>
-
-            <button
-              type="button"
-              onClick={toggleStyleMode}
-              className={`flex h-7 w-7 items-center justify-center rounded-full transition ${subtleBtnClass}`}
+              }}
+              className={`relative hidden h-7 w-7 items-center justify-center rounded-md transition md:flex ${
+                visualDiffActive
+                  ? 'bg-emerald-500/20 text-emerald-400 ring-1 ring-emerald-500/45'
+                  : subtleBtnClass
+              }`}
               title={
-                styleMode === 'engineering'
-                  ? '当前：精密工程风（点击切换手绘草图风）'
-                  : '当前：手绘草图风（点击切换精密工程风）'
+                visualDiffActive
+                  ? '关闭画布可视化架构 Diff'
+                  : '开启画布可视化架构 Diff（对比 Git 分支/提交或会话基线）'
               }
             >
-              {styleMode === 'engineering' ? (
-                <SlidersHorizontal className="h-3.5 w-3.5" />
-              ) : (
-                <PenTool className="h-3.5 w-3.5" />
-              )}
+              <GitCompareArrows className="h-3.5 w-3.5" />
             </button>
+          )}
 
-            {/* 双主题矢量/高清导出菜单 */}
-            <div className="relative">
-              <button
-                type="button"
-                onClick={() => {
-                  setExportMenuOpen((v) => !v);
-                  setViewMenuOpen(false);
-                  setFlowMenuOpen(false);
-                }}
-                className={`flex h-7 w-7 items-center justify-center rounded-full transition ${subtleBtnClass}`}
-                title="导出 SVG / PNG / 架构 RFC 文档包"
-                data-testid="export-menu-trigger"
+          <button
+            type="button"
+            onClick={openCommandPalette}
+            className={`hidden h-7 w-7 items-center justify-center rounded-md transition lg:flex ${subtleBtnClass}`}
+            title="打开全局命令面板 (Cmd/Ctrl + K)"
+          >
+            <Command className="h-3.5 w-3.5" />
+          </button>
+
+          <button
+            type="button"
+            onClick={toggleStyleMode}
+            className={`hidden h-7 w-7 items-center justify-center rounded-md transition md:flex ${subtleBtnClass}`}
+            title={
+              styleMode === 'engineering'
+                ? '当前：精密工程风（点击切换手绘草图风）'
+                : '当前：手绘草图风（点击切换精密工程风）'
+            }
+          >
+            {styleMode === 'engineering' ? (
+              <SlidersHorizontal className="h-3.5 w-3.5" />
+            ) : (
+              <PenTool className="h-3.5 w-3.5" />
+            )}
+          </button>
+
+          {/* 双主题矢量/高清导出菜单 */}
+          <div className="relative hidden md:block">
+            <button
+              type="button"
+              onClick={() => {
+                setExportMenuOpen((v) => !v);
+                setViewMenuOpen(false);
+                setFlowMenuOpen(false);
+                setMoreMenuOpen(false);
+              }}
+              className={`flex h-7 w-7 items-center justify-center rounded-md transition ${subtleBtnClass}`}
+              title="导出 SVG / PNG / 架构 RFC 文档包"
+              data-testid="export-menu-trigger"
+            >
+              <Download className="h-3.5 w-3.5" />
+            </button>
+            {exportMenuOpen && (
+              <div
+                className={`absolute right-0 top-[36px] z-50 w-64 rounded-xl border p-1.5 font-mono text-[11px] ${dropdownClass}`}
               >
-                <Download className="h-3.5 w-3.5" />
-              </button>
-              {exportMenuOpen && (
-                <div
-                  className={`absolute right-0 top-10 z-40 w-64 rounded-xl border p-1.5 font-mono text-[11px] backdrop-blur-xl ${dropdownClass}`}
-                >
                   <div className="px-2 py-1 text-[10px] uppercase tracking-wider opacity-50">
                     Vector &amp; Image Export
                   </div>
@@ -1067,34 +1169,51 @@ export function TopFloatingBar({ stats, onFitView }: TopFloatingBarProps) {
               )}
             </div>
 
-            <button
-              type="button"
-              onClick={toggleTheme}
-              className={`flex h-7 w-7 items-center justify-center rounded-full transition ${subtleBtnClass}`}
-              title={isDark ? '切换亮色主题' : '切换暗色主题'}
-            >
-              {isDark ? <Sun className="h-3.5 w-3.5" /> : <Moon className="h-3.5 w-3.5" />}
-            </button>
-
-            <button
-              type="button"
-              onClick={toggleZenMode}
-              className={`flex h-7 items-center gap-1 rounded-full px-2 font-mono text-[11px] transition ${subtleBtnClass}`}
-              title="Zen 纯净模式 (Z)"
-            >
-              <Maximize2 className="h-3 w-3" />
-              <span className="hidden xl:inline">Zen</span>
-            </button>
-
-            <WindowControls theme={theme} variant="capsule" />
-          </div>
-        </div>
-
-        {/* 架构画布激活 Flow Lens 后浮现的极简步进条（时序模式下已直接融入顶栏单排，彻底消除双排重叠感） */}
-        {activeFlow !== undefined && !isSequenceMode && (
-          <div
-            className={`pointer-events-auto flex items-center gap-1.5 rounded-full border px-3 py-1 text-xs backdrop-blur-md ${capsuleClass}`}
+          <button
+            type="button"
+            onClick={toggleTheme}
+            className={`flex h-7 w-7 items-center justify-center rounded-md transition ${subtleBtnClass}`}
+            title={isDark ? '切换亮色主题' : '切换暗色主题'}
           >
+            {isDark ? <Sun className="h-3.5 w-3.5" /> : <Moon className="h-3.5 w-3.5" />}
+          </button>
+
+          <button
+            type="button"
+            onClick={toggleZenMode}
+            className={`flex h-7 items-center gap-1 rounded-md px-2 font-mono text-[11px] transition ${subtleBtnClass}`}
+            title="Zen 纯净模式 (Z)"
+          >
+            <Maximize2 className="h-3 w-3" />
+            <span className="hidden xl:inline">Zen</span>
+          </button>
+
+          <WindowControls theme={theme} variant="header" />
+        </div>
+      </header>
+
+      {/* 顶栏正中央下方上下文副条：自由落绘色板条 + Flow Lens 步进条（整齐纵排不重叠） */}
+      {((!isSequenceMode && (canvasToolMode === 'draw' || activeViewStrokeCount > 0)) ||
+        (activeFlow !== undefined && !isSequenceMode)) && (
+        <div className="pointer-events-none fixed inset-x-0 top-[48px] z-30 flex flex-col items-center gap-1.5 px-14">
+          {!isSequenceMode && (
+            <FreehandPalettePill
+              mode={canvasToolMode}
+              drawColor={freehandColor}
+              onChangeDrawColor={setFreehandColor}
+              strokeWidth={freehandStrokeWidth}
+              onChangeStrokeWidth={setFreehandStrokeWidth}
+              strokeCount={activeViewStrokeCount}
+              onUndoStroke={() => undoFreehandStroke(activeViewId)}
+              onClearStrokes={() => clearFreehandStrokes(activeViewId)}
+              theme={theme}
+            />
+          )}
+
+          {activeFlow !== undefined && !isSequenceMode && (
+            <div
+              className={`pointer-events-auto flex items-center gap-1.5 rounded-full border px-3 py-1 text-xs backdrop-blur-md ${capsuleClass}`}
+            >
             <button
               type="button"
               onClick={() => stepActiveFlow(-1)}
@@ -1183,122 +1302,281 @@ export function TopFloatingBar({ stats, onFitView }: TopFloatingBarProps) {
               <span>{flowRecordingMode ? '录制中' : '编排'}</span>
             </button>
           </div>
-        )}
-      </div>
+          )}
+        </div>
+      )}
 
-      {/* 左下悬浮微件：缩放百分比 +（架构视图下）三档 LOD / 自动布局 / 域摘要 / 地图 + 自适应画布 */}
+      {/* 左下悬浮链路与降维胶囊：架构视图为 Flow Lens / 通道 / 折叠 / 域摘要；时序视图为 链路切换 / 步骤步进（100% 统一位置与视觉） */}
+      {(isSequenceMode || activeView?.kind !== 'er') && (
+        <div
+          ref={filterDockRef}
+          data-testid="bottom-filter-bar"
+          style={{
+            bottom: `${drawerOpen ? drawerHeight + 40 : 40}px`,
+            left: `${leftNavOpen ? 320 : 56}px`,
+            maxWidth: `calc(100vw - ${leftNavOpen ? 388 : 124}px)`,
+          }}
+          className={`fixed z-30 flex h-10 items-center gap-1 whitespace-nowrap rounded-full border px-2 font-sans text-[11px] leading-none backdrop-blur-md transition-[left,bottom] ${capsuleClass}`}
+        >
+          <button
+            type="button"
+            data-testid={isSequenceMode ? 'seq-flow-select-btn' : 'topbar-flow-lens-btn'}
+            onClick={() => {
+              setFlowMenuOpen((v) => !v);
+              setViewMenuOpen(false);
+              setExportMenuOpen(false);
+              setMoreMenuOpen(false);
+            }}
+            className={`inline-flex h-7 shrink-0 items-center gap-1.5 whitespace-nowrap rounded-full px-2.5 text-xs font-medium leading-none transition ${
+              displayFlow !== undefined
+                ? 'bg-sky-500/20 text-sky-400 ring-1 ring-sky-500/40'
+                : subtleBtnClass
+            }`}
+            title={isSequenceMode ? '切换当前时序链路' : '链路切片器 (Flow Lens)'}
+          >
+            <Route className="h-3.5 w-3.5 shrink-0" />
+            <span
+              className={`truncate leading-none ${
+                displayFlow !== undefined
+                  ? 'max-w-[120px] lg:max-w-[150px]'
+                  : 'hidden md:inline max-w-[140px]'
+              }`}
+            >
+              {displayFlow !== undefined ? displayFlow.name : 'Flow Lens'}
+            </span>
+            {isSequenceMode && displayFlow !== undefined && (
+              <span
+                className={`shrink-0 rounded px-1 py-0.5 font-mono text-[9.5px] leading-none ${
+                  isDark ? 'bg-sky-500/20 text-sky-300' : 'bg-sky-100 text-sky-700'
+                }`}
+              >
+                {displayFlow.steps.length}步
+              </span>
+            )}
+            <ChevronDown
+              className={`h-3 w-3 shrink-0 opacity-70 transition-transform ${
+                flowMenuOpen ? 'rotate-180' : ''
+              }`}
+            />
+          </button>
+
+          {!isSequenceMode && activeFlow !== undefined && (
+            <button
+              type="button"
+              onClick={() => setActiveFlow(null)}
+              className={`flex h-6 w-6 shrink-0 items-center justify-center rounded-full transition ${subtleBtnClass}`}
+              title="关闭链路切片"
+            >
+              <X className="h-3 w-3" />
+            </button>
+          )}
+
+          {isSequenceMode ? (
+            activeFlowOrders.length > 0 && (
+              <>
+                <span className={`mx-0.5 h-3.5 w-px shrink-0 ${dividerClass}`} />
+                <div className="flex shrink-0 items-center gap-0.5">
+                  <button
+                    type="button"
+                    onClick={() => stepActiveFlow(-1)}
+                    className={`flex h-7 w-6 items-center justify-center rounded-full transition ${subtleBtnClass}`}
+                    title="上一步 (←)"
+                  >
+                    <ChevronLeft className="h-3.5 w-3.5" />
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => setActiveFlowStepOrder(null)}
+                    className={`inline-flex h-7 items-center rounded-full px-2 text-[11px] leading-none transition ${
+                      activeFlowStepOrder === null
+                        ? 'bg-sky-500 font-semibold text-slate-950'
+                        : subtleBtnClass
+                    }`}
+                  >
+                    全链路
+                  </button>
+                  {activeFlowOrders.slice(0, 7).map((order) => {
+                    const active = activeFlowStepOrder === order;
+                    return (
+                      <button
+                        key={order}
+                        type="button"
+                        onClick={() => setActiveFlowStepOrder(active ? null : order)}
+                        className={`hidden h-7 min-w-6 items-center justify-center rounded-full px-1.5 font-mono text-[11px] leading-none transition md:inline-flex ${
+                          active
+                            ? 'bg-sky-500 font-semibold text-slate-950'
+                            : subtleBtnClass
+                        }`}
+                      >
+                        #{order}
+                      </button>
+                    );
+                  })}
+                  <button
+                    type="button"
+                    onClick={() => stepActiveFlow(1)}
+                    className={`flex h-7 w-6 items-center justify-center rounded-full transition ${subtleBtnClass}`}
+                    title="下一步 (→)"
+                  >
+                    <ChevronRight className="h-3.5 w-3.5" />
+                  </button>
+                </div>
+              </>
+            )
+          ) : (
+            <>
+              <span className={`mx-0.5 h-3.5 w-px shrink-0 ${dividerClass}`} />
+
+              <div
+                className={`flex shrink-0 items-center gap-0.5 rounded-full border p-0.5 ${segmentTrackClass}`}
+              >
+                {CHANNEL_BUTTONS.map(({ kind, label, dotClass }) => {
+                  const active = enabledChannels.includes(kind);
+                  return (
+                    <button
+                      key={kind}
+                      type="button"
+                      onClick={() => toggleChannel(kind)}
+                      className={`flex h-6 shrink-0 items-center gap-1 whitespace-nowrap rounded-full px-2 font-mono text-[10.5px] transition ${
+                        active
+                          ? isDark
+                            ? 'bg-slate-800/95 text-slate-100 shadow-sm'
+                            : 'bg-white text-slate-900 shadow-sm'
+                          : 'opacity-45 hover:opacity-80'
+                      }`}
+                    >
+                      <span className={`h-1.5 w-1.5 shrink-0 rounded-full ${dotClass}`} />
+                      <span>{label}</span>
+                    </button>
+                  );
+                })}
+              </div>
+
+              <span className={`mx-0.5 h-3.5 w-px shrink-0 ${dividerClass}`} />
+
+              <button
+                type="button"
+                onClick={toggleConsolidateEdges}
+                className={`flex h-7 shrink-0 items-center gap-1 whitespace-nowrap rounded-full px-2 font-mono text-[11px] transition ${
+                  isConsolidated
+                    ? 'bg-sky-500/15 text-sky-400'
+                    : subtleBtnClass
+                }`}
+                title="切换同源多边自动折叠"
+              >
+                <GitBranch className="h-3 w-3 shrink-0" />
+                <span className="hidden xl:inline">折叠</span>
+                <span className="opacity-70 tabular-nums">
+                  {stats.visibleEdgeCount}/{stats.rawEdgeCount}
+                </span>
+              </button>
+
+              <span className={`hidden h-3.5 w-px shrink-0 sm:inline-block ${dividerClass}`} />
+
+              <button
+                type="button"
+                onClick={toggleDomainSummaryMode}
+                className={`hidden h-7 shrink-0 items-center whitespace-nowrap rounded-full px-2 leading-none transition sm:inline-flex ${
+                  domainSummaryMode
+                    ? 'bg-violet-500/20 text-violet-300 font-semibold'
+                    : subtleBtnClass
+                }`}
+                title="切换 Domain 域级摘要折叠（适用于 100+ 节点大规模架构图）"
+              >
+                域摘要
+              </button>
+            </>
+          )}
+
+          {renderFlowDropdown('up')}
+        </div>
+      )}
+
+      {/* 右下竖排极简导航控制条（全画布统一：+ / - / 自适应，架构与 ER 视图附加自动布局与小地图开合） */}
       <div
         data-testid="bottom-zoom-bar"
         style={{
           bottom: `${drawerOpen ? drawerHeight + 40 : 40}px`,
-          left: `${leftNavOpen ? 320 : 56}px`,
+          right: `${(hasRightPanel ? 304 : 16) + (!isSequenceMode && minimapOpen ? 214 : 0)}px`,
         }}
-        className={`fixed z-30 flex h-10 items-center gap-1 rounded-full border px-2 font-sans text-[11px] leading-none backdrop-blur-md ${capsuleClass}`}
+        className={`fixed z-30 flex w-9 flex-col items-center overflow-hidden rounded-full border py-0.5 backdrop-blur-xl transition-[right,bottom] ${
+          isDark
+            ? 'border-[#1F2937] bg-[#111827]/92 text-slate-300 shadow-[0_10px_28px_rgba(0,0,0,0.45)]'
+            : 'border-slate-200/90 bg-white/95 text-slate-600 shadow-[0_8px_24px_rgba(15,23,42,0.10)]'
+        }`}
       >
-            <span className="inline-flex h-7 w-11 items-center justify-center font-mono font-semibold tabular-nums leading-none">
-              {zoomPercent}%
-            </span>
-            <span className={`h-3.5 w-px ${dividerClass}`} />
+        <button
+          type="button"
+          onClick={() => stepZoom(1.2)}
+          className={`flex h-7 w-full items-center justify-center transition ${subtleBtnClass}`}
+          title={`放大画布（当前 ${zoomPercent}%）`}
+          aria-label="放大画布"
+        >
+          <Plus className="h-3.5 w-3.5" />
+        </button>
 
-            {!isSequenceMode && (
-              <>
-                <button
-                  type="button"
-                  onClick={() => applyZoomPreset(0.4)}
-                  className={`inline-flex h-7 items-center rounded-full px-2 leading-none transition ${
-                    currentLod === 'macro'
-                      ? 'bg-sky-500/20 text-sky-400 font-semibold'
-                      : subtleBtnClass
-                  }`}
-                  title="远景鸟瞰 LOD (< 50%，点击缩至 40%)"
-                >
-                  鸟瞰
-                </button>
+        <span className={`h-px w-5 shrink-0 ${dividerClass}`} />
 
-                <button
-                  type="button"
-                  onClick={() => applyZoomPreset(1)}
-                  className={`inline-flex h-7 items-center rounded-full px-2 leading-none transition ${
-                    currentLod === 'standard'
-                      ? 'bg-sky-500/20 text-sky-400 font-semibold'
-                      : subtleBtnClass
-                  }`}
-                  title="中景常规 LOD (50% - 125%，点击恢复 100%)"
-                >
-                  常规
-                </button>
+        <button
+          type="button"
+          onClick={() => stepZoom(1 / 1.2)}
+          className={`flex h-7 w-full items-center justify-center transition ${subtleBtnClass}`}
+          title={`缩小画布（当前 ${zoomPercent}%）`}
+          aria-label="缩小画布"
+        >
+          <Minus className="h-3.5 w-3.5" />
+        </button>
 
-                <button
-                  type="button"
-                  onClick={() => applyZoomPreset(1.4)}
-                  className={`inline-flex h-7 items-center rounded-full px-2 leading-none transition ${
-                    currentLod === 'detail'
-                      ? 'bg-sky-500/20 text-sky-400 font-semibold'
-                      : subtleBtnClass
-                  }`}
-                  title="近景深潜 LOD (> 125%，点击放大至 140%)"
-                >
-                  深潜
-                </button>
+        <span className={`h-px w-5 shrink-0 ${dividerClass}`} />
 
-                <span className={`h-3.5 w-px ${dividerClass}`} />
-              </>
-            )}
+        <button
+          type="button"
+          onClick={onFitView}
+          className={`flex h-7 w-full items-center justify-center transition ${subtleBtnClass}`}
+          title={`自适应画布 (0 · 当前 ${zoomPercent}%)`}
+          aria-label="自适应画布"
+        >
+          <Scan className="h-3.5 w-3.5" />
+        </button>
+
+        {!isSequenceMode && (
+          <>
+            <span className={`h-px w-5 shrink-0 ${dividerClass}`} />
 
             <button
               type="button"
-              onClick={onFitView}
-              className={`inline-flex h-7 items-center rounded-full px-2 leading-none transition ${subtleBtnClass}`}
-              title="自适应画布 (0)"
+              data-testid="bottom-auto-layout-btn"
+              onClick={() => {
+                autoLayoutActiveView('auto');
+                requestAnimationFrame(() => onFitView());
+              }}
+              className={`flex h-7 w-full items-center justify-center transition ${subtleBtnClass}`}
+              title="一键智能自动布局（语义分层 + 零重叠 + 居中对齐）"
+              aria-label="一键自动布局"
             >
-              自适应
+              <LayoutGrid className="h-3.5 w-3.5" />
             </button>
 
-            {!isSequenceMode && (
-              <>
-                <button
-                  type="button"
-                  data-testid="bottom-auto-layout-btn"
-                  onClick={() => {
-                    autoLayoutActiveView('auto');
-                    requestAnimationFrame(() => onFitView());
-                  }}
-                  className={`inline-flex h-7 items-center rounded-full px-2 leading-none transition ${subtleBtnClass}`}
-                  title="一键智能自动布局（语义分层 + 零重叠 + 居中对齐，支持 Cmd/Ctrl+Z 撤销）"
-                >
-                  自动布局
-                </button>
+            <span className={`h-px w-5 shrink-0 ${dividerClass}`} />
 
-                <span className={`h-3.5 w-px ${dividerClass}`} />
-
-                {activeView?.kind !== 'er' && (
-                  <button
-                    type="button"
-                    onClick={toggleDomainSummaryMode}
-                    className={`inline-flex h-7 items-center rounded-full px-2 leading-none transition ${
-                      domainSummaryMode
-                        ? 'bg-violet-500/20 text-violet-300 font-semibold'
-                        : subtleBtnClass
-                    }`}
-                    title="切换 Domain 域级摘要折叠（适用于 100+ 节点大规模架构图）"
-                  >
-                    域摘要
-                  </button>
-                )}
-
-                <button
-                  type="button"
-                  onClick={toggleMinimap}
-                  className={`flex h-7 w-7 items-center justify-center rounded-full transition ${
-                    minimapOpen ? 'bg-sky-500/20 text-sky-400' : subtleBtnClass
-                  }`}
-                  title="按需显隐画布迷你概览图 (M)"
-                >
-                  <MapIcon className="h-3.5 w-3.5" />
-                </button>
-              </>
-            )}
-          </div>
+            <button
+              type="button"
+              onClick={toggleMinimap}
+              className={`flex h-7 w-full items-center justify-center transition ${
+                minimapOpen
+                  ? isDark
+                    ? 'bg-violet-500/20 text-violet-300'
+                    : 'bg-violet-50 text-violet-600'
+                  : subtleBtnClass
+              }`}
+              title={minimapOpen ? '收起迷你概览图 (M)' : '展开迷你概览图 (M)'}
+              aria-label="切换迷你概览图"
+            >
+              <MapIcon className="h-3.5 w-3.5" />
+            </button>
+          </>
+        )}
+      </div>
     </>
   );
 }
