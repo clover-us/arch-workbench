@@ -25,6 +25,8 @@ interface EntityCardProps {
   dimmed: boolean;
   diffStatus?: 'added' | 'modified';
   hasDrillDown: boolean;
+  isLocked?: boolean;
+  canvasInteractionMode?: 'select' | 'connect' | 'draw' | 'pan';
   isConnectTarget?: boolean;
   isRenaming?: boolean;
   dragDx: number;
@@ -126,6 +128,8 @@ export const EntityCard = React.memo(function EntityCard({
   dimmed,
   diffStatus,
   hasDrillDown,
+  isLocked = false,
+  canvasInteractionMode = 'select',
   isConnectTarget = false,
   isRenaming = false,
   dragDx,
@@ -139,20 +143,26 @@ export const EntityCard = React.memo(function EntityCard({
   onCancelRename,
 }: EntityCardProps) {
   const [hovered, setHovered] = useState(false);
-  const [draftName, setDraftName] = useState(entity.name);
+  const renameSourceLabel =
+    entity.kind === 'cache_key'
+      ? (entity.spec?.keyPattern ?? entity.name)
+      : entity.kind === 'event_schema'
+        ? (entity.spec?.topicName ?? entity.name)
+        : entity.name;
+  const [draftName, setDraftName] = useState(renameSourceLabel);
   const renameInputRef = useRef<HTMLInputElement | null>(null);
   const renameCommittedRef = useRef(false);
 
   useEffect(() => {
     if (isRenaming) {
       renameCommittedRef.current = false;
-      setDraftName(entity.name);
+      setDraftName(renameSourceLabel);
       requestAnimationFrame(() => {
         renameInputRef.current?.focus();
         renameInputRef.current?.select();
       });
     }
-  }, [isRenaming, entity.name]);
+  }, [isRenaming, renameSourceLabel]);
   const effectiveLod = getEffectiveLod(lod, node);
   const collapsed = node.collapsed === true;
   const measured = measureCardBounds(entity, node.x, node.y, effectiveLod, collapsed);
@@ -782,7 +792,20 @@ export const EntityCard = React.memo(function EntityCard({
     );
   };
 
-  const showPorts = !dimmed && !isRenaming && (hovered || selected || isConnectTarget);
+  const showPorts =
+    !dimmed &&
+    !isRenaming &&
+    canvasInteractionMode !== 'draw' &&
+    canvasInteractionMode !== 'pan' &&
+    (hovered || selected || isConnectTarget);
+  const cardCursor =
+    canvasInteractionMode === 'pan'
+      ? 'grab'
+      : canvasInteractionMode === 'draw' || canvasInteractionMode === 'connect'
+        ? 'crosshair'
+        : isRenaming || isLocked
+          ? 'default'
+          : 'grab';
   const portPoints: Array<{ side: CardPortSide; cx: number; cy: number }> = [
     { side: 'top', cx: width / 2, cy: 0 },
     { side: 'right', cx: width, cy: height / 2 },
@@ -795,7 +818,7 @@ export const EntityCard = React.memo(function EntityCard({
       data-entity-id={entity.id}
       transform={`translate(${tx}, ${ty})`}
       opacity={dimmed ? 0.15 : 1}
-      style={{ cursor: isRenaming ? 'default' : 'grab', transition: 'opacity 140ms ease' }}
+      style={{ cursor: cardCursor, transition: 'opacity 140ms ease' }}
       onPointerEnter={() => setHovered(true)}
       onPointerLeave={() => setHovered(false)}
       onPointerDown={(e) => onPointerDown(e, entity.id)}
@@ -972,6 +995,43 @@ export const EntityCard = React.memo(function EntityCard({
           </foreignObject>
         );
       })()}
+
+      {/* 锁定位置微徽章（浮于卡片左上角，提示不可拖动） */}
+      {isLocked && (
+        <g
+          data-testid={`entity-lock-badge-${entity.id}`}
+          transform="translate(-6, -8)"
+          pointerEvents="none"
+        >
+          <rect
+            x={0}
+            y={0}
+            width={18}
+            height={18}
+            rx={9}
+            fill={isDark ? '#1E293B' : '#FFFBEB'}
+            stroke="#F59E0B"
+            strokeWidth={1.1}
+          />
+          <rect
+            x={5.2}
+            y={8.4}
+            width={7.6}
+            height={5.6}
+            rx={1.2}
+            fill="none"
+            stroke="#F59E0B"
+            strokeWidth={1.2}
+          />
+          <path
+            d="M 6.8 8.4 V 6.6 A 2.2 2.2 0 0 1 11.2 6.6 V 8.4"
+            fill="none"
+            stroke="#F59E0B"
+            strokeWidth={1.2}
+            strokeLinecap="round"
+          />
+        </g>
+      )}
 
       {/* v0.15 画布可视化 Diff 状态微徽章（+ NEW / ~ MOD，浮于卡片右上角） */}
       {diffStatus !== undefined && (

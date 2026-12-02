@@ -1,9 +1,10 @@
-import React, { useMemo, useRef } from 'react';
+import React, { useEffect, useMemo, useRef, useState } from 'react';
 import { X } from 'lucide-react';
 import { measureCardBounds } from '../../core/engine/router';
 import { ENTITY_ACCENT_COLORS } from '../../core/schema/constants';
 import type { SemanticModel, ViewDocument, ViewportState } from '../../core/schema/types';
 import { useWorkspaceStore } from '../../store/useWorkspaceStore';
+import { computeRightOverlayOffsetPx } from './canvasHelpers';
 
 interface CanvasMinimapProps {
   model: SemanticModel;
@@ -31,6 +32,19 @@ export function CanvasMinimap({
   onClose,
 }: CanvasMinimapProps) {
   const dragBoxRef = useRef<{ left: number; top: number; width: number; height: number } | null>(null);
+  const [winSize, setWinSize] = useState<{ w: number; h: number }>(() => ({
+    w: typeof window !== 'undefined' ? window.innerWidth : 1440,
+    h: typeof window !== 'undefined' ? window.innerHeight : 900,
+  }));
+
+  useEffect(() => {
+    if (typeof window === 'undefined') return;
+    const onResize = (): void => {
+      setWinSize({ w: window.innerWidth, h: window.innerHeight });
+    };
+    window.addEventListener('resize', onResize);
+    return () => window.removeEventListener('resize', onResize);
+  }, []);
 
   const layout = useMemo(() => {
     const rects: Array<{ id: string; x: number; y: number; w: number; h: number; color: string }> = [];
@@ -80,8 +94,8 @@ export function CanvasMinimap({
     return { rects, scale, offsetX, offsetY };
   }, [model.entities, view.nodes, visibleNodeIds]);
 
-  const winW = typeof window !== 'undefined' ? window.innerWidth : 1440;
-  const winH = typeof window !== 'undefined' ? window.innerHeight : 900;
+  const winW = winSize.w;
+  const winH = winSize.h;
   const vpWorldX = -viewport.x / viewport.zoom;
   const vpWorldY = -viewport.y / viewport.zoom;
   const vpWorldW = winW / viewport.zoom;
@@ -124,11 +138,13 @@ export function CanvasMinimap({
     }
   };
 
-  const hasRightPanel = useWorkspaceStore(
-    (s) =>
-      (s.inspectorOpen && (s.selectedEntityId !== null || s.selectedEdgeId !== null)) ||
-      (s.flowEditorOpen && s.activeFlowId !== null),
+  const flowEditorVisible = useWorkspaceStore(
+    (s) => s.flowEditorOpen && s.activeFlowId !== null,
   );
+  const inspectorVisible = useWorkspaceStore(
+    (s) => s.inspectorOpen && (s.selectedEntityId !== null || s.selectedEdgeId !== null),
+  );
+  const rightOffset = computeRightOverlayOffsetPx({ flowEditorVisible, inspectorVisible });
   const isDark = theme === 'dark';
   const zoomPercent = Math.round(viewport.zoom * 100);
 
@@ -137,7 +153,7 @@ export function CanvasMinimap({
       data-testid="canvas-minimap"
       style={{
         bottom: `${bottomOffset}px`,
-        right: `${hasRightPanel ? 304 : 16}px`,
+        right: `${rightOffset}px`,
       }}
       className={`group fixed z-30 overflow-hidden rounded-2xl border backdrop-blur-xl select-none transition-[right,bottom] ${
         isDark
@@ -145,7 +161,7 @@ export function CanvasMinimap({
           : 'border-slate-200/90 bg-white/95 text-slate-700 shadow-[0_8px_28px_rgba(15,23,42,0.10)]'
       }`}
     >
-      {/* 极简无头卡片：平时零杂字干扰，悬停时角落淡显缩放比/节点数与收起按钮 */}
+      {/* 极简无头卡片：悬停时显示缩放比/节点数；关闭按钮保持柔和可见以兼顾触控与可发现性 */}
       <div
         className={`pointer-events-none absolute left-2 top-1.5 z-10 rounded-md px-1.5 py-0.5 font-mono text-[9.5px] opacity-0 transition-opacity group-hover:opacity-100 ${
           isDark ? 'bg-[#0B0F17]/75 text-slate-300' : 'bg-white/85 text-slate-600'
@@ -156,7 +172,7 @@ export function CanvasMinimap({
       <button
         type="button"
         onClick={onClose}
-        className={`absolute right-1.5 top-1.5 z-10 flex h-5 w-5 items-center justify-center rounded-full opacity-0 transition group-hover:opacity-80 hover:!opacity-100 ${
+        className={`absolute right-1.5 top-1.5 z-10 flex h-5 w-5 items-center justify-center rounded-full opacity-55 transition group-hover:opacity-90 hover:!opacity-100 ${
           isDark
             ? 'bg-[#0B0F17]/75 text-slate-300 hover:bg-slate-800'
             : 'bg-white/85 text-slate-500 hover:bg-slate-100 hover:text-slate-800'

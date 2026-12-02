@@ -1,5 +1,6 @@
 import { useEffect, useMemo, useRef, useState } from 'react';
 import {
+  AlertTriangle,
   Archive,
   ArchiveRestore,
   ArrowRight,
@@ -89,10 +90,11 @@ export function ProjectsHome() {
   const [editName, setEditName] = useState('');
   const [editDesc, setEditDesc] = useState('');
 
-  // 新建项目 / 模板弹窗 & 独立导入弹窗
+  // 新建项目 / 模板弹窗、独立导入弹窗 & 删除确认弹窗
   const [createOpen, setCreateOpen] = useState(false);
   const [createMode, setCreateMode] = useState<'blank' | 'template'>('blank');
   const [importOpen, setImportOpen] = useState(false);
+  const [pendingDeleteProject, setPendingDeleteProject] = useState<ProjectEntry | null>(null);
   const [newName, setNewName] = useState('');
   const [newDesc, setNewDesc] = useState('');
   const [newTemplate, setNewTemplate] = useState<ProjectTemplateId>('commerce_microservices');
@@ -131,6 +133,38 @@ export function ProjectsHome() {
     window.addEventListener('pointerdown', onPointerDown);
     return () => window.removeEventListener('pointerdown', onPointerDown);
   }, [menuOpenId, topMenuOpen]);
+
+  // 主页分层 Escape：优先关闭删除确认 -> 新建弹窗 -> 展开菜单
+  useEffect(() => {
+    if (
+      pendingDeleteProject === null &&
+      !createOpen &&
+      menuOpenId === null &&
+      !topMenuOpen
+    ) {
+      return;
+    }
+    const onKeyDown = (e: KeyboardEvent): void => {
+      if (e.key !== 'Escape') return;
+      if (pendingDeleteProject !== null) {
+        e.preventDefault();
+        setPendingDeleteProject(null);
+        return;
+      }
+      if (createOpen) {
+        e.preventDefault();
+        setCreateOpen(false);
+        return;
+      }
+      if (menuOpenId !== null || topMenuOpen) {
+        e.preventDefault();
+        setMenuOpenId(null);
+        setTopMenuOpen(false);
+      }
+    };
+    window.addEventListener('keydown', onKeyDown);
+    return () => window.removeEventListener('keydown', onKeyDown);
+  }, [pendingDeleteProject, createOpen, menuOpenId, topMenuOpen]);
 
   const activeProjectsCount = useMemo(
     () => projects.filter((p) => !p.archived).length,
@@ -463,7 +497,7 @@ export function ProjectsHome() {
                 }`}
               >
                 <Download className="h-3.5 w-3.5 text-sky-400" />
-                <span>导入 SQL / Compose</span>
+                <span>导入工程资产</span>
               </button>
 
               <button
@@ -781,7 +815,7 @@ export function ProjectsHome() {
                 title="从 Docker Compose / PostgreSQL SQL / OpenAPI / Protobuf 导入并创建新项目"
               >
                 <Download className="h-3.5 w-3.5 shrink-0 text-sky-400" />
-                <span>导入 SQL / Compose</span>
+                <span>导入工程资产</span>
               </button>
 
               <button
@@ -878,8 +912,17 @@ export function ProjectsHome() {
                 <div
                   key={proj.id}
                   data-testid={`project-card-${proj.id}`}
+                  role="button"
+                  tabIndex={isEditing ? -1 : 0}
                   onClick={() => {
                     if (!isEditing) {
+                      void handleOpenProject(proj);
+                    }
+                  }}
+                  onKeyDown={(e) => {
+                    if (isEditing) return;
+                    if (e.key === 'Enter' || e.key === ' ') {
+                      e.preventDefault();
                       void handleOpenProject(proj);
                     }
                   }}
@@ -1005,9 +1048,10 @@ export function ProjectsHome() {
 
                           <button
                             type="button"
+                            data-testid={`project-delete-trigger-${proj.id}`}
                             onClick={() => {
                               setMenuOpenId(null);
-                              removeProjectFromList(proj.id);
+                              setPendingDeleteProject(proj);
                             }}
                             className={`flex w-full items-center gap-2 rounded-lg px-2.5 py-1.5 text-left transition ${
                               isDark
@@ -1042,6 +1086,17 @@ export function ProjectsHome() {
                         autoFocus
                         className={`h-8 w-full rounded-lg border px-2.5 text-xs font-medium outline-none ${inputSurface}`}
                         placeholder="项目名称"
+                      />
+                      <input
+                        type="text"
+                        value={editDesc}
+                        onChange={(e) => setEditDesc(e.target.value)}
+                        onKeyDown={(e) => {
+                          if (e.key === 'Enter') commitEditing(proj.id);
+                          if (e.key === 'Escape') setEditingId(null);
+                        }}
+                        className={`h-7 w-full rounded-lg border px-2.5 text-[11px] outline-none ${inputSurface}`}
+                        placeholder="项目简介（可选）"
                       />
                       <div className="flex justify-end gap-1.5">
                         <button
@@ -1374,6 +1429,91 @@ export function ProjectsHome() {
                     : newStorageMode === 'local'
                       ? '选择目录并创建'
                       : '创建并进入画布'}
+                </span>
+              </button>
+            </div>
+          </div>
+        </div>
+      )}
+
+      {/* 删除项目 / 移出列表二次确认弹窗（防止单次误点永久清空沙盒项目） */}
+      {pendingDeleteProject !== null && (
+        <div
+          data-testid="delete-project-confirm-modal"
+          role="dialog"
+          aria-modal="true"
+          aria-labelledby="delete-project-confirm-title"
+          className="fixed inset-0 z-50 flex items-center justify-center bg-black/60 p-4 backdrop-blur-sm"
+          onClick={() => setPendingDeleteProject(null)}
+        >
+          <div
+            onClick={(e) => e.stopPropagation()}
+            className={`w-full max-w-md overflow-hidden rounded-2xl border shadow-2xl ${
+              isDark
+                ? 'border-slate-700/90 bg-[#0F172A] text-slate-100'
+                : 'border-slate-200 bg-white text-slate-900'
+            }`}
+          >
+            <div className="flex items-start gap-3 px-5 py-4">
+              <div
+                className={`mt-0.5 flex h-9 w-9 shrink-0 items-center justify-center rounded-xl ${
+                  pendingDeleteProject.kind === 'sandbox'
+                    ? 'bg-rose-500/15 text-rose-400'
+                    : 'bg-amber-500/15 text-amber-400'
+                }`}
+              >
+                <AlertTriangle className="h-4.5 w-4.5" />
+              </div>
+              <div className="min-w-0 flex-1">
+                <h3
+                  id="delete-project-confirm-title"
+                  className="text-sm font-semibold leading-snug"
+                >
+                  {pendingDeleteProject.kind === 'local'
+                    ? `移出项目「${pendingDeleteProject.name}」？`
+                    : `永久删除沙盒项目「${pendingDeleteProject.name}」？`}
+                </h3>
+                <p className={`mt-1.5 text-xs leading-relaxed ${mutedText}`}>
+                  {pendingDeleteProject.kind === 'local'
+                    ? '仅会从最近项目列表中移除该快捷入口，不会删除本地磁盘上的 .arch/ 架构文件，后续可随时重新打开目录。'
+                    : '此操作会永久清除浏览器沙盒中保存的全部模型、视图与草稿数据，且无法撤销。'}
+                </p>
+              </div>
+            </div>
+
+            <div className={`flex items-center justify-end gap-2 border-t px-5 py-3 ${borderSubtle}`}>
+              <button
+                type="button"
+                data-testid="delete-project-cancel-btn"
+                onClick={() => setPendingDeleteProject(null)}
+                className={`rounded-xl px-3.5 py-1.5 text-xs ${mutedText} hover:bg-white/[0.06]`}
+              >
+                取消
+              </button>
+              <button
+                type="button"
+                data-testid="delete-project-confirm-btn"
+                onClick={() => {
+                  const target = pendingDeleteProject;
+                  setPendingDeleteProject(null);
+                  removeProjectFromList(target.id);
+                  setNotice({
+                    type: 'ok',
+                    text:
+                      target.kind === 'local'
+                        ? `已将「${target.name}」移出最近项目列表`
+                        : `已永久删除沙盒项目「${target.name}」`,
+                  });
+                }}
+                className={`inline-flex items-center gap-1.5 rounded-xl px-4 py-1.5 text-xs font-semibold text-white shadow-sm transition hover:brightness-110 ${
+                  pendingDeleteProject.kind === 'sandbox'
+                    ? 'bg-rose-600 hover:bg-rose-500'
+                    : 'bg-amber-600 hover:bg-amber-500'
+                }`}
+              >
+                <Trash2 className="h-3.5 w-3.5" />
+                <span>
+                  {pendingDeleteProject.kind === 'local' ? '确认移出列表' : '确认永久删除'}
                 </span>
               </button>
             </div>

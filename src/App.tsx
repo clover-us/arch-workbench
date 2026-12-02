@@ -1,4 +1,5 @@
 import { lazy, Suspense, useCallback, useEffect, useRef, useState } from 'react';
+import { AlertCircle, X } from 'lucide-react';
 import { ArchCanvas, type ArchCanvasStats } from './components/canvas/ArchCanvas';
 import { LeftNavRail } from './components/canvas/LeftNavRail';
 import { SourceSyncDrawer } from './components/drawer/SourceSyncDrawer';
@@ -46,6 +47,9 @@ export default function App() {
   const settingsOpen = useWorkspaceStore((s) => s.settingsOpen);
   const lastRuleNotice = useWorkspaceStore((s) => s.lastRuleNotice);
   const clearRuleNotice = useWorkspaceStore((s) => s.clearRuleNotice);
+  const lastPersistError = useWorkspaceStore((s) => s.lastPersistError);
+  const openDrawer = useWorkspaceStore((s) => s.openDrawer);
+  const [dismissedPersistError, setDismissedPersistError] = useState<string | null>(null);
   const theme = useWorkspaceStore((s) => s.theme);
   const autoUpdate = useWorkspaceStore((s) => s.appPreferences.autoUpdate);
   const themePreference = useWorkspaceStore((s) => s.appPreferences.themePreference);
@@ -64,6 +68,13 @@ export default function App() {
     }, 4500);
     return () => window.clearTimeout(timer);
   }, [lastRuleNotice, clearRuleNotice]);
+
+  // 写盘错误恢复或变化时，重置已关闭状态，保证新错误必定外显
+  useEffect(() => {
+    if (lastPersistError === null) {
+      setDismissedPersistError(null);
+    }
+  }, [lastPersistError]);
 
   // 开启「自动更新」时，应用启动后延迟静默检查 GitHub Releases 最新版本
   useEffect(() => {
@@ -158,12 +169,47 @@ export default function App() {
         {settingsOpen && <SettingsModal />}
       </Suspense>
       <WorkspaceOpenPromptModal />
+      {lastPersistError !== null && dismissedPersistError !== lastPersistError && (
+        <div
+          data-testid="persist-error-banner"
+          role="alert"
+          className={`fixed bottom-12 left-1/2 z-50 flex max-w-xl -translate-x-1/2 items-center gap-2.5 rounded-xl border px-3.5 py-2 text-xs shadow-2xl backdrop-blur-xl ${
+            theme === 'dark'
+              ? 'border-rose-500/50 bg-[#1B1018]/95 text-rose-200'
+              : 'border-rose-400/75 bg-rose-50/95 text-rose-900'
+          }`}
+        >
+          <AlertCircle className="h-4 w-4 shrink-0 text-rose-400" />
+          <span className="min-w-0 flex-1 truncate" title={lastPersistError}>
+            保存失败：{lastPersistError}
+          </span>
+          <button
+            type="button"
+            onClick={() => openDrawer('lint')}
+            className="shrink-0 rounded-lg bg-rose-500/20 px-2 py-1 text-[11px] font-medium text-rose-300 transition hover:bg-rose-500/30"
+          >
+            查看诊断
+          </button>
+          <button
+            type="button"
+            aria-label="关闭保存失败提示"
+            onClick={() => setDismissedPersistError(lastPersistError)}
+            className="shrink-0 rounded p-0.5 opacity-65 transition hover:bg-rose-500/20 hover:opacity-100"
+          >
+            <X className="h-3.5 w-3.5" />
+          </button>
+        </div>
+      )}
       {lastRuleNotice !== null && (
         <div
           data-testid="rule-notice-toast"
           role="status"
           onClick={clearRuleNotice}
-          className={`fixed bottom-12 left-1/2 z-50 flex max-w-lg -translate-x-1/2 cursor-pointer items-center gap-2 rounded-full border px-4 py-2 text-xs shadow-2xl backdrop-blur-xl ${
+          className={`fixed ${
+            lastPersistError !== null && dismissedPersistError !== lastPersistError
+              ? 'bottom-24'
+              : 'bottom-12'
+          } left-1/2 z-50 flex max-w-lg -translate-x-1/2 cursor-pointer items-center gap-2 rounded-full border px-4 py-2 text-xs shadow-2xl backdrop-blur-xl ${
             theme === 'dark'
               ? 'border-amber-500/45 bg-[#111827]/95 text-amber-200'
               : 'border-amber-400/70 bg-amber-50/95 text-amber-900'

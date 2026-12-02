@@ -194,6 +194,18 @@ export function FlowsTabPane({
           type="text"
           value={newFlowName}
           onChange={(e) => setNewFlowName(e.target.value)}
+          onKeyDown={(e) => {
+            if (e.key === 'Enter' && newFlowName.trim() !== '') {
+              e.preventDefault();
+              createFlow({
+                name: newFlowName.trim(),
+                category: '自定义链路',
+                criticality: newFlowCrit,
+              });
+              setFlowEditorOpen(true);
+              setNewFlowName('');
+            }
+          }}
           placeholder="链路名称…"
           className={`w-full rounded border px-2 py-1 text-[11px] outline-none ${inputClass}`}
         />
@@ -212,6 +224,7 @@ export function FlowsTabPane({
           </select>
           <button
             type="button"
+            disabled={newFlowName.trim() === ''}
             onClick={() => {
               if (newFlowName.trim() === '') return;
               createFlow({
@@ -222,7 +235,7 @@ export function FlowsTabPane({
               setFlowEditorOpen(true);
               setNewFlowName('');
             }}
-            className="flex flex-1 items-center justify-center gap-1 rounded border border-sky-500/40 bg-sky-500/15 py-1 font-mono text-[10.5px] text-sky-400 hover:bg-sky-500/25"
+            className="flex flex-1 items-center justify-center gap-1 rounded border border-sky-500/40 bg-sky-500/15 py-1 font-mono text-[10.5px] text-sky-400 hover:bg-sky-500/25 disabled:cursor-not-allowed disabled:opacity-40"
           >
             <Plus className="h-3 w-3" />
             <span>新建并编排</span>

@@ -215,6 +215,7 @@ interface HomeImportModalProps {
 
 export function HomeImportModal({ open, onClose }: HomeImportModalProps) {
   const theme = useWorkspaceStore((s) => s.theme);
+  const defaultStorageMode = useWorkspaceStore((s) => s.appPreferences.defaultStorageMode);
   const createProjectFromImportedWorkspace = useWorkspaceStore(
     (s) => s.createProjectFromImportedWorkspace,
   );
@@ -224,7 +225,7 @@ export function HomeImportModal({ open, onClose }: HomeImportModalProps) {
   const [projectName, setProjectName] = useState('Compose Architecture');
   const [content, setContent] = useState(SAMPLE_DOCKER_COMPOSE);
   const [storageMode, setStorageMode] = useState<'local' | 'sandbox'>(
-    isDesktop ? 'local' : 'sandbox',
+    isDesktop ? defaultStorageMode : 'sandbox',
   );
   const [submitting, setSubmitting] = useState(false);
   const [submitError, setSubmitError] = useState<string | null>(null);

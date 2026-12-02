@@ -1,5 +1,5 @@
 import { useMemo, useState } from 'react';
-import { Eye, EyeOff, Lock, Plus } from 'lucide-react';
+import { EyeOff, Lock, Plus } from 'lucide-react';
 import { canPlaceEntityInView } from '../../../core/engine/viewRules';
 import { ENTITY_ACCENT_COLORS } from '../../../core/schema/constants';
 import type { Entity, EntityKind } from '../../../core/schema/types';
@@ -293,7 +293,14 @@ export function EntitiesTabPane({
                   <span className="truncate text-[11.5px]">{ent.name}</span>
                 </button>
                 {inView ? (
-                  <Eye className="h-3 w-3 shrink-0 text-emerald-400/60" />
+                  <button
+                    type="button"
+                    onClick={() => removeEntityFromActiveView(ent.id)}
+                    className="rounded p-1 text-emerald-400/70 transition hover:bg-amber-500/15 hover:text-amber-400"
+                    title="已在当前视图显示（点击从当前视图隐藏）"
+                  >
+                    <EyeOff className="h-3 w-3" />
+                  </button>
                 ) : placement.allowed ? (
                   <button
                     type="button"

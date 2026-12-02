@@ -48,6 +48,10 @@ import {
 } from '../../utils/exportDownload';
 import { isTauriDesktopRuntime } from '../../utils/tauriBridge';
 import type { ArchCanvasStats } from '../canvas/ArchCanvas';
+import {
+  computeBottomFilterReservedPx,
+  computeRightOverlayOffsetPx,
+} from '../canvas/canvasHelpers';
 import { FreehandPalettePill, TopbarToolSwitcher } from '../canvas/CanvasToolDock';
 import {
   handleNativeWindowDragDoubleClick,
@@ -91,11 +95,16 @@ export function TopFloatingBar({ stats, onFitView }: TopFloatingBarProps) {
   const activeEnvOverlayId = useWorkspaceStore((s) => s.activeEnvOverlayId);
   const domainSummaryMode = useWorkspaceStore((s) => s.domainSummaryMode);
   const minimapOpen = useWorkspaceStore((s) => s.minimapOpen);
-  const hasRightPanel = useWorkspaceStore(
-    (s) =>
-      (s.inspectorOpen && (s.selectedEntityId !== null || s.selectedEdgeId !== null)) ||
-      (s.flowEditorOpen && s.activeFlowId !== null),
+  const flowEditorVisible = useWorkspaceStore(
+    (s) => s.flowEditorOpen && s.activeFlowId !== null,
   );
+  const inspectorVisible = useWorkspaceStore(
+    (s) => s.inspectorOpen && (s.selectedEntityId !== null || s.selectedEdgeId !== null),
+  );
+  const rightOverlayPx = computeRightOverlayOffsetPx({
+    flowEditorVisible,
+    inspectorVisible,
+  });
   const setActiveEnvOverlay = useWorkspaceStore((s) => s.setActiveEnvOverlay);
   const toggleDomainSummaryMode = useWorkspaceStore((s) => s.toggleDomainSummaryMode);
   const toggleMinimap = useWorkspaceStore((s) => s.toggleMinimap);
@@ -163,6 +172,9 @@ export function TopFloatingBar({ stats, onFitView }: TopFloatingBarProps) {
   const menuContainerRef = useRef<HTMLDivElement | null>(null);
   const filterDockRef = useRef<HTMLDivElement | null>(null);
 
+  const dropdownOpenRef = useRef(false);
+  dropdownOpenRef.current = viewMenuOpen || flowMenuOpen || exportMenuOpen || moreMenuOpen;
+
   useEffect(() => {
     const onPointerDown = (e: PointerEvent): void => {
       if (!(e.target instanceof Node)) return;
@@ -178,7 +190,10 @@ export function TopFloatingBar({ stats, onFitView }: TopFloatingBarProps) {
       }
     };
     const onKeyDown = (e: KeyboardEvent): void => {
-      if (e.key === 'Escape') {
+      if (e.key === 'Escape' && dropdownOpenRef.current) {
+        // 捕获阶段优先拦截：若顶栏/底栏菜单展开，仅收起当前菜单并阻止本次 Esc 穿透清空画布选中态或 Zen 模式
+        e.preventDefault();
+        e.stopPropagation();
         setViewMenuOpen(false);
         setFlowMenuOpen(false);
         setExportMenuOpen(false);
@@ -186,10 +201,10 @@ export function TopFloatingBar({ stats, onFitView }: TopFloatingBarProps) {
       }
     };
     window.addEventListener('pointerdown', onPointerDown);
-    window.addEventListener('keydown', onKeyDown);
+    window.addEventListener('keydown', onKeyDown, true);
     return () => {
       window.removeEventListener('pointerdown', onPointerDown);
-      window.removeEventListener('keydown', onKeyDown);
+      window.removeEventListener('keydown', onKeyDown, true);
     };
   }, []);
 
@@ -446,6 +461,19 @@ export function TopFloatingBar({ stats, onFitView }: TopFloatingBarProps) {
             type="text"
             value={newFlowName}
             onChange={(e) => setNewFlowName(e.target.value)}
+            onKeyDown={(e) => {
+              if (e.key === 'Enter' && newFlowName.trim() !== '') {
+                e.preventDefault();
+                createFlow({
+                  name: newFlowName.trim(),
+                  category: '自定义链路',
+                  criticality: newFlowCrit,
+                });
+                setFlowEditorOpen(true);
+                setNewFlowName('');
+                setFlowMenuOpen(false);
+              }
+            }}
             placeholder="新建业务链路名称…"
             className={`min-w-0 flex-1 rounded border px-2 py-1 text-[11px] outline-none ${
               isDark
@@ -471,6 +499,7 @@ export function TopFloatingBar({ stats, onFitView }: TopFloatingBarProps) {
           </select>
           <button
             type="button"
+            disabled={newFlowName.trim() === ''}
             onClick={() => {
               if (newFlowName.trim() === '') return;
               createFlow({
@@ -478,11 +507,12 @@ export function TopFloatingBar({ stats, onFitView }: TopFloatingBarProps) {
                 category: '自定义链路',
                 criticality: newFlowCrit,
               });
+              setFlowEditorOpen(true);
               setNewFlowName('');
               setFlowMenuOpen(false);
             }}
-            className="flex h-7 w-7 shrink-0 items-center justify-center rounded border border-sky-500/40 bg-sky-500/15 text-sky-400 hover:bg-sky-500/25"
-            title="新建业务链路"
+            className="flex h-7 w-7 shrink-0 items-center justify-center rounded border border-sky-500/40 bg-sky-500/15 text-sky-400 hover:bg-sky-500/25 disabled:cursor-not-allowed disabled:opacity-40"
+            title="新建业务链路并打开编排面板"
           >
             <Plus className="h-3.5 w-3.5" />
           </button>
@@ -714,12 +744,39 @@ export function TopFloatingBar({ stats, onFitView }: TopFloatingBarProps) {
                   })}
                 </div>
 
-                {/* 内联新建视图 */}
+                {/* 内联新建视图（与左侧视图树对齐：支持 Enter 提交 + 自动挂载匹配实体） */}
                 <div className={`mt-2 flex items-center gap-1 border-t pt-2 ${isDark ? 'border-slate-800' : 'border-slate-200'}`}>
                   <input
                     type="text"
                     value={newViewName}
                     onChange={(e) => setNewViewName(e.target.value)}
+                    onKeyDown={(e) => {
+                      if (e.key === 'Enter' && newViewName.trim() !== '') {
+                        e.preventDefault();
+                        const opts: {
+                          name: string;
+                          kind: ViewKind;
+                          dataModelKind?: DataModelKind;
+                          autoPopulate?: boolean;
+                        } = {
+                          name: newViewName.trim(),
+                          kind:
+                            newViewTemplate === 'architecture'
+                              ? 'architecture'
+                              : newViewTemplate === 'flow'
+                                ? 'flow'
+                                : 'er',
+                          autoPopulate: true,
+                        };
+                        if (newViewTemplate === 'er_relational') opts.dataModelKind = 'relational';
+                        else if (newViewTemplate === 'er_cache') opts.dataModelKind = 'cache';
+                        else if (newViewTemplate === 'er_event') opts.dataModelKind = 'event';
+                        else if (newViewTemplate === 'er_lineage') opts.dataModelKind = 'lineage';
+                        createView(opts);
+                        setNewViewName('');
+                        setViewMenuOpen(false);
+                      }
+                    }}
                     placeholder="新建视图名称…"
                     className={`min-w-0 flex-1 rounded border px-2 py-1 text-[11px] outline-none ${
                       isDark
@@ -754,12 +811,14 @@ export function TopFloatingBar({ stats, onFitView }: TopFloatingBarProps) {
                   </select>
                   <button
                     type="button"
+                    disabled={newViewName.trim() === ''}
                     onClick={() => {
                       if (newViewName.trim() === '') return;
                       const opts: {
                         name: string;
                         kind: ViewKind;
                         dataModelKind?: DataModelKind;
+                        autoPopulate?: boolean;
                       } = {
                         name: newViewName.trim(),
                         kind:
@@ -768,6 +827,7 @@ export function TopFloatingBar({ stats, onFitView }: TopFloatingBarProps) {
                             : newViewTemplate === 'flow'
                               ? 'flow'
                               : 'er',
+                        autoPopulate: true,
                       };
                       if (newViewTemplate === 'er_relational') opts.dataModelKind = 'relational';
                       else if (newViewTemplate === 'er_cache') opts.dataModelKind = 'cache';
@@ -777,7 +837,7 @@ export function TopFloatingBar({ stats, onFitView }: TopFloatingBarProps) {
                       setNewViewName('');
                       setViewMenuOpen(false);
                     }}
-                    className="flex h-7 w-7 shrink-0 items-center justify-center rounded border border-sky-500/40 bg-sky-500/15 text-sky-400 hover:bg-sky-500/25"
+                    className="flex h-7 w-7 shrink-0 items-center justify-center rounded border border-sky-500/40 bg-sky-500/15 text-sky-400 hover:bg-sky-500/25 disabled:cursor-not-allowed disabled:opacity-40"
                     title="创建新视图"
                   >
                     <Plus className="h-3.5 w-3.5" />
@@ -1320,9 +1380,13 @@ export function TopFloatingBar({ stats, onFitView }: TopFloatingBarProps) {
           style={{
             bottom: `${drawerOpen ? drawerHeight + 40 : 40}px`,
             left: `${leftNavOpen ? 320 : 56}px`,
-            maxWidth: `calc(100vw - ${leftNavOpen ? 388 : 124}px)`,
+            maxWidth: `calc(100vw - ${computeBottomFilterReservedPx({
+              leftNavOpen,
+              rightOverlayPx,
+              showMinimapOffset: !isSequenceMode && minimapOpen,
+            })}px)`,
           }}
-          className={`fixed z-30 flex h-10 items-center gap-1 whitespace-nowrap rounded-full border px-2 font-sans text-[11px] leading-none backdrop-blur-md transition-[left,bottom] ${capsuleClass}`}
+          className={`fixed z-30 flex h-10 items-center gap-1 whitespace-nowrap rounded-full border px-2 font-sans text-[11px] leading-none backdrop-blur-md transition-[left,bottom,max-width] ${capsuleClass}`}
         >
           <button
             type="button"
@@ -1503,7 +1567,7 @@ export function TopFloatingBar({ stats, onFitView }: TopFloatingBarProps) {
         data-testid="bottom-zoom-bar"
         style={{
           bottom: `${drawerOpen ? drawerHeight + 40 : 40}px`,
-          right: `${(hasRightPanel ? 304 : 16) + (!isSequenceMode && minimapOpen ? 214 : 0)}px`,
+          right: `${rightOverlayPx + (!isSequenceMode && minimapOpen ? 214 : 0)}px`,
         }}
         className={`fixed z-30 flex w-9 flex-col items-center overflow-hidden rounded-full border py-0.5 backdrop-blur-xl transition-[right,bottom] ${
           isDark

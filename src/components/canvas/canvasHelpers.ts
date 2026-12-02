@@ -106,3 +106,213 @@ export function computeGroupL2BadgeMap(
 
   return map;
 }
+
+export interface WheelViewportState {
+  x: number;
+  y: number;
+  zoom: number;
+}
+
+export interface WheelEventLike {
+  deltaX: number;
+  deltaY: number;
+  deltaMode: number;
+  ctrlKey: boolean;
+  metaKey?: boolean;
+  clientX: number;
+  clientY: number;
+}
+
+export interface WheelZoomOptions {
+  stepFactor: number;
+  minZoom: number;
+  maxZoom: number;
+}
+
+/**
+ * 纯函数：统一处理鼠标滚轮与高精度触控板的画布缩放/平移计算（零写盘，仅更新瞬态视口）。
+ * - 触控板捏合（ctrlKey）：按 deltaY 幅度平滑指数缩放，避免一划直接顶到缩放上下限
+ * - 纯横向滑动（deltaY === 0 && deltaX !== 0）或双指偏横向平移：执行画布平移，杜绝横向滑动误触发缩小
+ * - 鼠标滚轮 / 纵向触控板滚动：按单格 100px 归一化比例缩放，鼠标保持原手感，触控板微步平滑可控
+ */
+export function computeWheelViewportUpdate(
+  viewport: WheelViewportState,
+  event: WheelEventLike,
+  options: WheelZoomOptions,
+): WheelViewportState | null {
+  const modeScale = event.deltaMode === 1 ? 16 : event.deltaMode === 2 ? 400 : 1;
+  const normX = event.deltaX * modeScale;
+  const normY = event.deltaY * modeScale;
+
+  if (normX === 0 && normY === 0) {
+    return null;
+  }
+
+  // 1. 触控板双指捏合 / Ctrl+滚轮：必定以光标为中心缩放
+  if (event.ctrlKey) {
+    if (normY === 0) return null;
+    const steps = Math.max(-1.5, Math.min(1.5, -normY / 40));
+    const factor = Math.pow(options.stepFactor, steps);
+    const nextZoom = Math.max(
+      options.minZoom,
+      Math.min(options.maxZoom, Math.round(viewport.zoom * factor * 10000) / 10000),
+    );
+    if (nextZoom === viewport.zoom) return null;
+    const worldX = (event.clientX - viewport.x) / viewport.zoom;
+    const worldY = (event.clientY - viewport.y) / viewport.zoom;
+    return {
+      x: event.clientX - worldX * nextZoom,
+      y: event.clientY - worldY * nextZoom,
+      zoom: nextZoom,
+    };
+  }
+
+  // 2. 纯横向滑动或高精度触控板偏横向双指滑动 -> 平移画布（绝不误缩）
+  if (normY === 0) {
+    return {
+      x: viewport.x - normX,
+      y: viewport.y,
+      zoom: viewport.zoom,
+    };
+  }
+  if (
+    event.deltaMode === 0 &&
+    Math.abs(normX) > 0 &&
+    Math.abs(normX) >= Math.abs(normY) * 0.5
+  ) {
+    return {
+      x: viewport.x - normX,
+      y: viewport.y - normY,
+      zoom: viewport.zoom,
+    };
+  }
+
+  // 3. 纵向滚轮 / 触控板纵向滑轮 -> 按位移幅度比例缩放（单格约 100px 对应 1 个 stepFactor）
+  const notches = Math.max(-1.5, Math.min(1.5, -normY / 100));
+  const factor = Math.pow(options.stepFactor, notches);
+  const nextZoom = Math.max(
+    options.minZoom,
+    Math.min(options.maxZoom, Math.round(viewport.zoom * factor * 10000) / 10000),
+  );
+  if (nextZoom === viewport.zoom) return null;
+  const worldX = (event.clientX - viewport.x) / viewport.zoom;
+  const worldY = (event.clientY - viewport.y) / viewport.zoom;
+  return {
+    x: event.clientX - worldX * nextZoom,
+    y: event.clientY - worldY * nextZoom,
+    zoom: nextZoom,
+  };
+}
+
+export type CanvasEscapeLayer =
+  | 'rename'
+  | 'menus'
+  | 'gesture_or_tool'
+  | 'panels_or_lens'
+  | 'selection'
+  | 'zen'
+  | 'none';
+
+export interface CanvasEscapeContext {
+  hasInlineRename: boolean;
+  hasOpenMenuOrPicker: boolean;
+  hasActiveGestureOrTool: boolean;
+  hasOpenPanelOrLens: boolean;
+  hasSelection: boolean;
+  isZenMode: boolean;
+}
+
+/**
+ * 纯函数：画布分层 Escape 退栈判定（每次按 Esc 仅退一层，避免误伤当前工作上下文与 Zen 模式）
+ */
+export function resolveCanvasEscapeLayer(ctx: CanvasEscapeContext): CanvasEscapeLayer {
+  if (ctx.hasInlineRename) return 'rename';
+  if (ctx.hasOpenMenuOrPicker) return 'menus';
+  if (ctx.hasActiveGestureOrTool) return 'gesture_or_tool';
+  if (ctx.hasOpenPanelOrLens) return 'panels_or_lens';
+  if (ctx.hasSelection) return 'selection';
+  if (ctx.isZenMode) return 'zen';
+  return 'none';
+}
+
+export interface CanvasPanelLayoutInput {
+  zenMode: boolean;
+  leftNavOpen: boolean;
+  inspectorOpen: boolean;
+  flowEditorOpen: boolean;
+  drawerOpen: boolean;
+  drawerHeight: number;
+}
+
+export interface VisibleCanvasRect {
+  leftInset: number;
+  rightInset: number;
+  topInset: number;
+  bottomInset: number;
+  availWidth: number;
+  availHeight: number;
+  centerX: number;
+  centerY: number;
+}
+
+/**
+ * 纯函数：计算扣除左右侧栏、顶栏与底部抽屉后的真实无遮挡画布可视区域与中心点。
+ * 统一用于节点聚焦、搜索定位、时序图自适应与空态卡片居中，避免内容落入已展开面板下方。
+ */
+export function computeVisibleCanvasRect(
+  viewportWidth: number,
+  viewportHeight: number,
+  panels: CanvasPanelLayoutInput,
+): VisibleCanvasRect {
+  const leftInset = panels.zenMode ? 0 : panels.leftNavOpen ? 308 : 44;
+  const rightInset = panels.zenMode
+    ? 0
+    : panels.flowEditorOpen
+      ? 320
+      : panels.inspectorOpen
+        ? 292
+        : 0;
+  const topInset = panels.zenMode ? 12 : 48;
+  const bottomInset = panels.zenMode ? 12 : panels.drawerOpen ? panels.drawerHeight + 28 : 28;
+  const availWidth = Math.max(240, viewportWidth - leftInset - rightInset);
+  const availHeight = Math.max(200, viewportHeight - topInset - bottomInset);
+  return {
+    leftInset,
+    rightInset,
+    topInset,
+    bottomInset,
+    availWidth,
+    availHeight,
+    centerX: Math.round(leftInset + availWidth / 2),
+    centerY: Math.round(topInset + availHeight / 2),
+  };
+}
+
+/**
+ * 纯函数：计算画布右下浮层（小地图、缩放条）距离右边缘的避让偏移量。
+ * 精确区分 FlowEditorPanel (w-308px -> 332px) 与 FloatingInspector (w-280px -> 304px)，消除 16px 压边重叠。
+ */
+export function computeRightOverlayOffsetPx(opts: {
+  flowEditorVisible: boolean;
+  inspectorVisible: boolean;
+}): number {
+  if (opts.flowEditorVisible) return 332;
+  if (opts.inspectorVisible) return 304;
+  return 16;
+}
+
+/**
+ * 纯函数：计算左下 bottom-filter-bar 的总水平保留宽度（用于 CSS calc(100vw - Xpx)），
+ * 确保在开启左栏 + 右侧面板 + 小地图时绝不与右下缩放条相撞。
+ */
+export function computeBottomFilterReservedPx(opts: {
+  leftNavOpen: boolean;
+  rightOverlayPx: number;
+  showMinimapOffset: boolean;
+}): number {
+  const leftEdge = opts.leftNavOpen ? 320 : 56;
+  const zoomBarWidth = 36;
+  const minimapOffset = opts.showMinimapOffset ? 214 : 0;
+  const safetyGap = 16;
+  return leftEdge + opts.rightOverlayPx + minimapOffset + zoomBarWidth + safetyGap;
+}

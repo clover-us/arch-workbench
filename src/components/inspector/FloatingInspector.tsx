@@ -147,13 +147,25 @@ function FloatingInspectorContent({
 
   const [newMemberName, setNewMemberName] = useState('');
   const [newMemberType, setNewMemberType] = useState('');
-  const [stepFlowDraft, setStepFlowDraft] = useState<string>('');
-  const [stepOrderDraft, setStepOrderDraft] = useState<string>('1');
+  const [editingMemberId, setEditingMemberId] = useState<string | null>(null);
+  const [editMemberName, setEditMemberName] = useState('');
+  const [editMemberType, setEditMemberType] = useState('');
+  const [editMemberConstraints, setEditMemberConstraints] = useState('');
+  const [editMemberPii, setEditMemberPii] = useState(false);
+  const [stepFlowDraftByRel, setStepFlowDraftByRel] = useState<Record<string, string>>({});
+  const [stepOrderDraftByRel, setStepOrderDraftByRel] = useState<Record<string, string>>({});
   const [impactCopied, setImpactCopied] = useState(false);
 
   const activeView = workspace.views[activeViewId];
   const selectedEntity =
     selectedEntityId !== null ? workspace.model.entities[selectedEntityId] : undefined;
+
+  // 实体名称本地草稿：清空时不写入空字符串触发 Hard Error 写盘阻断，失焦若为空自动恢复原名
+  const [entityNameDraft, setEntityNameDraft] = useState(selectedEntity?.name ?? '');
+  useEffect(() => {
+    setEntityNameDraft(selectedEntity?.name ?? '');
+    setEditingMemberId(null);
+  }, [selectedEntity?.id, selectedEntity?.name]);
 
   // tech 输入框本地草稿态，防止输入逗号时被 .split(',').filter(Boolean) 瞬间吞掉
   const techSerialized = (selectedEntity?.tech ?? []).join(', ');
@@ -231,14 +243,14 @@ function FloatingInspectorContent({
   }, [selectedEntity, workspace.views]);
 
   const impactReport = useMemo(() => {
-    if (selectedEntity === undefined || impactFocus?.entityId !== selectedEntity.id) {
+    if (impactFocus === null) {
       return null;
     }
-    return analyzeEntityImpact(workspace, selectedEntity.id, {
+    return analyzeEntityImpact(workspace, impactFocus.entityId, {
       maxDepth: impactFocus.maxDepth,
       direction: impactFocus.direction,
     });
-  }, [workspace, selectedEntity, impactFocus]);
+  }, [workspace, impactFocus]);
 
   // 若选中实体或边已失效，不渲染
   if (selectedEntity === undefined && selectedEdge === undefined) {
@@ -262,7 +274,7 @@ function FloatingInspectorContent({
         return (
           <div className="space-y-2">
             <label className="block">
-              <span className={`text-[10px] font-mono ${mutedText}`}>boundaryType</span>
+              <span className={`text-[10px] font-mono ${mutedText}`}>边界类型</span>
               <select
                 value={entity.spec?.boundaryType ?? 'business_domain'}
                 onChange={(e) => {
@@ -282,7 +294,7 @@ function FloatingInspectorContent({
               </select>
             </label>
             <label className="block">
-              <span className={`text-[10px] font-mono ${mutedText}`}>owner</span>
+              <span className={`text-[10px] font-mono ${mutedText}`}>负责人</span>
               <input
                 type="text"
                 value={entity.spec?.owner ?? ''}
@@ -296,7 +308,7 @@ function FloatingInspectorContent({
               />
             </label>
             <label className="block">
-              <span className={`text-[10px] font-mono ${mutedText}`}>securityZone</span>
+              <span className={`text-[10px] font-mono ${mutedText}`}>安全域</span>
               <select
                 value={entity.spec?.securityZone ?? 'internal'}
                 onChange={(e) => {
@@ -324,7 +336,7 @@ function FloatingInspectorContent({
           <div className="space-y-2">
             <div className="grid grid-cols-2 gap-2">
               <label className="block">
-                <span className={`text-[10px] font-mono ${mutedText}`}>runtime</span>
+                <span className={`text-[10px] font-mono ${mutedText}`}>运行时</span>
                 <input
                   type="text"
                   value={entity.spec?.runtime ?? ''}
@@ -338,7 +350,7 @@ function FloatingInspectorContent({
                 />
               </label>
               <label className="block">
-                <span className={`text-[10px] font-mono ${mutedText}`}>authMode</span>
+                <span className={`text-[10px] font-mono ${mutedText}`}>鉴权方式</span>
                 <select
                   value={entity.spec?.authMode ?? 'JWT'}
                   onChange={(e) => {
@@ -362,7 +374,7 @@ function FloatingInspectorContent({
             </div>
             <div className="grid grid-cols-2 gap-2">
               <label className="block">
-                <span className={`text-[10px] font-mono ${mutedText}`}>rateLimit</span>
+                <span className={`text-[10px] font-mono ${mutedText}`}>限流策略</span>
                 <input
                   type="text"
                   value={entity.spec?.rateLimit ?? ''}
@@ -376,7 +388,7 @@ function FloatingInspectorContent({
                 />
               </label>
               <label className="block">
-                <span className={`text-[10px] font-mono ${mutedText}`}>sla</span>
+                <span className={`text-[10px] font-mono ${mutedText}`}>SLA 目标</span>
                 <input
                   type="text"
                   value={entity.spec?.sla ?? ''}
@@ -398,7 +410,7 @@ function FloatingInspectorContent({
           <div className="space-y-2">
             <div className="grid grid-cols-2 gap-2">
               <label className="block">
-                <span className={`text-[10px] font-mono ${mutedText}`}>runtime</span>
+                <span className={`text-[10px] font-mono ${mutedText}`}>运行时</span>
                 <input
                   type="text"
                   value={entity.spec?.runtime ?? ''}
@@ -412,7 +424,7 @@ function FloatingInspectorContent({
                 />
               </label>
               <label className="block">
-                <span className={`text-[10px] font-mono ${mutedText}`}>tier</span>
+                <span className={`text-[10px] font-mono ${mutedText}`}>服务分级</span>
                 <select
                   value={entity.spec?.tier ?? 'P0'}
                   onChange={(e) => {
@@ -434,7 +446,7 @@ function FloatingInspectorContent({
             </div>
             <div className="grid grid-cols-2 gap-2">
               <label className="block">
-                <span className={`text-[10px] font-mono ${mutedText}`}>deployKind</span>
+                <span className={`text-[10px] font-mono ${mutedText}`}>部署形态</span>
                 <select
                   value={entity.spec?.deployKind ?? 'Stateless'}
                   onChange={(e) => {
@@ -455,7 +467,7 @@ function FloatingInspectorContent({
                 </select>
               </label>
               <label className="block">
-                <span className={`text-[10px] font-mono ${mutedText}`}>sla</span>
+                <span className={`text-[10px] font-mono ${mutedText}`}>SLA 目标</span>
                 <input
                   type="text"
                   value={entity.spec?.sla ?? ''}
@@ -470,7 +482,7 @@ function FloatingInspectorContent({
               </label>
             </div>
             <label className="block">
-              <span className={`text-[10px] font-mono ${mutedText}`}>owner</span>
+              <span className={`text-[10px] font-mono ${mutedText}`}>负责人</span>
               <input
                 type="text"
                 value={entity.spec?.owner ?? ''}
@@ -491,7 +503,7 @@ function FloatingInspectorContent({
           <div className="space-y-2">
             <div className="grid grid-cols-2 gap-2">
               <label className="block">
-                <span className={`text-[10px] font-mono ${mutedText}`}>engine</span>
+                <span className={`text-[10px] font-mono ${mutedText}`}>存储引擎</span>
                 <input
                   type="text"
                   value={entity.spec?.engine ?? ''}
@@ -505,7 +517,7 @@ function FloatingInspectorContent({
                 />
               </label>
               <label className="block">
-                <span className={`text-[10px] font-mono ${mutedText}`}>topology</span>
+                <span className={`text-[10px] font-mono ${mutedText}`}>部署拓扑</span>
                 <select
                   value={entity.spec?.topology ?? 'Single'}
                   onChange={(e) => {
@@ -527,7 +539,7 @@ function FloatingInspectorContent({
               </label>
             </div>
             <label className="block">
-              <span className={`text-[10px] font-mono ${mutedText}`}>backupPolicy</span>
+              <span className={`text-[10px] font-mono ${mutedText}`}>备份策略</span>
               <input
                 type="text"
                 value={entity.spec?.backupPolicy ?? ''}
@@ -547,7 +559,7 @@ function FloatingInspectorContent({
         return (
           <div className="space-y-2">
             <label className="block">
-              <span className={`text-[10px] font-mono ${mutedText}`}>engine</span>
+              <span className={`text-[10px] font-mono ${mutedText}`}>存储引擎</span>
               <input
                 type="text"
                 value={entity.spec?.engine ?? ''}
@@ -562,7 +574,7 @@ function FloatingInspectorContent({
             </label>
             <div className="grid grid-cols-2 gap-2">
               <label className="block">
-                <span className={`text-[10px] font-mono ${mutedText}`}>delivery</span>
+                <span className={`text-[10px] font-mono ${mutedText}`}>投递语义</span>
                 <select
                   value={entity.spec?.deliverySemantics ?? 'At-least-once'}
                   onChange={(e) => {
@@ -582,7 +594,7 @@ function FloatingInspectorContent({
                 </select>
               </label>
               <label className="block">
-                <span className={`text-[10px] font-mono ${mutedText}`}>retention</span>
+                <span className={`text-[10px] font-mono ${mutedText}`}>留存周期</span>
                 <input
                   type="text"
                   value={entity.spec?.retention ?? ''}
@@ -603,7 +615,7 @@ function FloatingInspectorContent({
         return (
           <div className="space-y-2">
             <label className="block">
-              <span className={`text-[10px] font-mono ${mutedText}`}>engine</span>
+              <span className={`text-[10px] font-mono ${mutedText}`}>存储引擎</span>
               <input
                 type="text"
                 value={entity.spec?.engine ?? ''}
@@ -617,7 +629,7 @@ function FloatingInspectorContent({
               />
             </label>
             <label className="block">
-              <span className={`text-[10px] font-mono ${mutedText}`}>evictionPolicy</span>
+              <span className={`text-[10px] font-mono ${mutedText}`}>淘汰策略</span>
               <input
                 type="text"
                 value={entity.spec?.evictionPolicy ?? ''}
@@ -638,7 +650,7 @@ function FloatingInspectorContent({
           <div className="space-y-2">
             <div className="grid grid-cols-2 gap-2">
               <label className="block">
-                <span className={`text-[10px] font-mono ${mutedText}`}>schemaName</span>
+                <span className={`text-[10px] font-mono ${mutedText}`}>Schema 名称</span>
                 <input
                   type="text"
                   value={entity.spec?.schemaName ?? 'public'}
@@ -652,7 +664,7 @@ function FloatingInspectorContent({
                 />
               </label>
               <label className="block">
-                <span className={`text-[10px] font-mono ${mutedText}`}>tableKind</span>
+                <span className={`text-[10px] font-mono ${mutedText}`}>数据表类型</span>
                 <select
                   value={entity.spec?.tableKind ?? 'entity'}
                   onChange={(e) => {
@@ -675,7 +687,7 @@ function FloatingInspectorContent({
             </div>
             {(entity.spec?.compositeIndexes?.length ?? 0) > 0 && (
               <div>
-                <span className={`text-[10px] font-mono ${mutedText}`}>compositeIndexes</span>
+                <span className={`text-[10px] font-mono ${mutedText}`}>联合索引</span>
                 <div className="mt-1 space-y-1">
                   {entity.spec?.compositeIndexes?.map((cols, idx) => (
                     <div
@@ -695,7 +707,7 @@ function FloatingInspectorContent({
         return (
           <div className="space-y-2">
             <label className="block">
-              <span className={`text-[10px] font-mono ${mutedText}`}>keyPattern</span>
+              <span className={`text-[10px] font-mono ${mutedText}`}>键命名模式</span>
               <input
                 type="text"
                 value={entity.spec?.keyPattern ?? ''}
@@ -711,7 +723,7 @@ function FloatingInspectorContent({
             </label>
             <div className="grid grid-cols-2 gap-2">
               <label className="block">
-                <span className={`text-[10px] font-mono ${mutedText}`}>dataStructure</span>
+                <span className={`text-[10px] font-mono ${mutedText}`}>数据结构</span>
                 <select
                   value={entity.spec?.dataStructure ?? 'hash'}
                   onChange={(e) => {
@@ -733,7 +745,7 @@ function FloatingInspectorContent({
                 </select>
               </label>
               <label className="block">
-                <span className={`text-[10px] font-mono ${mutedText}`}>ttl</span>
+                <span className={`text-[10px] font-mono ${mutedText}`}>TTL 过期时间</span>
                 <input
                   type="text"
                   value={entity.spec?.ttl ?? ''}
@@ -749,7 +761,7 @@ function FloatingInspectorContent({
               </label>
             </div>
             <label className="block">
-              <span className={`text-[10px] font-mono ${mutedText}`}>cachePattern</span>
+              <span className={`text-[10px] font-mono ${mutedText}`}>缓存模式</span>
               <select
                 value={entity.spec?.cachePattern ?? 'cache_aside'}
                 onChange={(e) => {
@@ -788,7 +800,7 @@ function FloatingInspectorContent({
         return (
           <div className="space-y-2">
             <label className="block">
-              <span className={`text-[10px] font-mono ${mutedText}`}>topicName</span>
+              <span className={`text-[10px] font-mono ${mutedText}`}>主题名称</span>
               <input
                 type="text"
                 value={entity.spec?.topicName ?? ''}
@@ -804,7 +816,7 @@ function FloatingInspectorContent({
             </label>
             <div className="grid grid-cols-2 gap-2">
               <label className="block">
-                <span className={`text-[10px] font-mono ${mutedText}`}>format</span>
+                <span className={`text-[10px] font-mono ${mutedText}`}>消息格式</span>
                 <select
                   value={entity.spec?.format ?? 'json'}
                   onChange={(e) => {
@@ -822,7 +834,7 @@ function FloatingInspectorContent({
                 </select>
               </label>
               <label className="block">
-                <span className={`text-[10px] font-mono ${mutedText}`}>retention</span>
+                <span className={`text-[10px] font-mono ${mutedText}`}>留存周期</span>
                 <input
                   type="text"
                   value={entity.spec?.retention ?? ''}
@@ -839,7 +851,7 @@ function FloatingInspectorContent({
             </div>
             <div className="grid grid-cols-2 gap-2">
               <label className="block">
-                <span className={`text-[10px] font-mono ${mutedText}`}>partitionKey</span>
+                <span className={`text-[10px] font-mono ${mutedText}`}>分区键</span>
                 <input
                   type="text"
                   value={entity.spec?.partitionKey ?? ''}
@@ -854,7 +866,7 @@ function FloatingInspectorContent({
                 />
               </label>
               <label className="block">
-                <span className={`text-[10px] font-mono ${mutedText}`}>idempotencyKey</span>
+                <span className={`text-[10px] font-mono ${mutedText}`}>幂等键</span>
                 <input
                   type="text"
                   value={entity.spec?.idempotencyKey ?? ''}
@@ -870,7 +882,7 @@ function FloatingInspectorContent({
               </label>
             </div>
             <label className="block">
-              <span className={`text-[10px] font-mono ${mutedText}`}>dlqTopic（死信主题）</span>
+              <span className={`text-[10px] font-mono ${mutedText}`}>死信主题 (DLQ)</span>
               <input
                 type="text"
                 value={entity.spec?.dlqTopic ?? ''}
@@ -894,7 +906,7 @@ function FloatingInspectorContent({
         return (
           <div className="space-y-2">
             <label className="block">
-              <span className={`text-[10px] font-mono ${mutedText}`}>modulePath</span>
+              <span className={`text-[10px] font-mono ${mutedText}`}>模块路径</span>
               <input
                 type="text"
                 value={entity.spec?.modulePath ?? ''}
@@ -908,7 +920,7 @@ function FloatingInspectorContent({
               />
             </label>
             <label className="block">
-              <span className={`text-[10px] font-mono ${mutedText}`}>responsibility</span>
+              <span className={`text-[10px] font-mono ${mutedText}`}>模块职责</span>
               <input
                 type="text"
                 value={entity.spec?.responsibility ?? ''}
@@ -928,7 +940,7 @@ function FloatingInspectorContent({
         return (
           <div className="space-y-2">
             <label className="block">
-              <span className={`text-[10px] font-mono ${mutedText}`}>vendor</span>
+              <span className={`text-[10px] font-mono ${mutedText}`}>外部提供方</span>
               <input
                 type="text"
                 value={entity.spec?.vendor ?? ''}
@@ -1072,10 +1084,12 @@ function FloatingInspectorContent({
                     .filter((s) => s.relationId === rel.id)
                     .map((s) => ({ flowId: fl.id, flowName: fl.name, order: s.order })),
                 );
+                const rawStepFlow = stepFlowDraftByRel[rel.id] ?? '';
                 const targetFlowId =
-                  stepFlowDraft !== '' && workspace.model.flows[stepFlowDraft] !== undefined
-                    ? stepFlowDraft
+                  rawStepFlow !== '' && workspace.model.flows[rawStepFlow] !== undefined
+                    ? rawStepFlow
                     : (allFlows[0]?.id ?? '');
+                const relOrderDraft = stepOrderDraftByRel[rel.id] ?? '1';
 
                 return (
                   <div
@@ -1102,7 +1116,7 @@ function FloatingInspectorContent({
                     {/* 关系语义实时编辑（仅脏标 model/relations.yaml） */}
                     <div className="grid grid-cols-2 gap-1.5">
                       <label className="block">
-                        <span className={`text-[9.5px] font-mono ${mutedText}`}>kind</span>
+                        <span className={`text-[9.5px] font-mono ${mutedText}`}>关系类型</span>
                         <select
                           value={rel.kind}
                           onChange={(e) => {
@@ -1128,7 +1142,7 @@ function FloatingInspectorContent({
                         </select>
                       </label>
                       <label className="block">
-                        <span className={`text-[9.5px] font-mono ${mutedText}`}>protocol</span>
+                        <span className={`text-[9.5px] font-mono ${mutedText}`}>通信协议</span>
                         <input
                           type="text"
                           value={rel.protocol ?? ''}
@@ -1148,7 +1162,7 @@ function FloatingInspectorContent({
 
                     <div className="grid grid-cols-2 gap-1.5">
                       <label className="block">
-                        <span className={`text-[9.5px] font-mono ${mutedText}`}>label</span>
+                        <span className={`text-[9.5px] font-mono ${mutedText}`}>调用标签</span>
                         <input
                           type="text"
                           value={rel.label ?? ''}
@@ -1166,7 +1180,7 @@ function FloatingInspectorContent({
                       </label>
                       {rel.kind === 'foreign_key' ? (
                         <label className="block">
-                          <span className={`text-[9.5px] font-mono ${mutedText}`}>cardinality</span>
+                          <span className={`text-[9.5px] font-mono ${mutedText}`}>基数关系</span>
                           <select
                             value={rel.cardinality ?? 'N:1'}
                             onChange={(e) => {
@@ -1189,7 +1203,7 @@ function FloatingInspectorContent({
                         </label>
                       ) : (
                         <label className="block">
-                          <span className={`text-[9.5px] font-mono ${mutedText}`}>timeoutMs</span>
+                          <span className={`text-[9.5px] font-mono ${mutedText}`}>超时 (ms)</span>
                           <input
                             type="number"
                             value={rel.timeoutMs ?? ''}
@@ -1259,7 +1273,12 @@ function FloatingInspectorContent({
                         <div className="flex items-center gap-1">
                           <select
                             value={targetFlowId}
-                            onChange={(e) => setStepFlowDraft(e.target.value)}
+                            onChange={(e) =>
+                              setStepFlowDraftByRel((prev) => ({
+                                ...prev,
+                                [rel.id]: e.target.value,
+                              }))
+                            }
                             className={`min-w-0 flex-1 rounded border px-1.5 py-0.5 text-[10px] outline-none ${inputClass}`}
                           >
                             {allFlows.map((fl) => (
@@ -1271,8 +1290,13 @@ function FloatingInspectorContent({
                           <input
                             type="number"
                             min={1}
-                            value={stepOrderDraft}
-                            onChange={(e) => setStepOrderDraft(e.target.value)}
+                            value={relOrderDraft}
+                            onChange={(e) =>
+                              setStepOrderDraftByRel((prev) => ({
+                                ...prev,
+                                [rel.id]: e.target.value,
+                              }))
+                            }
                             className={`w-11 rounded border px-1 py-0.5 font-mono text-[10px] outline-none ${inputClass}`}
                             title="步骤序号"
                           />
@@ -1280,7 +1304,7 @@ function FloatingInspectorContent({
                             type="button"
                             onClick={() => {
                               if (targetFlowId === '') return;
-                              const ord = Math.max(1, Math.round(Number(stepOrderDraft) || 1));
+                              const ord = Math.max(1, Math.round(Number(relOrderDraft) || 1));
                               addStepToFlow(targetFlowId, {
                                 order: ord,
                                 relationId: rel.id,
@@ -1519,6 +1543,29 @@ function FloatingInspectorContent({
               </button>
             </div>
 
+            {selectedEntity !== undefined &&
+              impactFocus !== null &&
+              impactFocus.entityId !== selectedEntity.id && (
+                <div
+                  className={`flex items-center justify-between gap-2 rounded-lg border px-2 py-1 text-[10.5px] ${
+                    isDark
+                      ? 'border-rose-500/30 bg-rose-500/10 text-rose-200'
+                      : 'border-rose-300/70 bg-rose-50 text-rose-800'
+                  }`}
+                >
+                  <span className="truncate">
+                    当前分析源：<strong>{impactReport.target.name}</strong>
+                  </span>
+                  <button
+                    type="button"
+                    onClick={() => focusEntityInWorkspace(impactFocus.entityId, false)}
+                    className="shrink-0 rounded bg-rose-500/20 px-1.5 py-0.5 font-mono text-[9.5px] font-semibold text-rose-400 hover:bg-rose-500/30"
+                  >
+                    回到源节点
+                  </button>
+                </div>
+              )}
+
             {impactReport.riskReasons.length > 0 && (
               <div className={`text-[10.5px] leading-relaxed ${mutedText}`}>
                 {impactReport.riskReasons.join(' · ')}
@@ -1627,23 +1674,42 @@ function FloatingInspectorContent({
             基础信息 (Model)
           </div>
           <label className="block">
-            <span className={`text-[10px] font-mono ${mutedText}`}>实体名称 (name)</span>
+            <span className={`text-[10px] font-mono ${mutedText}`}>实体名称</span>
             <input
               data-testid="inspector-entity-name-input"
               type="text"
-              value={selectedEntity.name}
-              onChange={(e) =>
-                updateEntity(
-                  selectedEntity.id,
-                  (prev) => ({ ...prev, name: e.target.value }),
-                  `重命名实体 ${selectedEntity.id}`,
-                )
-              }
-              className={`mt-1 w-full rounded border px-2 py-1 text-xs outline-none ${inputClass}`}
+              value={entityNameDraft}
+              onChange={(e) => {
+                const raw = e.target.value;
+                setEntityNameDraft(raw);
+                const trimmed = raw.trim();
+                if (trimmed !== '' && trimmed !== selectedEntity.name) {
+                  updateEntity(
+                    selectedEntity.id,
+                    (prev) => ({ ...prev, name: raw }),
+                    `重命名实体 ${selectedEntity.id}`,
+                  );
+                }
+              }}
+              onBlur={() => {
+                if (entityNameDraft.trim() === '') {
+                  setEntityNameDraft(selectedEntity.name);
+                }
+              }}
+              className={`mt-1 w-full rounded border px-2 py-1 text-xs outline-none ${
+                entityNameDraft.trim() === ''
+                  ? 'border-amber-500/70 focus:border-amber-400 ' + inputClass
+                  : inputClass
+              }`}
             />
+            {entityNameDraft.trim() === '' && (
+              <span className="mt-0.5 block text-[10px] text-amber-400">
+                名称不能为空（失焦将自动恢复原名）
+              </span>
+            )}
           </label>
           <label className="block">
-            <span className={`text-[10px] font-mono ${mutedText}`}>summary</span>
+            <span className={`text-[10px] font-mono ${mutedText}`}>简要描述</span>
             <textarea
               rows={2}
               value={selectedEntity.summary ?? ''}
@@ -1658,7 +1724,7 @@ function FloatingInspectorContent({
           </label>
           {!isDataSchemaEntityKind(selectedEntity.kind) && (
             <label className="block">
-              <span className={`text-[10px] font-mono ${mutedText}`}>tech（逗号分隔，回车或失焦生效）</span>
+              <span className={`text-[10px] font-mono ${mutedText}`}>技术栈（逗号分隔，回车或失焦生效）</span>
               <input
                 type="text"
                 value={techDraft}
@@ -1706,84 +1772,221 @@ function FloatingInspectorContent({
           <div className="space-y-1.5">
             {(selectedEntity.members ?? []).map((member) => {
               const isCallable = member.kind === 'endpoint' || member.kind === 'topic';
+              const isEditingThis = editingMemberId === member.id;
               const epStats = isCallable
                 ? computeEndpointCallStats(workspace.model, selectedEntity.id, member.id)
                 : null;
+              const commitMemberEdit = (): void => {
+                const trimmedName = editMemberName.trim();
+                if (trimmedName === '') return;
+                const trimmedType = editMemberType.trim();
+                const parsedConstraints = editMemberConstraints
+                  .split(/[,，/\s]+/)
+                  .map((s) => s.trim().toUpperCase())
+                  .filter(
+                    (s): s is 'PK' | 'FK' | 'NN' | 'UQ' | 'IDX' =>
+                      s === 'PK' || s === 'FK' || s === 'NN' || s === 'UQ' || s === 'IDX',
+                  );
+                updateEntity(
+                  selectedEntity.id,
+                  (prev) => ({
+                    ...prev,
+                    members: (prev.members ?? []).map((m) => {
+                      if (m.id !== member.id) return m;
+                      const updated: EntityMember = {
+                        ...m,
+                        name: trimmedName,
+                      };
+                      if (trimmedType !== '') updated.dataType = trimmedType;
+                      else delete updated.dataType;
+                      if (parsedConstraints.length > 0) updated.constraints = parsedConstraints;
+                      else delete updated.constraints;
+                      if (editMemberPii) updated.sensitive = true;
+                      else delete updated.sensitive;
+                      return updated;
+                    }),
+                  }),
+                  `更新成员 ${trimmedName}`,
+                );
+                setEditingMemberId(null);
+              };
+
               return (
                 <div
                   key={member.id}
                   className={`rounded border px-2 py-1.5 ${sectionBorder}`}
                 >
-                  <div className="flex items-center justify-between gap-1.5">
-                    <div className="min-w-0 flex-1">
-                      <div className="truncate font-mono text-[11px] font-medium">
-                        {member.name}
+                  {isEditingThis ? (
+                    <div className="space-y-1.5">
+                      <div className="flex gap-1">
+                        <input
+                          type="text"
+                          autoFocus
+                          value={editMemberName}
+                          onChange={(e) => setEditMemberName(e.target.value)}
+                          onKeyDown={(e) => {
+                            if (e.key === 'Enter') {
+                              e.preventDefault();
+                              commitMemberEdit();
+                            } else if (e.key === 'Escape') {
+                              e.preventDefault();
+                              setEditingMemberId(null);
+                            }
+                          }}
+                          placeholder="成员名称"
+                          className={`min-w-0 flex-1 rounded border px-1.5 py-0.5 font-mono text-[11px] outline-none ${inputClass}`}
+                        />
+                        <input
+                          type="text"
+                          value={editMemberType}
+                          onChange={(e) => setEditMemberType(e.target.value)}
+                          onKeyDown={(e) => {
+                            if (e.key === 'Enter') {
+                              e.preventDefault();
+                              commitMemberEdit();
+                            } else if (e.key === 'Escape') {
+                              e.preventDefault();
+                              setEditingMemberId(null);
+                            }
+                          }}
+                          placeholder="类型"
+                          className={`w-20 rounded border px-1.5 py-0.5 font-mono text-[11px] outline-none ${inputClass}`}
+                        />
                       </div>
-                      <div className={`truncate font-mono text-[9.5px] ${mutedText}`}>
-                        {member.dataType ?? member.kind}
-                        {member.constraints !== undefined && member.constraints.length > 0
-                          ? ` · ${member.constraints.join('/')}`
-                          : ''}
+                      <div className="flex items-center gap-1.5">
+                        <input
+                          type="text"
+                          value={editMemberConstraints}
+                          onChange={(e) => setEditMemberConstraints(e.target.value)}
+                          onKeyDown={(e) => {
+                            if (e.key === 'Enter') {
+                              e.preventDefault();
+                              commitMemberEdit();
+                            } else if (e.key === 'Escape') {
+                              e.preventDefault();
+                              setEditingMemberId(null);
+                            }
+                          }}
+                          placeholder="约束 PK/FK/NN/UQ/IDX"
+                          className={`min-w-0 flex-1 rounded border px-1.5 py-0.5 font-mono text-[10px] outline-none ${inputClass}`}
+                        />
+                        <label className="flex shrink-0 items-center gap-1 font-mono text-[10px]">
+                          <input
+                            type="checkbox"
+                            checked={editMemberPii}
+                            onChange={(e) => setEditMemberPii(e.target.checked)}
+                          />
+                          <span>PII</span>
+                        </label>
                       </div>
-                    </div>
-                    <div className="flex shrink-0 items-center gap-0.5">
-                      {isCallable && epStats !== null && (
+                      <div className="flex items-center justify-end gap-1">
                         <button
                           type="button"
-                          data-testid={`inspector-endpoint-seq-${member.id}`}
-                          onClick={() => openOrCreateEndpointFlow(selectedEntity.id, member.id)}
-                          className={`inline-flex items-center gap-1 rounded border px-1.5 py-0.5 font-mono text-[9.5px] transition ${
-                            epStats.boundFlow !== undefined
-                              ? 'border-violet-500/40 bg-violet-500/15 text-violet-400 hover:bg-violet-500/25'
-                              : 'border-sky-500/35 bg-sky-500/10 text-sky-400 hover:bg-sky-500/20'
-                          }`}
-                          title={
-                            epStats.boundFlow !== undefined
-                              ? `打开已绑定的接口时序图：${epStats.boundFlow.name}`
-                              : `基于模型拓扑为接口 ${member.name} 自动生成时序图`
-                          }
+                          onClick={() => setEditingMemberId(null)}
+                          className="rounded px-1.5 py-0.5 text-[10px] opacity-65 hover:bg-slate-500/20 hover:opacity-100"
                         >
-                          <GitCommitHorizontal className="h-2.5 w-2.5" />
-                          <span>{epStats.boundFlow !== undefined ? '时序图' : '生成时序'}</span>
+                          取消
                         </button>
-                      )}
-                      <button
-                        type="button"
-                        onClick={() =>
-                          updateEntity(
-                            selectedEntity.id,
-                            (prev) => ({
-                              ...prev,
-                              members: (prev.members ?? []).filter((m) => m.id !== member.id),
-                            }),
-                            `删除成员 ${member.name}`,
-                          )
-                        }
-                        className="shrink-0 rounded p-1 opacity-50 hover:bg-rose-500/15 hover:text-rose-400 hover:opacity-100"
-                        title="删除成员"
-                      >
-                        <Trash2 className="h-3 w-3" />
-                      </button>
+                        <button
+                          type="button"
+                          disabled={editMemberName.trim() === ''}
+                          onClick={commitMemberEdit}
+                          className="rounded bg-sky-500/20 px-2 py-0.5 font-mono text-[10px] font-semibold text-sky-400 hover:bg-sky-500/30 disabled:opacity-40"
+                        >
+                          保存
+                        </button>
+                      </div>
                     </div>
-                  </div>
-                  {isCallable && epStats !== null && (epStats.upstreamRelations.length > 0 || epStats.downstreamRelations.length > 0 || epStats.upstreamFlowIds.length > 0) && (
-                    <div className={`mt-1 flex flex-wrap items-center gap-1.5 font-mono text-[9px] ${mutedText}`}>
-                      {epStats.upstreamRelations.length > 0 && (
-                        <span className="rounded bg-slate-500/15 px-1 py-0.5">
-                          ← {epStats.upstreamRelations.length} 调用方
-                        </span>
+                  ) : (
+                    <>
+                      <div className="flex items-center justify-between gap-1.5">
+                        <div className="min-w-0 flex-1">
+                          <div className="truncate font-mono text-[11px] font-medium">
+                            {member.name}
+                          </div>
+                          <div className={`truncate font-mono text-[9.5px] ${mutedText}`}>
+                            {member.dataType ?? member.kind}
+                            {member.constraints !== undefined && member.constraints.length > 0
+                              ? ` · ${member.constraints.join('/')}`
+                              : ''}
+                            {member.sensitive ? ' · PII' : ''}
+                          </div>
+                        </div>
+                        <div className="flex shrink-0 items-center gap-0.5">
+                          {isCallable && epStats !== null && (
+                            <button
+                              type="button"
+                              data-testid={`inspector-endpoint-seq-${member.id}`}
+                              onClick={() => openOrCreateEndpointFlow(selectedEntity.id, member.id)}
+                              className={`inline-flex items-center gap-1 rounded border px-1.5 py-0.5 font-mono text-[9.5px] transition ${
+                                epStats.boundFlow !== undefined
+                                  ? 'border-violet-500/40 bg-violet-500/15 text-violet-400 hover:bg-violet-500/25'
+                                  : 'border-sky-500/35 bg-sky-500/10 text-sky-400 hover:bg-sky-500/20'
+                              }`}
+                              title={
+                                epStats.boundFlow !== undefined
+                                  ? `打开已绑定的接口时序图：${epStats.boundFlow.name}`
+                                  : `基于模型拓扑为接口 ${member.name} 自动生成时序图`
+                              }
+                            >
+                              <GitCommitHorizontal className="h-2.5 w-2.5" />
+                              <span>{epStats.boundFlow !== undefined ? '时序图' : '生成时序'}</span>
+                            </button>
+                          )}
+                          <button
+                            type="button"
+                            data-testid={`inspector-edit-member-${member.id}`}
+                            onClick={() => {
+                              setEditingMemberId(member.id);
+                              setEditMemberName(member.name);
+                              setEditMemberType(member.dataType ?? '');
+                              setEditMemberConstraints((member.constraints ?? []).join('/'));
+                              setEditMemberPii(member.sensitive === true);
+                            }}
+                            className="shrink-0 rounded p-1 opacity-55 hover:bg-sky-500/15 hover:text-sky-400 hover:opacity-100"
+                            title="编辑成员"
+                          >
+                            <Pencil className="h-3 w-3" />
+                          </button>
+                          <button
+                            type="button"
+                            onClick={() =>
+                              updateEntity(
+                                selectedEntity.id,
+                                (prev) => ({
+                                  ...prev,
+                                  members: (prev.members ?? []).filter((m) => m.id !== member.id),
+                                }),
+                                `删除成员 ${member.name}`,
+                              )
+                            }
+                            className="shrink-0 rounded p-1 opacity-50 hover:bg-rose-500/15 hover:text-rose-400 hover:opacity-100"
+                            title="删除成员"
+                          >
+                            <Trash2 className="h-3 w-3" />
+                          </button>
+                        </div>
+                      </div>
+                      {isCallable && epStats !== null && (epStats.upstreamRelations.length > 0 || epStats.downstreamRelations.length > 0 || epStats.upstreamFlowIds.length > 0) && (
+                        <div className={`mt-1 flex flex-wrap items-center gap-1.5 font-mono text-[9px] ${mutedText}`}>
+                          {epStats.upstreamRelations.length > 0 && (
+                            <span className="rounded bg-slate-500/15 px-1 py-0.5">
+                              ← {epStats.upstreamRelations.length} 调用方
+                            </span>
+                          )}
+                          {epStats.downstreamRelations.length > 0 && (
+                            <span className="rounded bg-slate-500/15 px-1 py-0.5">
+                              → {epStats.downstreamRelations.length} 下游
+                            </span>
+                          )}
+                          {epStats.upstreamFlowIds.length > 0 && (
+                            <span className="rounded bg-sky-500/10 px-1 py-0.5 text-sky-400">
+                              {epStats.upstreamFlowIds.length} 链路引用
+                            </span>
+                          )}
+                        </div>
                       )}
-                      {epStats.downstreamRelations.length > 0 && (
-                        <span className="rounded bg-slate-500/15 px-1 py-0.5">
-                          → {epStats.downstreamRelations.length} 下游
-                        </span>
-                      )}
-                      {epStats.upstreamFlowIds.length > 0 && (
-                        <span className="rounded bg-sky-500/10 px-1 py-0.5 text-sky-400">
-                          {epStats.upstreamFlowIds.length} 链路引用
-                        </span>
-                      )}
-                    </div>
+                    </>
                   )}
                 </div>
               );
@@ -1802,6 +2005,12 @@ function FloatingInspectorContent({
               }
               value={newMemberName}
               onChange={(e) => setNewMemberName(e.target.value)}
+              onKeyDown={(e) => {
+                if (e.key === 'Enter' && newMemberName.trim() !== '') {
+                  e.preventDefault();
+                  handleAddMember(selectedEntity);
+                }
+              }}
               className={`min-w-0 flex-1 rounded border px-2 py-1 font-mono text-[11px] outline-none ${inputClass}`}
             />
             <input
@@ -1809,12 +2018,19 @@ function FloatingInspectorContent({
               placeholder="类型"
               value={newMemberType}
               onChange={(e) => setNewMemberType(e.target.value)}
+              onKeyDown={(e) => {
+                if (e.key === 'Enter' && newMemberName.trim() !== '') {
+                  e.preventDefault();
+                  handleAddMember(selectedEntity);
+                }
+              }}
               className={`w-16 rounded border px-1.5 py-1 font-mono text-[11px] outline-none ${inputClass}`}
             />
             <button
               type="button"
+              disabled={newMemberName.trim() === ''}
               onClick={() => handleAddMember(selectedEntity)}
-              className="flex shrink-0 items-center justify-center rounded border border-sky-500/40 bg-sky-500/15 px-2 text-sky-400 hover:bg-sky-500/25"
+              className="flex shrink-0 items-center justify-center rounded border border-sky-500/40 bg-sky-500/15 px-2 text-sky-400 hover:bg-sky-500/25 disabled:cursor-not-allowed disabled:opacity-40"
               title="新增成员"
             >
               <Plus className="h-3.5 w-3.5" />

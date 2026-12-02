@@ -124,6 +124,7 @@ import {
   type CommandHistorySnapshot,
   type PatchOp,
 } from './commandBus';
+import { computeVisibleCanvasRect } from '../components/canvas/canvasHelpers';
 import { createPreferencesActions } from './slices/preferencesSlice';
 import {
   createVersioningActions,
@@ -206,6 +207,8 @@ export interface EntityCreationPreset {
 
 export interface DragTransientState {
   entityId: string;
+  /** 多选整体拖拽时的全部移动实体 ID（缺省时退化为单节点 [entityId]） */
+  entityIds?: string[];
   dx: number;
   dy: number;
 }
@@ -377,9 +380,12 @@ export interface WorkspaceStoreState {
   setViewport: (viewId: string, viewport: ViewportState) => void;
   setDragTransient: (drag: DragTransientState | null) => void;
   commitNodeMove: (entityId: string, nextX: number, nextY: number) => void;
+  commitBatchNodeMove: (moves: Array<{ entityId: string; x: number; y: number }>) => void;
   toggleNodeLock: (entityId: string) => void;
   toggleNodeCollapsed: (entityId: string) => void;
   removeEntityFromActiveView: (entityId: string) => void;
+  removeEntitiesFromActiveView: (entityIds: string[]) => number;
+  showRuleNotice: (notice: string) => void;
   deleteEntityFromModel: (entityId: string) => void;
   createRelationBetween: (sourceEntityId: string, targetEntityId: string) => string | null;
   updateRelation: (
@@ -771,8 +777,10 @@ export const useWorkspaceStore = create<WorkspaceStoreState>((set, get) => {
 
     setActiveView: (viewId) => {
       const state = get();
-      if (state.workspace.views[viewId] === undefined) return;
+      const targetView = state.workspace.views[viewId];
+      if (targetView === undefined) return;
       const existingVp = state.viewports[viewId];
+      const shouldResetFlow = targetView.kind === 'er';
       set({
         activeViewId: viewId,
         selectedEntityId: null,
@@ -781,8 +789,18 @@ export const useWorkspaceStore = create<WorkspaceStoreState>((set, get) => {
         inspectorOpen: false,
         dragTransient: null,
         egoFocus: null,
+        impactFocus: null,
+        activeAdrHighlightId: null,
         consolidateEdgesOverride: null,
         sequencePreviewMode: false,
+        ...(shouldResetFlow
+          ? {
+              activeFlowId: null,
+              activeFlowStepOrder: null,
+              flowEditorOpen: false,
+              flowRecordingMode: false,
+            }
+          : {}),
         history: dispatcher.getSnapshot(viewId),
         viewports:
           existingVp !== undefined
@@ -840,14 +858,23 @@ export const useWorkspaceStore = create<WorkspaceStoreState>((set, get) => {
 
       const vw = typeof window !== 'undefined' ? window.innerWidth : 1280;
       const vh = typeof window !== 'undefined' ? window.innerHeight : 800;
+      const latest = get();
+      const visibleRect = computeVisibleCanvasRect(vw, vh, {
+        zenMode: latest.zenMode,
+        leftNavOpen: latest.leftNavOpen,
+        inspectorOpen: latest.inspectorOpen,
+        flowEditorOpen: latest.flowEditorOpen && latest.activeFlowId !== null,
+        drawerOpen: latest.drawerOpen,
+        drawerHeight: latest.drawerHeight,
+      });
       const nextZoom = zoomToDetail ? 1.35 : 1.05;
       const centerX = node.x + (node.width ?? 230) / 2;
       const centerY = node.y + (node.height ?? 100) / 2;
 
-      // 仅更新瞬态 viewport，绝不写盘
+      // 仅更新瞬态 viewport，居中于真实无遮挡画布区域，绝不写盘
       get().setViewport(targetView.id, {
-        x: Math.round(vw / 2 - centerX * nextZoom),
-        y: Math.round(vh / 2 - centerY * nextZoom),
+        x: Math.round(visibleRect.centerX - centerX * nextZoom),
+        y: Math.round(visibleRect.centerY - centerY * nextZoom),
         zoom: nextZoom,
       });
       get().selectEntity(entityId);
@@ -885,12 +912,20 @@ export const useWorkspaceStore = create<WorkspaceStoreState>((set, get) => {
         if (srcNode !== undefined && tgtNode !== undefined) {
           const vw = typeof window !== 'undefined' ? window.innerWidth : 1280;
           const vh = typeof window !== 'undefined' ? window.innerHeight : 800;
+          const visibleRect = computeVisibleCanvasRect(vw, vh, {
+            zenMode: state.zenMode,
+            leftNavOpen: state.leftNavOpen,
+            inspectorOpen: state.inspectorOpen,
+            flowEditorOpen: state.flowEditorOpen && state.activeFlowId !== null,
+            drawerOpen: state.drawerOpen,
+            drawerHeight: state.drawerHeight,
+          });
           const midX = (srcNode.x + (srcNode.width ?? 230) / 2 + tgtNode.x + (tgtNode.width ?? 230) / 2) / 2;
           const midY = (srcNode.y + (srcNode.height ?? 100) / 2 + tgtNode.y + (tgtNode.height ?? 100) / 2) / 2;
           const nextZoom = 1;
           get().setViewport(activeView.id, {
-            x: Math.round(vw / 2 - midX * nextZoom),
-            y: Math.round(vh / 2 - midY * nextZoom),
+            x: Math.round(visibleRect.centerX - midX * nextZoom),
+            y: Math.round(visibleRect.centerY - midY * nextZoom),
             zoom: nextZoom,
           });
           get().selectEdge(targetId);
@@ -1064,6 +1099,58 @@ export const useWorkspaceStore = create<WorkspaceStoreState>((set, get) => {
       get().dispatchCommand(envelope);
     },
 
+    commitBatchNodeMove: (moves) => {
+      const state = get();
+      const view = state.workspace.views[state.activeViewId];
+      if (view === undefined || moves.length === 0) {
+        set({ dragTransient: null });
+        return;
+      }
+
+      if (moves.length === 1) {
+        const only = moves[0];
+        if (only !== undefined) {
+          get().commitNodeMove(only.entityId, only.x, only.y);
+        } else {
+          set({ dragTransient: null });
+        }
+        return;
+      }
+
+      let changedCount = 0;
+      const nextNodes = { ...view.nodes };
+      for (const move of moves) {
+        const prevNode = view.nodes[move.entityId];
+        if (prevNode === undefined) continue;
+        const roundedX = Math.round(move.x);
+        const roundedY = Math.round(move.y);
+        if (roundedX === Math.round(prevNode.x) && roundedY === Math.round(prevNode.y)) {
+          continue;
+        }
+        nextNodes[move.entityId] = {
+          ...prevNode,
+          x: roundedX,
+          y: roundedY,
+        };
+        changedCount += 1;
+      }
+
+      set({ dragTransient: null });
+      if (changedCount === 0) return;
+
+      const nextView: ViewDocument = {
+        ...view,
+        nodes: nextNodes,
+      };
+      const envelope = createViewMutationCommand(
+        view.id,
+        `批量移动 ${changedCount} 个节点`,
+        view,
+        nextView,
+      );
+      get().dispatchCommand(envelope);
+    },
+
     toggleNodeLock: (entityId) => {
       const state = get();
       const isLocked = state.lockedEntityIds.includes(entityId);
@@ -1141,6 +1228,32 @@ export const useWorkspaceStore = create<WorkspaceStoreState>((set, get) => {
       if (state.selectedEntityId === entityId) {
         get().clearSelection();
       }
+    },
+
+    removeEntitiesFromActiveView: (entityIds) => {
+      const state = get();
+      const view = state.workspace.views[state.activeViewId];
+      if (view === undefined || entityIds.length === 0) return 0;
+
+      const uniqueIds = Array.from(new Set(entityIds)).filter((id) => view.nodes[id] !== undefined);
+      if (uniqueIds.length === 0) return 0;
+
+      const nextView = structuredClone(view);
+      for (const id of uniqueIds) {
+        delete nextView.nodes[id];
+      }
+      const label =
+        uniqueIds.length === 1
+          ? `从视图移除 ${state.workspace.model.entities[uniqueIds[0]!]?.name ?? uniqueIds[0]!}`
+          : `从视图移除 ${uniqueIds.length} 个节点`;
+
+      get().dispatchCommand(createViewMutationCommand(view.id, label, view, nextView));
+      get().clearSelection();
+      return uniqueIds.length;
+    },
+
+    showRuleNotice: (notice) => {
+      set({ lastRuleNotice: notice });
     },
 
     deleteEntityFromModel: (entityId) => {
@@ -4260,8 +4373,25 @@ export const useWorkspaceStore = create<WorkspaceStoreState>((set, get) => {
 
     stepActiveFlow: (direction) => {
       const state = get();
-      if (state.activeFlowId === null) return;
-      const flow = state.workspace.model.flows[state.activeFlowId];
+      let targetFlowId = state.activeFlowId;
+      if (targetFlowId === null) {
+        const activeView = state.workspace.views[state.activeViewId];
+        if (activeView?.kind === 'flow') {
+          if (
+            activeView.defaultFlowId !== undefined &&
+            state.workspace.model.flows[activeView.defaultFlowId] !== undefined
+          ) {
+            targetFlowId = activeView.defaultFlowId;
+          } else {
+            const firstFlow = Object.values(state.workspace.model.flows).sort((a, b) =>
+              a.name.localeCompare(b.name),
+            )[0];
+            targetFlowId = firstFlow?.id ?? null;
+          }
+        }
+      }
+      if (targetFlowId === null) return;
+      const flow = state.workspace.model.flows[targetFlowId];
       if (flow === undefined || flow.steps.length === 0) return;
 
       const uniqueOrders = Array.from(new Set(flow.steps.map((s) => s.order))).sort(

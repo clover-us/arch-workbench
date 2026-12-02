@@ -416,7 +416,11 @@ function FlowEditorPanelContent({ activeFlowId }: { activeFlowId: string }) {
                       <div className="flex shrink-0 items-center gap-0.5">
                         <button
                           type="button"
-                          onClick={() => reorderFlowSteps(flow.id, idx, idx - 1)}
+                          onClick={() => {
+                            reorderFlowSteps(flow.id, idx, idx - 1);
+                            if (expandedStepIdx === idx) setExpandedStepIdx(idx - 1);
+                            else if (expandedStepIdx === idx - 1) setExpandedStepIdx(idx);
+                          }}
                           disabled={idx === 0}
                           className="rounded p-0.5 opacity-60 hover:bg-slate-500/20 hover:opacity-100 disabled:opacity-20"
                           title="上移步骤"
@@ -492,6 +496,20 @@ function FlowEditorPanelContent({ activeFlowId }: { activeFlowId: string }) {
                                     ...prev,
                                     order: parsed,
                                   }));
+                                  // 重排后立即追踪当前步骤的新下标，防止改序号时展开表单错位跳行
+                                  const latestSteps =
+                                    useWorkspaceStore.getState().workspace.model.flows[flow.id]
+                                      ?.steps ?? [];
+                                  const nextIdx = latestSteps.findIndex(
+                                    (s) =>
+                                      s.relationId === step.relationId &&
+                                      s.order === parsed &&
+                                      s.memberId === step.memberId &&
+                                      s.note === step.note,
+                                  );
+                                  if (nextIdx >= 0) {
+                                    setExpandedStepIdx(nextIdx);
+                                  }
                                 }
                               }}
                               className={`w-full rounded border px-1.5 py-1 font-mono text-[11px] outline-none ${inputClass}`}

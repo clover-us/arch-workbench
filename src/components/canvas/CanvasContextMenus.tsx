@@ -239,6 +239,7 @@ interface CanvasContextMenusProps {
   setEntityContextMenu: (next: EntityContextMenuState | null) => void;
   edgeContextMenu: EdgeContextMenuState | null;
   setEdgeContextMenu: (next: EdgeContextMenuState | null) => void;
+  topBannerOffsetPx?: number;
   onFitToView: () => void;
 }
 
@@ -261,6 +262,7 @@ export function CanvasContextMenus({
   setEntityContextMenu,
   edgeContextMenu,
   setEdgeContextMenu,
+  topBannerOffsetPx = 52,
   onFitToView,
 }: CanvasContextMenusProps) {
   const workspace = useWorkspaceStore((s) => s.workspace);
@@ -653,7 +655,8 @@ export function CanvasContextMenus({
       {/* 点击连线引导横幅 */}
       {connectSourceId !== null && (
         <div
-          className={`fixed left-1/2 top-[52px] z-40 flex -translate-x-1/2 items-center gap-2 rounded-full border px-3.5 py-1.5 font-mono text-[11px] backdrop-blur-xl shadow-xl ${
+          style={{ top: `${topBannerOffsetPx}px` }}
+          className={`fixed left-1/2 z-40 flex -translate-x-1/2 items-center gap-2 rounded-full border px-3.5 py-1.5 font-mono text-[11px] backdrop-blur-xl shadow-xl ${
             isDark
               ? 'border-sky-500/60 bg-[#111827]/95 text-sky-300'
               : 'border-sky-600/60 bg-white/95 text-sky-700'
@@ -703,13 +706,13 @@ export function CanvasContextMenus({
         const menuW = 240;
         const menuH = domainList.length > 0 ? 410 : 340;
         const left = Math.max(8, Math.min(entityContextMenu.clientX, vw - menuW - 8));
-        const top = Math.max(8, Math.min(entityContextMenu.clientY, vh - menuH - 8));
+        const top = Math.max(48, Math.min(entityContextMenu.clientY, vh - menuH - 8));
 
         return (
           <div
             data-testid="entity-context-menu"
             style={{ left: `${left}px`, top: `${top}px`, width: `${menuW}px` }}
-            className={`fixed z-50 rounded-xl border p-1.5 font-mono text-[11px] backdrop-blur-xl shadow-2xl ${menuPanelClass}`}
+            className={`fixed z-50 max-h-[calc(100vh-64px)] overflow-y-auto rounded-xl border p-1.5 font-mono text-[11px] backdrop-blur-xl shadow-2xl ${menuPanelClass}`}
           >
             <div className={`mb-1 border-b px-2 py-1.5 ${divider}`}>
               <div className="truncate font-sans text-xs font-semibold">{entity.name}</div>
@@ -928,7 +931,7 @@ export function CanvasContextMenus({
         const menuW = 224;
         const menuH = 250;
         const left = Math.max(8, Math.min(edgeContextMenu.clientX, vw - menuW - 8));
-        const top = Math.max(8, Math.min(edgeContextMenu.clientY, vh - menuH - 8));
+        const top = Math.max(48, Math.min(edgeContextMenu.clientY, vh - menuH - 8));
 
         const singleDirectRelId =
           edgeObj !== undefined &&

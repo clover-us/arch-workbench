@@ -21,6 +21,7 @@ export function BottomStatusBar({ stats }: BottomStatusBarProps) {
   const gitBranch = useWorkspaceStore((s) => s.gitBranch);
   const fileStatuses = useWorkspaceStore((s) => s.fileStatuses);
   const validationReport = useWorkspaceStore((s) => s.validationReport);
+  const lastPersistError = useWorkspaceStore((s) => s.lastPersistError);
   const driftReport = useWorkspaceStore((s) => s.driftReport);
   const drawerOpen = useWorkspaceStore((s) => s.drawerOpen);
   const drawerTab = useWorkspaceStore((s) => s.drawerTab);
@@ -171,10 +172,24 @@ export function BottomStatusBar({ stats }: BottomStatusBarProps) {
 
         <button
           type="button"
+          data-testid={lastPersistError !== null ? 'status-persist-error-btn' : 'status-lint-btn'}
           onClick={() => toggleDrawerTab('lint')}
-          className="ml-0.5 inline-flex shrink-0 items-center gap-1.5 whitespace-nowrap rounded px-1.5 py-1 leading-none hover:bg-slate-500/15"
+          title={lastPersistError ?? undefined}
+          className={`ml-0.5 inline-flex shrink-0 items-center gap-1.5 whitespace-nowrap rounded px-1.5 py-1 leading-none transition ${
+            lastPersistError !== null
+              ? 'bg-rose-500/15 hover:bg-rose-500/25'
+              : 'hover:bg-slate-500/15'
+          }`}
         >
-          {errorCount > 0 || fitnessReport.errorCount > 0 ? (
+          {lastPersistError !== null ? (
+            <>
+              <AlertCircle className="h-3.5 w-3.5 shrink-0 text-rose-400" />
+              <span className="font-medium leading-none text-rose-400">
+                写盘失败
+                {errorCount > 0 ? ` (${errorCount} 错误)` : ''}
+              </span>
+            </>
+          ) : errorCount > 0 || fitnessReport.errorCount > 0 ? (
             <>
               <AlertCircle className="h-3.5 w-3.5 shrink-0 text-rose-400" />
               <span className="tabular-nums leading-none text-rose-400">
@@ -228,12 +243,12 @@ export function BottomStatusBar({ stats }: BottomStatusBarProps) {
         {tabBtn(
           'lint',
           '契约校验',
-          errorCount > 0 ? (
+          errorCount > 0 || lastPersistError !== null ? (
             <Code2 className="h-3.5 w-3.5 text-rose-400" />
           ) : (
             <ShieldCheck className="h-3.5 w-3.5" />
           ),
-          totalLintCount > 0 ? String(totalLintCount) : undefined,
+          totalLintCount > 0 ? String(totalLintCount) : lastPersistError !== null ? '!' : undefined,
         )}
       </div>
     </div>

@@ -32,6 +32,7 @@ interface EdgeLayerProps {
   edgeDragPreview: EdgeDragPreview | null;
   manualWaypointEdgeIds: ReadonlySet<string>;
   edgeDiffStatusMap?: ReadonlyMap<string, 'added' | 'modified'>;
+  canvasInteractionMode?: 'select' | 'connect' | 'draw' | 'pan';
   onSelectEdge: (edgeId: string) => void;
   onDoubleClickEdge?: (edgeId: string) => void;
   onSegmentPointerDown: (
@@ -245,6 +246,7 @@ export const EdgeLayer = React.memo(function EdgeLayer({
   edgeDragPreview,
   manualWaypointEdgeIds,
   edgeDiffStatusMap,
+  canvasInteractionMode = 'select',
   onSelectEdge,
   onDoubleClickEdge,
   onSegmentPointerDown,
@@ -337,11 +339,14 @@ export const EdgeLayer = React.memo(function EdgeLayer({
             : null;
         const pillWidth = Math.max(40, labelText.length * 6.5 + 16);
 
+        const passThroughEdge = canvasInteractionMode === 'draw' || canvasInteractionMode === 'pan';
+
         return (
           <g
             key={edge.id}
             data-edge-id={edge.id}
             opacity={edge.dimmed ? 0.15 : 1}
+            pointerEvents={passThroughEdge ? 'none' : undefined}
             style={{ transition: isDraggingThis ? undefined : 'opacity 140ms ease' }}
             onContextMenu={(e) => onEdgeContextMenu(e, edge.id)}
           >
@@ -351,7 +356,14 @@ export const EdgeLayer = React.memo(function EdgeLayer({
               if (ptB === undefined) return null;
               const isHoriz = Math.abs(ptA.y - ptB.y) < EPS;
               const isVert = Math.abs(ptA.x - ptB.x) < EPS;
-              const segCursor = isHoriz ? 'ns-resize' : isVert ? 'ew-resize' : 'pointer';
+              const segCursor =
+                canvasInteractionMode === 'connect'
+                  ? 'crosshair'
+                  : isHoriz
+                    ? 'ns-resize'
+                    : isVert
+                      ? 'ew-resize'
+                      : 'pointer';
 
               return (
                 <line
@@ -454,8 +466,13 @@ export const EdgeLayer = React.memo(function EdgeLayer({
                     : `translate(${labelPoint.x}, ${labelPoint.y})`
                 }
                 style={{
-                  cursor: 'pointer',
+                  cursor: canvasInteractionMode === 'connect' ? 'crosshair' : 'pointer',
                   fontFamily: isSketch ? SKETCH_FONT_STACK : undefined,
+                }}
+                onPointerDown={(e) => {
+                  if (canvasInteractionMode === 'select') {
+                    e.stopPropagation();
+                  }
                 }}
                 onClick={(e) => {
                   e.stopPropagation();

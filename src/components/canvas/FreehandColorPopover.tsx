@@ -204,6 +204,12 @@ export function FreehandColorPopover({
             e.currentTarget.releasePointerCapture(e.pointerId);
           }
         }}
+        onPointerCancel={(e) => {
+          draggingSvRef.current = false;
+          if (e.currentTarget.hasPointerCapture(e.pointerId)) {
+            e.currentTarget.releasePointerCapture(e.pointerId);
+          }
+        }}
         className="relative h-[116px] w-full cursor-crosshair overflow-hidden rounded-xl border border-white/[0.08]"
         style={{ backgroundColor: pureHueHex }}
       >
@@ -243,6 +249,12 @@ export function FreehandColorPopover({
           updateHueFromClient(e.clientX);
         }}
         onPointerUp={(e) => {
+          draggingHueRef.current = false;
+          if (e.currentTarget.hasPointerCapture(e.pointerId)) {
+            e.currentTarget.releasePointerCapture(e.pointerId);
+          }
+        }}
+        onPointerCancel={(e) => {
           draggingHueRef.current = false;
           if (e.currentTarget.hasPointerCapture(e.pointerId)) {
             e.currentTarget.releasePointerCapture(e.pointerId);
@@ -291,15 +303,28 @@ export function FreehandColorPopover({
                 setHsv(hexToHsv(cleaned));
                 onChange(cleaned);
                 onClose();
+              } else {
+                setHexDraft(currentHex);
               }
+            } else if (e.key === 'Escape') {
+              setHexDraft(currentHex);
+              onClose();
+            }
+          }}
+          onBlur={() => {
+            const cleaned = hexDraft.startsWith('#') ? hexDraft : `#${hexDraft}`;
+            if (!/^#[0-9A-F]{6}$/.test(cleaned)) {
+              setHexDraft(currentHex);
             }
           }}
           spellCheck={false}
           maxLength={7}
           className={`h-6 min-w-0 flex-1 rounded-lg border px-2 font-mono text-[11px] font-medium tracking-wider outline-none transition ${
-            isDark
-              ? 'border-white/[0.1] bg-[#0B0F17] text-slate-100 focus:border-sky-400/60'
-              : 'border-slate-200 bg-slate-50 text-slate-900 focus:border-indigo-400'
+            !/^#?[0-9A-F]{6}$/.test(hexDraft)
+              ? 'border-amber-500/70 bg-amber-500/10 text-amber-300'
+              : isDark
+                ? 'border-white/[0.1] bg-[#0B0F17] text-slate-100 focus:border-sky-400/60'
+                : 'border-slate-200 bg-slate-50 text-slate-900 focus:border-indigo-400'
           }`}
           aria-label="自定义 Hex 颜色值"
         />

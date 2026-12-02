@@ -25,8 +25,10 @@ import {
 import { resolveEntityDomain } from '../../core/engine/viewSyncTree';
 import { ENTITY_ACCENT_COLORS } from '../../core/schema/constants';
 import type { EntityKind, FlowLoopKind, FlowStepLoop, RelationKind } from '../../core/schema/types';
+import { shouldSilenceGlobalShortcut } from '../../store/commandSearch';
 import { useWorkspaceStore } from '../../store/useWorkspaceStore';
 import { getZoomFactorForSensitivity } from '../../utils/appPreferences';
+import { computeVisibleCanvasRect, computeWheelViewportUpdate } from './canvasHelpers';
 
 interface SequenceViewCanvasProps {
   onFitViewRef?: React.MutableRefObject<(() => void) | null>;
@@ -34,8 +36,8 @@ interface SequenceViewCanvasProps {
   isTransientPreview?: boolean;
 }
 
-const MIN_ZOOM = 0.35;
-const MAX_ZOOM = 2.2;
+const MIN_ZOOM = 0.25;
+const MAX_ZOOM = 2.5;
 
 /** 确定性字符宽度估算（绝不调用 getBoundingClientRect） */
 function estimateLabelWidth(text: string, fontSize: number): number {
@@ -190,6 +192,10 @@ export function SequenceViewCanvas({
   const styleMode = useWorkspaceStore((s) => s.styleMode);
   const zenMode = useWorkspaceStore((s) => s.zenMode);
   const leftNavOpen = useWorkspaceStore((s) => s.leftNavOpen);
+  const inspectorOpen = useWorkspaceStore((s) => s.inspectorOpen);
+  const flowEditorOpen = useWorkspaceStore((s) => s.flowEditorOpen);
+  const drawerOpen = useWorkspaceStore((s) => s.drawerOpen);
+  const drawerHeight = useWorkspaceStore((s) => s.drawerHeight);
   const appPreferences = useWorkspaceStore((s) => s.appPreferences);
 
   const setViewport = useWorkspaceStore((s) => s.setViewport);
@@ -197,6 +203,8 @@ export function SequenceViewCanvas({
   const clearSelection = useWorkspaceStore((s) => s.clearSelection);
   const setActiveFlow = useWorkspaceStore((s) => s.setActiveFlow);
   const setActiveFlowStepOrder = useWorkspaceStore((s) => s.setActiveFlowStepOrder);
+  const stepActiveFlow = useWorkspaceStore((s) => s.stepActiveFlow);
+  const toggleLeftNav = useWorkspaceStore((s) => s.toggleLeftNav);
   const setFlowEditorOpen = useWorkspaceStore((s) => s.setFlowEditorOpen);
   const setSequencePreviewMode = useWorkspaceStore((s) => s.setSequencePreviewMode);
   const createView = useWorkspaceStore((s) => s.createView);
@@ -267,6 +275,7 @@ export function SequenceViewCanvas({
     targetIndex: number;
     indicatorX: number;
   } | null>(null);
+  const lifelineReorderGhostRef = useRef<typeof lifelineReorderGhost>(null);
   const lifelineDragRef = useRef<{
     pointerId: number;
     sourceEntityId: string;
@@ -341,6 +350,7 @@ export function SequenceViewCanvas({
     targetIndex: number;
     indicatorY: number;
   } | null>(null);
+  const reorderGhostRef = useRef<typeof reorderGhost>(null);
 
   const reorderRef = useRef<{
     pointerId: number;
@@ -400,6 +410,7 @@ export function SequenceViewCanvas({
     hoverTargetEntityId: string | null;
     draggedOut: boolean;
   } | null>(null);
+  const connectGhostRef = useRef<typeof connectGhost>(null);
 
   const connectRef = useRef<{
     pointerId: number;
@@ -424,20 +435,40 @@ export function SequenceViewCanvas({
     setEditingMsg(null);
     setPostDropEdit(null);
     setQuickStepDraft(null);
+    setFragmentEditor(null);
     setContextMenu(null);
   }, [resolvedFlowId, setParticipantPickerOpen]);
 
-  // 时序画布快捷键（含 Undo/Redo/Zen/Esc，严格遵守输入框焦点与模态弹窗静音）
+  const seqOverlayRef = useRef({
+    hasFragmentEditor: false,
+    hasPopupOrMenu: false,
+    hasFrameOrStepFocus: false,
+  });
+  seqOverlayRef.current = {
+    hasFragmentEditor: fragmentEditor !== null,
+    hasPopupOrMenu:
+      editingMsg !== null ||
+      postDropEdit !== null ||
+      quickStepDraft !== null ||
+      participantPickerOpen ||
+      contextMenu !== null,
+    hasFrameOrStepFocus: selectedFrameId !== null || activeFlowStepOrder !== null,
+  };
+  const fitSequenceViewRef = useRef<() => void>(() => {});
+
+  // 时序画布完整快捷键（对齐架构画布：Undo/Redo/←→步进/0自适应/[左栏/Z/分层Esc，严格静音于输入框与弹窗）
   useEffect(() => {
     const onKeyDown = (e: KeyboardEvent): void => {
       const target = e.target;
-      if (
-        target instanceof HTMLElement &&
-        (target.tagName === 'INPUT' ||
-          target.tagName === 'TEXTAREA' ||
-          target.tagName === 'SELECT' ||
-          target.isContentEditable)
-      ) {
+      const editableTarget =
+        target instanceof HTMLElement
+          ? {
+              tagName: target.tagName,
+              isContentEditable: target.isContentEditable,
+              insideContentEditable: target.closest('[contenteditable="true"]') !== null,
+            }
+          : null;
+      if (shouldSilenceGlobalShortcut(editableTarget)) {
         return;
       }
       const snap = useWorkspaceStore.getState();
@@ -466,17 +497,70 @@ export function SequenceViewCanvas({
         snap.toggleZenMode();
         return;
       }
+      if (e.key === '[' && !isMod && !e.altKey) {
+        e.preventDefault();
+        toggleLeftNav();
+        return;
+      }
+      if (e.key === '0' && !isMod && !e.altKey) {
+        e.preventDefault();
+        fitSequenceViewRef.current();
+        return;
+      }
+      if (e.key === 'ArrowRight' && !isMod && !e.altKey) {
+        e.preventDefault();
+        stepActiveFlow(1);
+        return;
+      }
+      if (e.key === 'ArrowLeft' && !isMod && !e.altKey) {
+        e.preventDefault();
+        stepActiveFlow(-1);
+        return;
+      }
       if (e.key === 'Escape') {
-        setContextMenu(null);
-        setParticipantPickerOpen(false);
-        setPostDropEdit(null);
-        setQuickStepDraft(null);
-        setEditingMsg(null);
+        if (e.defaultPrevented) return;
+        const ov = seqOverlayRef.current;
+        if (ov.hasFragmentEditor) {
+          setFragmentEditor(null);
+          return;
+        }
+        if (ov.hasPopupOrMenu) {
+          setContextMenu(null);
+          setParticipantPickerOpen(false);
+          setPostDropEdit(null);
+          setQuickStepDraft(null);
+          setEditingMsg(null);
+          return;
+        }
+        if (ov.hasFrameOrStepFocus) {
+          setSelectedFrameId(null);
+          setActiveFlowStepOrder(null);
+          return;
+        }
+        if (snap.flowEditorOpen || snap.inspectorOpen) {
+          setFlowEditorOpen(false);
+          snap.closeInspector();
+          return;
+        }
+        if (snap.selectedEntityId !== null || snap.selectedEdgeId !== null) {
+          clearSelection();
+          return;
+        }
+        if (snap.zenMode) {
+          snap.setZenMode(false);
+        }
       }
     };
     window.addEventListener('keydown', onKeyDown);
     return () => window.removeEventListener('keydown', onKeyDown);
-  }, []);
+  }, [
+    clearSelection,
+    setActiveFlowStepOrder,
+    setFlowEditorOpen,
+    setParticipantPickerOpen,
+    stepActiveFlow,
+    toggleLeftNav,
+  ]);
 
   const toggleSubFlowExpand = useCallback((expandKey: string) => {
     setExpandedSubFlowKeys((prev) => {
@@ -596,18 +680,41 @@ export function SequenceViewCanvas({
     if (layout === null) return;
     const vw = typeof window !== 'undefined' ? window.innerWidth : 1280;
     const vh = typeof window !== 'undefined' ? window.innerHeight : 800;
-    const leftPad = leftNavOpen ? 330 : 72;
-    const availW = Math.max(360, vw - leftPad - 48);
-    const availH = Math.max(300, vh - 140);
+    const visibleRect = computeVisibleCanvasRect(vw, vh, {
+      zenMode,
+      leftNavOpen,
+      inspectorOpen: inspectorOpen && selectedEntityId !== null,
+      flowEditorOpen: flowEditorOpen && resolvedFlowId !== null,
+      drawerOpen,
+      drawerHeight,
+    });
+    const padX = 36;
+    const padY = 48;
+    const availW = Math.max(240, visibleRect.availWidth - padX * 2);
+    const availH = Math.max(200, visibleRect.availHeight - padY * 2);
     const zoom = Math.max(
       MIN_ZOOM,
       Math.min(1.15, Math.min(availW / layout.width, availH / layout.height)),
     );
     const roundedZoom = Math.round(zoom * 100) / 100;
-    const offsetX = Math.round(leftPad + (availW - layout.width * roundedZoom) / 2);
-    const offsetY = Math.round(72 + Math.max(0, (availH - layout.height * roundedZoom) / 2));
+    const offsetX = Math.round(visibleRect.leftInset + padX + (availW - layout.width * roundedZoom) / 2);
+    const offsetY = Math.round(visibleRect.topInset + padY + Math.max(0, (availH - layout.height * roundedZoom) / 2));
     setViewport(viewportKey, { x: offsetX, y: offsetY, zoom: roundedZoom });
-  }, [layout, leftNavOpen, setViewport, viewportKey]);
+  }, [
+    drawerHeight,
+    drawerOpen,
+    flowEditorOpen,
+    inspectorOpen,
+    layout,
+    leftNavOpen,
+    resolvedFlowId,
+    selectedEntityId,
+    setViewport,
+    viewportKey,
+    zenMode,
+  ]);
+
+  fitSequenceViewRef.current = fitSequenceView;
 
   useEffect(() => {
     if (onFitViewRef !== undefined) {
@@ -746,6 +853,8 @@ export function SequenceViewCanvas({
       setParticipantPickerOpen(false);
       setContextMenu(null);
       setSelectedFrameId(null);
+      setPostDropEdit(null);
+      setEditingMsg(null);
       e.currentTarget.setPointerCapture(e.pointerId);
       panRef.current = {
         pointerId: e.pointerId,
@@ -881,12 +990,14 @@ export function SequenceViewCanvas({
                 break;
               }
             }
-            setLifelineReorderGhost({
+            const nextLifelineGhost = {
               sourceEntityId: lfDrag.sourceEntityId,
               sourceName: lfDrag.sourceName,
               targetIndex: slotIdx,
               indicatorX,
-            });
+            };
+            lifelineReorderGhostRef.current = nextLifelineGhost;
+            setLifelineReorderGhost(nextLifelineGhost);
           }
         }
         return;
@@ -914,12 +1025,14 @@ export function SequenceViewCanvas({
               }
             }
             const targetStepIndex = rootMsgs[slotIdx]?.stepIndex ?? reord.sourceStepIndex;
-            setReorderGhost({
+            const nextReorderGhost = {
               sourceStepIndex: reord.sourceStepIndex,
               sourceLabel: reord.sourceLabel,
               targetIndex: targetStepIndex,
               indicatorY,
-            });
+            };
+            reorderGhostRef.current = nextReorderGhost;
+            setReorderGhost(nextReorderGhost);
           }
         }
         return;
@@ -944,7 +1057,7 @@ export function SequenceViewCanvas({
         if (hitTarget === conn.sourceEntityId && !conn.draggedOut) {
           hitTarget = null;
         }
-        setConnectGhost({
+        const nextConnectGhost = {
           sourceEntityId: conn.sourceEntityId,
           startX: conn.startX,
           startY: conn.startY,
@@ -952,7 +1065,9 @@ export function SequenceViewCanvas({
           curY,
           hoverTargetEntityId: hitTarget,
           draggedOut: conn.draggedOut,
-        });
+        };
+        connectGhostRef.current = nextConnectGhost;
+        setConnectGhost(nextConnectGhost);
         return;
       }
 
@@ -987,7 +1102,8 @@ export function SequenceViewCanvas({
         if (e.currentTarget.hasPointerCapture(e.pointerId)) {
           e.currentTarget.releasePointerCapture(e.pointerId);
         }
-        const ghost = lifelineReorderGhost;
+        const ghost = lifelineReorderGhostRef.current;
+        lifelineReorderGhostRef.current = null;
         setLifelineReorderGhost(null);
         if (lfDrag.dragging) {
           justReorderedLifelineRef.current = true;
@@ -1028,7 +1144,8 @@ export function SequenceViewCanvas({
         if (e.currentTarget.hasPointerCapture(e.pointerId)) {
           e.currentTarget.releasePointerCapture(e.pointerId);
         }
-        const ghost = reorderGhost;
+        const ghost = reorderGhostRef.current;
+        reorderGhostRef.current = null;
         setReorderGhost(null);
         if (reord.dragging) {
           justReorderedRef.current = true;
@@ -1052,7 +1169,8 @@ export function SequenceViewCanvas({
         if (e.currentTarget.hasPointerCapture(e.pointerId)) {
           e.currentTarget.releasePointerCapture(e.pointerId);
         }
-        const ghost = connectGhost;
+        const ghost = connectGhostRef.current;
+        connectGhostRef.current = null;
         setConnectGhost(null);
 
         if (
@@ -1122,12 +1240,9 @@ export function SequenceViewCanvas({
       activeView?.kind,
       addSequenceMessageBetween,
       clearSelection,
-      connectGhost,
       isTransientPreview,
       layout,
-      lifelineReorderGhost,
       reorderFlowSteps,
-      reorderGhost,
       resolvedFlow,
       resolvedFlowId,
       updateActiveView,
@@ -1137,10 +1252,13 @@ export function SequenceViewCanvas({
   const handlePointerCancel = useCallback(() => {
     panRef.current = null;
     connectRef.current = null;
+    connectGhostRef.current = null;
     setConnectGhost(null);
     reorderRef.current = null;
+    reorderGhostRef.current = null;
     setReorderGhost(null);
     lifelineDragRef.current = null;
+    lifelineReorderGhostRef.current = null;
     setLifelineReorderGhost(null);
     frameDragRef.current = null;
   }, []);
@@ -1163,20 +1281,15 @@ export function SequenceViewCanvas({
     const onNativeWheel = (e: WheelEvent): void => {
       e.preventDefault();
       const { zoomSensitivity, viewport: vp, viewportKey: vpKey } = seqWheelStateRef.current;
-      const stepFactor = getZoomFactorForSensitivity(zoomSensitivity);
-      const factor = e.deltaY < 0 ? stepFactor : 1 / stepFactor;
-      const nextZoom = Math.max(
-        MIN_ZOOM,
-        Math.min(MAX_ZOOM, Math.round(vp.zoom * factor * 100) / 100),
-      );
-      if (nextZoom === vp.zoom) return;
-      const worldX = (e.clientX - vp.x) / vp.zoom;
-      const worldY = (e.clientY - vp.y) / vp.zoom;
-      setViewport(vpKey, {
-        x: e.clientX - worldX * nextZoom,
-        y: e.clientY - worldY * nextZoom,
-        zoom: nextZoom,
+      const next = computeWheelViewportUpdate(vp, e, {
+        stepFactor: getZoomFactorForSensitivity(zoomSensitivity),
+        minZoom: MIN_ZOOM,
+        maxZoom: MAX_ZOOM,
       });
+      if (next === null) return;
+      setPostDropEdit(null);
+      setEditingMsg(null);
+      setViewport(vpKey, next);
     };
     svgEl.addEventListener('wheel', onNativeWheel, { passive: false });
     return () => {
@@ -2561,11 +2674,16 @@ export function SequenceViewCanvas({
       })()}
 
       {/* 双击消息文案原地内联重命名输入框 */}
-      {editingMsg !== null && (
+      {editingMsg !== null && (() => {
+        const vw = typeof window !== 'undefined' ? window.innerWidth : 1280;
+        const vh = typeof window !== 'undefined' ? window.innerHeight : 800;
+        const clampedLeft = Math.max(16, Math.min(vw - 236, editingMsg.screenX - 110));
+        const clampedTop = Math.max(56, Math.min(vh - 48, editingMsg.screenY - 16));
+        return (
         <div
           style={{
-            left: `${Math.max(80, editingMsg.screenX - 110)}px`,
-            top: `${Math.max(64, editingMsg.screenY - 16)}px`,
+            left: `${clampedLeft}px`,
+            top: `${clampedTop}px`,
           }}
           className="fixed z-40"
         >
@@ -2620,7 +2738,8 @@ export function SequenceViewCanvas({
             }`}
           />
         </div>
-      )}
+        );
+      })()}
 
       {/* 「+ 添加参与者」浮层选择器（支持复用已有模型实体或直接新建参与者生命线） */}
       {participantPickerOpen && (
@@ -2652,6 +2771,24 @@ export function SequenceViewCanvas({
               autoFocus
               value={participantQuery}
               onChange={(e) => setParticipantQuery(e.target.value)}
+              onKeyDown={(e) => {
+                if (e.key === 'Escape') {
+                  e.preventDefault();
+                  setParticipantPickerOpen(false);
+                } else if (e.key === 'Enter') {
+                  e.preventDefault();
+                  const firstHit = availableParticipants[0];
+                  if (firstHit !== undefined) {
+                    setStagedParticipantIds((prev) =>
+                      prev.includes(firstHit.entity.id) ? prev : [...prev, firstHit.entity.id],
+                    );
+                    setParticipantPickerOpen(false);
+                    setParticipantQuery('');
+                  } else if (participantQuery.trim() !== '') {
+                    handleCreateAndStageParticipant();
+                  }
+                }
+              }}
               placeholder="搜索已有实体，或输入新名称…"
               className={`w-full rounded-lg border py-1.5 pl-8 pr-2 text-[11px] outline-none ${
                 isDark
@@ -2900,7 +3037,31 @@ export function SequenceViewCanvas({
                   setQuickStepDraft((prev) => (prev ? { ...prev, label: e.target.value } : null))
                 }
                 onKeyDown={(e) => {
-                  if (e.key === 'Escape') setQuickStepDraft(null);
+                  if (e.key === 'Escape') {
+                    setQuickStepDraft(null);
+                  } else if (e.key === 'Enter' && resolvedFlow !== undefined) {
+                    e.preventDefault();
+                    const opts: {
+                      label?: string;
+                      insertAfterStepIndex?: number;
+                      parallelWithPrevious?: boolean;
+                    } = {
+                      parallelWithPrevious: quickStepDraft.parallelWithPrevious,
+                    };
+                    if (quickStepDraft.label.trim() !== '') {
+                      opts.label = quickStepDraft.label.trim();
+                    }
+                    if (quickStepDraft.insertAfterStepIndex !== undefined) {
+                      opts.insertAfterStepIndex = quickStepDraft.insertAfterStepIndex;
+                    }
+                    addSequenceMessageBetween(
+                      resolvedFlow.id,
+                      quickStepDraft.fromEntityId,
+                      quickStepDraft.toEntityId,
+                      opts,
+                    );
+                    setQuickStepDraft(null);
+                  }
                 }}
                 placeholder="例如：校验库存余量"
                 className={`w-full rounded-lg border px-2.5 py-1.5 text-xs outline-none ${
@@ -3258,10 +3419,10 @@ export function SequenceViewCanvas({
         return (
           <div
             data-testid="sequence-context-menu"
-            style={{ left: `${Math.max(12, menuX)}px`, top: `${Math.max(12, menuY)}px` }}
+            style={{ left: `${Math.max(12, menuX)}px`, top: `${Math.max(48, menuY)}px` }}
             onPointerDown={(e) => e.stopPropagation()}
             onContextMenu={(e) => e.preventDefault()}
-            className={`fixed z-50 w-[236px] rounded-xl border p-1.5 shadow-2xl backdrop-blur-xl ${
+            className={`fixed z-50 max-h-[calc(100vh-64px)] w-[236px] overflow-y-auto rounded-xl border p-1.5 shadow-2xl backdrop-blur-xl ${
               isDark
                 ? 'border-[#1F2937] bg-[#111827]/95 text-slate-200'
                 : 'border-slate-200 bg-white/95 text-slate-800'
@@ -3736,10 +3897,13 @@ export function SequenceViewCanvas({
         </div>
       )}
 
-      {/* 空链路引导 */}
-      {(layout === null || layout.lifelines.length === 0) && (
+      {/* 空链路引导（Zen 模式下自动隐藏；左栏展开时自动向可视区居中避让） */}
+      {!zenMode && (layout === null || layout.lifelines.length === 0) && (
         <div
-          className={`fixed left-1/2 top-1/2 z-20 w-96 -translate-x-1/2 -translate-y-1/2 rounded-2xl border p-5 text-center backdrop-blur-xl shadow-2xl ${
+          style={{
+            left: leftNavOpen ? 'calc(50% + 132px)' : '50%',
+          }}
+          className={`fixed top-1/2 z-20 w-96 -translate-x-1/2 -translate-y-1/2 rounded-2xl border p-5 text-center backdrop-blur-xl shadow-2xl transition-[left] ${
             isDark
               ? 'border-[#1F2937] bg-[#111827]/95 text-slate-200'
               : 'border-slate-200 bg-white/95 text-slate-800'

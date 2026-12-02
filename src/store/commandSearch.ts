@@ -217,7 +217,7 @@ export function buildCommandPaletteItems(
       title: '打开工程资产导入与架构漂移检测',
       subtitle: '解析 Docker Compose / OpenAPI / Protobuf 并比对 .arch/ 架构漂移',
       keywords: 'docker compose openapi swagger protobuf proto drift 漂移 导入 工程资产',
-      badge: 'v0.6',
+      badge: 'ASSETS',
       actionId: 'open_assets',
     },
     {

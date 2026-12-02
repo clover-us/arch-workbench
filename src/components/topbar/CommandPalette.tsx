@@ -93,6 +93,7 @@ function CommandPaletteDialog({ onFitView }: CommandPaletteProps) {
   const [query, setQuery] = useState('');
   const [activeIndex, setActiveIndex] = useState(0);
   const inputRef = useRef<HTMLInputElement | null>(null);
+  const resultListRef = useRef<HTMLDivElement | null>(null);
 
   // 挂载即自动聚焦
   useEffect(() => {
@@ -115,6 +116,13 @@ function CommandPaletteDialog({ onFitView }: CommandPaletteProps) {
   useEffect(() => {
     setActiveIndex(0);
   }, [query]);
+
+  useEffect(() => {
+    const listEl = resultListRef.current;
+    if (listEl === null) return;
+    const activeEl = listEl.querySelector<HTMLElement>(`[data-cmd-index="${activeIndex}"]`);
+    activeEl?.scrollIntoView({ block: 'nearest' });
+  }, [activeIndex, results.length]);
 
   const executeItem = useCallback(
     (item: CommandPaletteItem) => {
@@ -287,6 +295,9 @@ function CommandPaletteDialog({ onFitView }: CommandPaletteProps) {
   return (
     <div
       data-testid="command-palette"
+      role="dialog"
+      aria-modal="true"
+      aria-label="全局命令面板"
       className="fixed inset-0 z-50 flex items-start justify-center bg-black/50 px-4 pt-[12vh] backdrop-blur-sm"
       onPointerDown={(e) => {
         if (e.target === e.currentTarget) {
@@ -339,7 +350,7 @@ function CommandPaletteDialog({ onFitView }: CommandPaletteProps) {
                 }
               }
             }}
-            placeholder="搜索实体、表字段、业务链路或指令（试试输入「透视 / X-Ray」「buyer_phone」「下单」）..."
+            placeholder="搜索实体、字段、业务链路、视图或指令（如「X-Ray」「导出」「设置」）..."
             className="min-w-0 flex-1 bg-transparent text-sm outline-none placeholder:text-slate-500"
           />
           <button
@@ -353,7 +364,7 @@ function CommandPaletteDialog({ onFitView }: CommandPaletteProps) {
         </div>
 
         {/* 结果列表 */}
-        <div className="max-h-[380px] overflow-y-auto p-2">
+        <div ref={resultListRef} className="max-h-[380px] overflow-y-auto p-2">
           {results.length === 0 ? (
             <div className={`px-4 py-8 text-center text-xs ${mutedText}`}>
               未找到匹配「{query}」的实体、字段或指令
@@ -364,6 +375,7 @@ function CommandPaletteDialog({ onFitView }: CommandPaletteProps) {
               return (
                 <button
                   key={item.id}
+                  data-cmd-index={idx}
                   type="button"
                   onMouseEnter={() => setActiveIndex(idx)}
                   onClick={() => executeItem(item)}

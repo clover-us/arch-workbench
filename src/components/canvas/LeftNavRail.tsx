@@ -18,6 +18,7 @@ import {
 import { getViewRuleProfile } from '../../core/engine/viewRules';
 import type { EntityKind } from '../../core/schema/types';
 import { useWorkspaceStore, type LeftNavTab } from '../../store/useWorkspaceStore';
+import { computeVisibleCanvasRect } from './canvasHelpers';
 import {
   CACHE_KEY_PRESETS,
   ER_TABLE_PRESETS,
@@ -68,7 +69,11 @@ export function LeftNavRail() {
   );
   const openAdrEditor = useWorkspaceStore((s) => s.openAdrEditor);
 
-  const [query, setQuery] = useState('');
+  const [queryByTab, setQueryByTab] = useState<Partial<Record<LeftNavTab, string>>>({});
+  const query = queryByTab[leftNavTab] ?? '';
+  const setQuery = (next: string): void => {
+    setQueryByTab((prev) => ({ ...prev, [leftNavTab]: next }));
+  };
 
   const allAdrsCount = useMemo(
     () => Object.keys(workspace.model.adrs ?? {}).length,
@@ -272,15 +277,26 @@ export function LeftNavRail() {
                       setSequenceParticipantPickerOpen(true);
                       return;
                     }
-                    const vp = useWorkspaceStore.getState().viewports[activeViewId] ?? {
+                    const snap = useWorkspaceStore.getState();
+                    const vp = snap.viewports[activeViewId] ?? {
                       x: 100,
                       y: 80,
                       zoom: 1,
                     };
                     const vw = typeof window !== 'undefined' ? window.innerWidth : 1280;
                     const vh = typeof window !== 'undefined' ? window.innerHeight : 800;
-                    const wx = (vw / 2 - vp.x) / vp.zoom - 110;
-                    const wy = (vh / 2 - vp.y) / vp.zoom - 45;
+                    const visibleRect = computeVisibleCanvasRect(vw, vh, {
+                      zenMode: snap.zenMode,
+                      leftNavOpen: snap.leftNavOpen,
+                      inspectorOpen:
+                        snap.inspectorOpen &&
+                        (snap.selectedEntityId !== null || snap.selectedEdgeId !== null),
+                      flowEditorOpen: snap.flowEditorOpen && snap.activeFlowId !== null,
+                      drawerOpen: snap.drawerOpen,
+                      drawerHeight: snap.drawerHeight,
+                    });
+                    const wx = (visibleRect.centerX - vp.x) / vp.zoom - 110;
+                    const wy = (visibleRect.centerY - vp.y) / vp.zoom - 45;
                     const quickKind: EntityKind =
                       activeRuleProfile?.contextKind === 'cache_schema'
                         ? 'cache_key'

@@ -178,7 +178,12 @@ export function createPreferencesActions(
     },
 
     openMcpConfig: () => {
-      set({ mcpConfigOpen: true });
+      // 统一收拢至设置弹窗的「AI 协作与 MCP」页签（持久化只读开关 + 完整工具目录），消除双入口分裂
+      set({
+        mcpConfigOpen: false,
+        settingsOpen: true,
+        settingsTab: 'mcp',
+      });
     },
 
     closeMcpConfig: () => {

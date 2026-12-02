@@ -149,6 +149,7 @@ export function RoutingXRayTunerCard({
   const drawerOpen = useWorkspaceStore((s) => s.drawerOpen);
   const drawerHeight = useWorkspaceStore((s) => s.drawerHeight);
   const zenMode = useWorkspaceStore((s) => s.zenMode);
+  const leftNavOpen = useWorkspaceStore((s) => s.leftNavOpen);
 
   const setRouterOptions = useWorkspaceStore((s) => s.setRouterOptions);
   const resetRouterOptions = useWorkspaceStore((s) => s.resetRouterOptions);
@@ -163,12 +164,13 @@ export function RoutingXRayTunerCard({
   const borderClass = isDark ? 'border-slate-800' : 'border-slate-200';
   const mutedText = isDark ? 'text-slate-400' : 'text-slate-500';
   const bottomPx = zenMode ? 16 : (drawerOpen ? drawerHeight + 88 : 88);
+  const leftPx = zenMode ? 16 : (leftNavOpen ? 320 : 56);
 
   return (
     <div
       data-testid="routing-xray-tuner"
-      style={{ bottom: `${bottomPx}px` }}
-      className={`fixed left-4 z-30 w-64 rounded-xl border p-3 font-mono text-[11px] backdrop-blur-xl ${cardClass}`}
+      style={{ bottom: `${bottomPx}px`, left: `${leftPx}px` }}
+      className={`fixed z-30 w-64 rounded-xl border p-3 font-mono text-[11px] backdrop-blur-xl transition-[left,bottom] ${cardClass}`}
     >
       <div className={`flex items-center justify-between border-b pb-2 ${borderClass}`}>
         <div className="flex items-center gap-1.5 text-cyan-400">

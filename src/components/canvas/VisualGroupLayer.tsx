@@ -26,6 +26,7 @@ interface VisualGroupLayerProps {
   dragTransient?: GroupDragTransient | null;
   renamingGroupId?: string | null;
   groupL2BadgeMap?: Record<string, { hasL2View: boolean; isDomain: boolean; domainName?: string }>;
+  interactionBlocked?: boolean;
   onGroupMovePointerDown?: (
     e: React.PointerEvent<SVGGElement>,
     group: VisualGroup,
@@ -137,6 +138,7 @@ export const VisualGroupLayer = React.memo(function VisualGroupLayer({
   dragTransient = null,
   renamingGroupId = null,
   groupL2BadgeMap,
+  interactionBlocked = false,
   onGroupMovePointerDown,
   onGroupResizePointerDown,
   onGroupContextMenu,
@@ -174,7 +176,7 @@ export const VisualGroupLayer = React.memo(function VisualGroupLayer({
   const sorted = [...groups].sort((a, b) => (a.zIndex ?? 0) - (b.zIndex ?? 0));
 
   return (
-    <g data-layer="visual-groups">
+    <g data-layer="visual-groups" pointerEvents={interactionBlocked ? 'none' : undefined}>
       {sorted.map((group) => {
         const tone: GroupTone = group.tone ?? 'neutral';
         const palette = paletteMap[tone];
@@ -237,8 +239,8 @@ export const VisualGroupLayer = React.memo(function VisualGroupLayer({
               fill="none"
               stroke="transparent"
               strokeWidth={10}
-              pointerEvents="stroke"
-              style={{ cursor: 'context-menu' }}
+              pointerEvents={interactionBlocked ? 'none' : 'stroke'}
+              style={{ cursor: interactionBlocked ? undefined : 'context-menu' }}
               onContextMenu={(e) => {
                 e.preventDefault();
                 e.stopPropagation();

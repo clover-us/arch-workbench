@@ -88,32 +88,57 @@ const TAB_META: ReadonlyArray<{
   },
 ];
 
+const MCP_TOOLS_CATALOG: ReadonlyArray<{ name: string; mode: 'read' | 'write'; desc: string }> = [
+  { name: 'arch_get_summary', mode: 'read', desc: '读取拓扑总览、视图/链路清单与 Lint 健康状态' },
+  { name: 'arch_query_entities', mode: 'read', desc: '按类型、父域、关键词检索服务/数据库/表与成员' },
+  { name: 'arch_get_entity_context', mode: 'read', desc: '读取单实体 1 跳上下文（上下游依赖、祖先域、参与链路）' },
+  { name: 'arch_get_er_schema', mode: 'read', desc: '读取数据库表结构、列约束（PK/FK/UQ）与外键关系' },
+  { name: 'arch_get_flow_trace', mode: 'read', desc: '读取端到端业务链路调用步骤与协议说明' },
+  { name: 'arch_validate_and_drift', mode: 'read', desc: '执行契约 Lint 与 Compose/OpenAPI/Protobuf 漂移检测' },
+  { name: 'arch_upsert_entity', mode: 'write', desc: '受控创建/更新语义实体（仅写 model/，Hard Error 硬阻断）' },
+  { name: 'arch_upsert_relation', mode: 'write', desc: '受控创建/更新语义关系（阻断悬空引用，支持 dryRun）' },
+  { name: 'arch_import_docker_compose', mode: 'write', desc: '无损增量导入 docker-compose.yml（复用旧 Entity.id）' },
+  { name: 'arch_sync_sql_ddl', mode: 'write', desc: '无损同步 PostgreSQL DDL 到 schemas.yaml / relations.yaml' },
+  { name: 'arch_scan_repo', mode: 'write', desc: '整仓扫描 K8s/Compose/OpenAPI/Proto/DDL 并产出待审候选层' },
+  { name: 'arch_review_candidates', mode: 'write', desc: '采纳或忽略 .arch/staging/candidates.yaml 中的待确认候选' },
+];
+
 const SHORTCUT_GROUPS: ReadonlyArray<{
   title: string;
   items: ReadonlyArray<{ keys: string; desc: string }>;
 }> = [
   {
-    title: '画布导航',
+    title: '画布导航与视图',
     items: [
-      { keys: 'Cmd/Ctrl + K', desc: '全局命令面板（搜实体 / 字段 / 链路 / 主页）' },
-      { keys: '0', desc: '自适应缩放并居中当前视图全部节点' },
+      { keys: 'Cmd/Ctrl + K', desc: '打开全局命令面板（搜实体 / 字段 / 链路 / 指令）' },
+      { keys: 'Space + Drag', desc: '任意工具模式下按住空格临时抓手平移画布' },
+      { keys: '0', desc: '自适应缩放并居中当前视图全部节点（含时序画布）' },
+      { keys: '[', desc: '展开 / 收起左侧导航抽屉面板' },
+      { keys: 'M', desc: '显隐画布右下角迷你概览导航图' },
       { keys: 'Z', desc: '切换 Zen 全屏纯净阅读模式' },
-      { keys: '← / →', desc: '在 Flow Lens 链路切片模式下单步演进' },
+      { keys: '← / →', desc: '在 Flow Lens 或时序画布中单步演进链路步骤' },
+      { keys: 'Esc', desc: '分层退栈：依次关闭重命名 → 菜单 → 工具 → 面板 → 选中 → Zen' },
     ],
   },
   {
-    title: '极速建模与编排',
+    title: '极速建模与编辑',
     items: [
-      { keys: 'Tab', desc: '选中节点时快速派生下游服务并自动连线' },
-      { keys: 'Shift + Drag', desc: '空白处框选多节点；拖拽节点时轴向 + 网格锁定' },
-      { keys: 'Cmd/Ctrl + G', desc: '将多选节点一键归组（VisualGroup / Domain）' },
-      { keys: 'Cmd/Ctrl + Z', desc: '语义 / 视图双轨独立撤销（Shift+Z 重做）' },
+      { keys: 'V / L / P', desc: '切换画布模式：选择 (V) / 推演连线 (L) / 自由落绘 (P)' },
+      { keys: 'N', desc: '在画布中心快捷呼出新建节点菜单' },
+      { keys: 'Tab', desc: '选中节点时快速派生下游节点并自动连线' },
+      { keys: 'F2', desc: '原地内联重命名当前选中卡片' },
+      { keys: 'Shift + Drag', desc: '空白处追加框选多节点；拖拽节点时轴向 + 网格锁定' },
+      { keys: 'Cmd/Ctrl + A', desc: '全选当前视图全部可见节点' },
+      { keys: 'Cmd/Ctrl + D', desc: '快速复制当前选中的节点' },
+      { keys: 'Cmd/Ctrl + G', desc: '将多选节点一键生成视觉分组（VisualGroup）' },
+      { keys: 'Delete / Backspace', desc: '安全从当前视图移除选中节点或隐藏连线（保留模型，可撤销）' },
+      { keys: 'Cmd/Ctrl + Z', desc: '语义 / 视图双轨独立撤销（Shift+Z 或 Cmd/Ctrl+Y 重做）' },
     ],
   },
   {
     title: '高级诊断',
     items: [
-      { keys: 'Shift + X', desc: '显隐路由透视层（Routing X-Ray）' },
+      { keys: 'Shift + X', desc: '显隐隐藏路由透视层（Routing X-Ray）' },
     ],
   },
 ];
@@ -967,6 +992,50 @@ function SettingsModalDialog() {
                       </>
                     )}
                   </p>
+                </div>
+
+                {/* 内置 MCP 工具清单（合并自原独立 MCP 弹窗，统一单入口） */}
+                <div className={`rounded-2xl border p-4 ${cardBg}`}>
+                  <div className="mb-2.5 flex items-center justify-between">
+                    <div className="text-xs font-semibold">
+                      内置 MCP 工具目录 ({MCP_TOOLS_CATALOG.length})
+                    </div>
+                    <span className={`font-mono text-[10px] ${mutedText}`}>
+                      {appPreferences.mcpDefaultReadOnly ? '仅开放 READ 工具' : 'READ + 受控 WRITE'}
+                    </span>
+                  </div>
+                  <div className="grid grid-cols-1 gap-1.5 sm:grid-cols-2">
+                    {MCP_TOOLS_CATALOG.map((tool) => {
+                      const disabledByReadOnly =
+                        appPreferences.mcpDefaultReadOnly && tool.mode === 'write';
+                      return (
+                        <div
+                          key={tool.name}
+                          className={`rounded-xl border px-2.5 py-2 ${borderClass} ${
+                            disabledByReadOnly ? 'opacity-45' : ''
+                          }`}
+                        >
+                          <div className="flex items-center justify-between gap-1.5">
+                            <code className="truncate font-mono text-[10.5px] font-semibold text-sky-400">
+                              {tool.name}
+                            </code>
+                            <span
+                              className={`shrink-0 rounded px-1.5 py-0.5 font-mono text-[9px] font-semibold uppercase ${
+                                tool.mode === 'read'
+                                  ? 'bg-emerald-500/15 text-emerald-400'
+                                  : 'bg-amber-500/15 text-amber-400'
+                              }`}
+                            >
+                              {tool.mode}
+                            </span>
+                          </div>
+                          <div className={`mt-1 text-[10.5px] leading-snug ${mutedText}`}>
+                            {tool.desc}
+                          </div>
+                        </div>
+                      );
+                    })}
+                  </div>
                 </div>
               </div>
             )}
