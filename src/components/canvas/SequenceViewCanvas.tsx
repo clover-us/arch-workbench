@@ -409,11 +409,16 @@ export function SequenceViewCanvas({
     draggedOut: boolean;
   } | null>(null);
 
-  // 切换 Flow 时清空暂存参与者与编辑态（跳过首次挂载，保留新建空时序视图时主动拉起的参与者选择器）
+  // 切换 Flow 时清空暂存参与者与编辑态（跳过首次挂载，保留新建空时序视图时主动拉起的参与者选择器；若非钻入/返回则同步清空过期调用栈）
   const prevResolvedFlowIdRef = useRef<string | null>(resolvedFlowId);
+  const pendingStackFlowIdRef = useRef<string | null>(null);
   useEffect(() => {
     if (prevResolvedFlowIdRef.current === resolvedFlowId) return;
     prevResolvedFlowIdRef.current = resolvedFlowId;
+    if (pendingStackFlowIdRef.current !== resolvedFlowId) {
+      setFlowCallStack([]);
+    }
+    pendingStackFlowIdRef.current = null;
     setStagedParticipantIds([]);
     setParticipantPickerOpen(false);
     setEditingMsg(null);
@@ -484,6 +489,7 @@ export function SequenceViewCanvas({
 
   const drillIntoSubFlow = useCallback(
     (currentId: string, targetFlowId: string) => {
+      pendingStackFlowIdRef.current = targetFlowId;
       setFlowCallStack((prev) => [...prev, currentId]);
       setExpandedSubFlowKeys(new Set());
       setActiveFlow(targetFlowId);
@@ -2439,8 +2445,8 @@ export function SequenceViewCanvas({
             onPointerDown={(e) => e.stopPropagation()}
             className={`fixed z-[45] w-[280px] rounded-xl border p-3 text-xs shadow-2xl backdrop-blur-xl ${
               isDark
-                ? 'border-sky-500/45 bg-[#111827]/96 text-slate-200'
-                : 'border-sky-400/60 bg-white/96 text-slate-800'
+                ? 'border-sky-500/45 bg-[#111827]/95 text-slate-200'
+                : 'border-sky-400/60 bg-white/95 text-slate-800'
             }`}
           >
             <div className="mb-2 flex items-center justify-between">
@@ -2814,8 +2820,8 @@ export function SequenceViewCanvas({
           data-testid="seq-quick-step-modal"
           className={`fixed left-1/2 top-1/2 z-40 w-[320px] -translate-x-1/2 -translate-y-1/2 rounded-2xl border p-4 text-xs shadow-2xl backdrop-blur-xl ${
             isDark
-              ? 'border-sky-500/40 bg-[#111827]/96 text-slate-200'
-              : 'border-sky-400/50 bg-white/96 text-slate-800'
+              ? 'border-sky-500/40 bg-[#111827]/95 text-slate-200'
+              : 'border-sky-400/50 bg-white/95 text-slate-800'
           }`}
         >
           <div className="mb-3 flex items-center justify-between">
@@ -2966,8 +2972,8 @@ export function SequenceViewCanvas({
           onPointerDown={(e) => e.stopPropagation()}
           className={`fixed left-1/2 top-1/2 z-50 w-[300px] -translate-x-1/2 -translate-y-1/2 rounded-2xl border p-4 text-xs shadow-2xl backdrop-blur-xl ${
             isDark
-              ? 'border-sky-500/40 bg-[#111827]/96 text-slate-200'
-              : 'border-sky-400/50 bg-white/96 text-slate-800'
+              ? 'border-sky-500/40 bg-[#111827]/95 text-slate-200'
+              : 'border-sky-400/50 bg-white/95 text-slate-800'
           }`}
         >
           <div className="mb-3 flex items-center justify-between">
@@ -3257,8 +3263,8 @@ export function SequenceViewCanvas({
             onContextMenu={(e) => e.preventDefault()}
             className={`fixed z-50 w-[236px] rounded-xl border p-1.5 shadow-2xl backdrop-blur-xl ${
               isDark
-                ? 'border-[#1F2937] bg-[#111827]/96 text-slate-200'
-                : 'border-slate-200 bg-white/96 text-slate-800'
+                ? 'border-[#1F2937] bg-[#111827]/95 text-slate-200'
+                : 'border-slate-200 bg-white/95 text-slate-800'
             }`}
           >
             {contextMenu.kind === 'message' && resolvedFlow !== undefined && (() => {
@@ -3691,33 +3697,42 @@ export function SequenceViewCanvas({
         );
       })()}
 
-      {/* 调用栈面包屑（从父链路钻入子接口时序时自动出现，支持一键逐级返回） */}
+      {/* 调用栈面包屑（从父链路钻入子接口时序时于顶栏左下方出现，避让右下缩放胶囊与底部抽屉，支持一键逐级返回） */}
       {!zenMode && flowCallStack.length > 0 && resolvedFlow !== undefined && (
         <div
           data-testid="sequence-callstack-breadcrumb"
-          className={`fixed bottom-[90px] right-4 z-[25] flex items-center gap-1 rounded-full border px-3 py-1 font-mono text-[10.5px] backdrop-blur-xl shadow-md ${
+          style={{ left: `${leftNavOpen ? 320 : 56}px` }}
+          className={`fixed top-[52px] z-[28] flex max-w-[min(520px,calc(100vw-360px))] select-none items-center gap-1 rounded-full border px-3 py-1 font-mono text-[10.5px] shadow-md backdrop-blur-xl transition-[left] duration-150 ${
             isDark
-              ? 'border-teal-500/35 bg-[#111827]/92 text-slate-200'
+              ? 'border-teal-500/35 bg-[#111827]/95 text-slate-200'
               : 'border-teal-500/35 bg-white/95 text-slate-800'
           }`}
         >
+          <ArrowLeft className="h-3 w-3 shrink-0 text-teal-400" />
           {flowCallStack.map((fid, idx) => (
             <React.Fragment key={`${fid}_${idx}`}>
               <button
                 type="button"
                 onClick={() => {
+                  pendingStackFlowIdRef.current = fid;
                   setFlowCallStack((prev) => prev.slice(0, idx));
                   setExpandedSubFlowKeys(new Set());
                   setActiveFlow(fid);
                 }}
                 className="max-w-[140px] truncate text-teal-400 hover:underline"
+                title={`返回上级时序：${workspace.model.flows[fid]?.name ?? fid}`}
               >
                 {workspace.model.flows[fid]?.name ?? fid}
               </button>
-              <ChevronRight className="h-3 w-3 opacity-50" />
+              <ChevronRight className="h-3 w-3 shrink-0 opacity-50" />
             </React.Fragment>
           ))}
-          <span className="max-w-[160px] truncate font-semibold">{resolvedFlow.name}</span>
+          <span
+            className="max-w-[180px] truncate font-semibold"
+            title={resolvedFlow.name}
+          >
+            {resolvedFlow.name}
+          </span>
         </div>
       )}
 
