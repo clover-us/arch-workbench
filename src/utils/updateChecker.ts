@@ -116,6 +116,17 @@ interface ReleaseAssetItem {
   digest?: string;
 }
 
+export function sanitizeReleaseNotes(rawBody: string): string {
+  const withoutComments = rawBody.replace(/<!--[\s\S]*?-->/g, '');
+  return withoutComments
+    .replace(/\r\n?/g, '\n')
+    .split('\n')
+    .map((line) => line.replace(/[ \t]+$/g, ''))
+    .join('\n')
+    .replace(/\n{3,}/g, '\n\n')
+    .trim();
+}
+
 export function parseSha256SumsText(text: string, targetFileName: string): string | null {
   const normalizedTarget = targetFileName.trim().toLowerCase();
   for (const rawLine of text.split(/\r?\n/)) {
@@ -225,7 +236,7 @@ export async function checkLatestRelease(): Promise<UpdateCheckResult> {
       : GITHUB_RELEASES_URL;
   const publishedAt =
     typeof raw['published_at'] === 'string' ? raw['published_at'] : null;
-  const notes = typeof raw['body'] === 'string' ? raw['body'] : '';
+  const notes = typeof raw['body'] === 'string' ? sanitizeReleaseNotes(raw['body']) : '';
 
   const assets: ReleaseAssetItem[] = [];
   if (Array.isArray(raw['assets'])) {

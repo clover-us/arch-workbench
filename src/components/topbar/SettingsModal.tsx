@@ -1242,16 +1242,68 @@ function SettingsModalDialog() {
                     updateInfo !== null &&
                     updateInfo.notes.trim() !== '' && (
                       <div className="px-4 py-3">
-                        <div className={`mb-1.5 text-[10.5px] font-semibold uppercase tracking-wider ${mutedText}`}>
+                        <div className={`mb-1.5 text-[11px] font-semibold tracking-wide ${mutedText}`}>
                           v{updateInfo.latestVersion} 更新说明
                         </div>
-                        <pre
-                          className={`max-h-28 overflow-y-auto whitespace-pre-wrap break-words rounded-xl border p-2.5 font-sans text-[11px] leading-relaxed ${borderClass} ${
+                        <div
+                          className={`max-h-40 space-y-1.5 overflow-y-auto break-words rounded-xl border p-3 font-sans text-[11.5px] leading-relaxed ${borderClass} ${
                             isDark ? 'bg-black/20 text-slate-300' : 'bg-white/80 text-slate-700'
                           }`}
                         >
-                          {updateInfo.notes.trim()}
-                        </pre>
+                          {updateInfo.notes
+                            .trim()
+                            .split('\n')
+                            .map((rawLine, idx) => {
+                              const line = rawLine.trim();
+                              if (line === '') return null;
+                              const cleanInline = (text: string) =>
+                                text
+                                  .replace(/\*\*([^*]+)\*\*/g, '$1')
+                                  .replace(/`([^`]+)`/g, '$1')
+                                  .replace(/^\*([^*]+)\*$/, '$1');
+                              if (/^#{1,3}\s+/.test(line)) {
+                                return (
+                                  <div
+                                    key={idx}
+                                    className={`pt-0.5 text-[11.5px] font-semibold ${
+                                      isDark ? 'text-slate-100' : 'text-slate-900'
+                                    }`}
+                                  >
+                                    {cleanInline(line.replace(/^#{1,3}\s+/, ''))}
+                                  </div>
+                                );
+                              }
+                              if (line.startsWith('>')) {
+                                return (
+                                  <div
+                                    key={idx}
+                                    className={`border-l-2 pl-2 text-[11px] italic ${
+                                      isDark
+                                        ? 'border-indigo-500/40 text-slate-400'
+                                        : 'border-indigo-400/50 text-slate-500'
+                                    }`}
+                                  >
+                                    {cleanInline(line.replace(/^>\s*/, ''))}
+                                  </div>
+                                );
+                              }
+                              if (/^[-*]\s+/.test(line)) {
+                                return (
+                                  <div key={idx} className="flex items-start gap-2">
+                                    <span className="mt-[6px] h-1 w-1 shrink-0 rounded-full bg-indigo-400" />
+                                    <span className="min-w-0 flex-1">
+                                      {cleanInline(line.replace(/^[-*]\s+/, ''))}
+                                    </span>
+                                  </div>
+                                );
+                              }
+                              return (
+                                <p key={idx} className="m-0">
+                                  {cleanInline(line)}
+                                </p>
+                              );
+                            })}
+                        </div>
                       </div>
                     )}
 

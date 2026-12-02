@@ -29,7 +29,11 @@ import {
 import { sha256Hex } from '../core/storage/virtualFs';
 import { NodeMcpWorkspaceHost } from '../mcp/nodeHost';
 import { CommandDispatcher, nextCommandId } from '../store/commandBus';
-import { compareSemver, parseSha256SumsText } from '../utils/updateChecker';
+import {
+  compareSemver,
+  parseSha256SumsText,
+  sanitizeReleaseNotes,
+} from '../utils/updateChecker';
 
 function createInMemoryMcpHost(initialFiles: Record<string, string>): {
   host: McpWorkspaceHost;
@@ -434,6 +438,19 @@ describe('v0.13.x P0 安全、状态机与一致性热修复回归测试', () =>
     expect(parseSha256SumsText(sums, 'Arch.Workbench_0.13.0_x64-setup.exe')).toBe(hashA);
     expect(parseSha256SumsText(sums, 'arch-cli.mjs')).toBe(hashB);
     expect(parseSha256SumsText(sums, 'missing.exe')).toBeNull();
+  });
+
+  it('sanitizeReleaseNotes：剥离草稿占位 HTML 注释并规范化换行', () => {
+    expect(
+      sanitizeReleaseNotes(
+        '<!-- auto-created draft; will be published once all platform installers and CLI/MCP bundles finish -->',
+      ),
+    ).toBe('');
+    expect(
+      sanitizeReleaseNotes(
+        '<!-- internal -->\r\n## 本次更新\r\n\r\n\r\n- 修复发布说明\r\n<!-- multi\nline -->\r\n- 增强预览  \r\n',
+      ),
+    ).toBe('## 本次更新\n\n- 修复发布说明\n\n- 增强预览');
   });
 
   it('validator 与 healWorkspace：深度校验并自愈 Flow entryPoint/subFlowId 与 View defaultFlowId/lifelineOrder', () => {
