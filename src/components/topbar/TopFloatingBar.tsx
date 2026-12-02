@@ -529,10 +529,16 @@ export function TopFloatingBar({ stats, onFitView }: TopFloatingBarProps) {
                     data-testid="exit-sequence-preview-btn"
                     onClick={() => setSequencePreviewMode(false)}
                     className="inline-flex h-6 shrink-0 items-center gap-1 rounded-md bg-sky-500/18 px-2 text-[11px] font-medium leading-none text-sky-400 transition hover:bg-sky-500/28"
-                    title="退出时序预览并返回架构画布"
+                    title={
+                      activeView?.kind === 'er'
+                        ? '退出时序预览并返回数据视图'
+                        : '退出时序预览并返回架构画布'
+                    }
                   >
                     <ArrowLeft className="h-3.5 w-3.5 shrink-0" />
-                    <span className="leading-none">返回架构图</span>
+                    <span className="leading-none">
+                      {activeView?.kind === 'er' ? '返回数据视图' : '返回架构图'}
+                    </span>
                   </button>
                   <span className={`mx-0.5 hidden h-3.5 w-px shrink-0 lg:inline-block ${dividerClass}`} />
                 </>

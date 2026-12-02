@@ -438,7 +438,11 @@ export interface WorkspaceStoreState {
     dataModelKind?: DataModelKind;
     rootEntityId?: string;
     defaultFlowId?: string;
+    /** 若为 true，自动按视图规则挂载模型中匹配实体并执行智能自动排版 */
+    autoPopulate?: boolean;
   }) => string;
+  /** 将已有模型实体以防重叠坐标静默挂载至指定视图（不切换当前激活视图） */
+  addEntityToView: (viewId: string, entityId: string) => boolean;
   deleteView: (viewId: string) => boolean;
   renameView: (viewId: string, nextName: string) => boolean;
   toggleEdgeHidden: (edgeKey: string) => void;
@@ -454,6 +458,12 @@ export interface WorkspaceStoreState {
     worldY: number,
     preset?: EntityCreationPreset,
   ) => string | null;
+  /** 纯语义层新建模型实体（不落位于任何视图、零视图脏标；适用于时序图直接新建参与者等场景） */
+  createModelEntity: (input: {
+    kind: EntityKind;
+    name?: string;
+    parentId?: string;
+  }) => string | null;
   createEntityAndConnectFrom: (
     sourceEntityId: string,
     kind: EntityKind,
@@ -590,12 +600,14 @@ export interface WorkspaceStoreState {
     name: string;
     description?: string;
     templateId: ProjectTemplateId;
+    canvasKinds?: ViewKind[];
     tags?: string[];
   }) => Promise<ProjectEntry>;
   createLocalProjectFromTemplate: (input: {
     name: string;
     description?: string;
     templateId: ProjectTemplateId;
+    canvasKinds?: ViewKind[];
     tags?: string[];
   }) => Promise<{ ok: boolean; message: string }>;
   createProjectFromImportedWorkspace: (input: {
@@ -2041,7 +2053,9 @@ export const useWorkspaceStore = create<WorkspaceStoreState>((set, get) => {
                 : 'view_er_'
           : input.kind === 'flow'
             ? 'view_seq_'
-            : 'view_l2_';
+            : input.rootEntityId !== undefined
+              ? 'view_l2_'
+              : 'view_l1_';
       let seq = 1;
       let viewId = `${prefix}custom_${seq}`;
       while (usedIds.has(viewId)) {
@@ -2049,9 +2063,9 @@ export const useWorkspaceStore = create<WorkspaceStoreState>((set, get) => {
         viewId = `${prefix}custom_${seq}`;
       }
 
-      // 若指定 rootEntityId，则自动将模型中 parentId === rootEntityId 的子实体排布进新视图
+      // 若指定 rootEntityId 且未启用 autoPopulate，保留原网格排布兼容逻辑
       const nodes: ViewDocument['nodes'] = {};
-      if (input.rootEntityId !== undefined) {
+      if (input.rootEntityId !== undefined && input.autoPopulate !== true) {
         const children = Object.values(state.workspace.model.entities).filter(
           (e) => e.parentId === input.rootEntityId,
         );
@@ -2066,7 +2080,7 @@ export const useWorkspaceStore = create<WorkspaceStoreState>((set, get) => {
         });
       }
 
-      const newView: ViewDocument = {
+      let newView: ViewDocument = {
         schemaVersion: SUPPORTED_SCHEMA_VERSION,
         id: viewId,
         name: input.name.trim() || `新视图 ${seq}`,
@@ -2085,6 +2099,19 @@ export const useWorkspaceStore = create<WorkspaceStoreState>((set, get) => {
         newView.defaultFlowId = input.defaultFlowId;
       }
 
+      // 启用 autoPopulate 时，自动按视图规则挂载模型中匹配实体（如 L1 自动挂载 DB/服务/网关、Data Lineage 自动挂载全部数据实体）并排版
+      if (input.autoPopulate === true && newView.kind !== 'flow') {
+        const laidOut = computeSmartAutoLayout(state.workspace.model, newView, {
+          direction: 'auto',
+          lod: newView.kind === 'er' ? 'detail' : 'standard',
+          gridSize: state.workspace.config.preferences.gridSize,
+          populateMissing: true,
+          keepPinned: false,
+          resetWaypoints: true,
+        });
+        newView = laidOut.view;
+      }
+
       get().dispatchCommand({
         commandId: nextCommandId('view'),
         timestamp: Date.now(),
@@ -2095,7 +2122,65 @@ export const useWorkspaceStore = create<WorkspaceStoreState>((set, get) => {
         undoOps: [{ target: 'view', action: 'delete', id: viewId }],
       });
       get().setActiveView(viewId);
+      if (input.kind === 'flow' && input.defaultFlowId !== undefined) {
+        set({ activeFlowId: input.defaultFlowId, activeFlowStepOrder: null });
+      }
       return viewId;
+    },
+
+    addEntityToView: (viewId, entityId) => {
+      const state = get();
+      const entity = state.workspace.model.entities[entityId];
+      const view = state.workspace.views[viewId];
+      if (entity === undefined || view === undefined) return false;
+      if (view.nodes[entityId] !== undefined) return true;
+
+      const placement = canPlaceEntityInView(state.workspace.model, view, entity.kind, entity);
+      if (!placement.allowed) return false;
+
+      const grid = Math.max(10, state.workspace.config.preferences.gridSize || 20);
+      const viewLod: LodLevel = view.kind === 'er' ? 'detail' : 'standard';
+      const newBounds = measureCardBounds(entity, 0, 0, viewLod, false);
+      const existingRects = Object.entries(view.nodes).map(([nid, proj]) => {
+        const ent = state.workspace.model.entities[nid];
+        return ent !== undefined
+          ? measureNodeRect(ent, proj, viewLod)
+          : { x: proj.x, y: proj.y, width: proj.width ?? 224, height: proj.height ?? 84 };
+      });
+      let preferredX = 160;
+      let preferredY = 160;
+      if (existingRects.length > 0) {
+        const maxRight = Math.max(...existingRects.map((r) => r.x + r.width));
+        const avgY =
+          existingRects.reduce((acc, r) => acc + r.y, 0) / existingRects.length;
+        preferredX = Math.round((maxRight + 80) / grid) * grid;
+        preferredY = Math.round(avgY / grid) * grid;
+      }
+      const placedPos = findNonOverlappingNodePosition({
+        preferredX,
+        preferredY,
+        width: newBounds.width,
+        height: newBounds.height,
+        existingRects,
+        gridSize: grid,
+      });
+
+      const nextView: ViewDocument = {
+        ...view,
+        nodes: {
+          ...view.nodes,
+          [entityId]: { x: placedPos.x, y: placedPos.y },
+        },
+      };
+      get().dispatchCommand(
+        createViewMutationCommand(
+          viewId,
+          `将 ${entity.name} 自动挂载至视图 ${view.name}`,
+          view,
+          nextView,
+        ),
+      );
+      return true;
     },
 
     deleteView: (viewId) => {
@@ -2785,6 +2870,176 @@ export const useWorkspaceStore = create<WorkspaceStoreState>((set, get) => {
               lastRuleNotice: `已新建「${newEntity.name}」并自动归入业务域「${syncedL2ViewName}」（已同步至 L2 视图）`,
             }
           : {}),
+      });
+      return newId;
+    },
+
+    createModelEntity: (input) => {
+      const state = get();
+      const { kind } = input;
+      const usedIds = new Set<string>([
+        ...Object.keys(state.workspace.model.entities),
+        ...Object.keys(state.workspace.model.relations),
+        ...Object.keys(state.workspace.model.flows),
+        ...Object.keys(state.workspace.views),
+      ]);
+
+      const prefixMap: Record<EntityKind, { prefix: string; label: string }> = {
+        domain: { prefix: 'dom_', label: 'Domain' },
+        gateway: { prefix: 'gw_', label: 'API Gateway' },
+        service: { prefix: 'svc_', label: 'Service' },
+        component: { prefix: 'cmp_', label: 'Component' },
+        database: { prefix: 'db_', label: 'Database' },
+        cache: { prefix: 'cache_', label: 'Redis Cache' },
+        queue: { prefix: 'mq_', label: 'Message Queue' },
+        table: { prefix: 'tbl_', label: 'table' },
+        cache_key: { prefix: 'ck_', label: 'Cache Key' },
+        event_schema: { prefix: 'evt_', label: 'Event Schema' },
+        external: { prefix: 'ext_', label: 'External System' },
+      };
+
+      const { prefix, label } = prefixMap[kind];
+      const trimmedName = input.name?.trim() ?? '';
+      const rawSlug = trimmedName
+        .toLowerCase()
+        .replace(/[^a-z0-9]+/g, '_')
+        .replace(/^_+|_+$/g, '')
+        .slice(0, 28);
+
+      let seq = 1;
+      let newId = rawSlug !== '' ? `${prefix}${rawSlug}` : `${prefix}new_${seq}`;
+      while (usedIds.has(newId)) {
+        seq += 1;
+        newId = rawSlug !== '' ? `${prefix}${rawSlug}_${seq}` : `${prefix}new_${seq}`;
+      }
+
+      const finalName = trimmedName !== '' ? trimmedName : `${label} ${seq}`;
+      const validParentId =
+        input.parentId !== undefined &&
+        input.parentId !== '' &&
+        state.workspace.model.entities[input.parentId] !== undefined
+          ? input.parentId
+          : undefined;
+
+      let newEntity: Entity;
+      switch (kind) {
+        case 'database':
+          newEntity = {
+            id: newId,
+            kind: 'database',
+            name: finalName,
+            ...(validParentId !== undefined ? { parentId: validParentId } : {}),
+            tech: ['PostgreSQL 16'],
+            spec: { engine: 'PostgreSQL 16', topology: 'Multi-AZ' },
+          } satisfies BaseEntity<'database'>;
+          break;
+        case 'cache':
+          newEntity = {
+            id: newId,
+            kind: 'cache',
+            name: finalName,
+            ...(validParentId !== undefined ? { parentId: validParentId } : {}),
+            tech: ['Redis 7.2'],
+            spec: { engine: 'Redis 7.2', topology: 'Cluster', evictionPolicy: 'allkeys-lru' },
+          } satisfies BaseEntity<'cache'>;
+          break;
+        case 'queue':
+          newEntity = {
+            id: newId,
+            kind: 'queue',
+            name: finalName,
+            ...(validParentId !== undefined ? { parentId: validParentId } : {}),
+            tech: ['Kafka 3.7'],
+            spec: { engine: 'Kafka 3.7', deliverySemantics: 'At-least-once', retention: '7d' },
+          } satisfies BaseEntity<'queue'>;
+          break;
+        case 'gateway':
+          newEntity = {
+            id: newId,
+            kind: 'gateway',
+            name: finalName,
+            ...(validParentId !== undefined ? { parentId: validParentId } : {}),
+            tech: ['Envoy 1.31', 'HTTP/2'],
+            spec: { runtime: 'Envoy 1.31', authMode: 'JWT' },
+          } satisfies BaseEntity<'gateway'>;
+          break;
+        case 'external':
+          newEntity = {
+            id: newId,
+            kind: 'external',
+            name: finalName,
+            ...(validParentId !== undefined ? { parentId: validParentId } : {}),
+            tech: ['HTTPS'],
+            spec: { vendor: 'Third-Party', degradable: true },
+          } satisfies BaseEntity<'external'>;
+          break;
+        case 'domain':
+          newEntity = {
+            id: newId,
+            kind: 'domain',
+            name: finalName,
+            spec: { boundaryType: 'business_domain', securityZone: 'internal' },
+          } satisfies BaseEntity<'domain'>;
+          break;
+        case 'component':
+          newEntity = {
+            id: newId,
+            kind: 'component',
+            name: finalName,
+            ...(validParentId !== undefined ? { parentId: validParentId } : {}),
+            spec: { responsibility: '核心处理模块' },
+          } satisfies BaseEntity<'component'>;
+          break;
+        case 'table':
+          newEntity = {
+            id: newId,
+            kind: 'table',
+            name: finalName,
+            ...(validParentId !== undefined ? { parentId: validParentId } : {}),
+            spec: { schemaName: 'public', tableKind: 'entity' },
+            members: [
+              { id: `col_${newId}_id`, name: 'id', kind: 'column', dataType: 'uuid', constraints: ['PK'] },
+            ],
+          } satisfies BaseEntity<'table'>;
+          break;
+        case 'cache_key':
+          newEntity = {
+            id: newId,
+            kind: 'cache_key',
+            name: finalName,
+            ...(validParentId !== undefined ? { parentId: validParentId } : {}),
+            spec: { keyPattern: `app:${rawSlug || 'key'}:{id}`, dataStructure: 'hash', ttl: '30m', cachePattern: 'cache_aside' },
+          } satisfies BaseEntity<'cache_key'>;
+          break;
+        case 'event_schema':
+          newEntity = {
+            id: newId,
+            kind: 'event_schema',
+            name: finalName,
+            ...(validParentId !== undefined ? { parentId: validParentId } : {}),
+            spec: { topicName: `domain.${rawSlug || 'event'}.created`, format: 'json' },
+          } satisfies BaseEntity<'event_schema'>;
+          break;
+        case 'service':
+        default:
+          newEntity = {
+            id: newId,
+            kind: 'service',
+            name: finalName,
+            ...(validParentId !== undefined ? { parentId: validParentId } : {}),
+            tech: ['Go 1.23', 'gRPC'],
+            spec: { runtime: 'Go 1.23', deployKind: 'Stateless', tier: 'P1' },
+          } satisfies BaseEntity<'service'>;
+          break;
+      }
+
+      state.dispatchCommand({
+        commandId: nextCommandId('model'),
+        timestamp: Date.now(),
+        track: 'model',
+        label: `新建模型实体 ${finalName}`,
+        doOps: [{ target: 'entity', action: 'upsert', id: newId, value: structuredClone(newEntity) }],
+        undoOps: [{ target: 'entity', action: 'delete', id: newId }],
       });
       return newId;
     },
@@ -4878,6 +5133,7 @@ export const useWorkspaceStore = create<WorkspaceStoreState>((set, get) => {
         input.templateId,
         name,
         input.description,
+        input.canvasKinds !== undefined ? { canvasKinds: input.canvasKinds } : undefined,
       );
       const now = Date.now();
       const projectId = `proj_sb_${now.toString(36)}_${Math.random().toString(36).slice(2, 6)}`;
@@ -4936,6 +5192,7 @@ export const useWorkspaceStore = create<WorkspaceStoreState>((set, get) => {
           input.templateId,
           name,
           input.description,
+          input.canvasKinds !== undefined ? { canvasKinds: input.canvasKinds } : undefined,
         );
         const initRes = await transport.initWorkspace(pickedDir, name);
         const templateFiles = serializeWorkspace(ws);

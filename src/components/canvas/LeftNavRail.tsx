@@ -63,6 +63,9 @@ export function LeftNavRail() {
   const openMcpConfig = useWorkspaceStore((s) => s.openMcpConfig);
   const openSettings = useWorkspaceStore((s) => s.openSettings);
   const createEntityAtPosition = useWorkspaceStore((s) => s.createEntityAtPosition);
+  const setSequenceParticipantPickerOpen = useWorkspaceStore(
+    (s) => s.setSequenceParticipantPickerOpen,
+  );
   const openAdrEditor = useWorkspaceStore((s) => s.openAdrEditor);
 
   const [query, setQuery] = useState('');
@@ -262,6 +265,13 @@ export function LeftNavRail() {
                 <button
                   type="button"
                   onClick={() => {
+                    if (
+                      sequencePreviewMode ||
+                      activeRuleProfile?.contextKind === 'flow_sequence'
+                    ) {
+                      setSequenceParticipantPickerOpen(true);
+                      return;
+                    }
                     const vp = useWorkspaceStore.getState().viewports[activeViewId] ?? {
                       x: 100,
                       y: 80,
@@ -285,7 +295,11 @@ export function LeftNavRail() {
                     createEntityAtPosition(quickKind, wx, wy);
                   }}
                   className="inline-flex items-center gap-1 rounded border border-sky-500/40 bg-sky-500/15 px-1.5 py-0.5 font-mono text-[10px] text-sky-400 hover:bg-sky-500/25"
-                  title="在画布中心快速新建实体（也可按 N 选择类型）"
+                  title={
+                    sequencePreviewMode || activeRuleProfile?.contextKind === 'flow_sequence'
+                      ? '打开参与者选择器以新建服务 / DB / MQ 生命线'
+                      : '在画布中心快速新建实体（也可按 N 选择类型）'
+                  }
                 >
                   <Plus className="h-3 w-3" />
                   <span>新建</span>

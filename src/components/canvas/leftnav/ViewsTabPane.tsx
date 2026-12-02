@@ -110,10 +110,15 @@ export function ViewsTabPane({
   const sequencePreviewMode = useWorkspaceStore((s) => s.sequencePreviewMode);
   const setActiveView = useWorkspaceStore((s) => s.setActiveView);
   const createView = useWorkspaceStore((s) => s.createView);
+  const addEntityToView = useWorkspaceStore((s) => s.addEntityToView);
+  const createModelEntity = useWorkspaceStore((s) => s.createModelEntity);
   const deleteView = useWorkspaceStore((s) => s.deleteView);
   const renameView = useWorkspaceStore((s) => s.renameView);
   const setActiveFlow = useWorkspaceStore((s) => s.setActiveFlow);
   const setSequencePreviewMode = useWorkspaceStore((s) => s.setSequencePreviewMode);
+  const setSequenceParticipantPickerOpen = useWorkspaceStore(
+    (s) => s.setSequenceParticipantPickerOpen,
+  );
   const openOrCreateEndpointFlow = useWorkspaceStore((s) => s.openOrCreateEndpointFlow);
   const createFlow = useWorkspaceStore((s) => s.createFlow);
   const deleteFlow = useWorkspaceStore((s) => s.deleteFlow);
@@ -121,6 +126,8 @@ export function ViewsTabPane({
   const [newViewName, setNewViewName] = useState('');
   const [newViewTemplate, setNewViewTemplate] = useState<NewViewTemplateId>('architecture');
   const [newL2DomainId, setNewL2DomainId] = useState<string>('');
+  const [newDataTargetId, setNewDataTargetId] = useState<string>('');
+  const [newSeqFlowId, setNewSeqFlowId] = useState<string>('__new__');
   const [renamingViewId, setRenamingViewId] = useState<string | null>(null);
   const [renameViewDraft, setRenameViewDraft] = useState('');
   const [collapsedSeqServiceIds, setCollapsedSeqServiceIds] = useState<Set<string>>(
@@ -481,10 +488,215 @@ export function ViewsTabPane({
   const domainEntities = Object.values(workspace.model.entities)
     .filter((e) => e.kind === 'domain')
     .sort((a, b) => a.name.localeCompare(b.name));
+  const dbEntities = Object.values(workspace.model.entities)
+    .filter((e) => e.kind === 'database')
+    .sort((a, b) => a.name.localeCompare(b.name));
+  const cacheEntities = Object.values(workspace.model.entities)
+    .filter((e) => e.kind === 'cache')
+    .sort((a, b) => a.name.localeCompare(b.name));
+  const queueEntities = Object.values(workspace.model.entities)
+    .filter((e) => e.kind === 'queue')
+    .sort((a, b) => a.name.localeCompare(b.name));
+  const allFlowsList = Object.values(workspace.model.flows).sort((a, b) =>
+    a.name.localeCompare(b.name),
+  );
+  const primaryL1ViewId = Object.values(workspace.views).find(
+    (v) => v.kind === 'architecture' && resolveArchitectureViewLevel(workspace.model, v) === 'l1',
+  )?.id;
+
   const effectiveL2DomainId =
-    newL2DomainId !== '' && workspace.model.entities[newL2DomainId]?.kind === 'domain'
-      ? newL2DomainId
-      : (domainEntities[0]?.id ?? '');
+    newL2DomainId === '__auto__'
+      ? '__auto__'
+      : newL2DomainId !== '' && workspace.model.entities[newL2DomainId]?.kind === 'domain'
+        ? newL2DomainId
+        : (domainEntities[0]?.id ?? '__auto__');
+
+  const dataContainerCandidates =
+    newViewTemplate === 'er_relational'
+      ? dbEntities
+      : newViewTemplate === 'er_cache'
+        ? cacheEntities
+        : newViewTemplate === 'er_event'
+          ? queueEntities
+          : [];
+  const effectiveDataTargetId =
+    newDataTargetId === '__auto__'
+      ? '__auto__'
+      : newDataTargetId !== '' &&
+          dataContainerCandidates.some((e) => e.id === newDataTargetId)
+        ? newDataTargetId
+        : (dataContainerCandidates.find(
+            (e) =>
+              !Object.values(workspace.views).some(
+                (v) => v.kind === 'er' && v.rootEntityId === e.id,
+              ),
+          )?.id ?? '__auto__');
+
+  const effectiveSeqFlowId =
+    newSeqFlowId === '__new__'
+      ? '__new__'
+      : workspace.model.flows[newSeqFlowId] !== undefined
+        ? newSeqFlowId
+        : '__new__';
+
+  const handleCreateNewView = (): void => {
+    const trimmedName = newViewName.trim();
+
+    if (newViewTemplate === 'architecture') {
+      const resolvedName =
+        trimmedName !== ''
+          ? trimmedName
+          : archRows.length === 0
+            ? 'L1 系统上下文'
+            : `专题架构图 ${archRows.length + 1}`;
+      createView({
+        name: resolvedName,
+        kind: 'architecture',
+        autoPopulate: true,
+      });
+      setNewViewName('');
+      return;
+    }
+
+    if (newViewTemplate === 'arch_l2') {
+      let domId: string | undefined;
+      let resolvedName = trimmedName;
+      if (effectiveL2DomainId !== '__auto__') {
+        const domEnt = workspace.model.entities[effectiveL2DomainId];
+        if (domEnt !== undefined) {
+          domId = domEnt.id;
+          if (resolvedName === '') resolvedName = domEnt.name;
+        }
+      }
+      if (domId === undefined) {
+        resolvedName = resolvedName !== '' ? resolvedName : `业务域 ${domainEntities.length + 1}`;
+        const createdDomId = createModelEntity({ kind: 'domain', name: resolvedName });
+        if (createdDomId !== null) domId = createdDomId;
+      }
+      const opts: {
+        name: string;
+        kind: ViewKind;
+        rootEntityId?: string;
+        autoPopulate: boolean;
+      } = {
+        name: resolvedName || 'L2 域架构',
+        kind: 'architecture',
+        autoPopulate: true,
+      };
+      if (domId !== undefined) opts.rootEntityId = domId;
+      createView(opts);
+      setNewViewName('');
+      return;
+    }
+
+    if (
+      newViewTemplate === 'er_relational' ||
+      newViewTemplate === 'er_cache' ||
+      newViewTemplate === 'er_event'
+    ) {
+      const dataModelKind: DataModelKind =
+        newViewTemplate === 'er_cache'
+          ? 'cache'
+          : newViewTemplate === 'er_event'
+            ? 'event'
+            : 'relational';
+      const containerKind =
+        newViewTemplate === 'er_cache'
+          ? 'cache'
+          : newViewTemplate === 'er_event'
+            ? 'queue'
+            : 'database';
+      const suffix =
+        newViewTemplate === 'er_cache'
+          ? 'Cache 键空间'
+          : newViewTemplate === 'er_event'
+            ? 'Event 契约'
+            : 'ER 模型';
+      const defaultBase =
+        newViewTemplate === 'er_cache'
+          ? `Cache ${cacheEntities.length + 1}`
+          : newViewTemplate === 'er_event'
+            ? `Event Bus ${queueEntities.length + 1}`
+            : `Database ${dbEntities.length + 1}`;
+
+      let rootId: string | undefined;
+      let resolvedName = trimmedName;
+      if (effectiveDataTargetId !== '__auto__') {
+        const existingContainer = workspace.model.entities[effectiveDataTargetId];
+        if (existingContainer !== undefined) {
+          rootId = existingContainer.id;
+          if (resolvedName === '') resolvedName = `${existingContainer.name} · ${suffix}`;
+        }
+      }
+      if (rootId === undefined) {
+        const containerName = trimmedName !== '' ? trimmedName : defaultBase;
+        const createdContainerId = createModelEntity({
+          kind: containerKind,
+          name: containerName,
+        });
+        if (createdContainerId !== null) {
+          rootId = createdContainerId;
+          if (primaryL1ViewId !== undefined) {
+            addEntityToView(primaryL1ViewId, createdContainerId);
+          }
+        }
+        if (resolvedName === '') resolvedName = `${containerName} · ${suffix}`;
+      }
+
+      const opts: {
+        name: string;
+        kind: ViewKind;
+        dataModelKind: DataModelKind;
+        rootEntityId?: string;
+        autoPopulate: boolean;
+      } = {
+        name: resolvedName,
+        kind: 'er',
+        dataModelKind,
+        autoPopulate: true,
+      };
+      if (rootId !== undefined) opts.rootEntityId = rootId;
+      createView(opts);
+      setNewViewName('');
+      return;
+    }
+
+    if (newViewTemplate === 'er_lineage') {
+      createView({
+        name: trimmedName !== '' ? trimmedName : '跨存储数据血缘',
+        kind: 'er',
+        dataModelKind: 'lineage',
+        autoPopulate: true,
+      });
+      setNewViewName('');
+      return;
+    }
+
+    // Sequence 时序图：可绑定已有链路或自动新建同名业务链路并拉起参与者选择器
+    let targetFlowId: string;
+    let resolvedName = trimmedName;
+    let createdNewFlow = false;
+    if (effectiveSeqFlowId !== '__new__' && workspace.model.flows[effectiveSeqFlowId] !== undefined) {
+      targetFlowId = effectiveSeqFlowId;
+      if (resolvedName === '') {
+        resolvedName = workspace.model.flows[effectiveSeqFlowId]?.name ?? '业务时序图';
+      }
+    } else {
+      resolvedName =
+        resolvedName !== '' ? resolvedName : `业务时序 ${allFlowsList.length + 1}`;
+      targetFlowId = createFlow({ name: resolvedName });
+      createdNewFlow = true;
+    }
+    createView({
+      name: resolvedName,
+      kind: 'flow',
+      defaultFlowId: targetFlowId,
+    });
+    if (createdNewFlow) {
+      setSequenceParticipantPickerOpen(true);
+    }
+    setNewViewName('');
+  };
 
   return (
     <div className="space-y-3">
@@ -545,6 +757,7 @@ export function ViewsTabPane({
                       kind: 'er',
                       dataModelKind: ph.dataModelKind,
                       rootEntityId: ph.entityId,
+                      autoPopulate: true,
                     });
                   }}
                   className={`group flex w-full items-center justify-between rounded-lg border border-dashed px-2 py-1.5 text-left transition ${
@@ -969,31 +1182,81 @@ export function ViewsTabPane({
         </div>
       )}
 
-      {/* 内联新建视图 */}
+      {/* 内联新建视图（自动挂载底层模型实体并建立跨视图联动） */}
       <div className={`space-y-1.5 border-t pt-2.5 ${borderClass}`}>
         <div className={`font-mono text-[10px] uppercase tracking-wider ${mutedText}`}>新建视图</div>
         <input
           type="text"
           value={newViewName}
           onChange={(e) => setNewViewName(e.target.value)}
-          placeholder={
-            newViewTemplate === 'arch_l2' ? '视图名称（可留空自动命名）…' : '视图名称…'
-          }
+          onKeyDown={(e) => {
+            if (e.key === 'Enter') {
+              e.preventDefault();
+              handleCreateNewView();
+            }
+          }}
+          placeholder="视图名称（可留空自动命名）…"
           className={`w-full rounded border px-2 py-1 text-[11px] outline-none ${inputClass}`}
         />
-        {newViewTemplate === 'arch_l2' && domainEntities.length > 0 && (
+        {newViewTemplate === 'arch_l2' && (
           <select
             data-testid="left-nav-new-l2-domain"
             value={effectiveL2DomainId}
             onChange={(e) => setNewL2DomainId(e.target.value)}
             className={`w-full rounded border px-1.5 py-1 font-mono text-[10.5px] outline-none ${inputClass}`}
           >
+            <option value="__auto__">+ 自动新建业务域并挂载</option>
             {domainEntities.map((dom) => (
               <option key={dom.id} value={dom.id}>
-                所属业务域：{dom.name}
+                关联业务域：{dom.name}
               </option>
             ))}
           </select>
+        )}
+        {(newViewTemplate === 'er_relational' ||
+          newViewTemplate === 'er_cache' ||
+          newViewTemplate === 'er_event') && (
+          <select
+            data-testid="left-nav-new-data-target"
+            value={effectiveDataTargetId}
+            onChange={(e) => setNewDataTargetId(e.target.value)}
+            className={`w-full rounded border px-1.5 py-1 font-mono text-[10.5px] outline-none ${inputClass}`}
+          >
+            <option value="__auto__">
+              {newViewTemplate === 'er_cache'
+                ? '+ 自动新建缓存容器并联动架构'
+                : newViewTemplate === 'er_event'
+                  ? '+ 自动新建消息队列并联动架构'
+                  : '+ 自动新建数据库并联动架构'}
+            </option>
+            {dataContainerCandidates.map((ent) => (
+              <option key={ent.id} value={ent.id}>
+                关联容器：{ent.name}
+              </option>
+            ))}
+          </select>
+        )}
+        {newViewTemplate === 'flow' && (
+          <select
+            data-testid="left-nav-new-seq-flow"
+            value={effectiveSeqFlowId}
+            onChange={(e) => setNewSeqFlowId(e.target.value)}
+            className={`w-full rounded border px-1.5 py-1 font-mono text-[10.5px] outline-none ${inputClass}`}
+          >
+            <option value="__new__">+ 新建同名业务链路</option>
+            {allFlowsList.map((fl) => (
+              <option key={fl.id} value={fl.id}>
+                绑定已有链路：{fl.name} ({fl.steps.length}步)
+              </option>
+            ))}
+          </select>
+        )}
+        {(newViewTemplate === 'architecture' || newViewTemplate === 'er_lineage') && (
+          <div className={`px-0.5 text-[10px] leading-snug ${mutedText}`}>
+            {newViewTemplate === 'architecture'
+              ? '创建后自动挂载模型中已有服务、网关与存储并排版'
+              : '创建后自动挂载全部关系表、缓存键与事件契约'}
+          </div>
         )}
         <div className="flex items-center gap-1">
           <select
@@ -1002,6 +1265,7 @@ export function ViewsTabPane({
             onChange={(e) => {
               const v = e.target.value as NewViewTemplateId;
               setNewViewTemplate(v);
+              setNewDataTargetId('');
             }}
             className={`min-w-0 flex-1 rounded border px-1.5 py-1 font-mono text-[10.5px] outline-none ${inputClass}`}
           >
@@ -1016,63 +1280,7 @@ export function ViewsTabPane({
           <button
             type="button"
             data-testid="left-nav-new-view-submit"
-            onClick={() => {
-              const trimmedName = newViewName.trim();
-              if (newViewTemplate === 'arch_l2') {
-                const domEnt =
-                  effectiveL2DomainId !== ''
-                    ? workspace.model.entities[effectiveL2DomainId]
-                    : undefined;
-                const resolvedName =
-                  trimmedName !== ''
-                    ? trimmedName
-                    : domEnt !== undefined
-                      ? domEnt.name
-                      : 'L2 域架构';
-                const opts: { name: string; kind: ViewKind; rootEntityId?: string } = {
-                  name: resolvedName,
-                  kind: 'architecture',
-                };
-                if (domEnt !== undefined) {
-                  opts.rootEntityId = domEnt.id;
-                }
-                createView(opts);
-                setNewViewName('');
-                return;
-              }
-              if (trimmedName === '') return;
-              const opts: {
-                name: string;
-                kind: ViewKind;
-                dataModelKind?: DataModelKind;
-                defaultFlowId?: string;
-              } = {
-                name: trimmedName,
-                kind:
-                  newViewTemplate === 'architecture'
-                    ? 'architecture'
-                    : newViewTemplate === 'flow'
-                      ? 'flow'
-                      : 'er',
-              };
-              if (newViewTemplate === 'er_relational') {
-                opts.dataModelKind = 'relational';
-              } else if (newViewTemplate === 'er_cache') {
-                opts.dataModelKind = 'cache';
-              } else if (newViewTemplate === 'er_event') {
-                opts.dataModelKind = 'event';
-              } else if (newViewTemplate === 'er_lineage') {
-                opts.dataModelKind = 'lineage';
-              }
-              if (newViewTemplate === 'flow') {
-                const fallbackFlowId = activeFlowId ?? firstFlow?.id;
-                if (fallbackFlowId !== undefined) {
-                  opts.defaultFlowId = fallbackFlowId;
-                }
-              }
-              createView(opts);
-              setNewViewName('');
-            }}
+            onClick={handleCreateNewView}
             className="inline-flex shrink-0 items-center gap-1 rounded border border-sky-500/40 bg-sky-500/15 px-2.5 py-1 font-mono text-[10.5px] text-sky-400 hover:bg-sky-500/25"
           >
             <Plus className="h-3 w-3" />

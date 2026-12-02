@@ -1,4 +1,4 @@
-import { GripVertical, Route } from 'lucide-react';
+import { GripVertical, Route, UserPlus } from 'lucide-react';
 import { getViewRuleProfile } from '../../../core/engine/viewRules';
 import type { EntityKind } from '../../../core/schema/types';
 import {
@@ -32,6 +32,9 @@ export function PaletteTabPane({
   const sequencePreviewMode = useWorkspaceStore((s) => s.sequencePreviewMode);
   const createEntityAtPosition = useWorkspaceStore((s) => s.createEntityAtPosition);
   const selectLeftNavTab = useWorkspaceStore((s) => s.selectLeftNavTab);
+  const setSequenceParticipantPickerOpen = useWorkspaceStore(
+    (s) => s.setSequenceParticipantPickerOpen,
+  );
 
   const activeView = workspace.views[activeViewId];
   const q = query.trim().toLowerCase();
@@ -175,23 +178,35 @@ export function PaletteTabPane({
           </div>
           <p className={`mt-1 text-[10.5px] leading-relaxed ${mutedText}`}>
             {isSequenceContext
-              ? '时序图生命线由业务链路步骤自动派生，不可手动拖放实体；请通过接口或业务链路编排。'
+              ? '时序图支持复用已有实体或直接新建参与者生命线，再通过拖线或编排步骤构建调用链路。'
               : ruleProfile.ruleSummary}
           </p>
         </div>
       )}
 
       {isSequenceContext ? (
-        <div className={`rounded-xl border border-dashed p-3 text-center ${borderClass}`}>
-          <div className={`text-[11px] ${mutedText}`}>前往「业务链路」选择或编排接口时序步骤</div>
-          <button
-            type="button"
-            onClick={() => selectLeftNavTab('flows')}
-            className="mt-2 inline-flex items-center gap-1 rounded-lg border border-sky-500/40 bg-sky-500/15 px-2.5 py-1 font-mono text-[10.5px] text-sky-400 hover:bg-sky-500/25"
-          >
-            <Route className="h-3 w-3" />
-            <span>切换至业务链路</span>
-          </button>
+        <div className={`space-y-2 rounded-xl border border-dashed p-3 text-center ${borderClass}`}>
+          <div className={`text-[11px] ${mutedText}`}>
+            直接添加 / 新建参与者生命线，或切换至「业务链路」管理时序步骤
+          </div>
+          <div className="flex flex-wrap items-center justify-center gap-1.5">
+            <button
+              type="button"
+              onClick={() => setSequenceParticipantPickerOpen(true)}
+              className="inline-flex items-center gap-1 rounded-lg bg-sky-500 px-2.5 py-1 font-mono text-[10.5px] font-semibold text-slate-950 hover:bg-sky-400"
+            >
+              <UserPlus className="h-3 w-3" />
+              <span>添加 / 新建参与者</span>
+            </button>
+            <button
+              type="button"
+              onClick={() => selectLeftNavTab('flows')}
+              className="inline-flex items-center gap-1 rounded-lg border border-sky-500/40 bg-sky-500/15 px-2.5 py-1 font-mono text-[10.5px] text-sky-400 hover:bg-sky-500/25"
+            >
+              <Route className="h-3 w-3" />
+              <span>业务链路</span>
+            </button>
+          </div>
         </div>
       ) : (
         <>

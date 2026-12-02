@@ -5,12 +5,45 @@
 
 import { ID_PATTERN } from './constants';
 import { createSeedWorkspace } from './seedWorkspace';
-import type { WorkspaceState } from './types';
+import type { Entity, Flow, Relation, ViewDocument, ViewKind, WorkspaceState } from './types';
 
 export type ProjectTemplateId =
   | 'blank'
   | 'commerce_microservices'
   | 'saas_multi_tenant';
+
+export interface BlankCanvasOption {
+  kind: ViewKind;
+  name: string;
+  badge: string;
+  description: string;
+}
+
+export const BLANK_CANVAS_OPTIONS: readonly BlankCanvasOption[] = [
+  {
+    kind: 'architecture',
+    name: '架构图',
+    badge: 'ARCH',
+    description: 'L1 / L2 系统拓扑、业务域边界与服务调用连线',
+  },
+  {
+    kind: 'er',
+    name: '数据模型 (ER)',
+    badge: 'ER',
+    description: '表结构字段、主外键关系与 SQL DDL 双向同步',
+  },
+  {
+    kind: 'flow',
+    name: '时序图',
+    badge: 'SEQ',
+    description: '参与者生命线、同步/异步消息与并发/降级片段',
+  },
+];
+
+export interface CreateWorkspaceOptions {
+  /** 仅当 templateId === 'blank' 时生效：指定初始创建的画布类型（支持单选或多选，默认 ['architecture']） */
+  canvasKinds?: readonly ViewKind[];
+}
 
 export interface ProjectTemplateMeta {
   id: ProjectTemplateId;
@@ -62,13 +95,198 @@ function toWorkspaceId(name: string): string {
   return ID_PATTERN.test(candidate) ? candidate : 'ws_project';
 }
 
-function createBlankWorkspace(name: string, description?: string): WorkspaceState {
+function createBlankWorkspace(
+  name: string,
+  description?: string,
+  canvasKinds?: readonly ViewKind[],
+): WorkspaceState {
+  const validKinds: ViewKind[] = [];
+  if (canvasKinds !== undefined) {
+    for (const kind of canvasKinds) {
+      if (
+        (kind === 'architecture' || kind === 'er' || kind === 'flow') &&
+        !validKinds.includes(kind)
+      ) {
+        validKinds.push(kind);
+      }
+    }
+  }
+  const selectedKinds: ViewKind[] =
+    validKinds.length > 0 ? validKinds : ['architecture'];
+
+  const hasArch = selectedKinds.includes('architecture');
+  const hasEr = selectedKinds.includes('er');
+  const hasFlow = selectedKinds.includes('flow');
+
+  const entities: Record<string, Entity> = {};
+  const relations: Record<string, Relation> = {};
+  const flows: Record<string, Flow> = {};
+  const views: Record<string, ViewDocument> = {};
+
+  if (hasArch || hasFlow) {
+    entities['svc_core'] = {
+      id: 'svc_core',
+      kind: 'service',
+      name: 'Core Service',
+      summary: '选中后按 Tab 快速派生下游节点，或右键空白处新建实体',
+      tech: ['TypeScript'],
+      spec: {
+        runtime: 'Node.js',
+        deployKind: 'Stateless',
+        tier: 'P1',
+      },
+      members: [
+        { id: 'ep_health', name: 'GET /health', kind: 'endpoint', idempotent: true },
+      ],
+    };
+  }
+
+  if (hasFlow) {
+    entities['gw_api'] = {
+      id: 'gw_api',
+      kind: 'gateway',
+      name: 'API Gateway',
+      summary: '统一入口网关，负责路由分发与鉴权',
+      tech: ['HTTP/2'],
+      spec: {
+        runtime: 'Envoy',
+        authMode: 'JWT',
+      },
+      members: [
+        { id: 'ep_api_entry', name: 'POST /v1/requests', kind: 'endpoint', idempotent: false },
+      ],
+    };
+    relations['rel_api_to_core'] = {
+      id: 'rel_api_to_core',
+      kind: 'sync',
+      source: { entityId: 'gw_api', memberId: 'ep_api_entry' },
+      target: { entityId: 'svc_core', memberId: 'ep_health' },
+      protocol: 'HTTP/2',
+      label: '请求处理',
+    };
+    flows['flow_main'] = {
+      id: 'flow_main',
+      name: '核心业务时序',
+      description: '可继续在顶部点击「+ 参与者」「+ 消息」或「编排」扩展调用步骤',
+      steps: [
+        {
+          order: 1,
+          relationId: 'rel_api_to_core',
+          note: '网关转发请求至核心服务',
+        },
+      ],
+    };
+  }
+
+  if (hasEr) {
+    entities['db_main'] = {
+      id: 'db_main',
+      kind: 'database',
+      name: 'Main Database',
+      summary: '核心业务关系型数据库',
+      tech: ['PostgreSQL 16'],
+      spec: {
+        engine: 'PostgreSQL 16',
+        topology: 'Primary-Replica',
+      },
+    };
+    entities['tbl_items'] = {
+      id: 'tbl_items',
+      kind: 'table',
+      name: 'items',
+      parentId: 'db_main',
+      summary: '示例数据表（可在右侧检查器或底部 SQL DDL 抽屉继续增改表结构）',
+      spec: {
+        schemaName: 'public',
+        tableKind: 'entity',
+      },
+      members: [
+        { id: 'col_items_id', name: 'id', kind: 'column', dataType: 'BIGINT', constraints: ['PK', 'NN'] },
+        { id: 'col_items_name', name: 'name', kind: 'column', dataType: 'VARCHAR(128)', constraints: ['NN'] },
+        { id: 'col_items_created_at', name: 'created_at', kind: 'column', dataType: 'TIMESTAMPTZ', constraints: ['NN'] },
+      ],
+    };
+    if (hasFlow && flows['flow_main'] !== undefined) {
+      relations['rel_core_to_db'] = {
+        id: 'rel_core_to_db',
+        kind: 'data_rw',
+        source: { entityId: 'svc_core' },
+        target: { entityId: 'db_main' },
+        protocol: 'SQL',
+        label: '读写 items',
+      };
+      flows['flow_main'].steps.push({
+        order: 2,
+        relationId: 'rel_core_to_db',
+        note: '持久化写入业务主库',
+      });
+    }
+  }
+
+  if (hasArch) {
+    const archNodes: ViewDocument['nodes'] = {};
+    if (hasFlow) {
+      archNodes['gw_api'] = { x: 140, y: 240 };
+      archNodes['svc_core'] = { x: 460, y: 240 };
+      if (hasEr) {
+        archNodes['db_main'] = { x: 780, y: 240 };
+      }
+    } else if (hasEr) {
+      archNodes['svc_core'] = { x: 260, y: 240 };
+      archNodes['db_main'] = { x: 600, y: 240 };
+    } else {
+      archNodes['svc_core'] = { x: 420, y: 240 };
+    }
+    views['view_l1_system'] = {
+      schemaVersion: '0.2',
+      id: 'view_l1_system',
+      name: 'L1 系统上下文',
+      kind: 'architecture',
+      consolidateEdges: true,
+      nodes: archNodes,
+    };
+  }
+
+  if (hasEr) {
+    views['view_er_main'] = {
+      schemaVersion: '0.2',
+      id: 'view_er_main',
+      name: '数据模型 · ER',
+      kind: 'er',
+      dataModelKind: 'relational',
+      rootEntityId: 'db_main',
+      nodes: {
+        tbl_items: { x: 360, y: 180 },
+      },
+    };
+  }
+
+  if (hasFlow) {
+    views['view_seq_main'] = {
+      schemaVersion: '0.2',
+      id: 'view_seq_main',
+      name: '核心业务时序',
+      kind: 'flow',
+      defaultFlowId: 'flow_main',
+      lifelineOrder: hasEr ? ['gw_api', 'svc_core', 'db_main'] : ['gw_api', 'svc_core'],
+      nodes: {},
+    };
+  }
+
+  const viewIdByKind: Record<ViewKind, string> = {
+    architecture: 'view_l1_system',
+    er: 'view_er_main',
+    flow: 'view_seq_main',
+  };
+  const firstKind = selectedKinds[0] ?? 'architecture';
+  const defaultViewId = viewIdByKind[firstKind];
+
   const ws: WorkspaceState = {
     config: {
       schemaVersion: '0.2',
       id: toWorkspaceId(name),
       name,
-      defaultViewId: 'view_l1_system',
+      defaultViewId,
       preferences: {
         theme: 'dark',
         styleMode: 'engineering',
@@ -77,38 +295,11 @@ function createBlankWorkspace(name: string, description?: string): WorkspaceStat
     },
     model: {
       schemaVersion: '0.2',
-      entities: {
-        svc_core: {
-          id: 'svc_core',
-          kind: 'service',
-          name: 'Core Service',
-          summary: '选中后按 Tab 快速派生下游节点，或右键空白处新建实体',
-          tech: ['TypeScript'],
-          spec: {
-            runtime: 'Node.js',
-            deployKind: 'Stateless',
-            tier: 'P1',
-          },
-          members: [
-            { id: 'ep_health', name: 'GET /health', kind: 'endpoint', idempotent: true },
-          ],
-        },
-      },
-      relations: {},
-      flows: {},
+      entities,
+      relations,
+      flows,
     },
-    views: {
-      view_l1_system: {
-        schemaVersion: '0.2',
-        id: 'view_l1_system',
-        name: 'L1 系统上下文',
-        kind: 'architecture',
-        consolidateEdges: true,
-        nodes: {
-          svc_core: { x: 420, y: 240 },
-        },
-      },
-    },
+    views,
   };
 
   if (description !== undefined && description.trim() !== '') {
@@ -393,6 +584,7 @@ export function createWorkspaceFromTemplate(
   templateId: ProjectTemplateId,
   projectName?: string,
   description?: string,
+  options?: CreateWorkspaceOptions,
 ): WorkspaceState {
   const trimmedName = projectName?.trim();
   switch (templateId) {
@@ -402,6 +594,7 @@ export function createWorkspaceFromTemplate(
           ? trimmedName
           : 'New Architecture Project',
         description,
+        options?.canvasKinds,
       );
     case 'saas_multi_tenant':
       return createSaasMultiTenantWorkspace(

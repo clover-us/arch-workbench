@@ -24,7 +24,7 @@ import {
 } from '../../core/engine/sequenceLayout';
 import { resolveEntityDomain } from '../../core/engine/viewSyncTree';
 import { ENTITY_ACCENT_COLORS } from '../../core/schema/constants';
-import type { FlowLoopKind, FlowStepLoop, RelationKind } from '../../core/schema/types';
+import type { EntityKind, FlowLoopKind, FlowStepLoop, RelationKind } from '../../core/schema/types';
 import { useWorkspaceStore } from '../../store/useWorkspaceStore';
 import { getZoomFactorForSensitivity } from '../../utils/appPreferences';
 
@@ -200,6 +200,8 @@ export function SequenceViewCanvas({
   const setFlowEditorOpen = useWorkspaceStore((s) => s.setFlowEditorOpen);
   const setSequencePreviewMode = useWorkspaceStore((s) => s.setSequencePreviewMode);
   const createView = useWorkspaceStore((s) => s.createView);
+  const createFlow = useWorkspaceStore((s) => s.createFlow);
+  const createModelEntity = useWorkspaceStore((s) => s.createModelEntity);
   const updateActiveView = useWorkspaceStore((s) => s.updateActiveView);
   const updateRelation = useWorkspaceStore((s) => s.updateRelation);
   const updateFlowStep = useWorkspaceStore((s) => s.updateFlowStep);
@@ -248,6 +250,11 @@ export function SequenceViewCanvas({
   const sequenceQuickStepNonce = useWorkspaceStore((s) => s.sequenceQuickStepNonce);
   const sequenceSaveViewNonce = useWorkspaceStore((s) => s.sequenceSaveViewNonce);
   const [participantQuery, setParticipantQuery] = useState('');
+  const [newParticipantKind, setNewParticipantKind] = useState<
+    'service' | 'gateway' | 'database' | 'cache' | 'queue' | 'external'
+  >('service');
+  const [newParticipantName, setNewParticipantName] = useState('');
+  const [newParticipantDomainId, setNewParticipantDomainId] = useState('');
   const [hoveredLifeline, setHoveredLifeline] = useState<{
     entityId: string;
     worldY: number;
@@ -402,15 +409,18 @@ export function SequenceViewCanvas({
     draggedOut: boolean;
   } | null>(null);
 
-  // 切换 Flow 时清空暂存参与者与编辑态
+  // 切换 Flow 时清空暂存参与者与编辑态（跳过首次挂载，保留新建空时序视图时主动拉起的参与者选择器）
+  const prevResolvedFlowIdRef = useRef<string | null>(resolvedFlowId);
   useEffect(() => {
+    if (prevResolvedFlowIdRef.current === resolvedFlowId) return;
+    prevResolvedFlowIdRef.current = resolvedFlowId;
     setStagedParticipantIds([]);
     setParticipantPickerOpen(false);
     setEditingMsg(null);
     setPostDropEdit(null);
     setQuickStepDraft(null);
     setContextMenu(null);
-  }, [resolvedFlowId]);
+  }, [resolvedFlowId, setParticipantPickerOpen]);
 
   // 时序画布快捷键（含 Undo/Redo/Zen/Esc，严格遵守输入框焦点与模态弹窗静音）
   useEffect(() => {
@@ -499,6 +509,40 @@ export function SequenceViewCanvas({
     }
     return computeSequenceLayout(effectiveModel, resolvedFlow, opts);
   }, [activeParticipantOrder, effectiveModel, resolvedFlow, expandedSubFlowKeys, stagedParticipantIds]);
+
+  const domainEntities = useMemo(
+    () =>
+      Object.values(workspace.model.entities)
+        .filter((e) => e.kind === 'domain')
+        .sort((a, b) => a.name.localeCompare(b.name)),
+    [workspace.model.entities],
+  );
+
+  const handleCreateAndStageParticipant = useCallback((): void => {
+    const resolvedName = newParticipantName.trim() || participantQuery.trim();
+    const payload: { kind: EntityKind; name?: string; parentId?: string } = {
+      kind: newParticipantKind,
+    };
+    if (resolvedName !== '') {
+      payload.name = resolvedName;
+    }
+    if (newParticipantDomainId !== '') {
+      payload.parentId = newParticipantDomainId;
+    }
+    const createdId = createModelEntity(payload);
+    if (createdId === null) return;
+    setStagedParticipantIds((prev) => (prev.includes(createdId) ? prev : [...prev, createdId]));
+    setNewParticipantName('');
+    setParticipantQuery('');
+    setParticipantPickerOpen(false);
+  }, [
+    createModelEntity,
+    newParticipantDomainId,
+    newParticipantKind,
+    newParticipantName,
+    participantQuery,
+    setParticipantPickerOpen,
+  ]);
 
   const availableParticipants = useMemo(() => {
     const existing = new Set((layout?.lifelines ?? []).map((l) => l.entityId));
@@ -2572,11 +2616,11 @@ export function SequenceViewCanvas({
         </div>
       )}
 
-      {/* 「+ 添加参与者」浮层选择器（正对顶栏正中央「参与者」按钮下方弹出） */}
+      {/* 「+ 添加参与者」浮层选择器（支持复用已有模型实体或直接新建参与者生命线） */}
       {participantPickerOpen && (
         <div
           data-testid="seq-participant-picker"
-          className={`fixed left-1/2 top-[48px] z-40 w-[268px] -translate-x-1/2 rounded-xl border p-2.5 text-xs shadow-2xl backdrop-blur-xl ${
+          className={`fixed left-1/2 top-[48px] z-40 w-[312px] -translate-x-1/2 rounded-xl border p-3 text-xs shadow-2xl backdrop-blur-xl ${
             isDark
               ? 'border-[#1F2937] bg-[#111827] text-slate-200'
               : 'border-slate-200 bg-white text-slate-800'
@@ -2596,24 +2640,26 @@ export function SequenceViewCanvas({
             </button>
           </div>
           <div className="relative mb-2 flex items-center">
-            <Search className="pointer-events-none absolute left-2 h-3.5 w-3.5 opacity-50" />
+            <Search className="pointer-events-none absolute left-2.5 h-3.5 w-3.5 opacity-50" />
             <input
               type="text"
               autoFocus
               value={participantQuery}
               onChange={(e) => setParticipantQuery(e.target.value)}
-              placeholder="搜索服务 / DB / MQ / 组件…"
-              className={`w-full rounded-lg border py-1 pl-7 pr-2 text-[11px] outline-none ${
+              placeholder="搜索已有实体，或输入新名称…"
+              className={`w-full rounded-lg border py-1.5 pl-8 pr-2 text-[11px] outline-none ${
                 isDark
                   ? 'border-slate-700 bg-[#0B0F17] text-slate-100'
                   : 'border-slate-300 bg-slate-50 text-slate-900'
               }`}
             />
           </div>
-          <div className="max-h-56 space-y-1 overflow-y-auto">
+          <div className="max-h-44 space-y-1 overflow-y-auto">
             {availableParticipants.length === 0 ? (
-              <div className="py-4 text-center text-[11px] opacity-60">
-                所有模型实体已在画布中，或无匹配项
+              <div className="py-2.5 text-center text-[11px] opacity-60">
+                {participantQuery.trim() !== ''
+                  ? `未找到「${participantQuery.trim()}」，可在下方直接新建`
+                  : '已有模型实体均已在画布中，可在下方直接新建'}
               </div>
             ) : (
               availableParticipants.map(({ entity: ent, domainName }) => (
@@ -2644,7 +2690,7 @@ export function SequenceViewCanvas({
                       <span
                         className={`max-w-[72px] truncate rounded px-1 py-0.5 font-mono text-[8.5px] ${
                           isDark
-                            ? 'bg-purple-500/18 text-purple-300'
+                            ? 'bg-purple-500/20 text-purple-300'
                             : 'bg-purple-100 text-purple-700'
                         }`}
                         title={`所属业务域：${domainName}`}
@@ -2659,6 +2705,105 @@ export function SequenceViewCanvas({
                 </button>
               ))
             )}
+          </div>
+
+          {/* 直接新建参与者并加入当前时序画布（支持无架构图时独立建图与跨视图同步） */}
+          <div
+            data-testid="seq-create-participant-section"
+            className={`mt-2.5 border-t pt-2.5 ${
+              isDark ? 'border-slate-800' : 'border-slate-200'
+            }`}
+          >
+            <div className="mb-1.5 flex items-center justify-between text-[10px] font-medium opacity-70">
+              <span>新建参与者并加入画布</span>
+              <span className="font-mono text-[9.5px] opacity-80">同步写入模型</span>
+            </div>
+            <div className="mb-2 grid grid-cols-3 gap-1">
+              {(
+                [
+                  { kind: 'service', label: '服务' },
+                  { kind: 'gateway', label: '网关' },
+                  { kind: 'database', label: '数据库' },
+                  { kind: 'cache', label: '缓存' },
+                  { kind: 'queue', label: '队列' },
+                  { kind: 'external', label: '外部' },
+                ] as const
+              ).map((opt) => {
+                const active = newParticipantKind === opt.kind;
+                return (
+                  <button
+                    key={opt.kind}
+                    type="button"
+                    data-testid={`seq-new-participant-kind-${opt.kind}`}
+                    onClick={() => setNewParticipantKind(opt.kind)}
+                    className={`flex items-center justify-center gap-1.5 rounded-lg border px-2 py-1 text-[10.5px] font-medium transition ${
+                      active
+                        ? 'border-sky-500/60 bg-sky-500/15 text-sky-400'
+                        : isDark
+                          ? 'border-slate-800 bg-[#0B0F17]/70 text-slate-400 hover:border-slate-700 hover:text-slate-200'
+                          : 'border-slate-200 bg-slate-50 text-slate-600 hover:border-slate-300 hover:text-slate-900'
+                    }`}
+                  >
+                    <span
+                      className="h-2 w-2 shrink-0 rounded-full"
+                      style={{ backgroundColor: ENTITY_ACCENT_COLORS[opt.kind] }}
+                    />
+                    <span>{opt.label}</span>
+                  </button>
+                );
+              })}
+            </div>
+            {domainEntities.length > 0 && (
+              <select
+                value={newParticipantDomainId}
+                onChange={(e) => setNewParticipantDomainId(e.target.value)}
+                className={`mb-2 w-full rounded-lg border px-2 py-1 font-mono text-[10.5px] outline-none ${
+                  isDark
+                    ? 'border-slate-700 bg-[#0B0F17] text-slate-200'
+                    : 'border-slate-300 bg-slate-50 text-slate-800'
+                }`}
+              >
+                <option value="">所属域：公共 / 域外</option>
+                {domainEntities.map((dom) => (
+                  <option key={dom.id} value={dom.id}>
+                    所属域：{dom.name}
+                  </option>
+                ))}
+              </select>
+            )}
+            <div className="flex items-center gap-1.5">
+              <input
+                type="text"
+                data-testid="seq-new-participant-name-input"
+                value={newParticipantName}
+                onChange={(e) => setNewParticipantName(e.target.value)}
+                onKeyDown={(e) => {
+                  if (e.key === 'Enter') {
+                    e.preventDefault();
+                    handleCreateAndStageParticipant();
+                  }
+                }}
+                placeholder={
+                  participantQuery.trim() !== ''
+                    ? participantQuery.trim()
+                    : '输入名称（可留空自动命名）…'
+                }
+                className={`min-w-0 flex-1 rounded-lg border px-2.5 py-1 text-[11px] outline-none ${
+                  isDark
+                    ? 'border-slate-700 bg-[#0B0F17] text-slate-100'
+                    : 'border-slate-300 bg-slate-50 text-slate-900'
+                }`}
+              />
+              <button
+                type="button"
+                data-testid="seq-create-participant-btn"
+                onClick={handleCreateAndStageParticipant}
+                className="inline-flex shrink-0 items-center gap-1 rounded-lg bg-sky-500 px-2.5 py-1 text-[11px] font-semibold text-slate-950 transition hover:bg-sky-400"
+              >
+                <Plus className="h-3.5 w-3.5" />
+                <span>新建</span>
+              </button>
+            </div>
           </div>
         </div>
       )}
@@ -3594,10 +3739,32 @@ export function SequenceViewCanvas({
               : `链路「${resolvedFlow.name}」尚无调用步骤`}
           </div>
           <div className="mt-1 text-xs opacity-70">
-            在编排面板添加步骤，或在架构图上开启录制模式点选连线，即可自动派生交互时序图。
+            {resolvedFlow === undefined
+              ? '先创建一条业务链路，再点击顶部「参与者」与「+ 消息」即可直接起草时序图。'
+              : '点击「添加参与者」可直接挑选或新建服务/DB/MQ 生命线，再拖线或点「+ 消息」编排步骤。'}
           </div>
           <div className="mt-4 flex flex-wrap items-center justify-center gap-2">
-            {resolvedFlow !== undefined && (
+            {resolvedFlow === undefined ? (
+              <button
+                type="button"
+                data-testid="seq-empty-create-flow-btn"
+                onClick={() => {
+                  const newFlowId = createFlow({ name: '新业务时序' });
+                  setActiveFlow(newFlowId);
+                  if (!isTransientPreview && activeView?.kind === 'flow') {
+                    updateActiveView(
+                      (prev) => ({ ...prev, defaultFlowId: newFlowId }),
+                      '绑定新建业务链路',
+                    );
+                  }
+                  setParticipantPickerOpen(true);
+                }}
+                className="inline-flex items-center gap-1.5 rounded-lg bg-sky-500 px-3 py-1.5 font-mono text-xs font-semibold text-slate-950 hover:bg-sky-400"
+              >
+                <Plus className="h-3.5 w-3.5" />
+                <span>新建业务链路并起草</span>
+              </button>
+            ) : (
               <>
                 <button
                   type="button"
@@ -3628,7 +3795,7 @@ export function SequenceViewCanvas({
                 className="inline-flex items-center gap-1.5 rounded-lg border border-slate-600/50 px-3 py-1.5 font-mono text-xs hover:bg-slate-500/15"
               >
                 <ArrowLeft className="h-3.5 w-3.5" />
-                <span>返回架构图录制</span>
+                <span>{activeView?.kind === 'er' ? '返回数据视图' : '返回架构图录制'}</span>
               </button>
             )}
           </div>

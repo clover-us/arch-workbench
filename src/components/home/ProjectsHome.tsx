@@ -6,11 +6,13 @@ import {
   Boxes,
   Check,
   Cpu,
+  Database,
   Download,
   FolderKanban,
   FolderOpen,
   GitFork,
   HardDrive,
+  Layers,
   LayoutTemplate,
   Menu,
   Moon,
@@ -23,12 +25,15 @@ import {
   Settings,
   Sun,
   Trash2,
+  Workflow,
   X,
 } from 'lucide-react';
 import {
+  BLANK_CANVAS_OPTIONS,
   PROJECT_TEMPLATES,
   type ProjectTemplateId,
 } from '../../core/schema/projectTemplates';
+import type { ViewKind } from '../../core/schema/types';
 import { useWorkspaceStore } from '../../store/useWorkspaceStore';
 import type { ProjectEntry } from '../../utils/projectRegistry';
 import { isTauriDesktopRuntime } from '../../utils/tauriBridge';
@@ -86,14 +91,21 @@ export function ProjectsHome() {
 
   // 新建项目 / 模板弹窗 & 独立导入弹窗
   const [createOpen, setCreateOpen] = useState(false);
+  const [createMode, setCreateMode] = useState<'blank' | 'template'>('blank');
   const [importOpen, setImportOpen] = useState(false);
   const [newName, setNewName] = useState('');
   const [newDesc, setNewDesc] = useState('');
   const [newTemplate, setNewTemplate] = useState<ProjectTemplateId>('commerce_microservices');
+  const [selectedCanvasKinds, setSelectedCanvasKinds] = useState<ViewKind[]>(['architecture']);
   const [newStorageMode, setNewStorageMode] = useState<'local' | 'sandbox'>(
     isDesktop ? appPreferences.defaultStorageMode : 'sandbox',
   );
   const [creating, setCreating] = useState(false);
+
+  const nonBlankTemplates = useMemo(
+    () => PROJECT_TEMPLATES.filter((t) => t.id !== 'blank'),
+    [],
+  );
 
   // 点击外部关闭卡片菜单或左上角菜单
   useEffect(() => {
@@ -185,17 +197,33 @@ export function ProjectsHome() {
   };
 
   const openCreateModal = (tplId: ProjectTemplateId): void => {
+    const isBlank = tplId === 'blank';
     const tpl = PROJECT_TEMPLATES.find((t) => t.id === tplId);
-    setNewTemplate(tplId);
+    setCreateMode(isBlank ? 'blank' : 'template');
+    setNewTemplate(isBlank ? 'blank' : tplId);
+    setSelectedCanvasKinds(['architecture']);
     setNewName(tpl?.defaultProjectName ?? '未命名架构项目');
     setNewDesc('');
     setNewStorageMode(isDesktop ? appPreferences.defaultStorageMode : 'sandbox');
     setCreateOpen(true);
   };
 
+  const toggleCanvasKind = (kind: ViewKind): void => {
+    setSelectedCanvasKinds((prev) => {
+      if (prev.includes(kind)) {
+        if (prev.length <= 1) return prev;
+        return prev.filter((k) => k !== kind);
+      }
+      const order: ViewKind[] = ['architecture', 'er', 'flow'];
+      const nextSet = new Set<ViewKind>([...prev, kind]);
+      return order.filter((k) => nextSet.has(k));
+    });
+  };
+
   const handleCreateSubmit = async (): Promise<void> => {
     const trimmed = newName.trim();
     if (trimmed === '') return;
+    if (createMode === 'blank' && selectedCanvasKinds.length === 0) return;
     setCreating(true);
     setNotice(null);
     try {
@@ -203,10 +231,16 @@ export function ProjectsHome() {
         name: string;
         description?: string;
         templateId: ProjectTemplateId;
+        canvasKinds?: ViewKind[];
+        tags?: string[];
       } = {
         name: trimmed,
-        templateId: newTemplate,
+        templateId: createMode === 'blank' ? 'blank' : newTemplate,
       };
+      if (createMode === 'blank') {
+        payload.canvasKinds = [...selectedCanvasKinds];
+        payload.tags = [...selectedCanvasKinds];
+      }
       if (newDesc.trim() !== '') {
         payload.description = newDesc.trim();
       }
@@ -287,8 +321,8 @@ export function ProjectsHome() {
               backgroundImage: [
                 // 右上柔滑紫罗兰氛围主光源（5 级指数衰减，彻底消除生硬圆边）
                 'radial-gradient(ellipse 62% 52% at 68% -4%, rgba(124, 92, 230, 0.26) 0%, rgba(98, 70, 196, 0.14) 24%, rgba(64, 45, 136, 0.055) 48%, rgba(28, 20, 62, 0.015) 68%, rgba(10, 10, 17, 0) 86%)',
-                // Hero 图标后方极轻天青呼应微光
-                'radial-gradient(ellipse 36% 28% at 48% 18%, rgba(56, 189, 248, 0.085) 0%, rgba(56, 189, 248, 0.025) 45%, rgba(10, 10, 17, 0) 78%)',
+                // Hero 图标后方极轻天青呼应微光（随视觉重心居中偏上落位）
+                'radial-gradient(ellipse 40% 32% at 50% 34%, rgba(56, 189, 248, 0.085) 0%, rgba(56, 189, 248, 0.025) 45%, rgba(10, 10, 17, 0) 78%)',
                 // 左下深靛氛围托底光
                 'radial-gradient(ellipse 56% 48% at 24% 106%, rgba(88, 66, 176, 0.20) 0%, rgba(56, 42, 118, 0.08) 38%, rgba(10, 10, 17, 0) 76%)',
               ].join(', '),
@@ -316,9 +350,9 @@ export function ProjectsHome() {
                 'radial-gradient(rgba(255, 255, 255, 0.085) 1px, transparent 1px)',
               backgroundSize: '26px 26px',
               maskImage:
-                'radial-gradient(ellipse 62% 52% at 50% 28%, rgba(0,0,0,0.9) 0%, rgba(0,0,0,0.25) 55%, transparent 100%)',
+                'radial-gradient(ellipse 68% 58% at 50% 42%, rgba(0,0,0,0.9) 0%, rgba(0,0,0,0.28) 55%, transparent 100%)',
               WebkitMaskImage:
-                'radial-gradient(ellipse 62% 52% at 50% 28%, rgba(0,0,0,0.9) 0%, rgba(0,0,0,0.25) 55%, transparent 100%)',
+                'radial-gradient(ellipse 68% 58% at 50% 42%, rgba(0,0,0,0.9) 0%, rgba(0,0,0,0.28) 55%, transparent 100%)',
             }}
           />
           <svg className="absolute inset-0 h-full w-full opacity-[0.03]">
@@ -607,11 +641,14 @@ export function ProjectsHome() {
         </div>
       </header>
 
-      {/* 主内容滚动区 */}
-      <div className="relative z-10 flex-1 overflow-y-auto px-6 pb-24 pt-12">
-        <div className="mx-auto flex w-full max-w-[980px] flex-col items-center">
-          {/* 居中 Hero 品牌区 */}
-          <div className="flex flex-col items-center text-center">
+      {/* 主内容滚动区：少量项目时按光学黄金比例垂直居中（略偏上），项目增多时平滑回落正常滚动 */}
+      <div className="relative z-10 flex-1 overflow-y-auto px-6">
+        <div className="mx-auto flex min-h-full w-full max-w-[980px] flex-col">
+          <div aria-hidden="true" className="min-h-[36px] shrink-0" style={{ flexGrow: 0.72 }} />
+
+          <div className="flex w-full flex-col items-center">
+            {/* 居中 Hero 品牌区 */}
+            <div className="flex flex-col items-center text-center">
             <div className="flex items-center gap-3.5">
               <div
                 className={`relative flex h-11 w-11 items-center justify-center overflow-hidden rounded-2xl border ${
@@ -660,8 +697,8 @@ export function ProjectsHome() {
             </p>
           </div>
 
-          {/* 居中搜索栏 */}
-          <div className="relative mt-7 w-full max-w-[620px]">
+            {/* 居中搜索栏 */}
+            <div className="relative mt-8 w-full max-w-[620px]">
             <Search
               className={`pointer-events-none absolute left-3.5 top-1/2 h-4 w-4 -translate-y-1/2 opacity-55 ${mutedText}`}
             />
@@ -683,8 +720,8 @@ export function ProjectsHome() {
             )}
           </div>
 
-          {/* 筛选与快捷动作栏（与下方三列卡片左右严格对齐） */}
-          <div className="mt-9 flex w-full flex-wrap items-center justify-between gap-3">
+            {/* 筛选与快捷动作栏（与下方四列卡片左右严格对齐） */}
+            <div className="mt-10 flex w-full flex-wrap items-center justify-between gap-3">
             {/* 左侧：活跃项目 / 归档项目 分段胶囊 */}
             <div
               className={`inline-flex items-center gap-1 rounded-xl border p-1 ${
@@ -792,7 +829,7 @@ export function ProjectsHome() {
               <button
                 type="button"
                 onClick={() => openCreateModal('blank')}
-                className={`group flex min-h-[96px] flex-col justify-between rounded-xl border px-4 py-3.5 text-left backdrop-blur-md transition ${cardSurface}`}
+                className={`group flex min-h-[104px] flex-col justify-between rounded-xl border px-4 py-4 text-left backdrop-blur-md transition ${cardSurface}`}
               >
                 <div className="flex items-center gap-2.5">
                   <div
@@ -814,7 +851,7 @@ export function ProjectsHome() {
                 </div>
 
                 <p className={`mt-2.5 truncate text-[11.5px] leading-snug ${mutedText}`}>
-                  空白架构画布，自由组合服务与链路
+                  自选架构、ER 或时序画布，从零构建
                 </p>
               </button>
             )}
@@ -847,7 +884,7 @@ export function ProjectsHome() {
                     }
                   }}
                   title={proj.rootDir ?? proj.description ?? proj.name}
-                  className={`group relative flex min-h-[96px] cursor-pointer flex-col justify-between rounded-xl border px-4 py-3.5 backdrop-blur-md transition ${
+                  className={`group relative flex min-h-[104px] cursor-pointer flex-col justify-between rounded-xl border px-4 py-4 backdrop-blur-md transition ${
                     isMenuOpen ? 'z-40' : 'hover:z-10'
                   } ${cardSurface}`}
                 >
@@ -1047,10 +1084,13 @@ export function ProjectsHome() {
               </p>
             </div>
           )}
+          </div>
+
+          <div aria-hidden="true" className="min-h-[48px] shrink-0" style={{ flexGrow: 1 }} />
         </div>
       </div>
 
-      {/* 新建项目 / 模板选择弹窗 */}
+      {/* 新建空白项目 / 从架构模板新建弹窗 */}
       {createOpen && (
         <div
           data-testid="create-project-modal"
@@ -1070,8 +1110,14 @@ export function ProjectsHome() {
           >
             <div className={`flex items-center justify-between border-b px-5 py-3.5 ${borderSubtle}`}>
               <div className="flex items-center gap-2">
-                <Plus className="h-4 w-4 text-sky-400" />
-                <span className="text-sm font-semibold">新建架构项目</span>
+                {createMode === 'blank' ? (
+                  <Plus className="h-4 w-4 text-sky-400" />
+                ) : (
+                  <LayoutTemplate className="h-4 w-4 text-indigo-400" />
+                )}
+                <span className="text-sm font-semibold">
+                  {createMode === 'blank' ? '新建空白项目' : '从架构模板新建'}
+                </span>
               </div>
               <button
                 type="button"
@@ -1113,38 +1159,153 @@ export function ProjectsHome() {
                 />
               </div>
 
-              <div>
-                <label className={`mb-1.5 block text-[11px] font-medium ${mutedText}`}>
-                  初始架构模板
-                </label>
-                <div className="space-y-1.5">
-                  {PROJECT_TEMPLATES.map((tpl) => {
-                    const selected = newTemplate === tpl.id;
-                    return (
-                      <button
-                        key={tpl.id}
-                        type="button"
-                        onClick={() => setNewTemplate(tpl.id)}
-                        className={`flex w-full items-center justify-between rounded-xl border px-3 py-2.5 text-left transition ${
-                          selected
-                            ? 'border-sky-500/60 bg-sky-500/15 text-sky-300'
-                            : `${borderSubtle} hover:bg-white/[0.04]`
-                        }`}
-                      >
-                        <div className="min-w-0 pr-3">
-                          <div className="font-medium">{tpl.name}</div>
-                          <div className={`mt-0.5 truncate text-[11px] ${mutedText}`}>
-                            {tpl.previewStats} · {tpl.description}
+              {createMode === 'blank' ? (
+                <div>
+                  <div className="mb-1.5 flex items-center justify-between">
+                    <label className={`text-[11px] font-medium ${mutedText}`}>
+                      初始画布类型（单选 / 多选）
+                    </label>
+                    <div className="flex items-center gap-2">
+                      <span className={`font-mono text-[10.5px] tabular-nums ${mutedText}`}>
+                        已选 {selectedCanvasKinds.length} / {BLANK_CANVAS_OPTIONS.length}
+                      </span>
+                      {selectedCanvasKinds.length < BLANK_CANVAS_OPTIONS.length && (
+                        <button
+                          type="button"
+                          onClick={() =>
+                            setSelectedCanvasKinds(['architecture', 'er', 'flow'])
+                          }
+                          className="text-[10.5px] font-medium text-sky-400 transition hover:text-sky-300"
+                        >
+                          全选
+                        </button>
+                      )}
+                    </div>
+                  </div>
+                  <div className="space-y-2" data-testid="blank-canvas-kind-picker">
+                    {BLANK_CANVAS_OPTIONS.map((opt) => {
+                      const selected = selectedCanvasKinds.includes(opt.kind);
+                      const isOnlySelected = selected && selectedCanvasKinds.length === 1;
+                      const accentClasses =
+                        opt.kind === 'architecture'
+                          ? selected
+                            ? isDark
+                              ? 'border-sky-500/60 bg-sky-500/15 text-sky-200'
+                              : 'border-sky-500/60 bg-sky-50 text-sky-900'
+                            : `${borderSubtle} ${isDark ? 'hover:bg-white/[0.04]' : 'hover:bg-slate-50'}`
+                          : opt.kind === 'er'
+                            ? selected
+                              ? isDark
+                                ? 'border-amber-500/60 bg-amber-500/15 text-amber-200'
+                                : 'border-amber-500/60 bg-amber-50 text-amber-900'
+                              : `${borderSubtle} ${isDark ? 'hover:bg-white/[0.04]' : 'hover:bg-slate-50'}`
+                            : selected
+                              ? isDark
+                                ? 'border-violet-500/60 bg-violet-500/15 text-violet-200'
+                                : 'border-violet-500/60 bg-violet-50 text-violet-900'
+                              : `${borderSubtle} ${isDark ? 'hover:bg-white/[0.04]' : 'hover:bg-slate-50'}`;
+
+                      const iconBadgeClasses =
+                        opt.kind === 'architecture'
+                          ? isDark
+                            ? 'border-sky-400/25 bg-sky-500/15 text-sky-300'
+                            : 'border-sky-200 bg-sky-100/80 text-sky-600'
+                          : opt.kind === 'er'
+                            ? isDark
+                              ? 'border-amber-400/25 bg-amber-500/15 text-amber-300'
+                              : 'border-amber-200 bg-amber-100/80 text-amber-600'
+                            : isDark
+                              ? 'border-violet-400/25 bg-violet-500/15 text-violet-300'
+                              : 'border-violet-200 bg-violet-100/80 text-violet-600';
+
+                      const checkBoxClasses = selected
+                        ? opt.kind === 'architecture'
+                          ? 'border-sky-400 bg-sky-500 text-white'
+                          : opt.kind === 'er'
+                            ? 'border-amber-400 bg-amber-500 text-white'
+                            : 'border-violet-400 bg-violet-500 text-white'
+                        : isDark
+                          ? 'border-white/20 bg-transparent text-transparent'
+                          : 'border-slate-300 bg-white text-transparent';
+
+                      return (
+                        <button
+                          key={opt.kind}
+                          type="button"
+                          data-testid={`canvas-kind-option-${opt.kind}`}
+                          aria-pressed={selected}
+                          onClick={() => toggleCanvasKind(opt.kind)}
+                          title={isOnlySelected ? '至少需保留 1 种初始画布类型' : undefined}
+                          className={`flex w-full items-center justify-between gap-3 rounded-xl border px-3.5 py-2.5 text-left transition ${accentClasses}`}
+                        >
+                          <div className="flex min-w-0 items-center gap-3">
+                            <div
+                              className={`flex h-8 w-8 shrink-0 items-center justify-center rounded-lg border ${iconBadgeClasses}`}
+                            >
+                              {opt.kind === 'architecture' ? (
+                                <Layers className="h-4 w-4" />
+                              ) : opt.kind === 'er' ? (
+                                <Database className="h-4 w-4" />
+                              ) : (
+                                <Workflow className="h-4 w-4" />
+                              )}
+                            </div>
+                            <div className="min-w-0">
+                              <div className="flex items-center gap-2">
+                                <span className="font-semibold">{opt.name}</span>
+                                <span className="font-mono text-[10px] opacity-65">
+                                  {opt.badge}
+                                </span>
+                              </div>
+                              <div className={`mt-0.5 truncate text-[11px] ${mutedText}`}>
+                                {opt.description}
+                              </div>
+                            </div>
                           </div>
-                        </div>
-                        <span className="shrink-0 font-mono text-[10px] opacity-75">
-                          {tpl.badge}
-                        </span>
-                      </button>
-                    );
-                  })}
+                          <span
+                            className={`flex h-4 w-4 shrink-0 items-center justify-center rounded border transition ${checkBoxClasses}`}
+                          >
+                            <Check className="h-3 w-3 stroke-[2.5]" />
+                          </span>
+                        </button>
+                      );
+                    })}
+                  </div>
                 </div>
-              </div>
+              ) : (
+                <div>
+                  <label className={`mb-1.5 block text-[11px] font-medium ${mutedText}`}>
+                    初始架构模板
+                  </label>
+                  <div className="space-y-1.5">
+                    {nonBlankTemplates.map((tpl) => {
+                      const selected = newTemplate === tpl.id;
+                      return (
+                        <button
+                          key={tpl.id}
+                          type="button"
+                          onClick={() => setNewTemplate(tpl.id)}
+                          className={`flex w-full items-center justify-between rounded-xl border px-3 py-2.5 text-left transition ${
+                            selected
+                              ? 'border-sky-500/60 bg-sky-500/15 text-sky-300'
+                              : `${borderSubtle} hover:bg-white/[0.04]`
+                          }`}
+                        >
+                          <div className="min-w-0 pr-3">
+                            <div className="font-medium">{tpl.name}</div>
+                            <div className={`mt-0.5 truncate text-[11px] ${mutedText}`}>
+                              {tpl.previewStats} · {tpl.description}
+                            </div>
+                          </div>
+                          <span className="shrink-0 font-mono text-[10px] opacity-75">
+                            {tpl.badge}
+                          </span>
+                        </button>
+                      );
+                    })}
+                  </div>
+                </div>
+              )}
 
               <div>
                 <label className={`mb-1.5 block text-[11px] font-medium ${mutedText}`}>
