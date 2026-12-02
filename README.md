@@ -1,4 +1,4 @@
-# Arch Workbench · 研构 (v0.17.6)
+# Arch Workbench · 研构 (v0.17.7)
 
 [![CI](https://github.com/clover-us/arch-workbench/actions/workflows/ci.yml/badge.svg)](https://github.com/clover-us/arch-workbench/actions/workflows/ci.yml)
 [![Release](https://github.com/clover-us/arch-workbench/actions/workflows/release.yml/badge.svg)](https://github.com/clover-us/arch-workbench/actions/workflows/release.yml)
@@ -48,8 +48,8 @@
 
 ### 安装桌面端（Windows）
 直接前往 [GitHub Releases](https://github.com/clover-us/arch-workbench/releases) 下载：
-- `Arch.Workbench_0.17.6_x64-setup.exe`（无边框深黑曜石极光现代安装程序，内置 `mcp/arch-mcp-server.mjs` 与 `cli/arch-cli.mjs`）
-- `Arch.Workbench_0.17.6_x64_en-US.msi`（Windows Installer）
+- `Arch.Workbench_0.17.7_x64-setup.exe`（无边框深黑曜石极光现代安装程序，内置 `mcp/arch-mcp-server.mjs` 与 `cli/arch-cli.mjs`）
+- `Arch.Workbench_0.17.7_x64_en-US.msi`（Windows Installer）
 - `arch-cli.mjs` / `arch-mcp-server.mjs`（零依赖单文件 CLI 与 MCP Server）
 
 ### 本地开发与测试
@@ -58,7 +58,7 @@ npm install
 npm run typecheck   # TypeScript 严格模式检查
 npm run build:mcp   # 构建单文件 dist-mcp/arch-mcp-server.mjs
 npm run build:cli   # 构建单文件 dist-cli/arch-cli.mjs
-npm test            # 运行全部 26 套测试（119 项用例，含多域时序树与泳道分组、防重叠落位、边标签防穿线、单/多业务域隔离自动布局、L1 一步入 L2、Visual Diff、版本回退、嵌套时序片段、视图实时同步、规则引擎、CLI 与 MCP stdio E2E）
+npm test            # 运行全部 26 套测试（121 项用例，含空白多画布初始化、跨视图自动挂载联动、多域时序树与泳道分组、防重叠落位、边标签防穿线、单/多业务域隔离自动布局、L1 一步入 L2、Visual Diff、版本回退、嵌套时序片段、视图实时同步、规则引擎、CLI 与 MCP stdio E2E）
 npm run test:e2e    # 运行 Playwright 真实浏览器关键路径 UI E2E 回归套件（0 控制台错误/警告）
 npm run dev         # 启动前端开发服务器 (http://localhost:5173)
 ```
