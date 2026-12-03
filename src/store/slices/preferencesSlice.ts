@@ -17,6 +17,7 @@ import {
   GITHUB_RELEASES_URL,
 } from '../../utils/updateChecker';
 import type { StyleMode, ThemeMode, WorkspaceStoreState } from '../useWorkspaceStore';
+import { nextCommandId } from '../commandBus';
 
 export type PreferencesActions = Pick<
   WorkspaceStoreState,
@@ -110,10 +111,26 @@ export function createPreferencesActions(
 
     setGridSize: (size) => {
       const clamped = Math.max(8, Math.min(80, Math.round(size)));
-      const nextWs = structuredClone(get().workspace);
-      nextWs.config.preferences.gridSize = clamped;
-      set({ workspace: nextWs });
-      schedulePersist();
+      const state = get();
+      const prevConfig = state.workspace.config;
+      if (prevConfig.preferences.gridSize === clamped) return;
+      const nextConfig = {
+        ...structuredClone(prevConfig),
+        preferences: { ...prevConfig.preferences, gridSize: clamped },
+      };
+      // 走命令总线：网格间距属于工作区语义配置，必须可撤销且与写盘/校验报告保持一致。
+      get().dispatchCommand({
+        commandId: nextCommandId('model'),
+        timestamp: Date.now(),
+        mergeKey: 'cfg:grid-size',
+        track: 'model',
+        viewId: state.activeViewId,
+        label: `调整网格间距为 ${clamped}px`,
+        doOps: [{ target: 'workspace', action: 'upsert', id: prevConfig.id, value: nextConfig }],
+        undoOps: [
+          { target: 'workspace', action: 'upsert', id: prevConfig.id, value: prevConfig },
+        ],
+      });
     },
 
     updateAppPreferences: (patch) => {

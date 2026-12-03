@@ -1,8 +1,10 @@
 import {
   computeLineDiff,
+  createWorkspaceSerializeCache,
   deserializeWorkspaceWithDiagnostics,
   serializeWorkspace,
   type SerializedWorkspaceFiles,
+  type WorkspaceSerializeCache,
 } from '../engine/serializer';
 import { validateWorkspace, type ValidateOptions } from '../engine/validator';
 import { WORKSPACE_FILE_PATHS } from '../schema/constants';
@@ -159,6 +161,8 @@ export interface WorkspaceWriteResult {
   writtenPaths: string[];
   deletedPaths: string[];
   report: ValidationReport;
+  /** 本次写盘使用的确定性文件快照，供沙盒持久化复用，避免再序列化一次 */
+  serialized?: SerializedWorkspaceFiles;
 }
 
 /**
@@ -170,6 +174,8 @@ export interface WorkspaceWriteResult {
 export class VirtualFsAdapter implements WorkspaceStorageAdapter {
   private baselineFiles: Map<string, string>;
   private currentFiles: Map<string, string>;
+  /** 序列化增量缓存：按模型子对象引用复用 YAML 文本，避免每次保存重新 dump 未改动文件 */
+  private readonly serializeCache: WorkspaceSerializeCache = createWorkspaceSerializeCache();
   private readonly externalHandlers = new Set<(changedPath: string, content: string) => void>();
 
   constructor(initial?: WorkspaceState | SerializedWorkspaceFiles) {
@@ -270,7 +276,7 @@ export class VirtualFsAdapter implements WorkspaceStorageAdapter {
       throw new HardValidationError(report);
     }
 
-    const serialized = serializeWorkspace(workspace);
+    const serialized = serializeWorkspace(workspace, this.serializeCache);
     const writtenPaths: string[] = [];
     const deletedPaths: string[] = [];
 
@@ -290,7 +296,7 @@ export class VirtualFsAdapter implements WorkspaceStorageAdapter {
       }
     }
 
-    return { writtenPaths, deletedPaths, report };
+    return { writtenPaths, deletedPaths, report, serialized };
   }
 
   public async getFileStatuses(): Promise<FileStatus[]> {

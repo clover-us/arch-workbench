@@ -4932,7 +4932,7 @@ export const useWorkspaceStore = create<WorkspaceStoreState>((set, get) => {
           if (snapshotStorageMode === 'virtual' && snapshotProjectId !== null) {
             saveSandboxWorkspaceFiles(
               snapshotProjectId,
-              serializeWorkspace(snapshotWorkspace),
+              result.serialized ?? serializeWorkspace(snapshotWorkspace),
             );
           }
           const metrics = extractWorkspaceMetrics(snapshotWorkspace);

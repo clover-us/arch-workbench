@@ -5,7 +5,9 @@ const useWindowsEdge = process.platform === 'win32' && !isCi && !process.env['PW
 
 export default defineConfig({
   testDir: './e2e',
-  timeout: 30_000,
+  // 冷启动首次编译（vite 依赖预构建 + 首个用例 hydrate）在慢机器/CI 上可能超过 30s，
+  // 首个用例曾因 page.goto 等 load 超时而失败；热启动后全套仅需约 15s。
+  timeout: 60_000,
   expect: {
     timeout: 8_000,
   },
@@ -32,6 +34,6 @@ export default defineConfig({
     command: 'npx vite --host 127.0.0.1 --port 4173 --strictPort',
     url: 'http://127.0.0.1:4173',
     reuseExistingServer: !isCi,
-    timeout: 60_000,
+    timeout: 120_000,
   },
 });

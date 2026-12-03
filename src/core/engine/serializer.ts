@@ -538,81 +538,180 @@ function normalizeWorkspaceConfig(config: WorkspaceConfig): Record<string, unkno
 }
 
 /**
+ * 序列化缓存：以「模型子对象引用」为键复用上一次生成的 YAML 文本。
+ *
+ * 工作区命令走不可变更新（applyPatchOps 只替换被修改的实体/视图对象），
+ * 因此未被改动的子对象引用保持不变。持久化时命中缓存即可跳过对应文件的
+ * 重排序与 YAML dump——拖拽/改视图不再重复序列化全部实体，实体编辑也不再
+ * 重复序列化其他视图。
+ *
+ * 前提：传入的源对象必须是不可变引用（引擎内部保证）。一旦就地修改源对象，
+ * 缓存会返回过期文本，因此该缓存只在写盘入口（NativeFs/VirtualFs）使用。
+ */
+export interface WorkspaceSerializeCache {
+  readonly entries: WeakMap<
+    object,
+    Map<string, { readonly schemaVersion: string; readonly value: unknown }>
+  >;
+}
+
+export function createWorkspaceSerializeCache(): WorkspaceSerializeCache {
+  return { entries: new WeakMap() };
+}
+
+function cacheComputed<T>(
+  cache: WorkspaceSerializeCache | undefined,
+  source: object,
+  key: string,
+  schemaVersion: string,
+  build: () => T,
+): T {
+  if (cache === undefined) return build();
+  let perSource = cache.entries.get(source);
+  if (perSource === undefined) {
+    perSource = new Map();
+    cache.entries.set(source, perSource);
+  }
+  const cached = perSource.get(key);
+  if (cached !== undefined && cached.schemaVersion === schemaVersion) {
+    return cached.value as T;
+  }
+  const value = build();
+  perSource.set(key, { schemaVersion, value });
+  return value;
+}
+
+function serializeCached(
+  cache: WorkspaceSerializeCache | undefined,
+  source: object,
+  key: string,
+  schemaVersion: string,
+  build: () => string,
+): string {
+  return cacheComputed(cache, source, key, schemaVersion, build);
+}
+
+/**
  * 按 SPEC-v0.3 确定性规则将 WorkspaceState 序列化为 .arch/ 分区文件字典：
  * - UTF-8 无 BOM + LF 换行 + 末尾单换行 + 2 空格缩进 + 禁用 YAML 锚点
  * - 所有 Map 键 ASCII 升序；members/steps/waypoints 保序
  * - 坐标与尺寸取整、labelRatio 保留 2 位小数、默认值省略、viewport 绝不落盘
  * - 严格分区：kind !== 'table' -> model/entities.yaml；kind === 'table' -> model/schemas.yaml
  */
-export function serializeWorkspace(workspace: WorkspaceState): SerializedWorkspaceFiles {
+export function serializeWorkspace(
+  workspace: WorkspaceState,
+  cache?: WorkspaceSerializeCache,
+): SerializedWorkspaceFiles {
   const files: SerializedWorkspaceFiles = {};
 
   // 1. workspace.yaml
-  files[WORKSPACE_FILE_PATHS.WORKSPACE] = dumpDeterministicYaml(
-    normalizeWorkspaceConfig(workspace.config),
+  files[WORKSPACE_FILE_PATHS.WORKSPACE] = serializeCached(
+    cache,
+    workspace.config,
+    'workspace',
+    workspace.config.schemaVersion,
+    () => dumpDeterministicYaml(normalizeWorkspaceConfig(workspace.config)),
   );
 
   // 2. model/entities.yaml & model/schemas.yaml（严格分区 + ASCII 升序）
-  const nonTableEntities: Record<string, Record<string, unknown>> = {};
-  const tableEntities: Record<string, Record<string, unknown>> = {};
+  //    两个文件共享同一个实体遍历，按 entities 引用整体缓存，视图编辑时直接复用。
+  const entityFiles = cacheComputed(
+    cache,
+    workspace.model.entities,
+    'entity-partition-files',
+    workspace.model.schemaVersion,
+    () => {
+      const nonTableEntities: Record<string, Record<string, unknown>> = {};
+      const tableEntities: Record<string, Record<string, unknown>> = {};
 
-  for (const entityId of sortedKeys(workspace.model.entities)) {
-    const entity = workspace.model.entities[entityId];
-    if (entity === undefined) continue;
-    const body = normalizeEntityBody(entity);
-    if (isDataSchemaEntityKind(entity.kind)) {
-      tableEntities[entityId] = body;
-    } else {
-      nonTableEntities[entityId] = body;
-    }
-  }
+      for (const entityId of sortedKeys(workspace.model.entities)) {
+        const entity = workspace.model.entities[entityId];
+        if (entity === undefined) continue;
+        const body = normalizeEntityBody(entity);
+        if (isDataSchemaEntityKind(entity.kind)) {
+          tableEntities[entityId] = body;
+        } else {
+          nonTableEntities[entityId] = body;
+        }
+      }
 
-  files[WORKSPACE_FILE_PATHS.ENTITIES] = dumpDeterministicYaml({
-    schemaVersion: workspace.model.schemaVersion,
-    entities: nonTableEntities,
-  });
+      return {
+        entities: dumpDeterministicYaml({
+          schemaVersion: workspace.model.schemaVersion,
+          entities: nonTableEntities,
+        }),
+        schemas: dumpDeterministicYaml({
+          schemaVersion: workspace.model.schemaVersion,
+          entities: tableEntities,
+        }),
+      };
+    },
+  );
 
-  files[WORKSPACE_FILE_PATHS.SCHEMAS] = dumpDeterministicYaml({
-    schemaVersion: workspace.model.schemaVersion,
-    entities: tableEntities,
-  });
+  files[WORKSPACE_FILE_PATHS.ENTITIES] = entityFiles.entities;
+  files[WORKSPACE_FILE_PATHS.SCHEMAS] = entityFiles.schemas;
 
   // 3. model/relations.yaml
-  const normalizedRelations: Record<string, Record<string, unknown>> = {};
-  for (const relId of sortedKeys(workspace.model.relations)) {
-    const rel = workspace.model.relations[relId];
-    if (rel === undefined) continue;
-    normalizedRelations[relId] = normalizeRelationBody(rel);
-  }
-  files[WORKSPACE_FILE_PATHS.RELATIONS] = dumpDeterministicYaml({
-    schemaVersion: workspace.model.schemaVersion,
-    relations: normalizedRelations,
-  });
+  files[WORKSPACE_FILE_PATHS.RELATIONS] = serializeCached(
+    cache,
+    workspace.model.relations,
+    'relations',
+    workspace.model.schemaVersion,
+    () => {
+      const normalizedRelations: Record<string, Record<string, unknown>> = {};
+      for (const relId of sortedKeys(workspace.model.relations)) {
+        const rel = workspace.model.relations[relId];
+        if (rel === undefined) continue;
+        normalizedRelations[relId] = normalizeRelationBody(rel);
+      }
+      return dumpDeterministicYaml({
+        schemaVersion: workspace.model.schemaVersion,
+        relations: normalizedRelations,
+      });
+    },
+  );
 
   // 4. model/flows.yaml
-  const normalizedFlows: Record<string, Record<string, unknown>> = {};
-  for (const flowId of sortedKeys(workspace.model.flows)) {
-    const flow = workspace.model.flows[flowId];
-    if (flow === undefined) continue;
-    normalizedFlows[flowId] = normalizeFlowBody(flow);
-  }
-  files[WORKSPACE_FILE_PATHS.FLOWS] = dumpDeterministicYaml({
-    schemaVersion: workspace.model.schemaVersion,
-    flows: normalizedFlows,
-  });
+  files[WORKSPACE_FILE_PATHS.FLOWS] = serializeCached(
+    cache,
+    workspace.model.flows,
+    'flows',
+    workspace.model.schemaVersion,
+    () => {
+      const normalizedFlows: Record<string, Record<string, unknown>> = {};
+      for (const flowId of sortedKeys(workspace.model.flows)) {
+        const flow = workspace.model.flows[flowId];
+        if (flow === undefined) continue;
+        normalizedFlows[flowId] = normalizeFlowBody(flow);
+      }
+      return dumpDeterministicYaml({
+        schemaVersion: workspace.model.schemaVersion,
+        flows: normalizedFlows,
+      });
+    },
+  );
 
   // 4.5. model/adrs.yaml（仅在存在 ADR 时输出，保持现存 v0.2 零冗余文件）
   if (workspace.model.adrs !== undefined && Object.keys(workspace.model.adrs).length > 0) {
-    const normalizedAdrs: Record<string, Record<string, unknown>> = {};
-    for (const adrId of sortedKeys(workspace.model.adrs)) {
-      const adr = workspace.model.adrs[adrId];
-      if (adr === undefined) continue;
-      normalizedAdrs[adrId] = normalizeAdrBody(adr);
-    }
-    files[WORKSPACE_FILE_PATHS.ADRS] = dumpDeterministicYaml({
-      schemaVersion: workspace.model.schemaVersion,
-      adrs: normalizedAdrs,
-    });
+    const adrs = workspace.model.adrs;
+    files[WORKSPACE_FILE_PATHS.ADRS] = serializeCached(
+      cache,
+      adrs,
+      'adrs',
+      workspace.model.schemaVersion,
+      () => {
+        const normalizedAdrs: Record<string, Record<string, unknown>> = {};
+        for (const adrId of sortedKeys(adrs)) {
+          const adr = adrs[adrId];
+          if (adr === undefined) continue;
+          normalizedAdrs[adrId] = normalizeAdrBody(adr);
+        }
+        return dumpDeterministicYaml({
+          schemaVersion: workspace.model.schemaVersion,
+          adrs: normalizedAdrs,
+        });
+      },
+    );
   }
 
   // 4.6. model/overlays/<env>.yaml（仅在存在 Overlay 时输出）
@@ -620,8 +719,15 @@ export function serializeWorkspace(workspace: WorkspaceState): SerializedWorkspa
     for (const envId of sortedKeys(workspace.model.overlays)) {
       const overlay = workspace.model.overlays[envId];
       if (overlay === undefined) continue;
-      files[WORKSPACE_FILE_PATHS.overlayPath(overlay.id)] = dumpDeterministicYaml(
-        normalizeOverlayDocument(overlay, workspace.model.schemaVersion),
+      files[WORKSPACE_FILE_PATHS.overlayPath(overlay.id)] = serializeCached(
+        cache,
+        overlay,
+        `overlay:${overlay.id}`,
+        workspace.model.schemaVersion,
+        () =>
+          dumpDeterministicYaml(
+            normalizeOverlayDocument(overlay, workspace.model.schemaVersion),
+          ),
       );
     }
   }
@@ -630,16 +736,24 @@ export function serializeWorkspace(workspace: WorkspaceState): SerializedWorkspa
   for (const viewId of sortedKeys(workspace.views)) {
     const view = workspace.views[viewId];
     if (view === undefined) continue;
-    files[WORKSPACE_FILE_PATHS.viewPath(view.id)] = dumpDeterministicYaml(
-      normalizeViewDocument(view),
+    files[WORKSPACE_FILE_PATHS.viewPath(view.id)] = serializeCached(
+      cache,
+      view,
+      `view:${view.id}`,
+      view.schemaVersion,
+      () => dumpDeterministicYaml(normalizeViewDocument(view)),
     );
   }
 
   // 6. rules.yaml（v0.14 架构契约规则：仅在存在规则时输出，保持零冗余文件且不脏写 model/ 与 views/）
   if (workspace.rules !== undefined && workspace.rules.length > 0) {
-    files[WORKSPACE_FILE_PATHS.RULES] = serializeArchitectureRulesYaml(
-      workspace.rules,
+    const rules = workspace.rules;
+    files[WORKSPACE_FILE_PATHS.RULES] = serializeCached(
+      cache,
+      rules,
+      'rules',
       workspace.config.schemaVersion,
+      () => serializeArchitectureRulesYaml(rules, workspace.config.schemaVersion),
     );
   }
 

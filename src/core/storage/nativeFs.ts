@@ -1,8 +1,10 @@
 import {
   computeLineDiff,
+  createWorkspaceSerializeCache,
   deserializeWorkspaceWithDiagnostics,
   serializeWorkspace,
   type SerializedWorkspaceFiles,
+  type WorkspaceSerializeCache,
 } from '../engine/serializer';
 import { validateWorkspace, type ValidateOptions } from '../engine/validator';
 import { WORKSPACE_FILE_PATHS } from '../schema/constants';
@@ -138,6 +140,8 @@ export class NativeFsAdapter implements WorkspaceStorageAdapter {
   private currentFiles = new Map<string, string>();
   /** 记录各文件最近一次已知状态的确定性序列化快照，确保未改动文件绝不因手工排版差异被误重写 */
   private canonicalFiles = new Map<string, string>();
+  /** 序列化增量缓存：按模型子对象引用复用 YAML 文本，避免每次保存重新 dump 未改动文件 */
+  private readonly serializeCache: WorkspaceSerializeCache = createWorkspaceSerializeCache();
   private readonly lastWrittenHash = new Map<string, string>();
   private readonly selfDeletedAt = new Map<string, number>();
   private readonly externalHandlers = new Set<(changedPath: string, content: string) => void>();
@@ -202,7 +206,9 @@ export class NativeFsAdapter implements WorkspaceStorageAdapter {
       extraDiagnostics: diagnostics,
     });
 
-    this.canonicalFiles = new Map(Object.entries(serializeWorkspace(workspace)));
+    this.canonicalFiles = new Map(
+      Object.entries(serializeWorkspace(workspace, this.serializeCache)),
+    );
 
     return {
       workspace,
@@ -252,7 +258,7 @@ export class NativeFsAdapter implements WorkspaceStorageAdapter {
       currentSnapshot[p] = c;
     }
     const reparsed = deserializeWorkspaceWithDiagnostics(currentSnapshot);
-    const nextCanonical = serializeWorkspace(reparsed.workspace);
+    const nextCanonical = serializeWorkspace(reparsed.workspace, this.serializeCache);
     const canonicalForPath = nextCanonical[normPath];
     if (canonicalForPath !== undefined) {
       this.canonicalFiles.set(normPath, canonicalForPath);
@@ -347,7 +353,7 @@ export class NativeFsAdapter implements WorkspaceStorageAdapter {
     // 同步更新 canonicalFiles，避免后续 writeWorkspace 比对过期规范化快照
     if (candidateFiles[WORKSPACE_FILE_PATHS.WORKSPACE] !== undefined) {
       const reparsed = deserializeWorkspaceWithDiagnostics(candidateFiles);
-      const nextCanonical = serializeWorkspace(reparsed.workspace);
+      const nextCanonical = serializeWorkspace(reparsed.workspace, this.serializeCache);
       for (const [normPath] of changedEntries) {
         const canonical = nextCanonical[normPath];
         if (canonical !== undefined) {
@@ -370,7 +376,7 @@ export class NativeFsAdapter implements WorkspaceStorageAdapter {
       throw new HardValidationError(report);
     }
 
-    const serialized = serializeWorkspace(workspace);
+    const serialized = serializeWorkspace(workspace, this.serializeCache);
     const writtenPaths: string[] = [];
     const deletedPaths: string[] = [];
 
@@ -417,7 +423,7 @@ export class NativeFsAdapter implements WorkspaceStorageAdapter {
       }
     }
 
-    return { writtenPaths, deletedPaths, report };
+    return { writtenPaths, deletedPaths, report, serialized };
   }
 
   /**

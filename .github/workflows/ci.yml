@@ -4,9 +4,11 @@ on:
   push:
     branches:
       - main
+      - refactor/core-hardening
   pull_request:
     branches:
       - main
+      - refactor/core-hardening
 
 concurrency:
   group: ci-${{ github.ref }}
