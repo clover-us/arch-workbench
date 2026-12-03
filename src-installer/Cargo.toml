@@ -1,6 +1,6 @@
 [package]
 name = "arch-workbench-setup"
-version = "0.17.9"
+version = "0.17.10"
 edition = "2021"
 description = "Arch Workbench (研构) Modern Desktop Installer"
 
