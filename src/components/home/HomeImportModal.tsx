@@ -395,7 +395,7 @@ export function HomeImportModal({ open, onClose }: HomeImportModalProps) {
         </div>
 
         {/* 主内容 */}
-        <div className="flex-1 space-y-4 overflow-y-auto p-5 text-xs">
+        <div className="scroll-stable flex-1 space-y-4 overflow-y-auto py-5 pl-5 pr-3 text-xs">
           {/* 资产类型切换 + 选择本地文件 */}
           <div className="flex flex-wrap items-center justify-between gap-2">
             <div className={`inline-flex items-center gap-1 rounded-xl border p-1 ${borderSubtle}`}>

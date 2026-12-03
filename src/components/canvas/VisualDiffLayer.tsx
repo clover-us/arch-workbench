@@ -492,7 +492,7 @@ export function VisualDiffFloatingBar({
           )}
 
           {/* 变更明细列表 */}
-          <div className="max-h-64 space-y-1.5 overflow-y-auto pr-1">
+          <div className="scroll-stable max-h-64 space-y-1.5 overflow-y-auto">
             {overlay.entries.length === 0 ? (
               <div className="py-4 text-center text-[11px] opacity-65">
                 与「{visualDiff.baseLabel}」相比，当前模型无语义变更。

@@ -229,7 +229,7 @@ export function LintDiagnosticsTab() {
       )}
 
       {/* 诊断清单 */}
-      <div className="flex-1 overflow-y-auto p-3 font-mono text-[11px]">
+      <div className="scroll-stable flex-1 overflow-y-auto py-3 pl-3 pr-1 font-mono text-[11px]">
         {((showContract ? contractCount : 0) +
           (showRules ? rulesCount : 0) +
           (showCanvas ? canvasCount : 0)) === 0 ? (

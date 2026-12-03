@@ -3,9 +3,11 @@ import {
   ArrowDown,
   ArrowLeft,
   ArrowUp,
+  Check,
   ChevronRight,
   GitBranch,
   GitFork,
+  Layers,
   Maximize2,
   Pencil,
   Plus,
@@ -23,7 +25,10 @@ import {
   type SequenceMessage,
 } from '../../core/engine/sequenceLayout';
 import { resolveEntityDomain } from '../../core/engine/viewSyncTree';
-import { ENTITY_ACCENT_COLORS } from '../../core/schema/constants';
+import {
+  ENTITY_ACCENT_COLORS,
+  resolveEntityVisualAccent,
+} from '../../core/schema/constants';
 import type { EntityKind, FlowLoopKind, FlowStepLoop, RelationKind } from '../../core/schema/types';
 import { shouldSilenceGlobalShortcut } from '../../store/commandSearch';
 import { useWorkspaceStore } from '../../store/useWorkspaceStore';
@@ -38,6 +43,11 @@ interface SequenceViewCanvasProps {
 
 const MIN_ZOOM = 0.25;
 const MAX_ZOOM = 2.5;
+
+/** 判断是否属于数据层/服务内部子实体（默认不混入顶层系统时序参与者列表，按需展开） */
+function isSequenceSubEntityKind(kind: EntityKind): boolean {
+  return kind === 'table' || kind === 'cache_key' || kind === 'event_schema' || kind === 'component';
+}
 
 /** 确定性字符宽度估算（绝不调用 getBoundingClientRect） */
 function estimateLabelWidth(text: string, fontSize: number): number {
@@ -207,6 +217,8 @@ export function SequenceViewCanvas({
   const toggleLeftNav = useWorkspaceStore((s) => s.toggleLeftNav);
   const setFlowEditorOpen = useWorkspaceStore((s) => s.setFlowEditorOpen);
   const setSequencePreviewMode = useWorkspaceStore((s) => s.setSequencePreviewMode);
+  const lastArchViewIdBeforeSequence = useWorkspaceStore((s) => s.lastArchViewIdBeforeSequence);
+  const returnFromSequenceView = useWorkspaceStore((s) => s.returnFromSequenceView);
   const createView = useWorkspaceStore((s) => s.createView);
   const createFlow = useWorkspaceStore((s) => s.createFlow);
   const createModelEntity = useWorkspaceStore((s) => s.createModelEntity);
@@ -253,11 +265,14 @@ export function SequenceViewCanvas({
   const [expandedSubFlowKeys, setExpandedSubFlowKeys] = useState<Set<string>>(() => new Set());
   const [flowCallStack, setFlowCallStack] = useState<string[]>([]);
   const [stagedParticipantIds, setStagedParticipantIds] = useState<string[]>([]);
+  /** 业务域泳道默认关闭（纯瞬态画布展示选项，可在画布右键菜单中按需切换，绝不写盘） */
+  const [showDomainLanes, setShowDomainLanes] = useState(false);
   const participantPickerOpen = useWorkspaceStore((s) => s.sequenceParticipantPickerOpen);
   const setParticipantPickerOpen = useWorkspaceStore((s) => s.setSequenceParticipantPickerOpen);
   const sequenceQuickStepNonce = useWorkspaceStore((s) => s.sequenceQuickStepNonce);
   const sequenceSaveViewNonce = useWorkspaceStore((s) => s.sequenceSaveViewNonce);
   const [participantQuery, setParticipantQuery] = useState('');
+  const [includeSubParticipants, setIncludeSubParticipants] = useState(false);
   const [newParticipantKind, setNewParticipantKind] = useState<
     'service' | 'gateway' | 'database' | 'cache' | 'queue' | 'external'
   >('service');
@@ -432,6 +447,7 @@ export function SequenceViewCanvas({
     pendingStackFlowIdRef.current = null;
     setStagedParticipantIds([]);
     setParticipantPickerOpen(false);
+    setIncludeSubParticipants(false);
     setEditingMsg(null);
     setPostDropEdit(null);
     setQuickStepDraft(null);
@@ -527,6 +543,7 @@ export function SequenceViewCanvas({
         if (ov.hasPopupOrMenu) {
           setContextMenu(null);
           setParticipantPickerOpen(false);
+    setIncludeSubParticipants(false);
           setPostDropEdit(null);
           setQuickStepDraft(null);
           setEditingMsg(null);
@@ -593,12 +610,21 @@ export function SequenceViewCanvas({
     const opts: Parameters<typeof computeSequenceLayout>[2] = {
       expandedSubFlowKeys,
       extraParticipantIds: stagedParticipantIds,
+      includeDomainLanes: showDomainLanes,
+      topMargin: 58,
     };
     if (activeParticipantOrder !== undefined && activeParticipantOrder.length > 0) {
       opts.participantOrder = activeParticipantOrder;
     }
     return computeSequenceLayout(effectiveModel, resolvedFlow, opts);
-  }, [activeParticipantOrder, effectiveModel, resolvedFlow, expandedSubFlowKeys, stagedParticipantIds]);
+  }, [
+    activeParticipantOrder,
+    effectiveModel,
+    resolvedFlow,
+    expandedSubFlowKeys,
+    showDomainLanes,
+    stagedParticipantIds,
+  ]);
 
   const domainEntities = useMemo(
     () =>
@@ -625,6 +651,7 @@ export function SequenceViewCanvas({
     setNewParticipantName('');
     setParticipantQuery('');
     setParticipantPickerOpen(false);
+    setIncludeSubParticipants(false);
   }, [
     createModelEntity,
     newParticipantDomainId,
@@ -634,35 +661,79 @@ export function SequenceViewCanvas({
     setParticipantPickerOpen,
   ]);
 
-  const availableParticipants = useMemo(() => {
+  const { availableParticipants, hiddenSubParticipantCount, totalSubParticipantCount } = useMemo(() => {
     const existing = new Set((layout?.lifelines ?? []).map((l) => l.entityId));
     const q = participantQuery.trim().toLowerCase();
-    return Object.values(workspace.model.entities)
-      .filter((ent) => {
-        if (existing.has(ent.id)) return false;
-        if (ent.kind === 'domain') return false;
-        const dom = resolveEntityDomain(workspace.model, ent.id);
-        if (q === '') return true;
-        return (
-          ent.name.toLowerCase().includes(q) ||
-          ent.id.toLowerCase().includes(q) ||
-          ent.kind.toLowerCase().includes(q) ||
-          (dom?.domainName.toLowerCase().includes(q) ?? false)
-        );
-      })
-      .map((ent) => ({
+
+    const matchesQuery = (
+      ent: (typeof workspace.model.entities)[string],
+      domainName: string | undefined,
+      parentName: string | undefined,
+    ): boolean => {
+      if (q === '') return true;
+      return (
+        ent.name.toLowerCase().includes(q) ||
+        ent.id.toLowerCase().includes(q) ||
+        ent.kind.toLowerCase().includes(q) ||
+        (domainName?.toLowerCase().includes(q) ?? false) ||
+        (parentName?.toLowerCase().includes(q) ?? false)
+      );
+    };
+
+    const items: Array<{
+      entity: (typeof workspace.model.entities)[string];
+      domainName: string | undefined;
+      parentName: string | undefined;
+      isSubEntity: boolean;
+    }> = [];
+    let hiddenSubCount = 0;
+    let totalSubCount = 0;
+
+    for (const ent of Object.values(workspace.model.entities)) {
+      if (existing.has(ent.id)) continue;
+      if (ent.kind === 'domain') continue;
+      const isSub = isSequenceSubEntityKind(ent.kind);
+      if (isSub) totalSubCount += 1;
+
+      const dom = resolveEntityDomain(workspace.model, ent.id);
+      const directParent =
+        ent.parentId !== undefined ? workspace.model.entities[ent.parentId] : undefined;
+      const parentName =
+        isSub && directParent !== undefined && directParent.kind !== 'domain'
+          ? directParent.name
+          : undefined;
+
+      if (!matchesQuery(ent, dom?.domainName, parentName)) continue;
+
+      if (isSub && !includeSubParticipants) {
+        hiddenSubCount += 1;
+        continue;
+      }
+
+      items.push({
         entity: ent,
-        domainName: resolveEntityDomain(workspace.model, ent.id)?.domainName,
-      }))
-      .sort((a, b) => {
-        const aShared = a.domainName === undefined ? 0 : 1;
-        const bShared = b.domainName === undefined ? 0 : 1;
-        if (aShared !== bShared) return aShared - bShared;
-        const domCmp = (a.domainName ?? '').localeCompare(b.domainName ?? '');
-        if (domCmp !== 0) return domCmp;
-        return a.entity.name.localeCompare(b.entity.name);
+        domainName: dom?.domainName,
+        parentName,
+        isSubEntity: isSub,
       });
-  }, [layout?.lifelines, participantQuery, workspace.model]);
+    }
+
+    items.sort((a, b) => {
+      if (a.isSubEntity !== b.isSubEntity) return a.isSubEntity ? 1 : -1;
+      const aShared = a.domainName === undefined ? 0 : 1;
+      const bShared = b.domainName === undefined ? 0 : 1;
+      if (aShared !== bShared) return aShared - bShared;
+      const domCmp = (a.domainName ?? '').localeCompare(b.domainName ?? '');
+      if (domCmp !== 0) return domCmp;
+      return a.entity.name.localeCompare(b.entity.name);
+    });
+
+    return {
+      availableParticipants: items,
+      hiddenSubParticipantCount: hiddenSubCount,
+      totalSubParticipantCount: totalSubCount,
+    };
+  }, [includeSubParticipants, layout?.lifelines, participantQuery, workspace.model]);
 
   const viewportKey = isTransientPreview ? `__seq_${resolvedFlowId ?? 'none'}` : activeViewId;
   const viewport = viewports[viewportKey] ?? { x: 80, y: 76, zoom: 1 };
@@ -807,6 +878,7 @@ export function SequenceViewCanvas({
       e.stopPropagation();
       setContextMenu(null);
       setParticipantPickerOpen(false);
+    setIncludeSubParticipants(false);
       setSelectedFrameId(frame.id);
       const currentOffset = frameOffsetsByFlow[resolvedFlowId]?.[frame.id] ?? {
         dx: 0,
@@ -852,6 +924,7 @@ export function SequenceViewCanvas({
     (e: React.PointerEvent<SVGSVGElement>) => {
       if (e.button !== 0 && e.button !== 1) return;
       setParticipantPickerOpen(false);
+    setIncludeSubParticipants(false);
       setContextMenu(null);
       setSelectedFrameId(null);
       setPostDropEdit(null);
@@ -1363,6 +1436,7 @@ export function SequenceViewCanvas({
       const firstId = layout.lifelines[0]!.entityId;
       const secondId = layout.lifelines[1]?.entityId ?? firstId;
       setParticipantPickerOpen(false);
+    setIncludeSubParticipants(false);
       setQuickStepDraft({
         fromEntityId: firstId,
         toEntityId: secondId,
@@ -1384,6 +1458,7 @@ export function SequenceViewCanvas({
   useEffect(() => {
     return () => {
       setParticipantPickerOpen(false);
+    setIncludeSubParticipants(false);
     };
   }, [setParticipantPickerOpen]);
 
@@ -1412,6 +1487,7 @@ export function SequenceViewCanvas({
         onContextMenu={(e) => {
           e.preventDefault();
           setParticipantPickerOpen(false);
+    setIncludeSubParticipants(false);
           setContextMenu({ kind: 'canvas', x: e.clientX, y: e.clientY });
         }}
       >
@@ -1490,8 +1566,8 @@ export function SequenceViewCanvas({
               )}
             </g>
 
-            {/* 0. 顶部跨城泳道横条与极轻纵向域分区底带（跨多域或域外→域内调用时自动浮现，零写盘） */}
-            {layout.domainLanes.length > 0 && (
+            {/* 0. 顶部跨城泳道横条与极轻纵向域分区底带（默认不展示，可在画布右键菜单中按需切换，零写盘） */}
+            {showDomainLanes && layout.domainLanes.length > 0 && (
               <g data-layer="sequence-domain-lanes" pointerEvents="none">
                 {layout.domainLanes.map((lane) => {
                   const palettes = isDark
@@ -1794,6 +1870,7 @@ export function SequenceViewCanvas({
                       e.preventDefault();
                       e.stopPropagation();
                       setParticipantPickerOpen(false);
+    setIncludeSubParticipants(false);
                       setContextMenu({
                         kind: 'lifeline',
                         x: e.clientX,
@@ -2110,6 +2187,7 @@ export function SequenceViewCanvas({
                       e.preventDefault();
                       e.stopPropagation();
                       setParticipantPickerOpen(false);
+    setIncludeSubParticipants(false);
                       setContextMenu({
                         kind: 'message',
                         x: e.clientX,
@@ -2776,6 +2854,7 @@ export function SequenceViewCanvas({
                 if (e.key === 'Escape') {
                   e.preventDefault();
                   setParticipantPickerOpen(false);
+    setIncludeSubParticipants(false);
                 } else if (e.key === 'Enter') {
                   e.preventDefault();
                   const firstHit = availableParticipants[0];
@@ -2784,6 +2863,7 @@ export function SequenceViewCanvas({
                       prev.includes(firstHit.entity.id) ? prev : [...prev, firstHit.entity.id],
                     );
                     setParticipantPickerOpen(false);
+    setIncludeSubParticipants(false);
                     setParticipantQuery('');
                   } else if (participantQuery.trim() !== '') {
                     handleCreateAndStageParticipant();
@@ -2798,15 +2878,52 @@ export function SequenceViewCanvas({
               }`}
             />
           </div>
-          <div className="max-h-44 space-y-1 overflow-y-auto">
+          {totalSubParticipantCount > 0 && (
+            <div className="mb-1.5 flex items-center justify-between gap-2 px-0.5 text-[10px]">
+              <span className={isDark ? 'text-slate-400' : 'text-slate-500'}>
+                {includeSubParticipants ? '系统实体与子实体' : '系统级参与者'} (
+                {availableParticipants.length})
+              </span>
+              <button
+                type="button"
+                data-testid="seq-toggle-sub-participants"
+                onClick={() => setIncludeSubParticipants((v) => !v)}
+                className={`rounded-md border px-1.5 py-0.5 font-mono text-[9.5px] transition ${
+                  includeSubParticipants
+                    ? 'border-sky-500/50 bg-sky-500/15 text-sky-400'
+                    : isDark
+                      ? 'border-slate-700/80 text-slate-400 hover:border-slate-600 hover:text-slate-200'
+                      : 'border-slate-300 text-slate-500 hover:border-slate-400 hover:text-slate-800'
+                }`}
+                title="切换是否显示数据表、缓存键、事件契约与 L3 内部模块等子实体"
+              >
+                {includeSubParticipants
+                  ? '隐藏子实体'
+                  : `显示子实体 (${totalSubParticipantCount})`}
+              </button>
+            </div>
+          )}
+
+          <div className="scroll-stable max-h-44 space-y-1 overflow-y-auto">
             {availableParticipants.length === 0 ? (
-              <div className="py-2.5 text-center text-[11px] opacity-60">
-                {participantQuery.trim() !== ''
-                  ? `未找到「${participantQuery.trim()}」，可在下方直接新建`
-                  : '已有模型实体均已在画布中，可在下方直接新建'}
+              <div className="space-y-1.5 py-2.5 text-center text-[11px] opacity-75">
+                <div>
+                  {participantQuery.trim() !== ''
+                    ? `未在系统参与者中找到「${participantQuery.trim()}」`
+                    : '已有系统参与者均已在画布中，可在下方直接新建'}
+                </div>
+                {!includeSubParticipants && hiddenSubParticipantCount > 0 && (
+                  <button
+                    type="button"
+                    onClick={() => setIncludeSubParticipants(true)}
+                    className="rounded-md border border-sky-500/40 bg-sky-500/15 px-2 py-0.5 text-[10.5px] text-sky-400 hover:bg-sky-500/25"
+                  >
+                    在子实体中找到 {hiddenSubParticipantCount} 项，点击显示
+                  </button>
+                )}
               </div>
             ) : (
-              availableParticipants.map(({ entity: ent, domainName }) => (
+              availableParticipants.map(({ entity: ent, domainName, parentName, isSubEntity }) => (
                 <button
                   key={ent.id}
                   type="button"
@@ -2816,18 +2933,30 @@ export function SequenceViewCanvas({
                       prev.includes(ent.id) ? prev : [...prev, ent.id],
                     );
                     setParticipantPickerOpen(false);
+                    setIncludeSubParticipants(false);
                     setParticipantQuery('');
                   }}
-                  className={`flex w-full items-center justify-between gap-1 rounded-lg px-2 py-1.5 text-left transition ${
+                  className={`flex w-full items-center justify-between gap-1.5 rounded-lg px-2 py-1.5 text-left transition ${
                     isDark ? 'hover:bg-slate-800/80' : 'hover:bg-slate-100'
                   }`}
                 >
                   <span className="flex min-w-0 items-center gap-1.5">
                     <span
                       className="h-2.5 w-2.5 shrink-0 rounded-full"
-                      style={{ backgroundColor: ENTITY_ACCENT_COLORS[ent.kind] }}
+                      style={{ backgroundColor: resolveEntityVisualAccent(ent) }}
                     />
-                    <span className="truncate font-medium">{ent.name}</span>
+                    <span className="min-w-0 truncate">
+                      {isSubEntity && parentName !== undefined && (
+                        <span
+                          className={`mr-1 font-mono text-[9.5px] ${
+                            isDark ? 'text-slate-400' : 'text-slate-500'
+                          }`}
+                        >
+                          {parentName} /
+                        </span>
+                      )}
+                      <span className="font-medium">{ent.name}</span>
+                    </span>
                   </span>
                   <span className="flex shrink-0 items-center gap-1">
                     {domainName !== undefined && (
@@ -3831,6 +3960,23 @@ export function SequenceViewCanvas({
                 <div className={dividerCls} />
                 <button
                   type="button"
+                  data-testid="seq-ctx-toggle-domain-lanes"
+                  className={itemBtnClass}
+                  onClick={() => {
+                    setShowDomainLanes((prev) => !prev);
+                    setContextMenu(null);
+                  }}
+                >
+                  <Layers
+                    className={`h-3.5 w-3.5 ${showDomainLanes ? 'text-violet-400' : 'opacity-70'}`}
+                  />
+                  <span className="flex-1">
+                    {showDomainLanes ? '隐藏业务域泳道' : '显示业务域泳道'}
+                  </span>
+                  {showDomainLanes && <Check className="h-3.5 w-3.5 text-violet-400" />}
+                </button>
+                <button
+                  type="button"
                   className={itemBtnClass}
                   onClick={() => {
                     fitSequenceView();
@@ -3840,12 +3986,12 @@ export function SequenceViewCanvas({
                   <Maximize2 className="h-3.5 w-3.5 opacity-70" />
                   <span>自适应居中视野</span>
                 </button>
-                {isTransientPreview && (
+                {(isTransientPreview || lastArchViewIdBeforeSequence !== null) && (
                   <button
                     type="button"
                     className={itemBtnClass}
                     onClick={() => {
-                      setSequencePreviewMode(false);
+                      returnFromSequenceView();
                       setContextMenu(null);
                     }}
                   >

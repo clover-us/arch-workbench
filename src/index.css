@@ -20,15 +20,26 @@ body,
   overflow: hidden;
 }
 
-/* 极简工程风细滚动条（彻底消除 Windows 默认刺眼白底宽滚动条） */
-* {
-  scrollbar-width: thin;
-  scrollbar-color: rgba(100, 116, 139, 0.35) transparent;
+/* 极简工程风浮感细滚动条：
+   - Chromium 121+ / Edge / Tauri WebView2 若同时声明 scrollbar-width 会禁用 ::-webkit-scrollbar 并回退为带箭头的系统宽滚动条，
+     因此仅在不支持 ::-webkit-scrollbar 的引擎（如 Firefox）下启用标准 scrollbar-width
+   - 8px 热区 + 2px 透明边距 = 视觉 4px 悬空胶囊滑块，不贴死边缘、不抢戏、拖拽手感舒适 */
+@supports not selector(::-webkit-scrollbar) {
+  * {
+    scrollbar-width: thin;
+    scrollbar-color: rgba(100, 116, 139, 0.35) transparent;
+  }
 }
 
 *::-webkit-scrollbar {
-  width: 6px;
-  height: 6px;
+  width: 8px;
+  height: 8px;
+}
+
+*::-webkit-scrollbar-button {
+  display: none;
+  width: 0;
+  height: 0;
 }
 
 *::-webkit-scrollbar-track {
@@ -36,12 +47,22 @@ body,
 }
 
 *::-webkit-scrollbar-thumb {
-  background-color: rgba(100, 116, 139, 0.35);
+  background-color: rgba(100, 116, 139, 0.2);
+  border: 2px solid transparent;
   border-radius: 9999px;
+  background-clip: content-box;
+}
+
+*:hover::-webkit-scrollbar-thumb {
+  background-color: rgba(100, 116, 139, 0.42);
 }
 
 *::-webkit-scrollbar-thumb:hover {
-  background-color: rgba(148, 163, 184, 0.6);
+  background-color: rgba(100, 116, 139, 0.65);
+}
+
+*::-webkit-scrollbar-thumb:active {
+  background-color: rgba(14, 165, 233, 0.7);
 }
 
 *::-webkit-scrollbar-corner {
@@ -49,11 +70,24 @@ body,
 }
 
 html.dark *::-webkit-scrollbar-thumb {
-  background-color: rgba(71, 85, 105, 0.55);
+  background-color: rgba(148, 163, 184, 0.18);
+}
+
+html.dark *:hover::-webkit-scrollbar-thumb {
+  background-color: rgba(148, 163, 184, 0.38);
 }
 
 html.dark *::-webkit-scrollbar-thumb:hover {
-  background-color: rgba(100, 116, 139, 0.85);
+  background-color: rgba(148, 163, 184, 0.62);
+}
+
+html.dark *::-webkit-scrollbar-thumb:active {
+  background-color: rgba(56, 189, 248, 0.72);
+}
+
+/* 抽屉/侧栏/弹窗稳态滚动槽：预先预留 8px 滚动条槽位（视觉 4px 浮感滑块），内容溢出显隐滚动条时内部宽度 0px 变化 */
+.scroll-stable {
+  scrollbar-gutter: stable;
 }
 
 @keyframes flowPulseDash {

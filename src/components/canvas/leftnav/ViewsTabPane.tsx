@@ -115,7 +115,7 @@ export function ViewsTabPane({
   const deleteView = useWorkspaceStore((s) => s.deleteView);
   const renameView = useWorkspaceStore((s) => s.renameView);
   const setActiveFlow = useWorkspaceStore((s) => s.setActiveFlow);
-  const setSequencePreviewMode = useWorkspaceStore((s) => s.setSequencePreviewMode);
+  const openFlowSequenceView = useWorkspaceStore((s) => s.openFlowSequenceView);
   const setSequenceParticipantPickerOpen = useWorkspaceStore(
     (s) => s.setSequenceParticipantPickerOpen,
   );
@@ -931,12 +931,11 @@ export function ViewsTabPane({
                               <button
                                 type="button"
                                 onClick={() => {
-                                  if (item.viewId !== undefined) {
+                                  if (item.flowId !== undefined) {
+                                    openFlowSequenceView(item.flowId);
+                                  } else if (item.viewId !== undefined) {
                                     setActiveView(item.viewId);
-                                    setActiveFlow(item.flowId ?? null);
-                                  } else if (item.flowId !== undefined) {
-                                    setActiveFlow(item.flowId);
-                                    setSequencePreviewMode(true);
+                                    setActiveFlow(null);
                                   }
                                 }}
                                 className="flex min-w-0 flex-1 items-center gap-1.5 text-left"
@@ -985,7 +984,8 @@ export function ViewsTabPane({
                             type="button"
                             data-testid={`virtual-seq-endpoint-${ep.memberId}`}
                             onClick={() => {
-                              openOrCreateEndpointFlow(ep.entityId, ep.memberId);
+                              const fid = openOrCreateEndpointFlow(ep.entityId, ep.memberId);
+                              if (fid !== null) openFlowSequenceView(fid);
                             }}
                             className={`flex w-full items-center justify-between rounded-lg border border-dashed px-1.5 py-1 text-left transition ${
                               isDark
@@ -1024,8 +1024,7 @@ export function ViewsTabPane({
                                 name: `${prefix} · ${label}`,
                                 entryPoint: { entityId: grp.entityId },
                               });
-                              setActiveFlow(newId);
-                              setSequencePreviewMode(true);
+                              openFlowSequenceView(newId);
                               setNewSvcSeqName('');
                               setAddingSeqServiceId(null);
                             }}
@@ -1155,8 +1154,7 @@ export function ViewsTabPane({
                     <button
                       type="button"
                       onClick={() => {
-                        setActiveFlow(fl.id);
-                        setSequencePreviewMode(true);
+                        openFlowSequenceView(fl.id);
                       }}
                       className="flex min-w-0 flex-1 items-center gap-1.5 text-left"
                     >

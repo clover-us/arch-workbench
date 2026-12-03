@@ -11,8 +11,12 @@ import {
   Boxes,
   Check,
   Copy,
+  EyeOff,
+  FolderInput,
   FolderPlus,
   Radar,
+  SlidersHorizontal,
+  Tag,
   X,
 } from 'lucide-react';
 import { computeServiceBoundaryContext } from '../../core/engine/boundaryContext';
@@ -32,7 +36,9 @@ import { applyEnvironmentOverlayToModel } from '../../core/engine/overlays';
 import { projectView, resolveVisibleAncestor } from '../../core/engine/projection';
 import { measureCardBounds, routeViewEdges } from '../../core/engine/router';
 import { resolveViewContextKind } from '../../core/engine/viewRules';
+import { isDataSchemaEntityKind } from '../../core/schema/constants';
 import { CanvasContextMenus } from './CanvasContextMenus';
+import { getQuickRelationPresets } from './relationPresets';
 import {
   computeVisualDiffOverlay,
   resolveRenderedEdgeDiffStatus,
@@ -268,12 +274,21 @@ export function ArchCanvas({ onFitViewRef, onStatsChange }: ArchCanvasProps) {
   const fittedWorkspaceIdRef = useRef<string>(workspace.config.id);
   const [recentRelationPicker, setRecentRelationPicker] = useState<{
     relationId: string;
+    sourceEntityId: string;
     sourceName: string;
     targetEntityId: string;
     targetName: string;
     clientX: number;
     clientY: number;
   } | null>(null);
+  const [multiSelectPopover, setMultiSelectPopover] = useState<'domain' | 'tech' | null>(null);
+  const [batchTechDraft, setBatchTechDraft] = useState('');
+  useEffect(() => {
+    if (selectedEntityIds.length < 2) {
+      setMultiSelectPopover(null);
+      setBatchTechDraft('');
+    }
+  }, [selectedEntityIds.length]);
 
   const portDragRef = useRef<{
     pointerId: number;
@@ -352,6 +367,8 @@ export function ArchCanvas({ onFitViewRef, onStatsChange }: ArchCanvasProps) {
   const duplicateEntities = useWorkspaceStore((s) => s.duplicateEntities);
   const alignSelectedEntities = useWorkspaceStore((s) => s.alignSelectedEntities);
   const updateEntity = useWorkspaceStore((s) => s.updateEntity);
+  const batchUpdateEntities = useWorkspaceStore((s) => s.batchUpdateEntities);
+  const assignEntitiesToDomain = useWorkspaceStore((s) => s.assignEntitiesToDomain);
   const updateVisualGroup = useWorkspaceStore((s) => s.updateVisualGroup);
   const moveVisualGroup = useWorkspaceStore((s) => s.moveVisualGroup);
   const openOrCreateDomainL2View = useWorkspaceStore((s) => s.openOrCreateDomainL2View);
@@ -841,8 +858,9 @@ export function ArchCanvas({ onFitViewRef, onStatsChange }: ArchCanvasProps) {
     const leftInset = uiSnap.zenMode ? 0 : uiSnap.leftNavOpen ? 308 : 44;
     const rightInset =
       !uiSnap.zenMode &&
-      uiSnap.inspectorOpen &&
-      (uiSnap.selectedEntityId !== null || uiSnap.selectedEdgeId !== null)
+      ((uiSnap.flowEditorOpen && uiSnap.activeFlowId !== null) ||
+        (uiSnap.inspectorOpen &&
+          (uiSnap.selectedEntityId !== null || uiSnap.selectedEdgeId !== null)))
         ? uiSnap.inspectorWidth
         : 0;
     const topInset = uiSnap.zenMode ? 32 : 84;
@@ -1287,12 +1305,10 @@ export function ArchCanvas({ onFitViewRef, onStatsChange }: ArchCanvasProps) {
           if (relId !== null) {
             const tgtEnt = effectiveModel.entities[entityId];
             const srcEnt = effectiveModel.entities[connectSourceId];
-            const callableMembers = (tgtEnt?.members ?? []).filter(
-              (m) => m.kind === 'endpoint' || m.kind === 'topic',
-            );
-            if (tgtEnt !== undefined && callableMembers.length > 0) {
+            if (tgtEnt !== undefined) {
               setRecentRelationPicker({
                 relationId: relId,
+                sourceEntityId: connectSourceId,
                 sourceName: srcEnt?.name ?? connectSourceId,
                 targetEntityId: tgtEnt.id,
                 targetName: tgtEnt.name,
@@ -1968,12 +1984,10 @@ export function ArchCanvas({ onFitViewRef, onStatsChange }: ArchCanvasProps) {
           if (relId !== null) {
             const tgtEnt = effectiveModel.entities[portDrag.hoveredTargetId];
             const srcEnt = effectiveModel.entities[portDrag.sourceEntityId];
-            const callableMembers = (tgtEnt?.members ?? []).filter(
-              (m) => m.kind === 'endpoint' || m.kind === 'topic',
-            );
-            if (tgtEnt !== undefined && callableMembers.length > 0) {
+            if (tgtEnt !== undefined) {
               setRecentRelationPicker({
                 relationId: relId,
+                sourceEntityId: portDrag.sourceEntityId,
                 sourceName: srcEnt?.name ?? portDrag.sourceEntityId,
                 targetEntityId: tgtEnt.id,
                 targetName: tgtEnt.name,
@@ -3056,7 +3070,8 @@ export function ArchCanvas({ onFitViewRef, onStatsChange }: ArchCanvasProps) {
         ];
         const depthButtons: Array<1 | 2 | 3> = [1, 2, 3];
         const hasRightInspector =
-          inspectorOpen && (selectedEntityId !== null || selectedEdgeId !== null);
+          (useWorkspaceStore.getState().flowEditorOpen && activeFlowId !== null) ||
+          (inspectorOpen && (selectedEntityId !== null || selectedEdgeId !== null));
         const inspectorW = useWorkspaceStore.getState().inspectorWidth;
         return (
           <div
@@ -3159,128 +3174,330 @@ export function ArchCanvas({ onFitViewRef, onStatsChange }: ArchCanvasProps) {
         );
       })()}
 
-      {/* 多选悬浮微条（Shift+Click 或 Shift+Drag 框选 ≥2 节点时浮现：对齐 + 均分 + 复制 + 分组） */}
-      {selectedEntityIds.length >= 2 && (
-        <div
-          data-testid="multi-select-toolbar"
-          style={{ top: `${secondaryBannerTopPx}px` }}
-          className={`fixed left-1/2 z-30 flex -translate-x-1/2 items-center gap-1 rounded-full border px-3 py-1.5 font-mono text-[11px] backdrop-blur-xl shadow-xl ${
-            isDark
-              ? 'border-sky-500/40 bg-[#111827]/95 text-slate-100'
-              : 'border-sky-500/40 bg-white/95 text-slate-900'
-          }`}
-        >
-          <span className="mr-1 font-semibold text-sky-400">
-            已选 {selectedEntityIds.length}
-          </span>
+      {/* 多选悬浮微条（Shift+Click 或框选 ≥2 节点时浮现：对齐 + 均分 + 复制 + 归入域 + 批量标签 + 分组 + 隐藏） */}
+      {selectedEntityIds.length >= 2 && (() => {
+        const allDomains = Object.values(workspace.model.entities)
+          .filter((e) => e.kind === 'domain')
+          .sort((a, b) => a.name.localeCompare(b.name));
+        const hasDomainAssignable = selectedEntityIds.some((id) => {
+          const ent = workspace.model.entities[id];
+          return ent !== undefined && ent.kind !== 'domain' && !isDataSchemaEntityKind(ent.kind);
+        });
+        const hasTechAssignable = selectedEntityIds.some((id) => {
+          const ent = workspace.model.entities[id];
+          return ent !== undefined && !isDataSchemaEntityKind(ent.kind);
+        });
+        const quickBatchTags = ['Go', 'Java', 'Node.js', 'TypeScript', 'Python', 'gRPC', 'HTTP/2', 'PostgreSQL', 'Redis', 'Kafka'];
 
-          {/* 对齐按钮组 */}
-          <div className={`flex items-center gap-0.5 border-x px-1.5 ${isDark ? 'border-slate-700' : 'border-slate-200'}`}>
+        const applyBatchTechTag = (rawTag: string): void => {
+          const tag = rawTag.trim();
+          if (tag === '') return;
+          batchUpdateEntities(
+            selectedEntityIds,
+            (prev) => {
+              if (isDataSchemaEntityKind(prev.kind)) return null;
+              const existing = prev.tech ?? [];
+              if (existing.some((t) => t.toLowerCase() === tag.toLowerCase())) return null;
+              return { ...prev, tech: [...existing, tag] };
+            },
+            `批量添加技术栈标签 ${tag}`,
+          );
+          setBatchTechDraft('');
+          setMultiSelectPopover(null);
+        };
+
+        return (
+          <div
+            data-testid="multi-select-toolbar"
+            style={{ top: `${secondaryBannerTopPx}px` }}
+            className={`fixed left-1/2 z-30 flex -translate-x-1/2 items-center gap-1 whitespace-nowrap rounded-full border px-2.5 py-1 font-mono text-[11px] backdrop-blur-xl shadow-xl ${
+              isDark
+                ? 'border-sky-500/40 bg-[#111827]/95 text-slate-100'
+                : 'border-sky-500/40 bg-white/95 text-slate-900'
+            }`}
+          >
+            <span className="mr-0.5 shrink-0 whitespace-nowrap font-semibold text-sky-400">
+              已选 {selectedEntityIds.length}
+            </span>
+
+            {/* 对齐与均分按钮组 */}
+            <div className={`flex items-center gap-0.5 border-x px-1.5 ${isDark ? 'border-slate-700' : 'border-slate-200'}`}>
+              <button
+                type="button"
+                onClick={() => alignSelectedEntities('left')}
+                className="rounded p-1 opacity-75 hover:bg-sky-500/20 hover:text-sky-400 hover:opacity-100"
+                title="左对齐"
+              >
+                <AlignStartVertical className="h-3.5 w-3.5" />
+              </button>
+              <button
+                type="button"
+                onClick={() => alignSelectedEntities('center_x')}
+                className="rounded p-1 opacity-75 hover:bg-sky-500/20 hover:text-sky-400 hover:opacity-100"
+                title="水平居中对齐"
+              >
+                <AlignCenterVertical className="h-3.5 w-3.5" />
+              </button>
+              <button
+                type="button"
+                onClick={() => alignSelectedEntities('right')}
+                className="rounded p-1 opacity-75 hover:bg-sky-500/20 hover:text-sky-400 hover:opacity-100"
+                title="右对齐"
+              >
+                <AlignEndVertical className="h-3.5 w-3.5" />
+              </button>
+              <button
+                type="button"
+                onClick={() => alignSelectedEntities('top')}
+                className="rounded p-1 opacity-75 hover:bg-sky-500/20 hover:text-sky-400 hover:opacity-100"
+                title="顶对齐"
+              >
+                <AlignStartHorizontal className="h-3.5 w-3.5" />
+              </button>
+              <button
+                type="button"
+                onClick={() => alignSelectedEntities('center_y')}
+                className="rounded p-1 opacity-75 hover:bg-sky-500/20 hover:text-sky-400 hover:opacity-100"
+                title="垂直居中对齐"
+              >
+                <AlignCenterHorizontal className="h-3.5 w-3.5" />
+              </button>
+              <button
+                type="button"
+                onClick={() => alignSelectedEntities('bottom')}
+                className="rounded p-1 opacity-75 hover:bg-sky-500/20 hover:text-sky-400 hover:opacity-100"
+                title="底对齐"
+              >
+                <AlignEndHorizontal className="h-3.5 w-3.5" />
+              </button>
+              {selectedEntityIds.length >= 3 && (
+                <>
+                  <button
+                    type="button"
+                    onClick={() => alignSelectedEntities('distribute_h')}
+                    className="rounded p-1 opacity-75 hover:bg-sky-500/20 hover:text-sky-400 hover:opacity-100"
+                    title="水平等距分布"
+                  >
+                    <AlignHorizontalSpaceAround className="h-3.5 w-3.5" />
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => alignSelectedEntities('distribute_v')}
+                    className="rounded p-1 opacity-75 hover:bg-sky-500/20 hover:text-sky-400 hover:opacity-100"
+                    title="垂直等距分布"
+                  >
+                    <AlignVerticalSpaceAround className="h-3.5 w-3.5" />
+                  </button>
+                </>
+              )}
+            </div>
+
             <button
               type="button"
-              onClick={() => alignSelectedEntities('left')}
-              className="rounded p-1 opacity-75 hover:bg-sky-500/20 hover:text-sky-400 hover:opacity-100"
-              title="左对齐"
+              onClick={() => duplicateEntities(selectedEntityIds)}
+              className="flex items-center gap-1 rounded-full px-2 py-0.5 opacity-80 hover:bg-slate-500/20 hover:opacity-100"
+              title="复制选中节点 (Cmd/Ctrl+D)"
             >
-              <AlignStartVertical className="h-3.5 w-3.5" />
+              <Copy className="h-3 w-3" />
+              <span>复制</span>
             </button>
-            <button
-              type="button"
-              onClick={() => alignSelectedEntities('center_x')}
-              className="rounded p-1 opacity-75 hover:bg-sky-500/20 hover:text-sky-400 hover:opacity-100"
-              title="水平居中对齐"
-            >
-              <AlignCenterVertical className="h-3.5 w-3.5" />
-            </button>
-            <button
-              type="button"
-              onClick={() => alignSelectedEntities('right')}
-              className="rounded p-1 opacity-75 hover:bg-sky-500/20 hover:text-sky-400 hover:opacity-100"
-              title="右对齐"
-            >
-              <AlignEndVertical className="h-3.5 w-3.5" />
-            </button>
-            <button
-              type="button"
-              onClick={() => alignSelectedEntities('top')}
-              className="rounded p-1 opacity-75 hover:bg-sky-500/20 hover:text-sky-400 hover:opacity-100"
-              title="顶对齐"
-            >
-              <AlignStartHorizontal className="h-3.5 w-3.5" />
-            </button>
-            <button
-              type="button"
-              onClick={() => alignSelectedEntities('center_y')}
-              className="rounded p-1 opacity-75 hover:bg-sky-500/20 hover:text-sky-400 hover:opacity-100"
-              title="垂直居中对齐"
-            >
-              <AlignCenterHorizontal className="h-3.5 w-3.5" />
-            </button>
-            <button
-              type="button"
-              onClick={() => alignSelectedEntities('bottom')}
-              className="rounded p-1 opacity-75 hover:bg-sky-500/20 hover:text-sky-400 hover:opacity-100"
-              title="底对齐"
-            >
-              <AlignEndHorizontal className="h-3.5 w-3.5" />
-            </button>
-            {selectedEntityIds.length >= 3 && (
-              <>
+
+            {/* 批量归入已有业务域 */}
+            {hasDomainAssignable && allDomains.length > 0 && (
+              <div className="relative">
                 <button
                   type="button"
-                  onClick={() => alignSelectedEntities('distribute_h')}
-                  className="rounded p-1 opacity-75 hover:bg-sky-500/20 hover:text-sky-400 hover:opacity-100"
-                  title="水平等距分布"
+                  data-testid="multi-select-assign-domain-btn"
+                  onClick={() =>
+                    setMultiSelectPopover((prev) => (prev === 'domain' ? null : 'domain'))
+                  }
+                  className={`flex items-center gap-1 rounded-full px-2 py-0.5 transition ${
+                    multiSelectPopover === 'domain'
+                      ? 'bg-violet-500/25 text-violet-300'
+                      : 'opacity-80 hover:bg-violet-500/15 hover:text-violet-300 hover:opacity-100'
+                  }`}
+                  title="将选中实体批量归入已有业务域"
                 >
-                  <AlignHorizontalSpaceAround className="h-3.5 w-3.5" />
+                  <FolderInput className="h-3 w-3" />
+                  <span>归入域</span>
                 </button>
-                <button
-                  type="button"
-                  onClick={() => alignSelectedEntities('distribute_v')}
-                  className="rounded p-1 opacity-75 hover:bg-sky-500/20 hover:text-sky-400 hover:opacity-100"
-                  title="垂直等距分布"
-                >
-                  <AlignVerticalSpaceAround className="h-3.5 w-3.5" />
-                </button>
-              </>
+                {multiSelectPopover === 'domain' && (
+                  <div
+                    data-testid="multi-select-domain-popover"
+                    className={`absolute left-1/2 top-full mt-2 w-48 -translate-x-1/2 rounded-xl border p-1.5 font-sans text-xs shadow-2xl backdrop-blur-xl ${
+                      isDark
+                        ? 'border-white/10 bg-[#0F1623]/95 text-slate-100'
+                        : 'border-slate-200 bg-white/95 text-slate-800'
+                    }`}
+                  >
+                    <div className="px-2 py-1 text-[10px] font-medium text-slate-400">
+                      选择归属业务域
+                    </div>
+                    <div className="scroll-stable max-h-44 space-y-0.5 overflow-y-auto">
+                      {allDomains.map((dom) => (
+                        <button
+                          key={dom.id}
+                          type="button"
+                          onClick={() => {
+                            assignEntitiesToDomain(selectedEntityIds, dom.id);
+                            setMultiSelectPopover(null);
+                          }}
+                          className="flex w-full items-center gap-2 rounded-lg px-2 py-1.5 text-left text-[11.5px] transition hover:bg-violet-500/15 hover:text-violet-300"
+                        >
+                          <span className="h-2 w-2 shrink-0 rounded-sm bg-violet-400" />
+                          <span className="truncate">{dom.name}</span>
+                        </button>
+                      ))}
+                      <button
+                        type="button"
+                        onClick={() => {
+                          assignEntitiesToDomain(selectedEntityIds, null);
+                          setMultiSelectPopover(null);
+                        }}
+                        className="mt-1 flex w-full items-center gap-2 border-t border-white/10 px-2 py-1.5 text-left text-[11px] text-slate-400 transition hover:bg-slate-500/15 hover:text-slate-200"
+                      >
+                        <span>移出业务域（取消归属）</span>
+                      </button>
+                    </div>
+                  </div>
+                )}
+              </div>
             )}
-          </div>
 
-          <button
-            type="button"
-            onClick={() => duplicateEntities(selectedEntityIds)}
-            className="flex items-center gap-1 rounded-full px-2 py-0.5 opacity-80 hover:bg-slate-500/20 hover:opacity-100"
-            title="复制选中节点 (Cmd/Ctrl+D)"
-          >
-            <Copy className="h-3 w-3" />
-            <span>复制</span>
-          </button>
-          <button
-            type="button"
-            onClick={() => groupSelectedEntities('visual_group')}
-            className="flex items-center gap-1 rounded-full bg-sky-500/20 px-2.5 py-0.5 text-sky-400 hover:bg-sky-500/30"
-          >
-            <Boxes className="h-3 w-3" />
-            <span>视觉分组 (⌘G)</span>
-          </button>
-          <button
-            type="button"
-            onClick={() => groupSelectedEntities('domain')}
-            className="flex items-center gap-1 rounded-full bg-violet-500/20 px-2.5 py-0.5 text-violet-400 hover:bg-violet-500/30"
-          >
-            <FolderPlus className="h-3 w-3" />
-            <span>Domain</span>
-          </button>
-          <button
-            type="button"
-            onClick={clearSelection}
-            className="rounded-full p-0.5 opacity-60 hover:bg-slate-500/20 hover:opacity-100"
-            title="清除多选"
-          >
-            <X className="h-3 w-3" />
-          </button>
-        </div>
-      )}
+            {/* 批量添加技术栈标签 */}
+            {hasTechAssignable && (
+              <div className="relative">
+                <button
+                  type="button"
+                  data-testid="multi-select-batch-tech-btn"
+                  onClick={() =>
+                    setMultiSelectPopover((prev) => (prev === 'tech' ? null : 'tech'))
+                  }
+                  className={`flex items-center gap-1 rounded-full px-2 py-0.5 transition ${
+                    multiSelectPopover === 'tech'
+                      ? 'bg-sky-500/25 text-sky-300'
+                      : 'opacity-80 hover:bg-sky-500/15 hover:text-sky-300 hover:opacity-100'
+                  }`}
+                  title="为所有选中实体批量添加技术栈标签"
+                >
+                  <Tag className="h-3 w-3" />
+                  <span>标签</span>
+                </button>
+                {multiSelectPopover === 'tech' && (
+                  <div
+                    data-testid="multi-select-tech-popover"
+                    className={`absolute left-1/2 top-full mt-2 w-60 -translate-x-1/2 space-y-2 rounded-xl border p-2.5 font-sans text-xs shadow-2xl backdrop-blur-xl ${
+                      isDark
+                        ? 'border-white/10 bg-[#0F1623]/95 text-slate-100'
+                        : 'border-slate-200 bg-white/95 text-slate-800'
+                    }`}
+                  >
+                    <div className="text-[10.5px] font-medium text-slate-400">
+                      批量添加技术栈标签
+                    </div>
+                    <div className="flex gap-1">
+                      <input
+                        type="text"
+                        autoFocus
+                        maxLength={40}
+                        value={batchTechDraft}
+                        onChange={(e) => setBatchTechDraft(e.target.value)}
+                        onKeyDown={(e) => {
+                          if (e.key === 'Enter' && batchTechDraft.trim() !== '') {
+                            e.preventDefault();
+                            applyBatchTechTag(batchTechDraft);
+                          } else if (e.key === 'Escape') {
+                            e.preventDefault();
+                            setMultiSelectPopover(null);
+                          }
+                        }}
+                        placeholder="输入标签后回车…"
+                        className={`min-w-0 flex-1 rounded-lg border px-2 py-1 font-mono text-[11px] outline-none ${
+                          isDark
+                            ? 'border-white/10 bg-[#090E18] text-slate-100 focus:border-sky-500/70'
+                            : 'border-slate-200 bg-slate-50 text-slate-900 focus:border-sky-500'
+                        }`}
+                      />
+                      <button
+                        type="button"
+                        disabled={batchTechDraft.trim() === ''}
+                        onClick={() => applyBatchTechTag(batchTechDraft)}
+                        className="shrink-0 rounded-lg bg-sky-500/20 px-2 text-[11px] font-medium text-sky-400 hover:bg-sky-500/30 disabled:opacity-40"
+                      >
+                        添加
+                      </button>
+                    </div>
+                    <div className="flex flex-wrap gap-1">
+                      {quickBatchTags.map((t) => (
+                        <button
+                          key={t}
+                          type="button"
+                          onClick={() => applyBatchTechTag(t)}
+                          className={`rounded-md border border-dashed px-1.5 py-0.5 font-mono text-[10px] transition ${
+                            isDark
+                              ? 'border-white/15 bg-white/5 text-slate-300 hover:border-sky-500/50 hover:text-sky-300'
+                              : 'border-slate-300 bg-slate-50 text-slate-600 hover:border-sky-500/50 hover:text-sky-600'
+                          }`}
+                        >
+                          + {t}
+                        </button>
+                      ))}
+                    </div>
+                  </div>
+                )}
+              </div>
+            )}
+
+            <button
+              type="button"
+              onClick={() => {
+                setMultiSelectPopover(null);
+                groupSelectedEntities('visual_group');
+              }}
+              className="flex items-center gap-1 rounded-full bg-sky-500/20 px-2.5 py-0.5 text-sky-400 hover:bg-sky-500/30"
+            >
+              <Boxes className="h-3 w-3" />
+              <span>分组 (⌘G)</span>
+            </button>
+            <button
+              type="button"
+              onClick={() => {
+                setMultiSelectPopover(null);
+                groupSelectedEntities('domain');
+              }}
+              className="flex items-center gap-1 rounded-full bg-violet-500/20 px-2.5 py-0.5 text-violet-400 hover:bg-violet-500/30"
+              title="将选中节点打包为一个新的业务域"
+            >
+              <FolderPlus className="h-3 w-3" />
+              <span>新建域</span>
+            </button>
+            <button
+              type="button"
+              data-testid="multi-select-hide-btn"
+              onClick={() => {
+                setMultiSelectPopover(null);
+                removeEntitiesFromActiveView(selectedEntityIds);
+                clearSelection();
+              }}
+              className="rounded-full p-1 opacity-70 transition hover:bg-slate-500/20 hover:text-amber-400 hover:opacity-100"
+              title="从当前视图隐藏选中节点（可在实体列表原位恢复）"
+            >
+              <EyeOff className="h-3.5 w-3.5" />
+            </button>
+            <button
+              type="button"
+              onClick={() => {
+                setMultiSelectPopover(null);
+                clearSelection();
+              }}
+              className="rounded-full p-0.5 opacity-60 hover:bg-slate-500/20 hover:opacity-100"
+              title="清除多选"
+            >
+              <X className="h-3 w-3" />
+            </button>
+          </div>
+        );
+      })()}
 
       <CanvasContextMenus
         activeView={activeView}
@@ -3341,7 +3558,7 @@ export function ArchCanvas({ onFitViewRef, onStatsChange }: ArchCanvasProps) {
               取消
             </button>
           </div>
-          <div className="max-h-48 space-y-1 overflow-y-auto">
+          <div className="scroll-stable max-h-48 space-y-1 overflow-y-auto">
             {recordEdgePicker.relationIds.map((rid) => {
               const rel = workspace.model.relations[rid];
               if (rel === undefined) return null;
@@ -3378,67 +3595,190 @@ export function ArchCanvas({ onFitViewRef, onStatsChange }: ArchCanvasProps) {
         </div>
       )}
 
-      {/* 连线后顺手绑定目标接口 (Endpoint / Topic) 浮层 */}
+      {/* 连线后即时快选浮层：常用协议快选 + 动作说明 + 目标接口/主题绑定 */}
       {recentRelationPicker !== null && (() => {
+        const rel = workspace.model.relations[recentRelationPicker.relationId];
+        if (rel === undefined) return null;
+        const srcEnt = workspace.model.entities[recentRelationPicker.sourceEntityId];
         const tgtEnt = workspace.model.entities[recentRelationPicker.targetEntityId];
+        const presets = getQuickRelationPresets(srcEnt?.kind, tgtEnt?.kind);
         const members = (tgtEnt?.members ?? []).filter(
           (m) => m.kind === 'endpoint' || m.kind === 'topic',
         );
-        if (members.length === 0) return null;
         const vw = typeof window !== 'undefined' ? window.innerWidth : 1280;
         const vh = typeof window !== 'undefined' ? window.innerHeight : 800;
-        const left = Math.min(recentRelationPicker.clientX + 12, vw - 260);
-        const top = Math.min(recentRelationPicker.clientY + 12, vh - 240);
+        const cardW = 288;
+        const estH = members.length > 0 ? 290 : 185;
+        const left = Math.min(recentRelationPicker.clientX + 12, vw - cardW - 16);
+        const top = Math.min(recentRelationPicker.clientY + 12, vh - estH - 40);
+
         return (
           <div
             data-testid="arch-relation-endpoint-picker"
-            style={{ left: `${Math.max(56, left)}px`, top: `${Math.max(56, top)}px` }}
-            className={`fixed z-40 w-[248px] rounded-xl border p-2.5 text-xs shadow-2xl backdrop-blur-xl ${
+            style={{ left: `${Math.max(56, left)}px`, top: `${Math.max(52, top)}px`, width: `${cardW}px` }}
+            onPointerDown={(e) => e.stopPropagation()}
+            className={`fixed z-40 space-y-2.5 rounded-2xl border p-3 text-xs shadow-2xl backdrop-blur-xl ${
               isDark
-                ? 'border-sky-500/40 bg-[#111827]/96 text-slate-200'
-                : 'border-sky-400/50 bg-white/96 text-slate-800'
+                ? 'border-sky-500/40 bg-[#0F1623]/95 text-slate-100'
+                : 'border-sky-400/50 bg-white/95 text-slate-800'
             }`}
           >
-            <div className="mb-1.5 flex items-center justify-between gap-1">
-              <span className="truncate font-mono text-[10px] font-semibold text-sky-400">
-                绑定目标接口 · {recentRelationPicker.targetName}
-              </span>
+            {/* 头部：起点 → 终点 */}
+            <div className="flex items-center justify-between gap-2">
+              <div className="min-w-0 truncate text-[11.5px] font-semibold text-sky-400">
+                {recentRelationPicker.sourceName} → {recentRelationPicker.targetName}
+              </div>
               <button
                 type="button"
                 onClick={() => setRecentRelationPicker(null)}
-                className="rounded px-1 text-[10px] opacity-60 hover:opacity-100"
+                className="shrink-0 rounded p-0.5 opacity-60 transition hover:bg-slate-500/20 hover:opacity-100"
+                title="关闭 (Esc)"
               >
-                跳过
+                <X className="h-3.5 w-3.5" />
               </button>
             </div>
-            <div className="max-h-44 space-y-1 overflow-y-auto">
-              {members.map((m) => (
-                <button
-                  key={m.id}
-                  type="button"
-                  data-testid={`arch-bind-endpoint-${m.id}`}
-                  onClick={() => {
-                    updateRelation(
-                      recentRelationPicker.relationId,
-                      (prev) => ({
-                        ...prev,
-                        target: { ...prev.target, memberId: m.id },
-                        label: m.name,
-                      }),
-                      `绑定调用接口 ${m.name}`,
+
+            {/* 常用协议 / 类型快选胶囊 */}
+            <div>
+              <div className={`mb-1.5 text-[10px] font-medium ${isDark ? 'text-slate-400' : 'text-slate-500'}`}>
+                快速选择协议
+              </div>
+              <div className="flex flex-wrap gap-1.5">
+                {presets.map((preset) => {
+                  const isSelected =
+                    preset.cardinality !== undefined
+                      ? rel.kind === preset.kind && rel.cardinality === preset.cardinality
+                      : rel.kind === preset.kind &&
+                        (rel.protocol ?? '').toLowerCase() === (preset.protocol ?? '').toLowerCase();
+                  return (
+                    <button
+                      key={preset.label}
+                      type="button"
+                      data-testid={`quick-rel-preset-${preset.label}`}
+                      onClick={() => {
+                        updateRelation(
+                          rel.id,
+                          (prev) => {
+                            const next = { ...prev, kind: preset.kind };
+                            if (preset.protocol !== undefined) next.protocol = preset.protocol;
+                            if (preset.cardinality !== undefined) {
+                              next.cardinality = preset.cardinality;
+                            }
+                            return next;
+                          },
+                          `设置连线协议 ${preset.label}`,
+                        );
+                      }}
+                      className={`rounded-lg border px-2 py-1 font-mono text-[10.5px] font-medium transition ${
+                        isSelected
+                          ? 'border-sky-500/60 bg-sky-500/20 text-sky-300'
+                          : isDark
+                            ? 'border-white/10 bg-white/5 text-slate-300 hover:border-sky-500/40 hover:text-sky-300'
+                            : 'border-slate-200 bg-slate-50 text-slate-700 hover:border-sky-500/50 hover:text-sky-600'
+                      }`}
+                    >
+                      {preset.label}
+                    </button>
+                  );
+                })}
+              </div>
+            </div>
+
+            {/* 动作 / 标签快填 */}
+            <input
+              type="text"
+              data-testid="quick-rel-label-input"
+              value={rel.label ?? ''}
+              placeholder="调用动作，如 创建订单 / 查询库存（回车完成）"
+              onChange={(e) =>
+                updateRelation(rel.id, (prev) => {
+                  const next = { ...prev };
+                  if (e.target.value !== '') next.label = e.target.value;
+                  else delete next.label;
+                  return next;
+                })
+              }
+              onKeyDown={(e) => {
+                if (e.key === 'Enter' || e.key === 'Escape') {
+                  e.preventDefault();
+                  setRecentRelationPicker(null);
+                }
+              }}
+              className={`w-full rounded-lg border px-2.5 py-1.5 text-[11.5px] outline-none transition ${
+                isDark
+                  ? 'border-white/10 bg-[#090E18] text-slate-100 placeholder:text-slate-500 focus:border-sky-500/70'
+                  : 'border-slate-200 bg-slate-50 text-slate-900 placeholder:text-slate-400 focus:border-sky-500'
+              }`}
+            />
+
+            {/* 目标接口 / 主题一键绑定（若目标实体已定义成员） */}
+            {members.length > 0 && (
+              <div className={`border-t pt-2 ${isDark ? 'border-white/10' : 'border-slate-200'}`}>
+                <div className={`mb-1 text-[10px] font-medium ${isDark ? 'text-slate-400' : 'text-slate-500'}`}>
+                  绑定目标接口 / 主题
+                </div>
+                <div className="scroll-stable max-h-36 space-y-1 overflow-y-auto">
+                  {members.map((m) => {
+                    const bound = rel.target.memberId === m.id;
+                    return (
+                      <button
+                        key={m.id}
+                        type="button"
+                        data-testid={`arch-bind-endpoint-${m.id}`}
+                        onClick={() => {
+                          updateRelation(
+                            rel.id,
+                            (prev) => ({
+                              ...prev,
+                              target: { ...prev.target, memberId: m.id },
+                              label: m.name,
+                            }),
+                            `绑定调用接口 ${m.name}`,
+                          );
+                          setRecentRelationPicker(null);
+                        }}
+                        className={`flex w-full items-center justify-between rounded-lg px-2 py-1 text-left transition ${
+                          bound
+                            ? 'bg-sky-500/20 text-sky-300'
+                            : isDark
+                              ? 'hover:bg-sky-500/15'
+                              : 'hover:bg-sky-50'
+                        }`}
+                      >
+                        <span className="truncate font-mono text-[11px] font-medium">{m.name}</span>
+                        <span className="ml-1.5 shrink-0 rounded bg-slate-500/15 px-1.5 py-0.5 font-mono text-[9px] uppercase opacity-75">
+                          {m.kind}
+                        </span>
+                      </button>
                     );
-                    setRecentRelationPicker(null);
-                  }}
-                  className={`flex w-full items-center justify-between rounded-lg px-2 py-1 text-left transition ${
-                    isDark ? 'hover:bg-sky-500/20' : 'hover:bg-sky-50'
-                  }`}
-                >
-                  <span className="truncate font-mono text-[11px] font-medium">{m.name}</span>
-                  <span className="ml-1 shrink-0 rounded bg-slate-500/15 px-1 py-0.5 font-mono text-[9px] uppercase opacity-70">
-                    {m.kind}
-                  </span>
-                </button>
-              ))}
+                  })}
+                </div>
+              </div>
+            )}
+
+            {/* 底部操作：打开右侧详情抽屉 / 完成 */}
+            <div className={`flex items-center justify-between border-t pt-2 ${isDark ? 'border-white/10' : 'border-slate-200'}`}>
+              <button
+                type="button"
+                onClick={() => {
+                  const targetEdge =
+                    projection.edges.find((e) => e.underlyingRelationIds.includes(rel.id))?.id ??
+                    rel.id;
+                  setRecentRelationPicker(null);
+                  selectEdge(targetEdge, { openInspector: true });
+                }}
+                className="inline-flex items-center gap-1 rounded-md px-1.5 py-0.5 text-[10.5px] text-slate-400 transition hover:bg-slate-500/15 hover:text-sky-400"
+              >
+                <SlidersHorizontal className="h-3 w-3" />
+                <span>更多属性</span>
+              </button>
+              <button
+                type="button"
+                onClick={() => setRecentRelationPicker(null)}
+                className="rounded-lg bg-sky-500/20 px-2.5 py-1 text-[11px] font-medium text-sky-400 transition hover:bg-sky-500/30"
+              >
+                完成
+              </button>
             </div>
           </div>
         );

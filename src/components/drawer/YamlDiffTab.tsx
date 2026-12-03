@@ -36,7 +36,7 @@ export function YamlDiffTab() {
             {dirtyCount > 0 ? `${dirtyCount} Dirty` : 'All Clean'}
           </span>
         </div>
-        <div className="flex-1 overflow-y-auto p-1.5 font-mono text-[11px]">
+        <div className="scroll-stable flex-1 overflow-y-auto py-1.5 pl-2 pr-0 font-mono text-[11px]">
           {fileStatuses.map((file) => {
             const isSelected = file.path === activeFile?.path;
             return (
@@ -129,7 +129,7 @@ export function YamlDiffTab() {
           </div>
         </div>
 
-        <div className={`flex-1 overflow-auto p-3 font-mono text-[11px] leading-relaxed ${codeBg}`}>
+        <div className={`scroll-stable flex-1 overflow-auto py-3 pl-3 pr-1 font-mono text-[11px] leading-relaxed ${codeBg}`}>
           {activeFile === undefined ? (
             <div className={mutedText}>暂无文件</div>
           ) : viewMode === 'full' ? (

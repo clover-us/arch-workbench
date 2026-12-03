@@ -89,9 +89,11 @@ export function TopFloatingBar({ stats, onFitView }: TopFloatingBarProps) {
   const flowEditorOpen = useWorkspaceStore((s) => s.flowEditorOpen);
   const flowRecordingMode = useWorkspaceStore((s) => s.flowRecordingMode);
   const sequencePreviewMode = useWorkspaceStore((s) => s.sequencePreviewMode);
+  const lastArchViewIdBeforeSequence = useWorkspaceStore((s) => s.lastArchViewIdBeforeSequence);
   const leftNavOpen = useWorkspaceStore((s) => s.leftNavOpen);
   const setFlowEditorOpen = useWorkspaceStore((s) => s.setFlowEditorOpen);
-  const setSequencePreviewMode = useWorkspaceStore((s) => s.setSequencePreviewMode);
+  const openFlowSequenceView = useWorkspaceStore((s) => s.openFlowSequenceView);
+  const returnFromSequenceView = useWorkspaceStore((s) => s.returnFromSequenceView);
   const activeEnvOverlayId = useWorkspaceStore((s) => s.activeEnvOverlayId);
   const domainSummaryMode = useWorkspaceStore((s) => s.domainSummaryMode);
   const minimapOpen = useWorkspaceStore((s) => s.minimapOpen);
@@ -127,7 +129,6 @@ export function TopFloatingBar({ stats, onFitView }: TopFloatingBarProps) {
     (s) => s.setSequenceParticipantPickerOpen,
   );
   const triggerSequenceQuickStep = useWorkspaceStore((s) => s.triggerSequenceQuickStep);
-  const triggerSequenceSaveView = useWorkspaceStore((s) => s.triggerSequenceSaveView);
   const undoFreehandStroke = useWorkspaceStore((s) => s.undoFreehandStroke);
   const clearFreehandStrokes = useWorkspaceStore((s) => s.clearFreehandStrokes);
   const drawerOpen = useWorkspaceStore((s) => s.drawerOpen);
@@ -554,27 +555,38 @@ export function TopFloatingBar({ stats, onFitView }: TopFloatingBarProps) {
               data-testid="topbar-left-capsule"
               className="flex h-7 min-w-0 max-w-full items-center gap-1.5 overflow-hidden whitespace-nowrap"
             >
-              {isTransientSequencePreview && (
-                <>
-                  <button
-                    type="button"
-                    data-testid="exit-sequence-preview-btn"
-                    onClick={() => setSequencePreviewMode(false)}
-                    className="inline-flex h-6 shrink-0 items-center gap-1 rounded-md bg-sky-500/18 px-2 text-[11px] font-medium leading-none text-sky-400 transition hover:bg-sky-500/28"
-                    title={
-                      activeView?.kind === 'er'
-                        ? '退出时序预览并返回数据视图'
-                        : '退出时序预览并返回架构画布'
-                    }
-                  >
-                    <ArrowLeft className="h-3.5 w-3.5 shrink-0" />
-                    <span className="leading-none">
-                      {activeView?.kind === 'er' ? '返回数据视图' : '返回架构图'}
-                    </span>
-                  </button>
-                  <span className={`mx-0.5 hidden h-3.5 w-px shrink-0 lg:inline-block ${dividerClass}`} />
-                </>
-              )}
+              {(() => {
+                const returnTargetView =
+                  isTransientSequencePreview
+                    ? activeView
+                    : lastArchViewIdBeforeSequence !== null
+                      ? workspace.views[lastArchViewIdBeforeSequence]
+                      : undefined;
+                if (!isSequenceMode || returnTargetView === undefined || returnTargetView.kind === 'flow') {
+                  return null;
+                }
+                return (
+                  <>
+                    <button
+                      type="button"
+                      data-testid="exit-sequence-preview-btn"
+                      onClick={returnFromSequenceView}
+                      className="inline-flex h-6 shrink-0 items-center gap-1 rounded-md bg-sky-500/15 px-2 text-[11px] font-medium leading-none text-sky-400 transition hover:bg-sky-500/25"
+                      title={
+                        returnTargetView.kind === 'er'
+                          ? `返回数据视图：${returnTargetView.name}`
+                          : `返回架构图：${returnTargetView.name}`
+                      }
+                    >
+                      <ArrowLeft className="h-3.5 w-3.5 shrink-0" />
+                      <span className="leading-none">
+                        {returnTargetView.kind === 'er' ? '返回数据视图' : '返回架构图'}
+                      </span>
+                    </button>
+                    <span className={`mx-0.5 hidden h-3.5 w-px shrink-0 lg:inline-block ${dividerClass}`} />
+                  </>
+                );
+              })()}
               <Layers
                 className={`h-3.5 w-3.5 shrink-0 text-sky-400 ${
                   isTransientSequencePreview ? 'hidden lg:inline-block' : ''
@@ -923,19 +935,6 @@ export function TopFloatingBar({ stats, onFitView }: TopFloatingBarProps) {
                 >
                   <Pencil className="h-3.5 w-3.5 shrink-0 opacity-80" />
                   <span className="hidden lg:inline">编排</span>
-                </button>
-              )}
-
-              {isTransientSequencePreview && displayFlow !== undefined && (
-                <button
-                  type="button"
-                  onClick={triggerSequenceSaveView}
-                  className="inline-flex h-[26px] shrink-0 items-center justify-center gap-1 rounded-full bg-emerald-500/18 px-2.5 font-medium leading-none text-emerald-400 transition hover:bg-emerald-500/28 md:px-3"
-                  title="将该时序图保存为独立 views/*.view.yaml 文档"
-                  aria-label="存为时序视图"
-                >
-                  <Plus className="h-3.5 w-3.5 shrink-0" />
-                  <span className="hidden md:inline">存为视图</span>
                 </button>
               )}
             </div>
@@ -1343,13 +1342,13 @@ export function TopFloatingBar({ stats, onFitView }: TopFloatingBarProps) {
             <button
               type="button"
               data-testid="toggle-sequence-preview-btn"
-              onClick={() => setSequencePreviewMode(!sequencePreviewMode)}
+              onClick={() => openFlowSequenceView(activeFlow.id)}
               className={`inline-flex h-6 items-center gap-1 rounded-full px-2 font-mono text-[10.5px] transition ${
                 sequencePreviewMode || activeView?.kind === 'flow'
                   ? 'bg-violet-500/20 text-violet-300 font-semibold'
                   : subtleBtnClass
               }`}
-              title="切换当前业务链路的交互式时序图视图（瞬态零写盘）"
+              title="打开当前业务链路对应的交互式时序图视图"
             >
               <Route className="h-3 w-3" />
               <span>时序图</span>
@@ -1368,6 +1367,16 @@ export function TopFloatingBar({ stats, onFitView }: TopFloatingBarProps) {
             >
               <Pencil className="h-3 w-3" />
               <span>{flowRecordingMode ? '录制中' : '编排'}</span>
+            </button>
+            <span className={`mx-0.5 h-3.5 w-px ${dividerClass}`} />
+            <button
+              type="button"
+              onClick={() => setActiveFlow(null)}
+              className={`flex h-6 w-6 shrink-0 items-center justify-center rounded-full transition ${subtleBtnClass}`}
+              title="退出链路聚焦 (Esc)"
+              aria-label="退出链路聚焦"
+            >
+              <X className="h-3.5 w-3.5" />
             </button>
           </div>
           )}
@@ -1431,17 +1440,6 @@ export function TopFloatingBar({ stats, onFitView }: TopFloatingBarProps) {
               }`}
             />
           </button>
-
-          {!isSequenceMode && activeFlow !== undefined && (
-            <button
-              type="button"
-              onClick={() => setActiveFlow(null)}
-              className={`flex h-6 w-6 shrink-0 items-center justify-center rounded-full transition ${subtleBtnClass}`}
-              title="关闭链路切片"
-            >
-              <X className="h-3 w-3" />
-            </button>
-          )}
 
           {isSequenceMode ? (
             activeFlowOrders.length > 0 && (

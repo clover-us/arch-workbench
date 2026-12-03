@@ -160,7 +160,7 @@ export function McpConfigModal() {
         </div>
 
         {/* 内容区 */}
-        <div className="flex-1 space-y-3 overflow-y-auto p-4 text-xs">
+        <div className="scroll-stable flex-1 space-y-3 overflow-y-auto py-4 pl-4 pr-2 text-xs">
           <p className={`leading-relaxed ${mutedText}`}>
             将当前代码仓库的 <code className="font-mono text-sky-400">.arch/</code> 语义模型暴露给{' '}
             <strong className="font-medium text-slate-200">Claude Code / Cursor / Antigravity</strong>。

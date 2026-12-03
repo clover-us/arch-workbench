@@ -341,6 +341,8 @@ export interface WorkspaceStoreState {
   flowEditorOpen: boolean;
   flowRecordingMode: boolean;
   sequencePreviewMode: boolean;
+  /** 从架构/数据视图跳转至时序视图前的来源视图 ID（纯瞬态导航记忆，绝不写盘） */
+  lastArchViewIdBeforeSequence: string | null;
   sequenceParticipantPickerOpen: boolean;
   sequenceQuickStepNonce: number;
   sequenceSaveViewNonce: number;
@@ -405,6 +407,10 @@ export interface WorkspaceStoreState {
     trigger?: string;
   }) => string;
   openOrCreateEndpointFlow: (entityId: string, memberId?: string) => string | null;
+  /** 1:1 打开某业务链路对应的持久化时序视图（若已存在则直达，不存在则按需物化，消除重复视图与双轨预览） */
+  openFlowSequenceView: (flowId: string) => string | null;
+  /** 从时序视图一键返回来源架构/数据视图 */
+  returnFromSequenceView: () => void;
   clearRuleNotice: () => void;
   deleteFlow: (flowId: string) => void;
   updateFlowMeta: (
@@ -499,6 +505,11 @@ export interface WorkspaceStoreState {
   assignEntitiesToDomain: (entityIds: string[], targetDomainId: string | null) => number;
   dispatchCommand: (envelope: CommandEnvelope) => void;
   updateEntity: (entityId: string, updater: (prev: Entity) => Entity, label?: string) => void;
+  batchUpdateEntities: (
+    entityIds: string[],
+    updater: (prev: Entity) => Entity | null,
+    label: string,
+  ) => number;
   updateActiveView: (updater: (prev: ViewDocument) => ViewDocument, label: string) => void;
   undo: () => void;
   redo: () => void;
@@ -765,6 +776,7 @@ export const useWorkspaceStore = create<WorkspaceStoreState>((set, get) => {
     flowEditorOpen: false,
     flowRecordingMode: false,
     sequencePreviewMode: false,
+    lastArchViewIdBeforeSequence: null,
     sequenceParticipantPickerOpen: false,
     sequenceQuickStepNonce: 0,
     sequenceSaveViewNonce: 0,
@@ -812,6 +824,7 @@ export const useWorkspaceStore = create<WorkspaceStoreState>((set, get) => {
         activeAdrHighlightId: null,
         consolidateEdgesOverride: null,
         sequencePreviewMode: false,
+    lastArchViewIdBeforeSequence: null,
         ...(shouldResetFlow
           ? {
               activeFlowId: null,
@@ -1655,6 +1668,71 @@ export const useWorkspaceStore = create<WorkspaceStoreState>((set, get) => {
         sequencePreviewMode: true,
       });
       return draft.id;
+    },
+
+    openFlowSequenceView: (flowId) => {
+      const state = get();
+      const flow = state.workspace.model.flows[flowId];
+      if (flow === undefined) return null;
+
+      const currentView = state.workspace.views[state.activeViewId];
+      const returnViewId =
+        currentView !== undefined && currentView.kind !== 'flow'
+          ? currentView.id
+          : state.lastArchViewIdBeforeSequence;
+
+      // 优先复用已存在的 1:1 时序视图，绝不重复创建
+      const existingSeqView = Object.values(state.workspace.views).find(
+        (v) => v.kind === 'flow' && v.defaultFlowId === flowId,
+      );
+      if (existingSeqView !== undefined) {
+        set({
+          activeViewId: existingSeqView.id,
+          activeFlowId: flowId,
+          activeFlowStepOrder: null,
+          sequencePreviewMode: false,
+          lastArchViewIdBeforeSequence: returnViewId,
+        });
+        return existingSeqView.id;
+      }
+
+      const viewTitle = flow.name.endsWith('时序图') ? flow.name : `${flow.name} · 时序图`;
+      const createdViewId = get().createView({
+        name: viewTitle,
+        kind: 'flow',
+        defaultFlowId: flowId,
+      });
+      if (createdViewId === '') return null;
+      set({
+        activeFlowId: flowId,
+        activeFlowStepOrder: null,
+        sequencePreviewMode: false,
+        lastArchViewIdBeforeSequence: returnViewId,
+      });
+      return createdViewId;
+    },
+
+    returnFromSequenceView: () => {
+      const state = get();
+      if (state.sequencePreviewMode) {
+        set({ sequencePreviewMode: false });
+        return;
+      }
+      const fallbackViewId =
+        state.lastArchViewIdBeforeSequence !== null &&
+        state.workspace.views[state.lastArchViewIdBeforeSequence] !== undefined &&
+        state.workspace.views[state.lastArchViewIdBeforeSequence]?.kind !== 'flow'
+          ? state.lastArchViewIdBeforeSequence
+          : Object.values(state.workspace.views).find((v) => v.kind === 'architecture')?.id ??
+            Object.values(state.workspace.views).find((v) => v.kind !== 'flow')?.id ??
+            null;
+      if (fallbackViewId !== null) {
+        set({
+          activeViewId: fallbackViewId,
+          sequencePreviewMode: false,
+          lastArchViewIdBeforeSequence: null,
+        });
+      }
     },
 
     clearRuleNotice: () => {
@@ -4181,6 +4259,38 @@ export const useWorkspaceStore = create<WorkspaceStoreState>((set, get) => {
       );
       envelope.mergeKey = `ent:${entityId}`;
       get().dispatchCommand(envelope);
+    },
+
+    batchUpdateEntities: (entityIds, updater, label) => {
+      const state = get();
+      const uniqueIds = Array.from(new Set(entityIds));
+      const doOps: PatchOp[] = [];
+      const undoOps: PatchOp[] = [];
+
+      for (const entityId of uniqueIds) {
+        const prev = state.workspace.model.entities[entityId];
+        if (prev === undefined) continue;
+        const next = updater(structuredClone(prev));
+        if (next === null) continue;
+        doOps.push({ target: 'entity', action: 'upsert', id: entityId, value: next });
+        undoOps.push({
+          target: 'entity',
+          action: 'upsert',
+          id: entityId,
+          value: structuredClone(prev),
+        });
+      }
+
+      if (doOps.length === 0) return 0;
+      get().dispatchCommand({
+        commandId: nextCommandId('model'),
+        timestamp: Date.now(),
+        track: 'model',
+        label,
+        doOps,
+        undoOps,
+      });
+      return doOps.length;
     },
 
     updateActiveView: (updater, label) => {

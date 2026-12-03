@@ -1,8 +1,12 @@
-import { useEffect, useMemo, useRef, useState } from 'react';
+import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import {
   ArrowDown,
   ArrowUp,
+  Check,
+  ChevronDown,
+  ChevronRight,
   CircleDot,
+  Copy,
   GripVertical,
   Plus,
   Route,
@@ -37,6 +41,8 @@ function FlowEditorPanelContent({ activeFlowId }: { activeFlowId: string }) {
   const flowRecordingMode = useWorkspaceStore((s) => s.flowRecordingMode);
   const drawerOpen = useWorkspaceStore((s) => s.drawerOpen);
   const drawerHeight = useWorkspaceStore((s) => s.drawerHeight);
+  const inspectorWidth = useWorkspaceStore((s) => s.inspectorWidth);
+  const setInspectorWidth = useWorkspaceStore((s) => s.setInspectorWidth);
   const theme = useWorkspaceStore((s) => s.theme);
 
   const setFlowEditorOpen = useWorkspaceStore((s) => s.setFlowEditorOpen);
@@ -49,9 +55,45 @@ function FlowEditorPanelContent({ activeFlowId }: { activeFlowId: string }) {
   const setActiveFlowStepOrder = useWorkspaceStore((s) => s.setActiveFlowStepOrder);
   const deleteFlow = useWorkspaceStore((s) => s.deleteFlow);
 
+  // 左侧边缘拖拽调宽状态（与 FloatingInspector 共享同一 inspectorWidth）
+  const dragStartXRef = useRef<number | null>(null);
+  const dragStartWidthRef = useRef<number>(inspectorWidth);
+  const [isResizing, setIsResizing] = useState(false);
+
+  const handleResizePointerDown = useCallback(
+    (e: React.PointerEvent<HTMLDivElement>) => {
+      e.preventDefault();
+      e.stopPropagation();
+      e.currentTarget.setPointerCapture(e.pointerId);
+      dragStartXRef.current = e.clientX;
+      dragStartWidthRef.current = inspectorWidth;
+      setIsResizing(true);
+    },
+    [inspectorWidth],
+  );
+
+  const handleResizePointerMove = useCallback(
+    (e: React.PointerEvent<HTMLDivElement>) => {
+      if (dragStartXRef.current === null) return;
+      const delta = dragStartXRef.current - e.clientX;
+      setInspectorWidth(dragStartWidthRef.current + delta);
+    },
+    [setInspectorWidth],
+  );
+
+  const handleResizePointerUp = useCallback((e: React.PointerEvent<HTMLDivElement>) => {
+    dragStartXRef.current = null;
+    setIsResizing(false);
+    if (e.currentTarget.hasPointerCapture(e.pointerId)) {
+      e.currentTarget.releasePointerCapture(e.pointerId);
+    }
+  }, []);
+
   const [expandedStepIdx, setExpandedStepIdx] = useState<number | null>(null);
   const [draggingStepIdx, setDraggingStepIdx] = useState<number | null>(null);
   const [dragOverStepIdx, setDragOverStepIdx] = useState<number | null>(null);
+  const [copiedId, setCopiedId] = useState(false);
+  const [confirmDeleteFlow, setConfirmDeleteFlow] = useState(false);
 
   const flow = workspace.model.flows[activeFlowId];
   const [nameDraft, setNameDraft] = useState<string>(flow?.name ?? '');
@@ -62,6 +104,11 @@ function FlowEditorPanelContent({ activeFlowId }: { activeFlowId: string }) {
       setNameDraft(flow.name);
     }
   }, [flow?.id, flow?.name]);
+
+  useEffect(() => {
+    setConfirmDeleteFlow(false);
+    setCopiedId(false);
+  }, [activeFlowId]);
 
   const relationOptions = useMemo(() => {
     return Object.values(workspace.model.relations)
@@ -84,14 +131,29 @@ function FlowEditorPanelContent({ activeFlowId }: { activeFlowId: string }) {
   }
 
   const isDark = theme === 'dark';
-  const panelClass = isDark
-    ? 'bg-[#111827]/95 border-[#1F2937] text-slate-200 shadow-2xl shadow-black/50'
+  const drawerClass = isDark
+    ? 'bg-[#0F1623]/95 border-[#1F2937] text-slate-100 shadow-2xl shadow-black/60'
     : 'bg-white/95 border-slate-200 text-slate-800 shadow-xl shadow-slate-900/10';
-  const borderClass = isDark ? 'border-[#1F2937]' : 'border-slate-200';
+  const cardSurface = isDark
+    ? 'bg-[#141D2E]/80 border-white/10'
+    : 'bg-slate-50/80 border-slate-200/80';
   const inputClass = isDark
-    ? 'border-[#1F2937] bg-[#0B0F17] text-slate-100 placeholder:text-slate-500 focus:border-sky-500'
-    : 'border-slate-300 bg-slate-50 text-slate-900 placeholder:text-slate-400 focus:border-sky-500';
+    ? 'bg-[#090E18] border-white/10 text-slate-100 placeholder:text-slate-600 focus:border-sky-500/70 focus:ring-1 focus:ring-sky-500/20'
+    : 'bg-white border-slate-200 text-slate-900 placeholder:text-slate-400 focus:border-sky-500 focus:ring-1 focus:ring-sky-500/20';
+  const dividerClass = isDark ? 'border-white/10' : 'border-slate-200/80';
   const mutedText = isDark ? 'text-slate-400' : 'text-slate-500';
+  const fieldLabelClass = `block text-[11px] font-medium ${isDark ? 'text-slate-400' : 'text-slate-600'}`;
+  const fieldInputClass = `mt-1 w-full rounded-lg border px-2.5 py-1.5 text-[12px] outline-none transition ${inputClass}`;
+  const monoFieldInputClass = `mt-1 w-full rounded-lg border px-2.5 py-1.5 font-mono text-[11.5px] outline-none transition ${inputClass}`;
+  // 与左侧 LeftNavRail 及 FloatingInspector 对称贴齐：顶栏 40px 下沿，底栏 28px（或展开抽屉）上沿
+  const bottomOffset = drawerOpen ? drawerHeight + 28 : 28;
+
+  const criticalityBadgeCls =
+    flow.criticality === 'P0'
+      ? 'bg-rose-500/15 text-rose-400 border-rose-500/30'
+      : flow.criticality === 'P2'
+        ? 'bg-slate-500/15 text-slate-400 border-slate-500/30'
+        : 'bg-amber-500/15 text-amber-400 border-amber-500/30';
 
   const handleAddStep = (): void => {
     const firstRel = relationOptions[0];
@@ -109,130 +171,203 @@ function FlowEditorPanelContent({ activeFlowId }: { activeFlowId: string }) {
   return (
     <aside
       data-testid="flow-editor-panel"
-      style={{ bottom: `${drawerOpen ? drawerHeight + 40 : 40}px` }}
-      className={`fixed right-3 top-[52px] z-30 flex w-[308px] flex-col overflow-hidden rounded-xl border backdrop-blur-xl ${panelClass}`}
+      style={{ width: `${inspectorWidth}px`, bottom: `${bottomOffset}px` }}
+      className={`fixed right-0 top-[40px] z-[34] flex flex-col border-l backdrop-blur-xl ${drawerClass}`}
     >
-      {/* 头部：标题 + 录制按钮 + 关闭 */}
-      <div className={`flex items-center justify-between border-b px-3 py-2.5 ${borderClass}`}>
-        <div className="flex min-w-0 items-center gap-2">
-          <Route className="h-3.5 w-3.5 shrink-0 text-sky-400" />
-          <span className="truncate text-xs font-semibold">链路编排 · {flow.name}</span>
-        </div>
-        <div className="flex items-center gap-1">
-          <button
-            type="button"
-            onClick={() => setFlowRecordingMode(!flowRecordingMode)}
-            className={`inline-flex items-center gap-1 rounded-md border px-2 py-1 font-mono text-[10px] font-medium transition ${
-              flowRecordingMode
-                ? 'border-rose-500/60 bg-rose-500/20 text-rose-400 animate-pulse'
-                : 'border-sky-500/40 bg-sky-500/15 text-sky-400 hover:bg-sky-500/25'
-            }`}
-            title={
-              flowRecordingMode
-                ? '停止画布点击录制'
-                : '开启画布录制：直接在画布点击连线按序追加步骤'
-            }
-          >
-            {flowRecordingMode ? (
-              <>
-                <Square className="h-2.5 w-2.5 fill-current" />
-                <span>停止录制</span>
-              </>
-            ) : (
-              <>
-                <CircleDot className="h-3 w-3" />
-                <span>录制</span>
-              </>
-            )}
-          </button>
-          <button
-            type="button"
-            onClick={() => setFlowEditorOpen(false)}
-            className="rounded p-1 opacity-65 hover:bg-slate-500/20 hover:opacity-100"
-            title="收起链路编排面板 (Esc)"
-          >
-            <X className="h-3.5 w-3.5" />
-          </button>
+      {/* 左侧拖拽调宽手柄 */}
+      <div
+        data-testid="flow-editor-resize-handle"
+        onPointerDown={handleResizePointerDown}
+        onPointerMove={handleResizePointerMove}
+        onPointerUp={handleResizePointerUp}
+        onPointerCancel={handleResizePointerUp}
+        onDoubleClick={() => setInspectorWidth(400)}
+        title="拖拽调整右侧抽屉宽度（双击重置为 400px）"
+        className="group absolute inset-y-0 -left-1.5 z-40 flex w-3 cursor-col-resize items-center justify-center touch-none select-none"
+      >
+        <div
+          className={`h-full w-[2px] transition-colors ${
+            isResizing ? 'bg-sky-400' : 'bg-transparent group-hover:bg-sky-400/70'
+          }`}
+        />
+      </div>
+
+      {/* 顶部头部（与 FloatingInspector 保持完全一致的排版与视觉层级） */}
+      <div className={`border-b px-4 py-3 ${dividerClass}`}>
+        <div className="flex items-start justify-between gap-2">
+          <div className="min-w-0 flex-1">
+            <div className="flex flex-wrap items-center gap-1.5">
+              <span className="inline-flex items-center gap-1 rounded-md bg-sky-500/15 px-1.5 py-0.5 text-[10px] font-semibold text-sky-400">
+                <Route className="h-3 w-3 shrink-0" />
+                <span>业务链路</span>
+              </span>
+              <span
+                className={`rounded-md border px-1.5 py-0.5 font-mono text-[10px] font-semibold ${criticalityBadgeCls}`}
+              >
+                {flow.criticality ?? 'P1'}
+              </span>
+              <button
+                type="button"
+                onClick={() => {
+                  if (typeof navigator !== 'undefined' && navigator.clipboard !== undefined) {
+                    void navigator.clipboard.writeText(flow.id);
+                    setCopiedId(true);
+                    window.setTimeout(() => setCopiedId(false), 1400);
+                  }
+                }}
+                className={`inline-flex max-w-[160px] items-center gap-1 rounded-md px-1.5 py-0.5 font-mono text-[10.5px] transition ${
+                  isDark ? 'hover:bg-white/10' : 'hover:bg-slate-200/70'
+                } ${mutedText}`}
+                title={`点击复制链路 ID：${flow.id}`}
+              >
+                <span className="truncate">{flow.id}</span>
+                {copiedId ? (
+                  <Check className="h-2.5 w-2.5 shrink-0 text-emerald-400" />
+                ) : (
+                  <Copy className="h-2.5 w-2.5 shrink-0 opacity-60" />
+                )}
+              </button>
+            </div>
+            <h2 className="mt-1.5 truncate text-[15px] font-semibold tracking-tight">
+              {flow.name}
+            </h2>
+          </div>
+
+          <div className="flex shrink-0 items-center gap-1">
+            <button
+              type="button"
+              onClick={() => setFlowRecordingMode(!flowRecordingMode)}
+              className={`inline-flex items-center gap-1 rounded-lg border px-2 py-1 font-mono text-[10.5px] font-medium transition ${
+                flowRecordingMode
+                  ? 'border-rose-500/60 bg-rose-500/20 text-rose-400 animate-pulse'
+                  : 'border-sky-500/40 bg-sky-500/15 text-sky-400 hover:bg-sky-500/25'
+              }`}
+              title={
+                flowRecordingMode
+                  ? '停止画布点击录制'
+                  : '开启画布录制：直接在画布点击连线按序追加步骤'
+              }
+            >
+              {flowRecordingMode ? (
+                <>
+                  <Square className="h-2.5 w-2.5 fill-current" />
+                  <span>停止录制</span>
+                </>
+              ) : (
+                <>
+                  <CircleDot className="h-3 w-3" />
+                  <span>录制</span>
+                </>
+              )}
+            </button>
+            <button
+              type="button"
+              onClick={() => setFlowEditorOpen(false)}
+              className="rounded-lg p-1.5 opacity-60 transition hover:bg-slate-500/15 hover:opacity-100"
+              title="关闭链路编排抽屉 (Esc)"
+            >
+              <X className="h-4 w-4" />
+            </button>
+          </div>
         </div>
       </div>
 
       {flowRecordingMode && (
-        <div className="border-b border-rose-500/30 bg-rose-500/10 px-3 py-1.5 text-[11px] text-rose-300">
+        <div className="border-b border-rose-500/30 bg-rose-500/10 px-4 py-2 text-[11px] leading-relaxed text-rose-300">
           录制模式已开启：请在画布上依次点击连线以追加链路步骤（点击折叠边可挑选具体关系）。
         </div>
       )}
 
-      <div className="flex-1 space-y-3 overflow-y-auto p-3 text-xs">
-        {/* 基础元数据 */}
-        <div className="space-y-2">
-          <div className={`font-mono text-[10px] uppercase tracking-wider ${mutedText}`}>
-            链路属性 ({flow.id})
+      {/* 主内容滚动区（scroll-stable + pr-2 与 8px 浮感滚动条槽合成 16px 对称留白，显隐滚动条零压缩） */}
+      <div className="scroll-stable flex-1 space-y-3.5 overflow-y-auto py-3.5 pl-4 pr-2 text-xs">
+        {/* 卡片 1：链路资料 */}
+        <section className={`space-y-3 rounded-xl border p-3 ${cardSurface}`}>
+          <div className="flex items-center justify-between">
+            <span className="text-[12px] font-semibold">链路资料</span>
+            {flow.category !== undefined && flow.category !== '' && (
+              <span className={`font-mono text-[10.5px] ${mutedText}`}>{flow.category}</span>
+            )}
           </div>
-          <input
-            type="text"
-            value={nameDraft}
-            onFocus={() => {
-              nameInputFocusedRef.current = true;
-            }}
-            onChange={(e) => {
-              const v = e.target.value;
-              setNameDraft(v);
-              if (v.trim() !== '') {
-                updateFlowMeta(flow.id, { name: v });
-              }
-            }}
-            onBlur={() => {
-              nameInputFocusedRef.current = false;
-              const trimmed = nameDraft.trim();
-              if (trimmed === '') {
-                setNameDraft(flow.name);
-              } else if (trimmed !== flow.name) {
-                updateFlowMeta(flow.id, { name: trimmed });
-              }
-            }}
-            onKeyDown={(e) => {
-              if (e.key === 'Enter') {
-                e.currentTarget.blur();
-              } else if (e.key === 'Escape') {
-                setNameDraft(flow.name);
-                e.currentTarget.blur();
-              }
-            }}
-            placeholder="业务链路名称"
-            className={`w-full rounded-md border px-2 py-1 text-xs outline-none ${inputClass}`}
-          />
-          <div className="grid grid-cols-3 gap-1.5">
+
+          <label className="block">
+            <span className={fieldLabelClass}>链路名称</span>
             <input
               type="text"
-              value={flow.category ?? ''}
-              onChange={(e) => updateFlowMeta(flow.id, { category: e.target.value })}
-              placeholder="分类（如核心交易）"
-              className={`col-span-2 rounded-md border px-2 py-1 text-[11px] outline-none ${inputClass}`}
-            />
-            <select
-              value={flow.criticality ?? 'P1'}
+              value={nameDraft}
+              onFocus={() => {
+                nameInputFocusedRef.current = true;
+              }}
               onChange={(e) => {
                 const v = e.target.value;
-                if (v === 'P0' || v === 'P1' || v === 'P2') {
-                  updateFlowMeta(flow.id, { criticality: v });
+                setNameDraft(v);
+                if (v.trim() !== '') {
+                  updateFlowMeta(flow.id, { name: v });
                 }
               }}
-              className={`rounded-md border px-1.5 py-1 font-mono text-[11px] outline-none ${inputClass}`}
-            >
-              <option value="P0">P0</option>
-              <option value="P1">P1</option>
-              <option value="P2">P2</option>
-            </select>
-          </div>
-          <input
-            type="text"
-            value={flow.trigger ?? ''}
-            onChange={(e) => updateFlowMeta(flow.id, { trigger: e.target.value })}
-            placeholder="触发入口（如 POST /v1/orders）"
-            className={`w-full rounded-md border px-2 py-1 font-mono text-[11px] outline-none ${inputClass}`}
-          />
+              onBlur={() => {
+                nameInputFocusedRef.current = false;
+                const trimmed = nameDraft.trim();
+                if (trimmed === '') {
+                  setNameDraft(flow.name);
+                } else if (trimmed !== flow.name) {
+                  updateFlowMeta(flow.id, { name: trimmed });
+                }
+              }}
+              onKeyDown={(e) => {
+                if (e.key === 'Enter') {
+                  e.currentTarget.blur();
+                } else if (e.key === 'Escape') {
+                  setNameDraft(flow.name);
+                  e.currentTarget.blur();
+                }
+              }}
+              placeholder="业务链路名称"
+              className={fieldInputClass}
+            />
+          </label>
 
-          {/* 归属服务 / 接口 (entryPoint) 绑定 */}
+          <div className="grid grid-cols-3 gap-2.5">
+            <label className="col-span-2 block">
+              <span className={fieldLabelClass}>业务分类</span>
+              <input
+                type="text"
+                value={flow.category ?? ''}
+                onChange={(e) => updateFlowMeta(flow.id, { category: e.target.value })}
+                placeholder="如核心交易 / 异步对账"
+                className={fieldInputClass}
+              />
+            </label>
+            <label className="block">
+              <span className={fieldLabelClass}>重要级别</span>
+              <select
+                value={flow.criticality ?? 'P1'}
+                onChange={(e) => {
+                  const v = e.target.value;
+                  if (v === 'P0' || v === 'P1' || v === 'P2') {
+                    updateFlowMeta(flow.id, { criticality: v });
+                  }
+                }}
+                className={monoFieldInputClass}
+              >
+                <option value="P0">P0</option>
+                <option value="P1">P1</option>
+                <option value="P2">P2</option>
+              </select>
+            </label>
+          </div>
+
+          <label className="block">
+            <span className={fieldLabelClass}>触发入口</span>
+            <input
+              type="text"
+              value={flow.trigger ?? ''}
+              onChange={(e) => updateFlowMeta(flow.id, { trigger: e.target.value })}
+              placeholder="如 POST /v1/orders 或 领域事件触发"
+              className={monoFieldInputClass}
+            />
+          </label>
+
+          {/* 归属服务 / 归属接口绑定 */}
           {(() => {
             const hostEntities = Object.values(workspace.model.entities)
               .filter(
@@ -251,11 +386,9 @@ function FlowEditorPanelContent({ activeFlowId }: { activeFlowId: string }) {
             );
 
             return (
-              <div className="grid grid-cols-2 gap-1.5">
-                <label className="space-y-0.5">
-                  <span className={`block font-mono text-[9.5px] ${mutedText}`}>
-                    归属服务 (entryPoint)
-                  </span>
+              <div className="grid grid-cols-2 gap-2.5">
+                <label className="block">
+                  <span className={fieldLabelClass}>归属服务</span>
                   <select
                     data-testid="flow-entrypoint-entity-select"
                     value={boundEntityId}
@@ -267,9 +400,9 @@ function FlowEditorPanelContent({ activeFlowId }: { activeFlowId: string }) {
                         updateFlowMeta(flow.id, { entryPoint: { entityId: nextEid } });
                       }
                     }}
-                    className={`w-full rounded-md border px-1.5 py-1 font-mono text-[10.5px] outline-none ${inputClass}`}
+                    className={fieldInputClass}
                   >
-                    <option value="">（跨服务全局）</option>
+                    <option value="">跨服务全局</option>
                     {hostEntities.map((ent) => (
                       <option key={ent.id} value={ent.id}>
                         {ent.name}
@@ -278,10 +411,8 @@ function FlowEditorPanelContent({ activeFlowId }: { activeFlowId: string }) {
                   </select>
                 </label>
 
-                <label className="space-y-0.5">
-                  <span className={`block font-mono text-[9.5px] ${mutedText}`}>
-                    归属接口 (member)
-                  </span>
+                <label className="block">
+                  <span className={fieldLabelClass}>归属接口</span>
                   <select
                     data-testid="flow-entrypoint-member-select"
                     value={flow.entryPoint?.memberId ?? ''}
@@ -296,9 +427,9 @@ function FlowEditorPanelContent({ activeFlowId }: { activeFlowId: string }) {
                             : { entityId: boundEntity.id },
                       });
                     }}
-                    className={`w-full rounded-md border px-1.5 py-1 font-mono text-[10.5px] outline-none disabled:opacity-45 ${inputClass}`}
+                    className={`${fieldInputClass} disabled:opacity-45`}
                   >
-                    <option value="">（服务级默认）</option>
+                    <option value="">服务级默认</option>
                     {boundMembers.map((m) => (
                       <option key={m.id} value={m.id}>
                         {m.name}
@@ -309,28 +440,37 @@ function FlowEditorPanelContent({ activeFlowId }: { activeFlowId: string }) {
               </div>
             );
           })()}
-        </div>
+        </section>
 
-        {/* 步骤列表 */}
-        <div className={`space-y-2 border-t pt-3 ${borderClass}`}>
+        {/* 卡片 2：调用步骤 */}
+        <section className={`space-y-2.5 rounded-xl border p-3 ${cardSurface}`}>
           <div className="flex items-center justify-between">
-            <span className={`font-mono text-[10px] uppercase tracking-wider ${mutedText}`}>
-              调用步骤 ({flow.steps.length})
-            </span>
+            <div className="flex items-center gap-1.5">
+              <span className="text-[12px] font-semibold">调用步骤</span>
+              <span
+                className={`rounded-full px-1.5 py-0.5 font-mono text-[10px] ${
+                  isDark ? 'bg-white/10 text-slate-300' : 'bg-slate-200/80 text-slate-600'
+                }`}
+              >
+                {flow.steps.length}
+              </span>
+            </div>
             <button
               type="button"
               onClick={handleAddStep}
               disabled={relationOptions.length === 0}
-              className="inline-flex items-center gap-1 rounded border border-sky-500/40 bg-sky-500/15 px-2 py-0.5 font-mono text-[10px] text-sky-400 transition hover:bg-sky-500/25 disabled:opacity-40"
+              className="inline-flex items-center gap-1 rounded-lg border border-sky-500/40 bg-sky-500/15 px-2.5 py-1 text-[11px] font-medium text-sky-400 transition hover:bg-sky-500/25 disabled:opacity-40"
             >
-              <Plus className="h-3 w-3" />
+              <Plus className="h-3.5 w-3.5" />
               <span>新增步骤</span>
             </button>
           </div>
 
           {flow.steps.length === 0 ? (
-            <div className={`rounded-lg border border-dashed p-3 text-center text-[11px] ${borderClass} ${mutedText}`}>
-              暂无步骤。点击右上「录制」并在画布点击连线，或点「新增步骤」手工添加。
+            <div
+              className={`rounded-lg border border-dashed p-4 text-center text-[11.5px] leading-relaxed ${dividerClass} ${mutedText}`}
+            >
+              暂无步骤。点击右上「录制」在架构图上点选连线，或点「新增步骤」手工添加。
             </div>
           ) : (
             <div className="space-y-2">
@@ -384,15 +524,17 @@ function FlowEditorPanelContent({ activeFlowId }: { activeFlowId: string }) {
                       setDraggingStepIdx(null);
                       setDragOverStepIdx(null);
                     }}
-                    className={`rounded-lg border p-2 transition ${
+                    className={`rounded-lg border p-2.5 transition ${
                       dragOverStepIdx === idx
                         ? 'border-sky-400 ring-1 ring-sky-400/50'
-                        : borderClass
+                        : isExpanded
+                          ? 'border-sky-500/40'
+                          : dividerClass
                     } ${draggingStepIdx === idx ? 'opacity-45' : ''} ${
-                      isDark ? 'bg-white/[0.025]' : 'bg-slate-50/75'
+                      isDark ? 'bg-[#090E18]/80' : 'bg-white'
                     }`}
                   >
-                    <div className="flex items-center justify-between gap-1">
+                    <div className="flex items-center justify-between gap-1.5">
                       <span
                         className="cursor-grab opacity-40 hover:opacity-85 active:cursor-grabbing"
                         title="按住拖动调整步骤顺序"
@@ -407,10 +549,15 @@ function FlowEditorPanelContent({ activeFlowId }: { activeFlowId: string }) {
                         }}
                         className="flex min-w-0 flex-1 items-center gap-1.5 text-left"
                       >
-                        <span className="inline-flex h-5 min-w-6 shrink-0 items-center justify-center rounded bg-sky-500/20 px-1 font-mono text-[10px] font-semibold text-sky-400">
+                        <span className="inline-flex h-5 min-w-6 shrink-0 items-center justify-center rounded-md bg-sky-500/15 px-1.5 font-mono text-[10.5px] font-semibold text-sky-400">
                           #{step.order}
                         </span>
-                        <span className="truncate text-[11px] font-medium">{summaryTitle}</span>
+                        <span className="truncate text-[12px] font-medium">{summaryTitle}</span>
+                        {isExpanded ? (
+                          <ChevronDown className={`h-3.5 w-3.5 shrink-0 ${mutedText}`} />
+                        ) : (
+                          <ChevronRight className={`h-3.5 w-3.5 shrink-0 ${mutedText}`} />
+                        )}
                       </button>
 
                       <div className="flex shrink-0 items-center gap-0.5">
@@ -422,7 +569,7 @@ function FlowEditorPanelContent({ activeFlowId }: { activeFlowId: string }) {
                             else if (expandedStepIdx === idx - 1) setExpandedStepIdx(idx);
                           }}
                           disabled={idx === 0}
-                          className="rounded p-0.5 opacity-60 hover:bg-slate-500/20 hover:opacity-100 disabled:opacity-20"
+                          className="rounded p-1 opacity-60 transition hover:bg-slate-500/15 hover:opacity-100 disabled:opacity-20"
                           title="上移步骤"
                         >
                           <ArrowUp className="h-3 w-3" />
@@ -431,7 +578,7 @@ function FlowEditorPanelContent({ activeFlowId }: { activeFlowId: string }) {
                           type="button"
                           onClick={() => reorderFlowSteps(flow.id, idx, idx + 1)}
                           disabled={idx === flow.steps.length - 1}
-                          className="rounded p-0.5 opacity-60 hover:bg-slate-500/20 hover:opacity-100 disabled:opacity-20"
+                          className="rounded p-1 opacity-60 transition hover:bg-slate-500/15 hover:opacity-100 disabled:opacity-20"
                           title="下移步骤"
                         >
                           <ArrowDown className="h-3 w-3" />
@@ -442,7 +589,7 @@ function FlowEditorPanelContent({ activeFlowId }: { activeFlowId: string }) {
                             removeFlowStepAt(flow.id, idx);
                             if (expandedStepIdx === idx) setExpandedStepIdx(null);
                           }}
-                          className="rounded p-0.5 text-rose-400/75 hover:bg-rose-500/15 hover:text-rose-400"
+                          className="rounded p-1 text-rose-400/75 transition hover:bg-rose-500/15 hover:text-rose-400"
                           title="移除步骤"
                         >
                           <Trash2 className="h-3 w-3" />
@@ -451,40 +598,48 @@ function FlowEditorPanelContent({ activeFlowId }: { activeFlowId: string }) {
                     </div>
 
                     {/* 摘要徽章行 */}
-                    <div className={`mt-1 flex flex-wrap items-center gap-1 font-mono text-[9.5px] ${mutedText}`}>
-                      {step.branch !== undefined && step.branch !== 'main' && (
-                        <span className="rounded bg-amber-500/15 px-1 text-amber-400">
-                          {step.branch}
-                        </span>
-                      )}
-                      {step.memberId !== undefined && (
-                        <span className="rounded bg-sky-500/15 px-1 text-sky-300">
-                          .{step.memberId}
-                        </span>
-                      )}
-                      {step.loop !== undefined && (
-                        <span className="rounded bg-violet-500/15 px-1 text-violet-300">
-                          loop:{step.loop.kind}
-                        </span>
-                      )}
-                      {step.subFlowId !== undefined && (
-                        <span className="rounded bg-teal-500/15 px-1 text-teal-400">
-                          ref:{workspace.model.flows[step.subFlowId]?.name ?? step.subFlowId}
-                        </span>
-                      )}
-                      {step.note !== undefined && (
-                        <span className="truncate opacity-80">{step.note}</span>
-                      )}
-                    </div>
+                    {(step.branch !== undefined && step.branch !== 'main') ||
+                    step.memberId !== undefined ||
+                    step.loop !== undefined ||
+                    step.subFlowId !== undefined ||
+                    step.note !== undefined ? (
+                      <div
+                        className={`mt-1.5 flex flex-wrap items-center gap-1.5 pl-5 font-mono text-[10px] ${mutedText}`}
+                      >
+                        {step.branch !== undefined && step.branch !== 'main' && (
+                          <span className="rounded-md bg-amber-500/15 px-1.5 py-0.5 text-amber-400">
+                            {step.branch}
+                          </span>
+                        )}
+                        {step.memberId !== undefined && (
+                          <span className="rounded-md bg-sky-500/15 px-1.5 py-0.5 text-sky-300">
+                            .{step.memberId}
+                          </span>
+                        )}
+                        {step.loop !== undefined && (
+                          <span className="rounded-md bg-violet-500/15 px-1.5 py-0.5 text-violet-300">
+                            loop:{step.loop.kind}
+                          </span>
+                        )}
+                        {step.subFlowId !== undefined && (
+                          <span className="rounded-md bg-teal-500/15 px-1.5 py-0.5 text-teal-400">
+                            ref:{workspace.model.flows[step.subFlowId]?.name ?? step.subFlowId}
+                          </span>
+                        )}
+                        {step.note !== undefined && (
+                          <span className="truncate font-sans text-[11px] opacity-80">
+                            {step.note}
+                          </span>
+                        )}
+                      </div>
+                    ) : null}
 
                     {/* 展开详情表单 */}
                     {isExpanded && (
-                      <div className={`mt-2 space-y-2 border-t pt-2 ${borderClass}`}>
-                        <div className="grid grid-cols-3 gap-1.5">
-                          <label className="space-y-0.5">
-                            <span className={`block font-mono text-[9.5px] ${mutedText}`}>
-                              序号(可并发)
-                            </span>
+                      <div className={`mt-2.5 space-y-2.5 border-t pt-2.5 ${dividerClass}`}>
+                        <div className="grid grid-cols-3 gap-2">
+                          <label className="block">
+                            <span className={fieldLabelClass}>序号（同号并发）</span>
                             <input
                               type="number"
                               min={1}
@@ -512,13 +667,11 @@ function FlowEditorPanelContent({ activeFlowId }: { activeFlowId: string }) {
                                   }
                                 }
                               }}
-                              className={`w-full rounded border px-1.5 py-1 font-mono text-[11px] outline-none ${inputClass}`}
+                              className={monoFieldInputClass}
                             />
                           </label>
-                          <label className="col-span-2 space-y-0.5">
-                            <span className={`block font-mono text-[9.5px] ${mutedText}`}>
-                              分支类型
-                            </span>
+                          <label className="col-span-2 block">
+                            <span className={fieldLabelClass}>分支类型</span>
                             <select
                               value={step.branch ?? 'main'}
                               onChange={(e) => {
@@ -530,19 +683,17 @@ function FlowEditorPanelContent({ activeFlowId }: { activeFlowId: string }) {
                                   }));
                                 }
                               }}
-                              className={`w-full rounded border px-1.5 py-1 font-mono text-[11px] outline-none ${inputClass}`}
+                              className={fieldInputClass}
                             >
-                              <option value="main">main（主干）</option>
-                              <option value="async">async（异步旁路）</option>
-                              <option value="fallback">fallback（降级回退）</option>
+                              <option value="main">主干调用 (main)</option>
+                              <option value="async">异步旁路 (async)</option>
+                              <option value="fallback">降级回退 (fallback)</option>
                             </select>
                           </label>
                         </div>
 
-                        <label className="block space-y-0.5">
-                          <span className={`block font-mono text-[9.5px] ${mutedText}`}>
-                            关联关系 (relationId)
-                          </span>
+                        <label className="block">
+                          <span className={fieldLabelClass}>关联关系</span>
                           <select
                             value={step.relationId}
                             onChange={(e) =>
@@ -552,7 +703,7 @@ function FlowEditorPanelContent({ activeFlowId }: { activeFlowId: string }) {
                                 return next;
                               })
                             }
-                            className={`w-full rounded border px-1.5 py-1 font-mono text-[10.5px] outline-none ${inputClass}`}
+                            className={monoFieldInputClass}
                           >
                             {relationOptions.map((opt) => (
                               <option key={opt.id} value={opt.id}>
@@ -563,10 +714,8 @@ function FlowEditorPanelContent({ activeFlowId }: { activeFlowId: string }) {
                         </label>
 
                         {memberCandidates.length > 0 && (
-                          <label className="block space-y-0.5">
-                            <span className={`block font-mono text-[9.5px] ${mutedText}`}>
-                              精确调用点 (memberId)
-                            </span>
+                          <label className="block">
+                            <span className={fieldLabelClass}>精确调用接口 / 主题</span>
                             <select
                               value={step.memberId ?? ''}
                               onChange={(e) => {
@@ -578,9 +727,9 @@ function FlowEditorPanelContent({ activeFlowId }: { activeFlowId: string }) {
                                   return next;
                                 });
                               }}
-                              className={`w-full rounded border px-1.5 py-1 font-mono text-[10.5px] outline-none ${inputClass}`}
+                              className={monoFieldInputClass}
                             >
-                              <option value="">（未指定成员）</option>
+                              <option value="">未指定具体成员</option>
                               {memberCandidates.map((m) => (
                                 <option key={m.id} value={m.id}>
                                   {m.name} ({m.kind})
@@ -591,10 +740,8 @@ function FlowEditorPanelContent({ activeFlowId }: { activeFlowId: string }) {
                         )}
 
                         {/* 关联子时序 (subFlowId) 选择器 */}
-                        <label className="block space-y-0.5">
-                          <span className={`block font-mono text-[9.5px] ${mutedText}`}>
-                            关联子时序 (REF subFlowId)
-                          </span>
+                        <label className="block">
+                          <span className={fieldLabelClass}>关联子时序 (REF)</span>
                           <select
                             data-testid={`flow-step-subflow-select-${idx}`}
                             value={step.subFlowId ?? ''}
@@ -607,7 +754,7 @@ function FlowEditorPanelContent({ activeFlowId }: { activeFlowId: string }) {
                                 return next;
                               });
                             }}
-                            className={`w-full rounded border px-1.5 py-1 font-mono text-[10.5px] outline-none ${inputClass}`}
+                            className={fieldInputClass}
                           >
                             <option value="">自动按目标接口发现</option>
                             {Object.values(workspace.model.flows)
@@ -621,11 +768,9 @@ function FlowEditorPanelContent({ activeFlowId }: { activeFlowId: string }) {
                           </select>
                         </label>
 
-                        <div className="grid grid-cols-2 gap-1.5">
-                          <label className="space-y-0.5">
-                            <span className={`block font-mono text-[9.5px] ${mutedText}`}>
-                              循环控制 (loop)
-                            </span>
+                        <div className="grid grid-cols-2 gap-2">
+                          <label className="block">
+                            <span className={fieldLabelClass}>循环控制</span>
                             <select
                               value={step.loop?.kind ?? ''}
                               onChange={(e) => {
@@ -644,7 +789,7 @@ function FlowEditorPanelContent({ activeFlowId }: { activeFlowId: string }) {
                                   return next;
                                 });
                               }}
-                              className={`w-full rounded border px-1.5 py-1 font-mono text-[10.5px] outline-none ${inputClass}`}
+                              className={monoFieldInputClass}
                             >
                               <option value="">无循环</option>
                               <option value="for_each">for_each</option>
@@ -654,9 +799,9 @@ function FlowEditorPanelContent({ activeFlowId }: { activeFlowId: string }) {
                           </label>
 
                           {step.loop !== undefined && (
-                            <label className="space-y-0.5">
-                              <span className={`block font-mono text-[9.5px] ${mutedText}`}>
-                                {step.loop.kind === 'retry' ? '最大重试次数' : '遍历对象 (over)'}
+                            <label className="block">
+                              <span className={fieldLabelClass}>
+                                {step.loop.kind === 'retry' ? '最大重试次数' : '遍历对象'}
                               </span>
                               {step.loop.kind === 'retry' ? (
                                 <input
@@ -670,13 +815,15 @@ function FlowEditorPanelContent({ activeFlowId }: { activeFlowId: string }) {
                                         ...prev,
                                         loop: {
                                           kind: prev.loop?.kind ?? 'retry',
-                                          ...(prev.loop?.over !== undefined ? { over: prev.loop.over } : {}),
+                                          ...(prev.loop?.over !== undefined
+                                            ? { over: prev.loop.over }
+                                            : {}),
                                           maxAttempts: num,
                                         },
                                       }));
                                     }
                                   }}
-                                  className={`w-full rounded border px-1.5 py-1 font-mono text-[10.5px] outline-none ${inputClass}`}
+                                  className={monoFieldInputClass}
                                 />
                               ) : (
                                 <input
@@ -697,57 +844,66 @@ function FlowEditorPanelContent({ activeFlowId }: { activeFlowId: string }) {
                                     })
                                   }
                                   placeholder="items[]"
-                                  className={`w-full rounded border px-1.5 py-1 font-mono text-[10.5px] outline-none ${inputClass}`}
+                                  className={monoFieldInputClass}
                                 />
                               )}
                             </label>
                           )}
                         </div>
 
-                        <input
-                          type="text"
-                          value={step.condition ?? ''}
-                          onChange={(e) =>
-                            updateFlowStep(flow.id, idx, (prev) => {
-                              const next = { ...prev };
-                              if (e.target.value.trim() === '') delete next.condition;
-                              else next.condition = e.target.value;
-                              return next;
-                            })
-                          }
-                          placeholder="条件分支表达式（可选，如 amount > 1000）"
-                          className={`w-full rounded border px-2 py-1 font-mono text-[10.5px] outline-none ${inputClass}`}
-                        />
+                        <label className="block">
+                          <span className={fieldLabelClass}>条件分支表达式</span>
+                          <input
+                            type="text"
+                            value={step.condition ?? ''}
+                            onChange={(e) =>
+                              updateFlowStep(flow.id, idx, (prev) => {
+                                const next = { ...prev };
+                                if (e.target.value.trim() === '') delete next.condition;
+                                else next.condition = e.target.value;
+                                return next;
+                              })
+                            }
+                            placeholder="可选，如 amount > 1000"
+                            className={monoFieldInputClass}
+                          />
+                        </label>
 
-                        <input
-                          type="text"
-                          value={step.payloadSummary ?? ''}
-                          onChange={(e) =>
-                            updateFlowStep(flow.id, idx, (prev) => {
-                              const next = { ...prev };
-                              if (e.target.value.trim() === '') delete next.payloadSummary;
-                              else next.payloadSummary = e.target.value;
-                              return next;
-                            })
-                          }
-                          placeholder="载荷摘要（可选，如 orderId, items[]）"
-                          className={`w-full rounded border px-2 py-1 font-mono text-[10.5px] outline-none ${inputClass}`}
-                        />
+                        <label className="block">
+                          <span className={fieldLabelClass}>载荷摘要</span>
+                          <input
+                            type="text"
+                            value={step.payloadSummary ?? ''}
+                            onChange={(e) =>
+                              updateFlowStep(flow.id, idx, (prev) => {
+                                const next = { ...prev };
+                                if (e.target.value.trim() === '') delete next.payloadSummary;
+                                else next.payloadSummary = e.target.value;
+                                return next;
+                              })
+                            }
+                            placeholder="可选，如 orderId, items[]"
+                            className={monoFieldInputClass}
+                          />
+                        </label>
 
-                        <input
-                          type="text"
-                          value={step.note ?? ''}
-                          onChange={(e) =>
-                            updateFlowStep(flow.id, idx, (prev) => {
-                              const next = { ...prev };
-                              if (e.target.value.trim() === '') delete next.note;
-                              else next.note = e.target.value;
-                              return next;
-                            })
-                          }
-                          placeholder="步骤说明（步进播放时展示在顶栏）"
-                          className={`w-full rounded border px-2 py-1 text-[11px] outline-none ${inputClass}`}
-                        />
+                        <label className="block">
+                          <span className={fieldLabelClass}>步骤说明</span>
+                          <input
+                            type="text"
+                            value={step.note ?? ''}
+                            onChange={(e) =>
+                              updateFlowStep(flow.id, idx, (prev) => {
+                                const next = { ...prev };
+                                if (e.target.value.trim() === '') delete next.note;
+                                else next.note = e.target.value;
+                                return next;
+                              })
+                            }
+                            placeholder="步进播放时展示在顶部与消息下方"
+                            className={fieldInputClass}
+                          />
+                        </label>
                       </div>
                     )}
                   </div>
@@ -755,19 +911,39 @@ function FlowEditorPanelContent({ activeFlowId }: { activeFlowId: string }) {
               })}
             </div>
           )}
-        </div>
+        </section>
+      </div>
 
-        {/* 底部危险操作：删除链路 */}
-        <div className={`border-t pt-2.5 ${borderClass}`}>
-          <button
-            type="button"
-            onClick={() => deleteFlow(flow.id)}
-            className="flex w-full items-center justify-center gap-1.5 rounded-lg border border-rose-500/35 bg-rose-500/10 py-1.5 text-[11px] text-rose-400 transition hover:bg-rose-500/20"
-          >
-            <Trash2 className="h-3.5 w-3.5" />
-            <span>删除当前链路</span>
-          </button>
-        </div>
+      {/* 底部固定低侵入操作栏（与 FloatingInspector 底部栏保持一致） */}
+      <div
+        className={`flex items-center justify-between gap-2 border-t px-4 py-2.5 ${dividerClass} ${
+          isDark ? 'bg-[#0B101B]/85' : 'bg-slate-50/85'
+        }`}
+      >
+        <span className={`font-mono text-[11px] ${mutedText}`}>
+          共 {flow.steps.length} 个调用步骤
+        </span>
+
+        <button
+          type="button"
+          onClick={() => {
+            if (!confirmDeleteFlow) {
+              setConfirmDeleteFlow(true);
+              return;
+            }
+            deleteFlow(flow.id);
+            setConfirmDeleteFlow(false);
+          }}
+          className={`inline-flex items-center gap-1.5 rounded-lg px-2 py-1 text-[11.5px] font-medium transition ${
+            confirmDeleteFlow
+              ? 'border border-rose-500/40 bg-rose-500/20 text-rose-400'
+              : `${mutedText} hover:bg-rose-500/15 hover:text-rose-400`
+          }`}
+          title="从模型中永久删除当前业务链路"
+        >
+          <Trash2 className="h-3.5 w-3.5" />
+          <span>{confirmDeleteFlow ? '再次点击确认删除' : '删除链路'}</span>
+        </button>
       </div>
     </aside>
   );

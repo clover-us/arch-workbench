@@ -370,7 +370,7 @@ export function LeftNavRail() {
           )}
 
           {/* 主列表 / 编辑器内容区 */}
-          <div className="min-h-0 flex-1 overflow-y-auto p-2 text-xs">
+          <div className="scroll-stable min-h-0 flex-1 overflow-y-auto py-2 pl-2.5 pr-0.5 text-xs">
             {leftNavTab === 'views' && <ViewsTabPane {...paneProps} />}
             {leftNavTab === 'palette' && <PaletteTabPane {...paneProps} />}
             {leftNavTab === 'entities' && <EntitiesTabPane {...paneProps} />}

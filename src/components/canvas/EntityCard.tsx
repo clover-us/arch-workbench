@@ -1,5 +1,8 @@
 import React, { useEffect, useRef, useState } from 'react';
-import { ENTITY_ACCENT_COLORS, isDataSchemaEntityKind } from '../../core/schema/constants';
+import {
+  isDataSchemaEntityKind,
+  resolveEntityVisualAccent,
+} from '../../core/schema/constants';
 import type { Entity, EntityKind, LodLevel, NodeProjection } from '../../core/schema/types';
 import {
   ER_CARD_HEADER_HEIGHT,
@@ -189,7 +192,7 @@ export const EntityCard = React.memo(function EntityCard({
   const isDark = theme === 'dark';
   const isSketch = styleMode === 'sketch';
   const componentRole = resolveComponentVisualRole(entity);
-  const accent = componentRole?.accent ?? ENTITY_ACCENT_COLORS[entity.kind];
+  const accent = componentRole?.accent ?? resolveEntityVisualAccent(entity);
   const cardBg = isSketch
     ? isDark
       ? '#1B1D26'
@@ -343,15 +346,16 @@ export const EntityCard = React.memo(function EntityCard({
           y={10}
           width={badgeWidth}
           height={18}
-          rx={4}
-          fill={pillBg}
-          stroke={pillBorder}
-          strokeWidth={0.75}
+          rx={5}
+          fill={`${accent}22`}
+          stroke={`${accent}55`}
+          strokeWidth={0.85}
         />
         <text
           x={badgeX + badgeWidth / 2}
-          y={22}
+          y={19.25}
           textAnchor="middle"
+          dominantBaseline="central"
           fill={accent}
           fontSize={9}
           fontWeight={600}

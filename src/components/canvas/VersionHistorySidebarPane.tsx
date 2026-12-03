@@ -190,7 +190,7 @@ export function VersionHistorySidebarPane() {
         <span className={`text-[9.5px] ${mutedText}`}>支持画布 Diff 与回退</span>
       </div>
 
-      <div className="min-h-0 flex-1 space-y-1.5 overflow-y-auto pr-0.5">
+      <div className="scroll-stable min-h-0 flex-1 space-y-1.5 overflow-y-auto">
         {versionHistory.loading && versionHistory.entries.length === 0 ? (
           <div className={`flex items-center justify-center gap-1.5 py-6 text-[11px] ${mutedText}`}>
             <Loader2 className="h-3.5 w-3.5 animate-spin" />

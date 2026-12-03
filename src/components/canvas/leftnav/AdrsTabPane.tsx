@@ -254,7 +254,7 @@ export function AdrsTabPane({
           <span className={`block font-mono text-[10px] ${mutedText}`}>
             关联实体 ({adrEntityIds.length})
           </span>
-          <div className={`max-h-32 space-y-0.5 overflow-y-auto rounded border p-1.5 ${borderClass}`}>
+          <div className={`scroll-stable max-h-32 space-y-0.5 overflow-y-auto rounded border py-1.5 pl-2 pr-0 ${borderClass}`}>
             {Object.values(workspace.model.entities)
               .sort((a, b) => a.name.localeCompare(b.name))
               .map((ent) => {

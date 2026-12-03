@@ -270,7 +270,7 @@ export function computeVisibleCanvasRect(
   const rightInset = panels.zenMode
     ? 0
     : panels.flowEditorOpen
-      ? 320
+      ? (panels.inspectorWidth ?? 320)
       : panels.inspectorOpen
         ? (panels.inspectorWidth ?? 292)
         : 0;
@@ -292,14 +292,16 @@ export function computeVisibleCanvasRect(
 
 /**
  * 纯函数：计算画布右下浮层（小地图、缩放条）距离右边缘的避让偏移量。
- * 精确区分 FlowEditorPanel (w-308px -> 332px) 与 FloatingInspector (w-280px -> 304px)，消除 16px 压边重叠。
+ * FlowEditorPanel 与 FloatingInspector 均已统一为共享 inspectorWidth 的右侧贴边可调宽抽屉。
  */
 export function computeRightOverlayOffsetPx(opts: {
   flowEditorVisible: boolean;
   inspectorVisible: boolean;
   inspectorWidth?: number;
 }): number {
-  if (opts.flowEditorVisible) return 332;
+  if (opts.flowEditorVisible) {
+    return opts.inspectorWidth !== undefined ? opts.inspectorWidth + 16 : 332;
+  }
   if (opts.inspectorVisible) {
     return opts.inspectorWidth !== undefined ? opts.inspectorWidth + 16 : 304;
   }

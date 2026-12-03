@@ -109,7 +109,7 @@ export function WorkspaceOpenPromptModal() {
                       在子目录中发现 {prompt.discoveredWorkspaces.length} 个架构工作区（点击直接打开）
                     </span>
                   </div>
-                  <div className="max-h-56 space-y-1.5 overflow-y-auto pr-0.5">
+                  <div className="scroll-stable max-h-56 space-y-1.5 overflow-y-auto">
                     {prompt.discoveredWorkspaces.map((ws) => (
                       <button
                         key={ws.archDir}

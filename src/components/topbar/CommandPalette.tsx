@@ -364,7 +364,7 @@ function CommandPaletteDialog({ onFitView }: CommandPaletteProps) {
         </div>
 
         {/* 结果列表 */}
-        <div ref={resultListRef} className="max-h-[380px] overflow-y-auto p-2">
+        <div ref={resultListRef} className="scroll-stable max-h-[380px] overflow-y-auto py-2 pl-2.5 pr-0.5">
           {results.length === 0 ? (
             <div className={`px-4 py-8 text-center text-xs ${mutedText}`}>
               未找到匹配「{query}」的实体、字段或指令

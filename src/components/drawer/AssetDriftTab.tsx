@@ -481,7 +481,7 @@ export function AssetDriftTab() {
           )}
         </div>
 
-        <div className="flex-1 overflow-y-auto p-2.5 font-mono text-[10.5px]">
+        <div className="scroll-stable flex-1 overflow-y-auto py-2.5 pl-2.5 pr-0.5 font-mono text-[10.5px]">
           {rightTab === 'staging' ? (
             pendingCandidates.length === 0 ? (
               <div className={`p-2 leading-relaxed ${mutedText}`}>

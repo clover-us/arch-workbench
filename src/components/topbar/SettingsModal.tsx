@@ -441,7 +441,7 @@ function SettingsModalDialog() {
           </div>
 
           {/* 滚动表单内容 */}
-          <div className="flex-1 overflow-y-auto px-6 py-5 text-xs">
+          <div className="scroll-stable flex-1 overflow-y-auto py-5 pl-6 pr-4 text-xs">
             {/* 1. 外观与主题 */}
             {activeTab === 'appearance' && (
               <div className="space-y-4">
@@ -1315,7 +1315,7 @@ function SettingsModalDialog() {
                           v{updateInfo.latestVersion} 更新说明
                         </div>
                         <div
-                          className={`max-h-40 space-y-1.5 overflow-y-auto break-words rounded-xl border p-3 font-sans text-[11.5px] leading-relaxed ${borderClass} ${
+                          className={`scroll-stable max-h-40 space-y-1.5 overflow-y-auto break-words rounded-xl border py-3 pl-3 pr-1 font-sans text-[11.5px] leading-relaxed ${borderClass} ${
                             isDark ? 'bg-black/20 text-slate-300' : 'bg-white/80 text-slate-700'
                           }`}
                         >

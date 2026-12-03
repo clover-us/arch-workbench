@@ -1,4 +1,8 @@
 import { describe, expect, it } from 'vitest';
+import {
+  getProtocolSuggestionsForRelation,
+  getQuickRelationPresets,
+} from '../components/canvas/relationPresets';
 import { createSeedWorkspace } from '../core/schema/seedWorkspace';
 import { buildCommandPaletteItems } from '../store/commandSearch';
 import { useWorkspaceStore } from '../store/useWorkspaceStore';
@@ -67,5 +71,78 @@ describe('P2 表单细节与入口收拢回归验证', () => {
       .getState()
       .workspace.model.entities[targetEntity!.id]?.members?.find((m) => m.id === originalMember.id);
     expect(restoredMember?.name).toBe(originalMember.name);
+  });
+
+  it('batchUpdateEntities 原子批量打标签：仅脏标 model/*.yaml，支持单步撤销与重做', async () => {
+    const store = useWorkspaceStore.getState();
+    await store.resetVfsBaseline();
+
+    const services = Object.values(store.workspace.model.entities)
+      .filter((e) => e.kind === 'service')
+      .slice(0, 2);
+    expect(services.length).toBe(2);
+    const ids = services.map((s) => s.id);
+
+    const updatedCount = store.batchUpdateEntities(
+      ids,
+      (prev) => ({ ...prev, tech: [...(prev.tech ?? []), 'OpenTelemetry'] }),
+      '批量添加技术栈标签 OpenTelemetry',
+    );
+    expect(updatedCount).toBe(2);
+    await useWorkspaceStore.getState().flushPersistNow();
+
+    const after = useWorkspaceStore.getState();
+    for (const id of ids) {
+      expect(after.workspace.model.entities[id]?.tech).toContain('OpenTelemetry');
+    }
+    const dirtyPaths = after.fileStatuses.filter((f) => f.dirty).map((f) => f.path);
+    expect(dirtyPaths.some((p) => p.startsWith('model/'))).toBe(true);
+    expect(dirtyPaths.some((p) => p.startsWith('views/'))).toBe(false);
+
+    after.undo();
+    for (const id of ids) {
+      expect(useWorkspaceStore.getState().workspace.model.entities[id]?.tech ?? []).not.toContain(
+        'OpenTelemetry',
+      );
+    }
+  });
+
+  it('连线快选协议推荐按起终点实体类型智能匹配', () => {
+    const dbPresets = getQuickRelationPresets('service', 'database');
+    expect(dbPresets[0]?.kind).toBe('data_rw');
+    expect(dbPresets.some((p) => p.protocol === 'SQL')).toBe(true);
+
+    const mqPresets = getQuickRelationPresets('service', 'queue');
+    expect(mqPresets.every((p) => p.kind === 'async')).toBe(true);
+
+    const fkPresets = getQuickRelationPresets('table', 'table');
+    expect(fkPresets.every((p) => p.kind === 'foreign_key')).toBe(true);
+
+    expect(getProtocolSuggestionsForRelation('sync', 'service')).toContain('gRPC');
+    expect(getProtocolSuggestionsForRelation('data_rw', 'cache')).toContain('Redis');
+    expect(getProtocolSuggestionsForRelation('foreign_key', 'table')).toHaveLength(0);
+  });
+
+  it('openFlowSequenceView 严格 1:1 复用已有时序视图（不重复新建）且支持返回原架构视图', async () => {
+    const store = useWorkspaceStore.getState();
+    await store.resetVfsBaseline();
+
+    const originViewId = store.activeViewId;
+    const flowId = Object.keys(store.workspace.model.flows)[0]!;
+    const firstViewId = store.openFlowSequenceView(flowId);
+    expect(firstViewId).not.toBeNull();
+    expect(useWorkspaceStore.getState().activeViewId).toBe(firstViewId);
+    expect(useWorkspaceStore.getState().sequencePreviewMode).toBe(false);
+    expect(useWorkspaceStore.getState().lastArchViewIdBeforeSequence).toBe(originViewId);
+
+    // 一键返回来源架构视图
+    useWorkspaceStore.getState().returnFromSequenceView();
+    expect(useWorkspaceStore.getState().activeViewId).toBe(originViewId);
+
+    // 再次打开同一条链路：必须 1:1 复用已存在的时序视图，绝不重复创建
+    const viewCountBefore = Object.keys(useWorkspaceStore.getState().workspace.views).length;
+    const secondViewId = useWorkspaceStore.getState().openFlowSequenceView(flowId);
+    expect(secondViewId).toBe(firstViewId);
+    expect(Object.keys(useWorkspaceStore.getState().workspace.views).length).toBe(viewCountBefore);
   });
 });

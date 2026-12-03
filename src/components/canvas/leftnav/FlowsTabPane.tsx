@@ -13,7 +13,7 @@ export function FlowsTabPane({
   const workspace = useWorkspaceStore((s) => s.workspace);
   const activeFlowId = useWorkspaceStore((s) => s.activeFlowId);
   const setActiveFlow = useWorkspaceStore((s) => s.setActiveFlow);
-  const setSequencePreviewMode = useWorkspaceStore((s) => s.setSequencePreviewMode);
+  const openFlowSequenceView = useWorkspaceStore((s) => s.openFlowSequenceView);
   const createFlow = useWorkspaceStore((s) => s.createFlow);
   const deleteFlow = useWorkspaceStore((s) => s.deleteFlow);
   const setFlowEditorOpen = useWorkspaceStore((s) => s.setFlowEditorOpen);
@@ -149,8 +149,7 @@ export function FlowsTabPane({
                         type="button"
                         data-testid={`flow-seq-btn-${flow.id}`}
                         onClick={() => {
-                          setActiveFlow(flow.id);
-                          setSequencePreviewMode(true);
+                          openFlowSequenceView(flow.id);
                         }}
                         className="rounded p-1 opacity-70 hover:bg-violet-500/20 hover:text-violet-400 hover:opacity-100"
                         title="以时序图查看该链路"

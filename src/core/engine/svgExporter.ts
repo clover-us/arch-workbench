@@ -1,4 +1,8 @@
-import { ENTITY_ACCENT_COLORS, isDataSchemaEntityKind } from '../schema/constants';
+import {
+  ENTITY_ACCENT_COLORS,
+  isDataSchemaEntityKind,
+  resolveEntityVisualAccent,
+} from '../schema/constants';
 import type {
   CrossingStyle,
   Entity,
@@ -194,7 +198,7 @@ function renderEntityCardSvg(
   idScope: string,
 ): string {
   const isDark = theme === 'dark';
-  const accent = ENTITY_ACCENT_COLORS[entity.kind];
+  const accent = resolveEntityVisualAccent(entity);
   const cardBg = isDark ? '#111827' : '#FFFFFF';
   const headerBg = isDark ? '#0F172A' : '#F8FAFC';
   const border = isDark ? '#1F2937' : '#E2E8F0';
@@ -228,8 +232,8 @@ function renderEntityCardSvg(
     const { columns, hiddenCount } = getVisibleTableColumns(entity, lod, collapsed);
     inner.push(`<rect x="3" y="0" width="${w - 3}" height="${ER_CARD_HEADER_HEIGHT}" fill="${headerBg}" />`);
     inner.push(`<text x="14" y="24" fill="${textPrimary}" font-size="12.5" font-weight="600" class="mono">${escapeXml(truncate(titleLabel, 20))}</text>`);
-    inner.push(`<rect x="${w - badgeW - 10}" y="11" width="${badgeW}" height="18" rx="4" fill="${pillBg}" stroke="${pillBorder}" stroke-width="0.75" />`);
-    inner.push(`<text x="${w - badgeW / 2 - 10}" y="23" text-anchor="middle" fill="${accent}" font-size="9" font-weight="600" class="mono">${escapeXml(truncate(schemaBadge, 14))}</text>`);
+    inner.push(`<rect x="${w - badgeW - 10}" y="11" width="${badgeW}" height="18" rx="5" fill="${accent}22" stroke="${accent}55" stroke-width="0.85" />`);
+    inner.push(`<text x="${w - badgeW / 2 - 10}" y="20.25" text-anchor="middle" dominant-baseline="central" fill="${accent}" font-size="9" font-weight="600" class="mono">${escapeXml(truncate(schemaBadge, 14))}</text>`);
     if (!collapsed && lod !== 'macro') {
       inner.push(`<line x1="3" y1="${ER_CARD_HEADER_HEIGHT}" x2="${w}" y2="${ER_CARD_HEADER_HEIGHT}" stroke="${border}" stroke-width="1" />`);
       columns.forEach((col, idx) => {
@@ -549,10 +553,32 @@ export function generateStandaloneSvg(
       const dash = getEdgeDash(edge.kind);
       const d = buildRoundedPath(routed.points, crossingsByEdge.get(edge.id) ?? [], crossingStyle);
       const arrow = buildArrowPath(routed.points);
-      const pillW = Math.max(40, edge.badgeText.length * 6.5 + 16);
+      let labelW = 0;
+      for (const ch of edge.badgeText) {
+        labelW += ch.charCodeAt(0) > 0x2e7f ? 9.5 : 5.9;
+      }
+      const pillW = Math.max(34, Math.ceil(labelW + 16));
+      const pillFill =
+        edge.kind === 'async'
+          ? isDark ? '#091A17' : '#ECFDF5'
+          : edge.kind === 'data_rw' || edge.kind === 'foreign_key'
+            ? isDark ? '#1B150A' : '#FFFBEB'
+            : isDark ? '#0E1525' : '#FFFFFF';
+      const pillStroke =
+        edge.kind === 'async'
+          ? isDark ? '#115E49' : '#6EE7B7'
+          : edge.kind === 'data_rw' || edge.kind === 'foreign_key'
+            ? isDark ? '#784812' : '#FCD34D'
+            : haloBorder;
+      const pillTextFill =
+        edge.kind === 'async'
+          ? isDark ? '#6EE7B7' : '#047857'
+          : edge.kind === 'data_rw' || edge.kind === 'foreign_key'
+            ? isDark ? '#FCD34D' : '#B45309'
+            : badgeText;
       const labelSvg =
         lod !== 'macro' && edge.badgeText !== ''
-          ? `<g transform="translate(${routed.labelPoint.x}, ${routed.labelPoint.y})"><rect x="${-pillW / 2}" y="-10" width="${pillW}" height="20" rx="5" fill="${bg}" stroke="${haloBorder}" stroke-width="0.9" /><text x="0" y="3.5" text-anchor="middle" fill="${badgeText}" font-size="9.5" font-weight="600" class="mono">${escapeXml(edge.badgeText)}</text></g>`
+          ? `<g transform="translate(${routed.labelPoint.x}, ${routed.labelPoint.y})"><rect x="${-pillW / 2 - 2}" y="-11" width="${pillW + 4}" height="22" rx="11" fill="${bg}" /><rect x="${-pillW / 2}" y="-9" width="${pillW}" height="18" rx="9" fill="${pillFill}" stroke="${pillStroke}" stroke-width="0.9" /><text x="0" y="0.25" text-anchor="middle" dominant-baseline="central" fill="${pillTextFill}" font-size="9.5" font-weight="500" letter-spacing="0.02em" class="mono">${escapeXml(edge.badgeText)}</text></g>`
           : '';
       return `<g><path d="${d}" fill="none" stroke="${stroke}" stroke-width="1.6"${dash} stroke-linecap="round" stroke-linejoin="round" /><path d="${arrow}" fill="${stroke}" />${labelSvg}</g>`;
     })

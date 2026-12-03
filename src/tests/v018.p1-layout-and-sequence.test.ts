@@ -4,6 +4,7 @@ import {
   computeRightOverlayOffsetPx,
   computeVisibleCanvasRect,
 } from '../components/canvas/canvasHelpers';
+import { computeSequenceLayout } from '../core/engine/sequenceLayout';
 import { useWorkspaceStore } from '../store/useWorkspaceStore';
 
 describe('P1 时序画布对齐与浮层防重叠回归验证', () => {
@@ -68,6 +69,46 @@ describe('P1 时序画布对齐与浮层防重叠回归验证', () => {
           inspectorWidth: 420,
         }),
       ).toBe(436);
+      expect(
+        computeRightOverlayOffsetPx({
+          flowEditorVisible: true,
+          inspectorVisible: false,
+          inspectorWidth: 400,
+        }),
+      ).toBe(416);
+
+      const flowCustomRect = computeVisibleCanvasRect(1280, 800, {
+        zenMode: false,
+        leftNavOpen: false,
+        inspectorOpen: false,
+        inspectorWidth: 460,
+        flowEditorOpen: true,
+        drawerOpen: false,
+        drawerHeight: 240,
+      });
+      expect(flowCustomRect.rightInset).toBe(460);
+    });
+
+    it('computeSequenceLayout：includeDomainLanes=false 时隐藏业务域泳道且回收顶部 38px 留白', () => {
+      const store = useWorkspaceStore.getState();
+      const flows = Object.values(store.workspace.model.flows);
+      const flowWithDomains =
+        flows.find((f) => computeSequenceLayout(store.workspace.model, f).domainLanes.length > 0) ??
+        flows[0];
+      expect(flowWithDomains).toBeDefined();
+
+      const withLanes = computeSequenceLayout(store.workspace.model, flowWithDomains!, {
+        topMargin: 58,
+        includeDomainLanes: true,
+      });
+      const withoutLanes = computeSequenceLayout(store.workspace.model, flowWithDomains!, {
+        topMargin: 58,
+        includeDomainLanes: false,
+      });
+      expect(withLanes.domainLanes.length).toBeGreaterThan(0);
+      expect(withoutLanes.domainLanes).toHaveLength(0);
+      expect(withoutLanes.lifelines[0]?.headerRect.y).toBe(58);
+      expect(withLanes.lifelines[0]?.headerRect.y).toBe(58 + 38);
     });
 
     it('computeBottomFilterReservedPx：开启左栏 + 右栏 + 小地图时，左下筛选栏与右下缩放条严格零重叠', () => {

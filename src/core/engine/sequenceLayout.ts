@@ -40,6 +40,8 @@ export interface SequenceLayoutOptions {
   extraParticipantIds?: readonly string[];
   /** 可选生命线列顺序（视图层视觉排序，未列出的参与者按首次出场顺序追加在后） */
   participantOrder?: readonly string[];
+  /** 是否计算并展示顶部跨业务域泳道与纵向域分区底带（默认 true 保持引擎兼容；画布 UI 默认 false 按需右键开启） */
+  includeDomainLanes?: boolean;
 }
 
 export interface SequenceLifeline {
@@ -610,6 +612,7 @@ export function computeSequenceLayout(
     participantNameCounts.set(nameKey, (participantNameCounts.get(nameKey) ?? 0) + 1);
   }
   const showDomainLanes =
+    options.includeDomainLanes !== false &&
     distinctDomainIds.size >= 1 &&
     (distinctLaneKeys.size >= 2 || orderedParticipantIds.length >= 2);
   const headerTopY = showDomainLanes ? topMargin + 38 : topMargin;

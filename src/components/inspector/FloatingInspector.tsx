@@ -41,6 +41,7 @@ import {
   ENTITY_ACCENT_COLORS,
   ID_PATTERN,
   isDataSchemaEntityKind,
+  resolveEntityVisualAccent,
 } from '../../core/schema/constants';
 import type {
   CacheDataStructure,
@@ -59,6 +60,7 @@ import type {
   RenderedEdge,
 } from '../../core/schema/types';
 import { useWorkspaceStore } from '../../store/useWorkspaceStore';
+import { getProtocolSuggestionsForRelation } from '../canvas/relationPresets';
 
 type EntityInspectorTab = 'overview' | 'structure' | 'relations';
 
@@ -523,6 +525,7 @@ function FloatingInspectorContent({
   const focusEntityInWorkspace = useWorkspaceStore((s) => s.focusEntityInWorkspace);
   const setActiveFlow = useWorkspaceStore((s) => s.setActiveFlow);
   const openOrCreateEndpointFlow = useWorkspaceStore((s) => s.openOrCreateEndpointFlow);
+  const openFlowSequenceView = useWorkspaceStore((s) => s.openFlowSequenceView);
   const drillDownEntity = useWorkspaceStore((s) => s.drillDownEntity);
   const removeEntityFromActiveView = useWorkspaceStore((s) => s.removeEntityFromActiveView);
   const deleteEntityFromModel = useWorkspaceStore((s) => s.deleteEntityFromModel);
@@ -1460,7 +1463,7 @@ function FloatingInspectorContent({
         </div>
 
         {/* 底层关系明细列表 */}
-        <div className="flex-1 space-y-3 overflow-y-auto p-4 text-xs">
+        <div className="scroll-stable flex-1 space-y-3 overflow-y-auto py-4 pl-4 pr-2 text-xs">
           <div className="flex items-center justify-between">
             <span className={`text-[11px] font-semibold ${mutedText}`}>
               关系语义明细 ({selectedEdge.underlyingRelationIds.length})
@@ -1584,6 +1587,135 @@ function FloatingInspectorContent({
                       />
                     </label>
                   </div>
+
+                  {/* 常用协议快选胶囊 */}
+                  {(() => {
+                    const tgtRelEnt = workspace.model.entities[rel.target.entityId];
+                    const protocolSuggestions = getProtocolSuggestionsForRelation(
+                      rel.kind,
+                      tgtRelEnt?.kind,
+                    );
+                    if (protocolSuggestions.length === 0) return null;
+                    return (
+                      <div className="flex flex-wrap items-center gap-1">
+                        <span className={`mr-0.5 text-[10px] ${mutedText}`}>协议：</span>
+                        {protocolSuggestions.map((proto) => {
+                          const active =
+                            (rel.protocol ?? '').toLowerCase() === proto.toLowerCase();
+                          return (
+                            <button
+                              key={proto}
+                              type="button"
+                              onClick={() =>
+                                updateRelation(rel.id, (prev) => ({
+                                  ...prev,
+                                  protocol: proto,
+                                }))
+                              }
+                              className={`rounded-md border px-1.5 py-0.5 font-mono text-[10px] transition ${
+                                active
+                                  ? 'border-sky-500/60 bg-sky-500/20 font-medium text-sky-400'
+                                  : isDark
+                                    ? 'border-white/10 bg-white/5 text-slate-400 hover:border-sky-500/40 hover:text-sky-300'
+                                    : 'border-slate-200 bg-white text-slate-600 hover:border-sky-500/50 hover:text-sky-600'
+                              }`}
+                            >
+                              {proto}
+                            </button>
+                          );
+                        })}
+                      </div>
+                    );
+                  })()}
+
+                  {/* 源 / 目标接口或主题精确绑定 */}
+                  {(() => {
+                    const srcRelEnt = workspace.model.entities[rel.source.entityId];
+                    const tgtRelEnt = workspace.model.entities[rel.target.entityId];
+                    const srcMembers = srcRelEnt?.members ?? [];
+                    const tgtMembers = tgtRelEnt?.members ?? [];
+                    if (srcMembers.length === 0 && tgtMembers.length === 0) return null;
+                    const memberLabelFor = (ent: Entity | undefined): string => {
+                      if (ent === undefined) return '成员';
+                      if (ent.kind === 'queue') return '主题';
+                      if (isDataSchemaEntityKind(ent.kind)) return '字段';
+                      return '接口';
+                    };
+                    return (
+                      <div
+                        className={`grid gap-2 ${
+                          srcMembers.length > 0 && tgtMembers.length > 0
+                            ? 'grid-cols-2'
+                            : 'grid-cols-1'
+                        }`}
+                      >
+                        {srcMembers.length > 0 && (
+                          <label className="block">
+                            <span className={fieldLabelClass}>
+                              源{memberLabelFor(srcRelEnt)} ({rSrc})
+                            </span>
+                            <select
+                              data-testid={`edge-bind-source-member-${rel.id}`}
+                              value={rel.source.memberId ?? ''}
+                              onChange={(e) => {
+                                const mId = e.target.value;
+                                updateRelation(rel.id, (prev) => {
+                                  const nextSource = { ...prev.source };
+                                  if (mId !== '') nextSource.memberId = mId;
+                                  else delete nextSource.memberId;
+                                  return { ...prev, source: nextSource };
+                                });
+                              }}
+                              className={monoFieldInputClass}
+                            >
+                              <option value="">不限定具体{memberLabelFor(srcRelEnt)}</option>
+                              {srcMembers.map((m) => (
+                                <option key={m.id} value={m.id}>
+                                  {m.name}
+                                </option>
+                              ))}
+                            </select>
+                          </label>
+                        )}
+                        {tgtMembers.length > 0 && (
+                          <label className="block">
+                            <span className={fieldLabelClass}>
+                              目标{memberLabelFor(tgtRelEnt)} ({rTgt})
+                            </span>
+                            <select
+                              data-testid={`edge-bind-target-member-${rel.id}`}
+                              value={rel.target.memberId ?? ''}
+                              onChange={(e) => {
+                                const mId = e.target.value;
+                                const picked = tgtMembers.find((m) => m.id === mId);
+                                updateRelation(rel.id, (prev) => {
+                                  const nextTarget = { ...prev.target };
+                                  if (mId !== '') nextTarget.memberId = mId;
+                                  else delete nextTarget.memberId;
+                                  const next = { ...prev, target: nextTarget };
+                                  if (
+                                    picked !== undefined &&
+                                    (prev.label === undefined || prev.label.trim() === '')
+                                  ) {
+                                    next.label = picked.name;
+                                  }
+                                  return next;
+                                });
+                              }}
+                              className={monoFieldInputClass}
+                            >
+                              <option value="">不限定具体{memberLabelFor(tgtRelEnt)}</option>
+                              {tgtMembers.map((m) => (
+                                <option key={m.id} value={m.id}>
+                                  {m.name}
+                                </option>
+                              ))}
+                            </select>
+                          </label>
+                        )}
+                      </div>
+                    );
+                  })()}
 
                   <div className="grid grid-cols-2 gap-2.5">
                     <label className="block">
@@ -1774,7 +1906,7 @@ function FloatingInspectorContent({
   // ==================== 实体检查器（右侧贴边可调宽抽屉） ====================
   if (selectedEntity === undefined) return null;
 
-  const accent = ENTITY_ACCENT_COLORS[selectedEntity.kind];
+  const accent = resolveEntityVisualAccent(selectedEntity);
   const isLocked = lockedEntityIds.includes(selectedEntity.id);
   const isEgoFocused = egoFocus?.entityId === selectedEntity.id;
   const isImpactActive = impactFocus?.entityId === selectedEntity.id;
@@ -2292,7 +2424,10 @@ function FloatingInspectorContent({
                             <button
                               type="button"
                               data-testid={`inspector-endpoint-seq-${member.id}`}
-                              onClick={() => openOrCreateEndpointFlow(entity.id, member.id)}
+                              onClick={() => {
+                                const fid = openOrCreateEndpointFlow(entity.id, member.id);
+                                if (fid !== null) openFlowSequenceView(fid);
+                              }}
                               className={`inline-flex items-center gap-1 rounded-md border px-2 py-1 text-[10.5px] font-medium transition ${
                                 epStats.boundFlow !== undefined
                                   ? 'border-violet-500/40 bg-violet-500/15 text-violet-400 hover:bg-violet-500/25'
@@ -2753,7 +2888,7 @@ function FloatingInspectorContent({
       </div>
 
       {/* 主体内容区 */}
-      <div className="flex-1 space-y-3.5 overflow-y-auto p-4 text-xs">
+      <div className="scroll-stable flex-1 space-y-3.5 overflow-y-auto py-4 pl-4 pr-2 text-xs">
         {/* === Tab 1：属性 === */}
         {activeTab === 'overview' && (
           <>
@@ -3302,7 +3437,7 @@ function FloatingInspectorContent({
                     <div className={`text-[10.5px] font-medium ${mutedText}`}>
                       受影响上游 ({impactReport.upstream.length})
                     </div>
-                    <div className="max-h-32 space-y-1 overflow-y-auto pr-0.5">
+                    <div className="scroll-stable max-h-32 space-y-1 overflow-y-auto">
                       {impactReport.upstream.map((item) => (
                         <button
                           key={`up-${item.entityId}`}
@@ -3325,7 +3460,7 @@ function FloatingInspectorContent({
                     <div className={`text-[10.5px] font-medium ${mutedText}`}>
                       受影响下游 ({impactReport.downstream.length})
                     </div>
-                    <div className="max-h-32 space-y-1 overflow-y-auto pr-0.5">
+                    <div className="scroll-stable max-h-32 space-y-1 overflow-y-auto">
                       {impactReport.downstream.map((item) => (
                         <button
                           key={`dn-${item.entityId}`}

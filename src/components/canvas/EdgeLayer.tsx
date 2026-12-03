@@ -71,6 +71,67 @@ function getEdgeStrokeColor(kind: RelationKind, theme: ThemeMode, highlighted: b
   }
 }
 
+function getEdgeBadgeStyle(
+  kind: RelationKind,
+  theme: ThemeMode,
+  emphasized: boolean,
+  diffStatus: 'added' | 'modified' | undefined,
+): { bg: string; border: string; text: string } {
+  const isDark = theme === 'dark';
+  if (diffStatus === 'added') {
+    return isDark
+      ? { bg: '#07221B', border: '#10B981', text: '#6EE7B7' }
+      : { bg: '#ECFDF5', border: '#10B981', text: '#047857' };
+  }
+  if (diffStatus === 'modified') {
+    return isDark
+      ? { bg: '#221706', border: '#F59E0B', text: '#FCD34D' }
+      : { bg: '#FFFBEB', border: '#F59E0B', text: '#B45309' };
+  }
+  if (emphasized) {
+    if (kind === 'async') {
+      return isDark
+        ? { bg: '#08241D', border: '#34D399', text: '#6EE7B7' }
+        : { bg: '#ECFDF5', border: '#059669', text: '#047857' };
+    }
+    if (kind === 'data_rw' || kind === 'foreign_key') {
+      return isDark
+        ? { bg: '#241807', border: '#FBBF24', text: '#FDE68A' }
+        : { bg: '#FFFBEB', border: '#D97706', text: '#B45309' };
+    }
+    return isDark
+      ? { bg: '#0C2038', border: '#38BDF8', text: '#7DD3FC' }
+      : { bg: '#F0F9FF', border: '#0284C7', text: '#0369A1' };
+  }
+  switch (kind) {
+    case 'async':
+      return isDark
+        ? { bg: '#091A17', border: '#115E49', text: '#6EE7B7' }
+        : { bg: '#ECFDF5', border: '#6EE7B7', text: '#047857' };
+    case 'data_rw':
+    case 'foreign_key':
+      return isDark
+        ? { bg: '#1B150A', border: '#784812', text: '#FCD34D' }
+        : { bg: '#FFFBEB', border: '#FCD34D', text: '#B45309' };
+    case 'depends':
+      return isDark
+        ? { bg: '#101624', border: '#263245', text: '#94A3B8' }
+        : { bg: '#F8FAFC', border: '#CBD5E1', text: '#475569' };
+    default:
+      return isDark
+        ? { bg: '#0E1525', border: '#293548', text: '#CBD5E1' }
+        : { bg: '#FFFFFF', border: '#CBD5E1', text: '#334155' };
+  }
+}
+
+function estimateEdgeBadgeWidth(label: string): number {
+  let w = 0;
+  for (const ch of label) {
+    w += ch.charCodeAt(0) > 0x2e7f ? 9.5 : 5.9;
+  }
+  return Math.max(34, Math.ceil(w + 16));
+}
+
 function getEdgeDashArray(kind: RelationKind): string | undefined {
   switch (kind) {
     case 'async':
@@ -337,7 +398,13 @@ export const EdgeLayer = React.memo(function EdgeLayer({
           edge.flowStepOrders.length > 0
             ? `#${edge.flowStepOrders.join(',')}`
             : null;
-        const pillWidth = Math.max(40, labelText.length * 6.5 + 16);
+        const pillWidth = estimateEdgeBadgeWidth(labelText);
+        const badgeStyle = getEdgeBadgeStyle(
+          edge.kind,
+          theme,
+          isSelected || isHighlighted,
+          edgeDiff,
+        );
 
         const passThroughEdge = canvasInteractionMode === 'draw' || canvasInteractionMode === 'pan';
 
@@ -483,38 +550,42 @@ export const EdgeLayer = React.memo(function EdgeLayer({
                   onDoubleClickEdge?.(edge.id);
                 }}
               >
+                {/* 极细画布底色外圈，让连线进入胶囊边缘更干脆利落 */}
+                {!isSketch && (
+                  <rect
+                    x={-pillWidth / 2 - 2}
+                    y={-11}
+                    width={pillWidth + 4}
+                    height={22}
+                    rx={11}
+                    fill={haloBg}
+                    pointerEvents="none"
+                  />
+                )}
                 <rect
                   x={-pillWidth / 2}
-                  y={-10}
+                  y={-9}
                   width={pillWidth}
-                  height={20}
-                  rx={isSketch ? 8 : 5}
-                  fill={haloBg}
-                  stroke={isSelected || isHighlighted ? highlightAccent : haloBorder}
-                  strokeWidth={isSketch ? 1.3 : isSelected || isHighlighted ? 1.2 : 0.9}
+                  height={18}
+                  rx={9}
+                  fill={isSketch ? haloBg : badgeStyle.bg}
+                  stroke={isSketch ? (isSelected || isHighlighted ? highlightAccent : haloBorder) : badgeStyle.border}
+                  strokeWidth={isSketch ? 1.3 : isSelected || isHighlighted ? 1.25 : 0.9}
                   filter={isSketch ? 'url(#arch-sketch-stroke)' : undefined}
                 />
                 <text
                   x={0}
-                  y={3.5}
+                  y={0.25}
                   textAnchor="middle"
-                  fill={isSelected || isHighlighted ? highlightAccent : badgeTextColor}
+                  dominantBaseline="central"
+                  fill={isSketch ? (isSelected || isHighlighted ? highlightAccent : badgeTextColor) : badgeStyle.text}
                   fontSize={isSketch ? 10 : 9.5}
-                  fontWeight={edge.isConsolidated || edge.isRolledUp ? 600 : 500}
+                  letterSpacing={isSketch ? undefined : '0.02em'}
+                  fontWeight={edge.isConsolidated || edge.isRolledUp || isSelected ? 600 : 500}
                   className={isSketch ? undefined : 'font-mono'}
                 >
                   {labelText}
                 </text>
-
-                {/* 手动路由状态微指示点 */}
-                {hasManualWaypoints && (
-                  <circle
-                    cx={-pillWidth / 2 + 5}
-                    cy={-5}
-                    r={2}
-                    fill="#F59E0B"
-                  />
-                )}
 
                 {stepBadgeText !== null && (
                   <g transform={`translate(${pillWidth / 2 + 12}, 0)`}>
