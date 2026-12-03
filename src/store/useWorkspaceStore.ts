@@ -159,6 +159,13 @@ export type AlignMode =
   | 'distribute_v';
 export type AppRoute = 'home' | 'workspace';
 export type SettingsTabId = 'appearance' | 'canvas' | 'workspace' | 'mcp' | 'shortcuts' | 'about';
+export type ExportModalTabId = 'image' | 'doc' | 'batch';
+
+export interface ExportToastNotice {
+  type: 'ok' | 'err';
+  message: string;
+  savedPath?: string;
+}
 export type UpdateCheckStatus =
   | 'idle'
   | 'checking'
@@ -361,9 +368,14 @@ export interface WorkspaceStoreState {
   routerOptions: RouterOptions;
   appPreferences: AppPreferences;
   commandPaletteOpen: boolean;
+  /** 时序图是否展示业务域泳道（默认 false，纯瞬态画布状态，绝不写盘；供时序画布与导出所见即所得共享） */
+  sequenceShowDomainLanes: boolean;
   mcpConfigOpen: boolean;
   settingsOpen: boolean;
   settingsTab: SettingsTabId;
+  exportModalOpen: boolean;
+  exportModalTab: ExportModalTabId;
+  exportToast: ExportToastNotice | null;
   routingXRayEnabled: boolean;
 
   // 软件更新状态
@@ -592,6 +604,12 @@ export interface WorkspaceStoreState {
   openSettings: (tab?: SettingsTabId) => void;
   setSettingsTab: (tab: SettingsTabId) => void;
   closeSettings: () => void;
+  openExportModal: (tab?: ExportModalTabId) => void;
+  setExportModalTab: (tab: ExportModalTabId) => void;
+  closeExportModal: () => void;
+  showExportToast: (toast: ExportToastNotice) => void;
+  clearExportToast: () => void;
+  setSequenceShowDomainLanes: (show: boolean) => void;
   checkForUpdates: (options?: { silent?: boolean }) => Promise<void>;
   installLatestUpdate: () => Promise<void>;
   openReleasesPage: () => Promise<void>;
@@ -795,9 +813,13 @@ export const useWorkspaceStore = create<WorkspaceStoreState>((set, get) => {
     },
     appPreferences: initialAppPrefs,
     commandPaletteOpen: false,
+    sequenceShowDomainLanes: false,
     mcpConfigOpen: false,
     settingsOpen: false,
     settingsTab: 'appearance',
+    exportModalOpen: false,
+    exportModalTab: 'image',
+    exportToast: null,
     routingXRayEnabled: false,
 
     updateCheckStatus: 'idle',

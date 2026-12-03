@@ -1,5 +1,5 @@
 import { lazy, Suspense, useCallback, useEffect, useRef, useState } from 'react';
-import { AlertCircle, X } from 'lucide-react';
+import { AlertCircle, CheckCircle2, FolderOpen, X } from 'lucide-react';
 import { ArchCanvas, type ArchCanvasStats } from './components/canvas/ArchCanvas';
 import { LeftNavRail } from './components/canvas/LeftNavRail';
 import { SourceSyncDrawer } from './components/drawer/SourceSyncDrawer';
@@ -10,6 +10,7 @@ import { CommandPalette } from './components/topbar/CommandPalette';
 import { TopFloatingBar } from './components/topbar/TopFloatingBar';
 import { WorkspaceOpenPromptModal } from './components/topbar/WorkspaceOpenPromptModal';
 import { useWorkspaceStore } from './store/useWorkspaceStore';
+import { revealExportedPath } from './utils/exportDownload';
 import { isTauriDesktopRuntime } from './utils/tauriBridge';
 
 const SequenceViewCanvas = lazy(() =>
@@ -25,6 +26,11 @@ const McpConfigModal = lazy(() =>
 const SettingsModal = lazy(() =>
   import('./components/topbar/SettingsModal').then((m) => ({
     default: m.SettingsModal,
+  })),
+);
+const ExportModal = lazy(() =>
+  import('./components/topbar/ExportModal').then((m) => ({
+    default: m.ExportModal,
   })),
 );
 
@@ -45,6 +51,9 @@ export default function App() {
   const sequencePreviewMode = useWorkspaceStore((s) => s.sequencePreviewMode);
   const mcpConfigOpen = useWorkspaceStore((s) => s.mcpConfigOpen);
   const settingsOpen = useWorkspaceStore((s) => s.settingsOpen);
+  const exportModalOpen = useWorkspaceStore((s) => s.exportModalOpen);
+  const exportToast = useWorkspaceStore((s) => s.exportToast);
+  const clearExportToast = useWorkspaceStore((s) => s.clearExportToast);
   const lastRuleNotice = useWorkspaceStore((s) => s.lastRuleNotice);
   const clearRuleNotice = useWorkspaceStore((s) => s.clearRuleNotice);
   const lastPersistError = useWorkspaceStore((s) => s.lastPersistError);
@@ -68,6 +77,15 @@ export default function App() {
     }, 4500);
     return () => window.clearTimeout(timer);
   }, [lastRuleNotice, clearRuleNotice]);
+
+  // 导出反馈提示条 4.2 秒后自动淡出
+  useEffect(() => {
+    if (exportToast === null) return;
+    const timer = window.setTimeout(() => {
+      clearExportToast();
+    }, 4200);
+    return () => window.clearTimeout(timer);
+  }, [exportToast, clearExportToast]);
 
   // 写盘错误恢复或变化时，重置已关闭状态，保证新错误必定外显
   useEffect(() => {
@@ -167,8 +185,55 @@ export default function App() {
       <Suspense fallback={null}>
         {mcpConfigOpen && <McpConfigModal />}
         {settingsOpen && <SettingsModal />}
+        {exportModalOpen && <ExportModal />}
       </Suspense>
       <WorkspaceOpenPromptModal />
+      {exportToast !== null && (
+        <div
+          data-testid="export-toast"
+          role="status"
+          className={`fixed bottom-12 left-1/2 z-[80] flex max-w-[440px] -translate-x-1/2 items-center gap-2.5 rounded-xl border px-3.5 py-2.5 text-xs shadow-2xl backdrop-blur-xl ${
+            exportToast.type === 'err'
+              ? theme === 'dark'
+                ? 'border-rose-500/45 bg-[#1B1018]/95 text-rose-200'
+                : 'border-rose-400/75 bg-rose-50/95 text-rose-900'
+              : theme === 'dark'
+                ? 'border-emerald-500/40 bg-[#0F1623]/95 text-slate-100'
+                : 'border-emerald-400/60 bg-white/95 text-slate-800'
+          }`}
+        >
+          {exportToast.type === 'err' ? (
+            <AlertCircle className="h-4 w-4 shrink-0 text-rose-400" />
+          ) : (
+            <CheckCircle2 className="h-4 w-4 shrink-0 text-emerald-400" />
+          )}
+          <span className="min-w-0 flex-1 truncate" title={exportToast.savedPath ?? exportToast.message}>
+            {exportToast.message}
+          </span>
+          {exportToast.savedPath !== undefined && isTauriDesktopRuntime() && (
+            <button
+              type="button"
+              onClick={() => {
+                if (exportToast.savedPath !== undefined) {
+                  void revealExportedPath(exportToast.savedPath);
+                }
+              }}
+              className="inline-flex shrink-0 items-center gap-1 rounded-lg border border-sky-500/40 bg-sky-500/15 px-2 py-1 text-[10.5px] font-medium text-sky-400 transition hover:bg-sky-500/25"
+            >
+              <FolderOpen className="h-3 w-3" />
+              <span>打开位置</span>
+            </button>
+          )}
+          <button
+            type="button"
+            aria-label="关闭导出提示"
+            onClick={clearExportToast}
+            className="shrink-0 rounded p-0.5 opacity-60 transition hover:bg-slate-500/20 hover:opacity-100"
+          >
+            <X className="h-3.5 w-3.5" />
+          </button>
+        </div>
+      )}
       {lastPersistError !== null && dismissedPersistError !== lastPersistError && (
         <div
           data-testid="persist-error-banner"

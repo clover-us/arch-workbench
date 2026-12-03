@@ -293,7 +293,8 @@ describe('v0.13.x P0 安全、状态机与一致性热修复回归测试', () =>
 
     const svgDoc = generateStandaloneSvg(ws, 'view_l1_system', 'dark');
     expect(svgDoc.svg).not.toContain('<script>');
-    expect(svgDoc.svg).toContain('exp-clip-view_l1_system-dark-');
+    // 卡片色条改用纯几何圆弧路径（零 clipPath 依赖，避免外部 SVG 阅读器直角溢出），网格 pattern 仍保留视图命名空间隔离
+    expect(svgDoc.svg).not.toContain('<clipPath');
     expect(svgDoc.svg).toContain('export-grid-view_l1_system-dark');
   });
 

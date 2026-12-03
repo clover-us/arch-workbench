@@ -49,6 +49,65 @@ export function isTauriDesktopRuntime(): boolean {
   );
 }
 
+export interface NativeExportFileEntry {
+  relPath: string;
+  text?: string;
+  bytes?: number[];
+}
+
+export async function tauriSaveFileDialog(params: {
+  defaultName: string;
+  filterName: string;
+  extensions: string[];
+  text?: string;
+  bytes?: number[];
+}): Promise<string | null> {
+  const core =
+    typeof window !== 'undefined'
+      ? (window.__TAURI__?.core ?? window.__TAURI_INTERNALS__)
+      : undefined;
+  if (core === undefined) {
+    throw new Error('当前非 Tauri 桌面运行环境');
+  }
+  return core.invoke<string | null>('arch_save_file_dialog', {
+    defaultName: params.defaultName,
+    filterName: params.filterName,
+    extensions: params.extensions,
+    text: params.text ?? null,
+    bytes: params.bytes ?? null,
+  });
+}
+
+export async function tauriExportFilesToDir(params: {
+  defaultSubdir?: string;
+  files: NativeExportFileEntry[];
+}): Promise<string | null> {
+  const core =
+    typeof window !== 'undefined'
+      ? (window.__TAURI__?.core ?? window.__TAURI_INTERNALS__)
+      : undefined;
+  if (core === undefined) {
+    throw new Error('当前非 Tauri 桌面运行环境');
+  }
+  return core.invoke<string | null>('arch_export_files_to_dir', {
+    defaultSubdir: params.defaultSubdir ?? null,
+    files: params.files.map((f) => ({
+      relPath: f.relPath,
+      text: f.text ?? null,
+      bytes: f.bytes ?? null,
+    })),
+  });
+}
+
+export async function tauriRevealInExplorer(path: string): Promise<void> {
+  const core =
+    typeof window !== 'undefined'
+      ? (window.__TAURI__?.core ?? window.__TAURI_INTERNALS__)
+      : undefined;
+  if (core === undefined) return;
+  await core.invoke<void>('arch_reveal_in_explorer', { path });
+}
+
 /**
  * Tauri 2.0 运行时 IPC 桥接（零额外 npm 依赖，零类型断言）
  */

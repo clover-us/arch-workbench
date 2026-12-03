@@ -40,6 +40,12 @@ export type PreferencesActions = Pick<
   | 'openSettings'
   | 'setSettingsTab'
   | 'closeSettings'
+  | 'openExportModal'
+  | 'setExportModalTab'
+  | 'closeExportModal'
+  | 'showExportToast'
+  | 'clearExportToast'
+  | 'setSequenceShowDomainLanes'
   | 'checkForUpdates'
   | 'installLatestUpdate'
   | 'openReleasesPage'
@@ -203,6 +209,33 @@ export function createPreferencesActions(
 
     closeSettings: () => {
       set({ settingsOpen: false });
+    },
+
+    openExportModal: (tab) => {
+      set((state) => ({
+        exportModalOpen: true,
+        exportModalTab: tab ?? state.exportModalTab,
+      }));
+    },
+
+    setExportModalTab: (tab) => {
+      set({ exportModalTab: tab });
+    },
+
+    closeExportModal: () => {
+      set({ exportModalOpen: false });
+    },
+
+    showExportToast: (toast) => {
+      set({ exportToast: toast });
+    },
+
+    clearExportToast: () => {
+      set({ exportToast: null });
+    },
+
+    setSequenceShowDomainLanes: (show) => {
+      set({ sequenceShowDomainLanes: show });
     },
 
     checkForUpdates: async (options) => {

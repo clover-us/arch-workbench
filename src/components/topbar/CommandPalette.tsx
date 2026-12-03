@@ -17,6 +17,7 @@ import {
 } from '../../store/commandSearch';
 import { useWorkspaceStore } from '../../store/useWorkspaceStore';
 import {
+  copyViewPngToClipboard,
   downloadDualThemePng,
   downloadDualThemeSvg,
 } from '../../utils/exportDownload';
@@ -202,8 +203,29 @@ function CommandPaletteDialog({ onFitView }: CommandPaletteProps) {
         case 'clear_flow':
           setActiveFlow(null);
           break;
+        case 'open_export_modal':
+          useWorkspaceStore.getState().openExportModal('image');
+          break;
+        case 'copy_png_clipboard': {
+          const snap = useWorkspaceStore.getState();
+          void copyViewPngToClipboard(workspace, activeViewId, snap.theme, 2, {
+            routerOptions,
+            includeGrid: false,
+            includeFooter: false,
+            styleMode: snap.styleMode,
+            includeDomainLanes: snap.sequenceShowDomainLanes,
+          }).then((res) => {
+            if (res.cancelled !== true) {
+              snap.showExportToast({
+                type: res.ok ? 'ok' : 'err',
+                message: res.message,
+              });
+            }
+          });
+          break;
+        }
         case 'export_dual_svg':
-          downloadDualThemeSvg(workspace, activeViewId, { routerOptions });
+          void downloadDualThemeSvg(workspace, activeViewId, { routerOptions });
           break;
         case 'export_dual_png':
           void downloadDualThemePng(workspace, activeViewId, { routerOptions });

@@ -1,15 +1,19 @@
-import { useEffect, useMemo, useRef, useState } from 'react';
+import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import {
   ArrowLeft,
   ChevronDown,
   ChevronLeft,
   ChevronRight,
+  Code2,
   Command,
+  Copy,
   Download,
+  FileText,
   FolderOpen,
   GitBranch,
   GitCompareArrows,
   Home,
+  Image as ImageIcon,
   Layers,
   LayoutGrid,
   Map as MapIcon,
@@ -31,6 +35,8 @@ import {
   UserPlus,
   X,
 } from 'lucide-react';
+import { generateViewMermaid } from '../../core/engine/mermaidExporter';
+import type { SvgExportOptions } from '../../core/engine/svgExporter';
 import {
   buildViewBreadcrumbs,
   resolveArchitectureViewLevel,
@@ -38,13 +44,13 @@ import {
   resolveViewDisplayName,
 } from '../../core/engine/viewRules';
 import type { DataModelKind, Flow, RelationKind, ViewKind } from '../../core/schema/types';
+import { shouldSilenceGlobalShortcut } from '../../store/commandSearch';
 import { useWorkspaceStore } from '../../store/useWorkspaceStore';
 import {
-  downloadDualThemePng,
-  downloadDualThemeSvg,
-  downloadRfcHtml,
-  downloadRfcMarkdown,
-  downloadThemeSvg,
+  copyTextToClipboard,
+  copyViewPngToClipboard,
+  exportViewImage,
+  type ExportOperationResult,
 } from '../../utils/exportDownload';
 import { isTauriDesktopRuntime } from '../../utils/tauriBridge';
 import type { ArchCanvasStats } from '../canvas/ArchCanvas';
@@ -154,6 +160,16 @@ export function TopFloatingBar({ stats, onFitView }: TopFloatingBarProps) {
   const toggleZenMode = useWorkspaceStore((s) => s.toggleZenMode);
   const goHome = useWorkspaceStore((s) => s.goHome);
   const openCommandPalette = useWorkspaceStore((s) => s.openCommandPalette);
+  const openExportModal = useWorkspaceStore((s) => s.openExportModal);
+  const showExportToast = useWorkspaceStore((s) => s.showExportToast);
+  const sequenceShowDomainLanes = useWorkspaceStore((s) => s.sequenceShowDomainLanes);
+  const activeViewFreehandStrokesRaw = useWorkspaceStore(
+    (s) => s.freehandStrokesByView[s.activeViewId],
+  );
+  const activeViewFreehandStrokes = useMemo(
+    () => activeViewFreehandStrokesRaw ?? [],
+    [activeViewFreehandStrokesRaw],
+  );
   const visualDiffActive = useWorkspaceStore((s) => s.visualDiff.active);
   const openVisualDiff = useWorkspaceStore((s) => s.openVisualDiff);
   const closeVisualDiff = useWorkspaceStore((s) => s.closeVisualDiff);
@@ -242,6 +258,101 @@ export function TopFloatingBar({ stats, onFitView }: TopFloatingBarProps) {
   const isTransientSequencePreview =
     !isStandaloneSequenceView && sequencePreviewMode && activeFlowId !== null;
   const isSequenceMode = isStandaloneSequenceView || isTransientSequencePreview;
+
+  // 快捷导出共用的所见即所得参数（同步当前通道过滤、边折叠、Flow 高亮、环境覆写、手绘风与时序泳道）
+  const buildQuickSvgOptions = useCallback((): SvgExportOptions => {
+    const opts: SvgExportOptions = {
+      routerOptions,
+      background: 'solid',
+      includeGrid: false,
+      includeFooter: false,
+      styleMode,
+      includeDomainLanes: sequenceShowDomainLanes,
+      filterOptions: {
+        enabledChannels,
+        ...(consolidateEdgesOverride !== null
+          ? { consolidateEdgesOverride }
+          : {}),
+        ...(!isSequenceMode && activeFlowId !== null
+          ? {
+              activeFlowId,
+              ...(activeFlowStepOrder !== null ? { activeFlowStepOrder } : {}),
+            }
+          : {}),
+      },
+    };
+    if (activeEnvOverlayId !== null) {
+      opts.activeEnvOverlayId = activeEnvOverlayId;
+    }
+    if (isTransientSequencePreview && activeFlowId !== null) {
+      opts.sequenceFlowId = activeFlowId;
+    }
+    if (!isSequenceMode && activeViewFreehandStrokes.length > 0) {
+      opts.freehandStrokes = activeViewFreehandStrokes;
+    }
+    return opts;
+  }, [
+    activeEnvOverlayId,
+    activeFlowId,
+    activeFlowStepOrder,
+    activeViewFreehandStrokes,
+    consolidateEdgesOverride,
+    enabledChannels,
+    isSequenceMode,
+    isTransientSequencePreview,
+    routerOptions,
+    sequenceShowDomainLanes,
+    styleMode,
+  ]);
+
+  const emitExportToast = useCallback(
+    (result: ExportOperationResult) => {
+      if (result.cancelled === true) return;
+      showExportToast({
+        type: result.ok ? 'ok' : 'err',
+        message: result.message,
+        ...(result.savedPath !== undefined ? { savedPath: result.savedPath } : {}),
+      });
+    },
+    [showExportToast],
+  );
+
+  const handleQuickCopyPng = useCallback(async (): Promise<void> => {
+    const res = await copyViewPngToClipboard(
+      workspace,
+      activeViewId,
+      theme,
+      2,
+      buildQuickSvgOptions(),
+    );
+    emitExportToast(res);
+  }, [activeViewId, buildQuickSvgOptions, emitExportToast, theme, workspace]);
+
+  // 全局快捷复制当前画布高清 PNG（Ctrl/Cmd + Shift + C，输入框内自动静音）
+  useEffect(() => {
+    const onKeyDown = (e: KeyboardEvent): void => {
+      const targetEl = e.target instanceof HTMLElement ? e.target : null;
+      if (
+        shouldSilenceGlobalShortcut(
+          targetEl !== null
+            ? {
+                tagName: targetEl.tagName,
+                isContentEditable: targetEl.isContentEditable,
+                insideContentEditable: targetEl.closest('[contenteditable="true"]') !== null,
+              }
+            : null,
+        )
+      ) {
+        return;
+      }
+      if ((e.ctrlKey || e.metaKey) && e.shiftKey && e.key.toLowerCase() === 'c') {
+        e.preventDefault();
+        void handleQuickCopyPng();
+      }
+    };
+    window.addEventListener('keydown', onKeyDown);
+    return () => window.removeEventListener('keydown', onKeyDown);
+  }, [handleQuickCopyPng]);
 
   const activeFlow = activeFlowId !== null ? workspace.model.flows[activeFlowId] : undefined;
   const effectiveSequenceFlow =
@@ -1051,24 +1162,24 @@ export function TopFloatingBar({ stats, onFitView }: TopFloatingBarProps) {
                 <button
                   type="button"
                   onClick={() => {
-                    downloadDualThemeSvg(workspace, activeViewId, { routerOptions });
                     setMoreMenuOpen(false);
+                    void handleQuickCopyPng();
                   }}
                   className={`flex w-full items-center gap-2 rounded-lg px-2.5 py-1.5 text-left transition ${subtleBtnClass}`}
                 >
-                  <Download className="h-3.5 w-3.5 shrink-0" />
-                  <span>导出双主题 SVG</span>
+                  <Copy className="h-3.5 w-3.5 shrink-0 text-sky-400" />
+                  <span>复制高清 PNG</span>
                 </button>
                 <button
                   type="button"
                   onClick={() => {
-                    void downloadDualThemePng(workspace, activeViewId, { routerOptions });
                     setMoreMenuOpen(false);
+                    openExportModal('image');
                   }}
                   className={`flex w-full items-center gap-2 rounded-lg px-2.5 py-1.5 text-left transition ${subtleBtnClass}`}
                 >
                   <Download className="h-3.5 w-3.5 shrink-0 text-emerald-400" />
-                  <span>导出双主题 PNG (2x)</span>
+                  <span>导出工作台…</span>
                 </button>
               </div>
             )}
@@ -1147,7 +1258,7 @@ export function TopFloatingBar({ stats, onFitView }: TopFloatingBarProps) {
             )}
           </button>
 
-          {/* 双主题矢量/高清导出菜单 */}
+          {/* 快捷导出 + 导出工作台入口 */}
           <div className="relative hidden md:block">
             <button
               type="button"
@@ -1158,83 +1269,140 @@ export function TopFloatingBar({ stats, onFitView }: TopFloatingBarProps) {
                 setMoreMenuOpen(false);
               }}
               className={`flex h-7 w-7 items-center justify-center rounded-md transition ${subtleBtnClass}`}
-              title="导出 SVG / PNG / 架构 RFC 文档包"
+              title="导出图片 / 矢量 / Mermaid / 架构文档"
               data-testid="export-menu-trigger"
             >
               <Download className="h-3.5 w-3.5" />
             </button>
             {exportMenuOpen && (
               <div
-                className={`absolute right-0 top-[36px] z-50 w-64 rounded-xl border p-1.5 font-mono text-[11px] ${dropdownClass}`}
+                className={`absolute right-0 top-[36px] z-50 w-64 rounded-xl border p-1.5 text-[11.5px] ${dropdownClass}`}
               >
-                  <div className="px-2 py-1 text-[10px] uppercase tracking-wider opacity-50">
-                    Vector &amp; Image Export
-                  </div>
-                  <button
-                    type="button"
-                    onClick={() => {
-                      downloadDualThemeSvg(workspace, activeViewId, { routerOptions });
-                      setExportMenuOpen(false);
-                    }}
-                    className={`flex w-full items-center justify-between rounded-lg px-2.5 py-1.5 text-left transition ${subtleBtnClass}`}
-                  >
-                    <span>双主题 SVG (暗 + 亮)</span>
-                    <span className="text-[9.5px] text-sky-400">×2</span>
-                  </button>
-                  <button
-                    type="button"
-                    onClick={() => {
-                      void downloadDualThemePng(workspace, activeViewId, { routerOptions });
-                      setExportMenuOpen(false);
-                    }}
-                    className={`flex w-full items-center justify-between rounded-lg px-2.5 py-1.5 text-left transition ${subtleBtnClass}`}
-                  >
-                    <span>双主题 PNG (2x)</span>
-                    <span className="text-[9.5px] text-emerald-400">×2</span>
-                  </button>
-                  <button
-                    type="button"
-                    onClick={() => {
-                      downloadThemeSvg(workspace, activeViewId, theme, { routerOptions });
-                      setExportMenuOpen(false);
-                    }}
-                    className={`flex w-full items-center justify-between rounded-lg px-2.5 py-1.5 text-left transition ${subtleBtnClass}`}
-                  >
-                    <span>仅当前主题 SVG</span>
-                    <span className="text-[9.5px] opacity-60">{theme}</span>
-                  </button>
-
-                  <div className={`my-1.5 border-t ${dividerClass}`} />
-                  <div className="px-2 py-1 text-[10px] uppercase tracking-wider opacity-50">
-                    Architecture RFC Bundle
-                  </div>
-                  <button
-                    type="button"
-                    data-testid="export-rfc-html-btn"
-                    onClick={() => {
-                      downloadRfcHtml(workspace, 'light', routerOptions);
-                      setExportMenuOpen(false);
-                    }}
-                    className={`flex w-full items-center justify-between rounded-lg px-2.5 py-1.5 text-left transition ${subtleBtnClass}`}
-                  >
-                    <span>架构评审文档 (全套图 HTML)</span>
-                    <span className="text-[9.5px] text-violet-400">HTML</span>
-                  </button>
-                  <button
-                    type="button"
-                    data-testid="export-rfc-md-btn"
-                    onClick={() => {
-                      downloadRfcMarkdown(workspace, 'light', 'inline_data_uri', routerOptions);
-                      setExportMenuOpen(false);
-                    }}
-                    className={`flex w-full items-center justify-between rounded-lg px-2.5 py-1.5 text-left transition ${subtleBtnClass}`}
-                  >
-                    <span>架构 RFC 文档 (Markdown)</span>
-                    <span className="text-[9.5px] text-amber-400">MD</span>
-                  </button>
+                <div className="px-2.5 py-1 font-mono text-[10px] uppercase tracking-wider opacity-50">
+                  快捷导出（当前画面）
                 </div>
-              )}
-            </div>
+                <button
+                  type="button"
+                  data-testid="export-quick-copy-png"
+                  onClick={() => {
+                    setExportMenuOpen(false);
+                    void handleQuickCopyPng();
+                  }}
+                  className={`flex w-full items-center justify-between gap-2 rounded-lg px-2.5 py-1.5 text-left transition ${subtleBtnClass}`}
+                >
+                  <span className="inline-flex items-center gap-2">
+                    <Copy className="h-3.5 w-3.5 text-sky-400" />
+                    <span>复制高清 PNG</span>
+                  </span>
+                  <span className="font-mono text-[9.5px] opacity-60">⇧⌘C</span>
+                </button>
+                <button
+                  type="button"
+                  data-testid="export-quick-png"
+                  onClick={() => {
+                    setExportMenuOpen(false);
+                    void exportViewImage({
+                      workspace,
+                      viewId: activeViewId,
+                      format: 'png',
+                      themeChoice: theme,
+                      scale: 2,
+                      options: buildQuickSvgOptions(),
+                    }).then(emitExportToast);
+                  }}
+                  className={`flex w-full items-center justify-between gap-2 rounded-lg px-2.5 py-1.5 text-left transition ${subtleBtnClass}`}
+                >
+                  <span className="inline-flex items-center gap-2">
+                    <ImageIcon className="h-3.5 w-3.5 text-emerald-400" />
+                    <span>导出当前图 PNG</span>
+                  </span>
+                  <span className="font-mono text-[9.5px] text-emerald-400">2x</span>
+                </button>
+                <button
+                  type="button"
+                  data-testid="export-quick-svg"
+                  onClick={() => {
+                    setExportMenuOpen(false);
+                    void exportViewImage({
+                      workspace,
+                      viewId: activeViewId,
+                      format: 'svg',
+                      themeChoice: theme,
+                      options: buildQuickSvgOptions(),
+                    }).then(emitExportToast);
+                  }}
+                  className={`flex w-full items-center justify-between gap-2 rounded-lg px-2.5 py-1.5 text-left transition ${subtleBtnClass}`}
+                >
+                  <span className="inline-flex items-center gap-2">
+                    <Download className="h-3.5 w-3.5 text-sky-400" />
+                    <span>导出当前图 SVG</span>
+                  </span>
+                  <span className="font-mono text-[9.5px] opacity-60">{theme}</span>
+                </button>
+                <button
+                  type="button"
+                  data-testid="export-quick-copy-mermaid"
+                  onClick={() => {
+                    setExportMenuOpen(false);
+                    const doc = generateViewMermaid(workspace, activeViewId, {
+                      ...(isTransientSequencePreview && activeFlowId !== null
+                        ? { sequenceFlowId: activeFlowId }
+                        : {}),
+                      ...(activeEnvOverlayId !== null ? { activeEnvOverlayId } : {}),
+                      filterOptions: {
+                        enabledChannels,
+                        ...(consolidateEdgesOverride !== null
+                          ? { consolidateEdgesOverride }
+                          : {}),
+                      },
+                    });
+                    void copyTextToClipboard(doc.code, `Mermaid (${doc.diagramType})`).then(
+                      emitExportToast,
+                    );
+                  }}
+                  className={`flex w-full items-center justify-between gap-2 rounded-lg px-2.5 py-1.5 text-left transition ${subtleBtnClass}`}
+                >
+                  <span className="inline-flex items-center gap-2">
+                    <Code2 className="h-3.5 w-3.5 text-amber-400" />
+                    <span>复制 Mermaid 代码</span>
+                  </span>
+                  <span className="font-mono text-[9.5px] text-amber-400">MMD</span>
+                </button>
+
+                <div className={`my-1.5 border-t ${dividerClass}`} />
+                <button
+                  type="button"
+                  data-testid="export-open-modal-image"
+                  onClick={() => {
+                    setExportMenuOpen(false);
+                    openExportModal('image');
+                  }}
+                  className={`flex w-full items-center justify-between gap-2 rounded-lg px-2.5 py-1.5 text-left font-medium transition ${subtleBtnClass}`}
+                >
+                  <span className="inline-flex items-center gap-2">
+                    <SlidersHorizontal className="h-3.5 w-3.5 text-sky-400" />
+                    <span>导出设置与预览…</span>
+                  </span>
+                  <span className="font-mono text-[9.5px] opacity-60">透明底/倍率</span>
+                </button>
+                <button
+                  type="button"
+                  data-testid="export-open-modal-doc"
+                  onClick={() => {
+                    setExportMenuOpen(false);
+                    openExportModal('doc');
+                  }}
+                  className={`flex w-full items-center justify-between gap-2 rounded-lg px-2.5 py-1.5 text-left transition ${subtleBtnClass}`}
+                >
+                  <span className="inline-flex items-center gap-2">
+                    <FileText className="h-3.5 w-3.5 text-violet-400" />
+                    <span>评审文档与批量切图…</span>
+                  </span>
+                  <span className="font-mono text-[9.5px] text-violet-400">RFC</span>
+                </button>
+              </div>
+            )}
+          </div>
 
           <button
             type="button"

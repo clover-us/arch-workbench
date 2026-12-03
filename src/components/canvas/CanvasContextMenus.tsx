@@ -49,7 +49,6 @@ import {
   useWorkspaceStore,
   type EntityCreationPreset,
 } from '../../store/useWorkspaceStore';
-import { downloadDualThemeSvg } from '../../utils/exportDownload';
 import {
   CACHE_KEY_PRESETS,
   ER_TABLE_PRESETS,
@@ -266,8 +265,6 @@ export function CanvasContextMenus({
   onFitToView,
 }: CanvasContextMenusProps) {
   const workspace = useWorkspaceStore((s) => s.workspace);
-  const activeViewId = useWorkspaceStore((s) => s.activeViewId);
-  const routerOptions = useWorkspaceStore((s) => s.routerOptions);
   const history = useWorkspaceStore((s) => s.history);
   const lockedEntityIds = useWorkspaceStore((s) => s.lockedEntityIds);
   const selectedEntityIds = useWorkspaceStore((s) => s.selectedEntityIds);
@@ -625,13 +622,13 @@ export function CanvasContextMenus({
             <button
               type="button"
               onClick={() => {
-                downloadDualThemeSvg(workspace, activeViewId, { routerOptions });
+                useWorkspaceStore.getState().openExportModal('image');
                 setCanvasContextMenu(null);
               }}
               className={`flex w-full items-center gap-2 rounded-lg px-2.5 py-1.5 text-left transition ${itemClass}`}
             >
               <Download className="h-3.5 w-3.5 opacity-75" />
-              <span>导出双主题 SVG</span>
+              <span>导出图片 / 文档…</span>
             </button>
 
             <button

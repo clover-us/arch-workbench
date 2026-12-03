@@ -779,6 +779,174 @@ fn arch_window_close(window: tauri::WebviewWindow) -> Result<(), String> {
     window.close().map_err(|e| format!("关闭窗口失败: {e}"))
 }
 
+#[derive(serde::Deserialize)]
+struct ExportFileEntry {
+    #[serde(rename = "relPath")]
+    rel_path: String,
+    text: Option<String>,
+    bytes: Option<Vec<u8>>,
+}
+
+fn sanitize_export_rel_path(raw: &str) -> Result<PathBuf, String> {
+    let trimmed = raw.trim().replace('\\', "/");
+    if trimmed.is_empty() {
+        return Err("导出文件路径不能为空".to_string());
+    }
+    let mut out = PathBuf::new();
+    for seg in trimmed.split('/') {
+        if seg.is_empty() || seg == "." {
+            continue;
+        }
+        if seg == ".." || seg.contains(':') {
+            return Err(format!("非法导出路径片段: {raw}"));
+        }
+        out.push(seg);
+    }
+    if out.as_os_str().is_empty() {
+        return Err(format!("非法导出路径: {raw}"));
+    }
+    Ok(out)
+}
+
+#[tauri::command]
+async fn arch_save_file_dialog(
+    default_name: String,
+    filter_name: String,
+    extensions: Vec<String>,
+    text: Option<String>,
+    bytes: Option<Vec<u8>>,
+) -> Result<Option<String>, String> {
+    let picked = tauri::async_runtime::spawn_blocking(move || {
+        let mut dialog = rfd::FileDialog::new()
+            .set_title("保存导出文件")
+            .set_file_name(&default_name);
+        if !extensions.is_empty() {
+            let ext_refs: Vec<&str> = extensions.iter().map(|s| s.as_str()).collect();
+            dialog = dialog.add_filter(&filter_name, &ext_refs);
+        }
+        dialog.save_file()
+    })
+    .await
+    .map_err(|e| format!("打开保存对话框失败: {e}"))?;
+
+    let Some(target_path) = picked else {
+        return Ok(None);
+    };
+
+    if let Some(parent) = target_path.parent() {
+        std::fs::create_dir_all(parent).map_err(|e| format!("创建目标目录失败: {e}"))?;
+    }
+
+    if let Some(raw_bytes) = bytes {
+        std::fs::write(&target_path, raw_bytes).map_err(|e| format!("写入导出文件失败: {e}"))?;
+    } else if let Some(raw_text) = text {
+        std::fs::write(&target_path, raw_text.as_bytes())
+            .map_err(|e| format!("写入导出文件失败: {e}"))?;
+    } else {
+        return Err("导出内容为空".to_string());
+    }
+
+    Ok(Some(target_path.to_string_lossy().to_string()))
+}
+
+#[tauri::command]
+async fn arch_export_files_to_dir(
+    default_subdir: Option<String>,
+    files: Vec<ExportFileEntry>,
+) -> Result<Option<String>, String> {
+    if files.is_empty() {
+        return Err("没有可导出的文件".to_string());
+    }
+
+    let picked = tauri::async_runtime::spawn_blocking(move || {
+        rfd::FileDialog::new()
+            .set_title("选择导出目标目录")
+            .pick_folder()
+    })
+    .await
+    .map_err(|e| format!("打开目录选择框失败: {e}"))?;
+
+    let Some(base_dir) = picked else {
+        return Ok(None);
+    };
+
+    let out_dir = match default_subdir {
+        Some(sub) if !sub.trim().is_empty() => {
+            let safe_sub = sanitize_export_rel_path(&sub)?;
+            base_dir.join(safe_sub)
+        }
+        _ => base_dir,
+    };
+
+    std::fs::create_dir_all(&out_dir).map_err(|e| format!("创建导出目录失败: {e}"))?;
+
+    for entry in files {
+        let rel = sanitize_export_rel_path(&entry.rel_path)?;
+        let full_path = out_dir.join(rel);
+        if let Some(parent) = full_path.parent() {
+            std::fs::create_dir_all(parent).map_err(|e| format!("创建子目录失败: {e}"))?;
+        }
+        if let Some(raw_bytes) = entry.bytes {
+            std::fs::write(&full_path, raw_bytes)
+                .map_err(|e| format!("写入文件 {} 失败: {e}", entry.rel_path))?;
+        } else if let Some(raw_text) = entry.text {
+            std::fs::write(&full_path, raw_text.as_bytes())
+                .map_err(|e| format!("写入文件 {} 失败: {e}", entry.rel_path))?;
+        }
+    }
+
+    Ok(Some(out_dir.to_string_lossy().to_string()))
+}
+
+#[tauri::command]
+fn arch_reveal_in_explorer(path: String) -> Result<(), String> {
+    let target = PathBuf::from(path.trim());
+    if !target.exists() {
+        return Err("目标路径不存在".to_string());
+    }
+
+    #[cfg(target_os = "windows")]
+    {
+        if target.is_dir() {
+            std::process::Command::new("explorer")
+                .arg(&target)
+                .spawn()
+                .map_err(|e| format!("打开资源管理器失败: {e}"))?;
+        } else {
+            std::process::Command::new("explorer")
+                .arg(format!("/select,{}", target.to_string_lossy()))
+                .spawn()
+                .map_err(|e| format!("定位文件失败: {e}"))?;
+        }
+    }
+
+    #[cfg(target_os = "macos")]
+    {
+        let mut cmd = std::process::Command::new("open");
+        if !target.is_dir() {
+            cmd.arg("-R");
+        }
+        cmd.arg(&target)
+            .spawn()
+            .map_err(|e| format!("打开 Finder 失败: {e}"))?;
+    }
+
+    #[cfg(all(unix, not(target_os = "macos")))]
+    {
+        let dir = if target.is_dir() {
+            target.as_path()
+        } else {
+            target.parent().unwrap_or(target.as_path())
+        };
+        std::process::Command::new("xdg-open")
+            .arg(dir)
+            .spawn()
+            .map_err(|e| format!("打开文件管理器失败: {e}"))?;
+    }
+
+    Ok(())
+}
+
 fn main() {
     let builder = tauri::Builder::default();
 
@@ -850,6 +1018,9 @@ fn main() {
             arch_window_toggle_maximize,
             arch_window_is_maximized,
             arch_window_close,
+            arch_save_file_dialog,
+            arch_export_files_to_dir,
+            arch_reveal_in_explorer,
         ])
         .run(tauri::generate_context!())
         .expect("error while running Arch Workbench Tauri application");

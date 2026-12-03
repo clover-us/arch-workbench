@@ -265,8 +265,9 @@ export function SequenceViewCanvas({
   const [expandedSubFlowKeys, setExpandedSubFlowKeys] = useState<Set<string>>(() => new Set());
   const [flowCallStack, setFlowCallStack] = useState<string[]>([]);
   const [stagedParticipantIds, setStagedParticipantIds] = useState<string[]>([]);
-  /** 业务域泳道默认关闭（纯瞬态画布展示选项，可在画布右键菜单中按需切换，绝不写盘） */
-  const [showDomainLanes, setShowDomainLanes] = useState(false);
+  /** 业务域泳道默认关闭（纯瞬态画布状态，与导出模块共享所见即所得，绝不写盘） */
+  const showDomainLanes = useWorkspaceStore((s) => s.sequenceShowDomainLanes);
+  const setShowDomainLanes = useWorkspaceStore((s) => s.setSequenceShowDomainLanes);
   const participantPickerOpen = useWorkspaceStore((s) => s.sequenceParticipantPickerOpen);
   const setParticipantPickerOpen = useWorkspaceStore((s) => s.setSequenceParticipantPickerOpen);
   const sequenceQuickStepNonce = useWorkspaceStore((s) => s.sequenceQuickStepNonce);
@@ -3963,7 +3964,7 @@ export function SequenceViewCanvas({
                   data-testid="seq-ctx-toggle-domain-lanes"
                   className={itemBtnClass}
                   onClick={() => {
-                    setShowDomainLanes((prev) => !prev);
+                    setShowDomainLanes(!showDomainLanes);
                     setContextMenu(null);
                   }}
                 >

@@ -17,6 +17,10 @@ import type {
   WorkspaceState,
 } from '../schema/types';
 import {
+  generateSequenceMermaid,
+  generateViewMermaid,
+} from './mermaidExporter';
+import {
   generateSequenceSvg,
   generateStandaloneSvg,
   type ExportTheme,
@@ -27,7 +31,7 @@ import {
   resolveDataModelKind,
 } from './viewRules';
 
-export type RfcSvgMode = 'files' | 'inline_data_uri' | 'none';
+export type RfcSvgMode = 'files' | 'inline_data_uri' | 'mermaid' | 'none';
 
 export interface RfcExportOptions {
   /** 导出矢量图主题（默认 light，更适合文档评审与打印） */
@@ -161,8 +165,18 @@ export function generateArchitectureRfcBundle(
     return { relPath, svg: res.svg };
   };
 
-  const mdImageLine = (alt: string, relPath: string, svg: string): string => {
+  const mdImageLine = (
+    alt: string,
+    relPath: string,
+    svg: string,
+    mermaidCode?: string,
+  ): string => {
     if (svgMode === 'none') return '';
+    if (svgMode === 'mermaid') {
+      return mermaidCode !== undefined && mermaidCode.trim() !== ''
+        ? `\`\`\`mermaid\n${mermaidCode}\n\`\`\``
+        : '';
+    }
     if (svgMode === 'inline_data_uri') return `![${escapeMd(alt)}](${svgToDataUri(svg)})`;
     return `![${escapeMd(alt)}](./${relPath})`;
   };
@@ -210,7 +224,12 @@ export function generateArchitectureRfcBundle(
     const { relPath, svg } = renderViewAsset(row.view.id);
     const headingPrefix = row.depth === 0 ? '###' : '####';
     md.push(`${headingPrefix} [${levelTag}] ${row.view.name} (\`${row.view.id}\`)`, '');
-    const img = mdImageLine(row.view.name, relPath, svg);
+    const img = mdImageLine(
+      row.view.name,
+      relPath,
+      svg,
+      svgMode === 'mermaid' ? generateViewMermaid(workspace, row.view.id).code : undefined,
+    );
     if (img !== '') md.push(img, '');
 
     const viewEnts = Object.keys(row.view.nodes)
@@ -266,7 +285,12 @@ export function generateArchitectureRfcBundle(
       dk === 'cache' ? 'CACHE' : dk === 'event' ? 'EVENT' : dk === 'lineage' ? 'LINEAGE' : 'ER';
     const { relPath, svg } = renderViewAsset(dv.id);
     md.push(`### [${dkLabel}] ${dv.name} (\`${dv.id}\`)`, '');
-    const img = mdImageLine(dv.name, relPath, svg);
+    const img = mdImageLine(
+      dv.name,
+      relPath,
+      svg,
+      svgMode === 'mermaid' ? generateViewMermaid(workspace, dv.id).code : undefined,
+    );
     if (img !== '') md.push(img, '');
   }
 
@@ -351,7 +375,21 @@ export function generateArchitectureRfcBundle(
 
       md.push(`### ${flow.name} (\`${flow.id}\`)`, '');
       if (metaParts.length > 0) md.push(metaParts.join(' · '), '');
-      const img = mdImageLine(flow.name, relPath, svg);
+      const matchingSeqView = seqViews.find((v) => v.defaultFlowId === flow.id);
+      const img = mdImageLine(
+        flow.name,
+        relPath,
+        svg,
+        svgMode === 'mermaid'
+          ? generateSequenceMermaid(
+              workspace,
+              flow.id,
+              matchingSeqView?.lifelineOrder !== undefined
+                ? { participantOrder: matchingSeqView.lifelineOrder }
+                : undefined,
+            ).code
+          : undefined,
+      );
       if (img !== '') md.push(img, '');
 
       if (flow.steps.length > 0) {

@@ -26,6 +26,8 @@ export interface CommandPaletteItem {
     | 'open_assets'
     | 'open_lint'
     | 'clear_flow'
+    | 'open_export_modal'
+    | 'copy_png_clipboard'
     | 'export_dual_svg'
     | 'export_dual_png'
     | 'reset_all_routes'
@@ -244,6 +246,24 @@ export function buildCommandPaletteItems(
       subtitle: '检查 Hard Errors / Soft Warnings 并执行一键自愈',
       keywords: 'lint validate heal 校验 诊断 自愈',
       actionId: 'open_lint',
+    },
+    {
+      id: 'action:open_export_modal',
+      category: 'action',
+      title: '打开导出工作台（预览 / 透明底 / Mermaid / 批量切图）',
+      subtitle: '自定义 PNG/SVG 倍率、透明背景、选区裁剪、评审文档与全项目批量导出',
+      keywords: 'export modal png svg mermaid html markdown batch 导出 工作台 预览 透明 批量',
+      badge: 'EXPORT',
+      actionId: 'open_export_modal',
+    },
+    {
+      id: 'action:copy_png_clipboard',
+      category: 'action',
+      title: '复制当前视图高清 PNG 到剪贴板',
+      subtitle: '按当前画布主题与筛选生成 2x 高清图，直贴飞书 / Notion / PPT (Ctrl+Shift+C)',
+      keywords: 'copy png clipboard image screenshot 复制 图片 剪贴板 截图',
+      badge: '⇧⌘C',
+      actionId: 'copy_png_clipboard',
     },
     {
       id: 'action:export_dual_svg',
