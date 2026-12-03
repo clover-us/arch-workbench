@@ -63,7 +63,7 @@ export const PROJECT_TEMPLATES: readonly ProjectTemplateMeta[] = [
     description: '包含 API 网关、订单/库存/支付服务、Kafka 事件总线、PostgreSQL 订单库及 L3 ER 表结构与两条核心业务链路。',
     defaultProjectName: 'Commerce Core Architecture',
     tags: ['microservices', 'er', 'kafka'],
-    previewStats: '10 实体 · 2 视图 · 2 链路',
+    previewStats: '9 实体 · 2 视图 · 3 链路',
   },
   {
     id: 'saas_multi_tenant',
@@ -72,7 +72,7 @@ export const PROJECT_TEMPLATES: readonly ProjectTemplateMeta[] = [
     description: '包含接入网关、身份认证、租户中心、计费引擎、Redis 缓存与多租户主库 ER 表结构及租户开通链路。',
     defaultProjectName: 'SaaS Platform Architecture',
     tags: ['saas', 'multi-tenant', 'auth'],
-    previewStats: '8 实体 · 2 视图 · 1 链路',
+    previewStats: '9 实体 · 2 视图 · 1 链路',
   },
   {
     id: 'blank',
@@ -85,14 +85,26 @@ export const PROJECT_TEMPLATES: readonly ProjectTemplateMeta[] = [
   },
 ];
 
+/** 32 位 FNV-1a：给无法 slug 化的名称（如纯中文）生成稳定且互不相同的短后缀。 */
+function shortNameHash(name: string): string {
+  let hash = 0x811c9dc5;
+  for (const ch of name.normalize('NFC')) {
+    hash ^= ch.codePointAt(0) ?? 0;
+    hash = Math.imul(hash, 0x01000193) >>> 0;
+  }
+  return hash.toString(16).padStart(8, '0');
+}
+
 function toWorkspaceId(name: string): string {
   const slug = name
+    .normalize('NFC')
     .toLowerCase()
     .replace(/[^a-z0-9_]+/g, '_')
     .replace(/^_+|_+$/g, '')
     .slice(0, 48);
-  const candidate = slug !== '' ? `ws_${slug}` : 'ws_project';
-  return ID_PATTERN.test(candidate) ? candidate : 'ws_project';
+  // 纯中文/emoji 名称 slug 为空：旧实现统一退化成 ws_project，导致不同项目 id 冲突。
+  const candidate = slug !== '' ? `ws_${slug}` : `ws_${shortNameHash(name)}`;
+  return ID_PATTERN.test(candidate) ? candidate : `ws_${shortNameHash(name)}`;
 }
 
 function createBlankWorkspace(

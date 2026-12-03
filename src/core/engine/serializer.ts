@@ -1983,8 +1983,30 @@ function safeLoadYaml(
   content: string,
   diagnostics: DiagnosticItem[],
 ): unknown {
+  if (content.trim() === '') {
+    // 空文件几乎只能是截断、Git 冲突或误清空：必须报硬错误阻断写盘，绝不能静默当成「零实体」再回写
+    diagnostics.push({
+      code: 'E_YAML_EMPTY',
+      severity: 'error',
+      message: `工作区文件内容为空，疑似被截断或 Git 冲突损坏：${filePath}（请恢复原内容后重试）`,
+      filePath,
+    });
+    return undefined;
+  }
   try {
-    return yaml.load(content);
+    const loaded: unknown = yaml.load(content);
+    if (!isPlainRecord(loaded)) {
+      diagnostics.push({
+        code: 'E_YAML_SHAPE',
+        severity: 'error',
+        message: `YAML 根节点必须是映射对象（当前为 ${
+          Array.isArray(loaded) ? '列表' : loaded === null ? 'null' : typeof loaded
+        }）：${filePath}`,
+        filePath,
+      });
+      return undefined;
+    }
+    return loaded;
   } catch (err) {
     const message = err instanceof Error ? err.message : String(err);
     diagnostics.push({

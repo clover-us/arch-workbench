@@ -1,6 +1,10 @@
 import fs from 'node:fs';
 import path from 'node:path';
 import { matchGlobPath } from '../core/engine/staging';
+import {
+  deserializeWorkspaceWithDiagnostics,
+} from '../core/engine/serializer';
+import { validateWorkspace } from '../core/engine/validator';
 import type { McpWorkspaceHost } from '../core/mcp/protocol';
 import { normalizeArchRelativePath } from '../core/storage/nativeFs';
 
@@ -196,6 +200,16 @@ function assertNoSymlinkEscape(rootDir: string, targetPath: string, label: strin
   }
 }
 
+function isHardGatedWorkspacePath(relativePath: string): boolean {
+  if (relativePath === 'workspace.yaml' || relativePath === 'rules.yaml') {
+    return true;
+  }
+  if (relativePath.startsWith('model/')) {
+    return true;
+  }
+  return /^views\/[^/]+\.view\.yaml$/.test(relativePath);
+}
+
 function collectArchFilesRecursive(
   archDir: string,
   currentDir: string,
@@ -267,11 +281,39 @@ export class NodeMcpWorkspaceHost implements McpWorkspaceHost {
     };
   }
 
+  /**
+   * MCP / CLI 直接写盘入口的硬错误门禁：任何托管 YAML 在落盘前都必须先通过
+   * 全工作区语义校验，避免 Agent 通过工具写入会破坏工作区的结构。
+   */
+  private assertHardErrorFreeWrite(relativePath: string, content: string): void {
+    if (!isHardGatedWorkspacePath(relativePath)) {
+      return;
+    }
+    const files: Record<string, string> = {};
+    collectArchFilesRecursive(this.archDir, this.archDir, files);
+    if (files['workspace.yaml'] === undefined) {
+      // 尚未初始化的工作区由调用方（init 等）自行保证，不做语义门禁
+      return;
+    }
+    files[relativePath] = content;
+    const { workspace, diagnostics } = deserializeWorkspaceWithDiagnostics(files);
+    const hardDiagnostics = diagnostics.filter((item) => item.severity === 'error');
+    const report = validateWorkspace(workspace);
+    if (hardDiagnostics.length > 0 || report.hasHardErrors) {
+      const messages = [
+        ...hardDiagnostics.map((item) => `${item.code}: ${item.message}`),
+        ...report.errors.map((item) => `${item.code}: ${item.message}`),
+      ];
+      throw new Error(`写盘被硬错误阻断（${relativePath}）：${messages.join('；')}`);
+    }
+  }
+
   public async writeWorkspaceFileAtomic(
     relativePath: string,
     content: string,
   ): Promise<void> {
     const safeRel = normalizeArchRelativePath(relativePath);
+    this.assertHardErrorFreeWrite(safeRel, content);
     const targetPath = path.resolve(this.archDir, safeRel);
     assertNoSymlinkEscape(this.archDir, targetPath, relativePath);
 

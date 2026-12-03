@@ -737,10 +737,26 @@ async fn installer_run_uninstall(
                 let _ = fs::remove_file(&p);
             }
         }
-        for managed_dir in [MCP_DIR_NAME, CLI_DIR_NAME] {
-            let p = dir.join(managed_dir);
-            if p.exists() && p.is_dir() {
-                let _ = fs::remove_dir_all(&p);
+        // 仅删除安装器自己释放的受管文件；目录内若有用户文件则保留目录（绝不整目录递归删除）
+        for (managed_dir, managed_files) in [
+            (MCP_DIR_NAME, &[MCP_SCRIPT_NAME][..]),
+            (CLI_DIR_NAME, &[CLI_SCRIPT_NAME, "arch.cmd"][..]),
+        ] {
+            let dir_path = dir.join(managed_dir);
+            if !dir_path.is_dir() {
+                continue;
+            }
+            for file_name in managed_files {
+                let p = dir_path.join(file_name);
+                if p.is_file() {
+                    let _ = fs::remove_file(&p);
+                }
+            }
+            let empty = fs::read_dir(&dir_path)
+                .map(|mut entries| entries.next().is_none())
+                .unwrap_or(false);
+            if empty {
+                let _ = fs::remove_dir(&dir_path);
             }
         }
         remove_windows_uninstall_reg()?;

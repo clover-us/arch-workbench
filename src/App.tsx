@@ -94,6 +94,24 @@ export default function App() {
     }
   }, [lastPersistError]);
 
+  // 页面隐藏 / 关闭前尽可能把待落盘的改动刷入磁盘，缩小“关窗即丢最后一次编辑”的窗口
+  useEffect(() => {
+    const flush = (): void => {
+      void useWorkspaceStore.getState().flushPersistNow();
+    };
+    const onVisibilityChange = (): void => {
+      if (document.visibilityState === 'hidden') flush();
+    };
+    window.addEventListener('pagehide', flush);
+    window.addEventListener('beforeunload', flush);
+    document.addEventListener('visibilitychange', onVisibilityChange);
+    return () => {
+      window.removeEventListener('pagehide', flush);
+      window.removeEventListener('beforeunload', flush);
+      document.removeEventListener('visibilitychange', onVisibilityChange);
+    };
+  }, []);
+
   // 开启「自动更新」时，应用启动后延迟静默检查 GitHub Releases 最新版本
   useEffect(() => {
     if (!autoUpdate) return;

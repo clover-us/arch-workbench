@@ -26,7 +26,39 @@ export interface ProjectEntry {
 }
 
 const REGISTRY_STORAGE_KEY = 'arch_workbench_projects_v1';
+const REGISTRY_BACKUP_STORAGE_KEY = 'arch_workbench_projects_v1_backup';
 const SANDBOX_FILES_PREFIX = 'arch_workbench_sandbox_files_v1:';
+
+/**
+ * 注册表解析失败时先把原始字符串备份到独立键，避免随后一次 save 用空数组永久覆盖。
+ * 备份保留最近一份损坏原文，供「项目列表变空」后人工恢复。
+ */
+function preserveCorruptRegistry(raw: string): void {
+  try {
+    localStorage.setItem(
+      REGISTRY_BACKUP_STORAGE_KEY,
+      JSON.stringify({ backedUpAt: Date.now(), raw }),
+    );
+  } catch {
+    // 隐私模式或配额不足时放弃备份，但不能影响主流程
+  }
+}
+
+/** 读取上一次损坏注册表的原始 JSON（用于诊断与恢复），无则返回 null */
+export function loadProjectRegistryBackupRaw(): string | null {
+  if (typeof localStorage === 'undefined') return null;
+  try {
+    const raw = localStorage.getItem(REGISTRY_BACKUP_STORAGE_KEY);
+    if (raw === null || raw.trim() === '') return null;
+    const parsed: unknown = JSON.parse(raw);
+    if (isRecord(parsed) && typeof parsed['raw'] === 'string') {
+      return parsed['raw'];
+    }
+    return null;
+  } catch {
+    return null;
+  }
+}
 
 export function normalizeDirKey(rawDir: string): string {
   return rawDir.replace(/\\/g, '/').replace(/\/+$/, '').toLowerCase();
@@ -94,14 +126,29 @@ export function loadProjectRegistry(): ProjectEntry[] {
     const raw = localStorage.getItem(REGISTRY_STORAGE_KEY);
     if (raw === null || raw.trim() === '') return [];
     const parsed: unknown = JSON.parse(raw);
-    if (!Array.isArray(parsed)) return [];
+    if (!Array.isArray(parsed)) {
+      preserveCorruptRegistry(raw);
+      return [];
+    }
     const entries: ProjectEntry[] = [];
     for (const item of parsed) {
       const entry = parseProjectEntry(item);
       if (entry !== null) entries.push(entry);
     }
+    // 原文非空却一条都解析不出来，说明结构已损坏：备份原文，等待恢复而不是静默清空
+    if (entries.length === 0 && parsed.length > 0) {
+      preserveCorruptRegistry(raw);
+    }
     return sortProjectSummaries(entries);
   } catch {
+    const raw = (() => {
+      try {
+        return localStorage.getItem(REGISTRY_STORAGE_KEY) ?? '';
+      } catch {
+        return '';
+      }
+    })();
+    if (raw.trim() !== '') preserveCorruptRegistry(raw);
     return [];
   }
 }

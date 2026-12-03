@@ -244,10 +244,14 @@ const initialProjects = loadInitialProjects();
 const initialAppPrefs = loadAppPreferences();
 
 let persistTimer: ReturnType<typeof setTimeout> | null = null;
-let persistInFlight: Promise<void> | null = null;
+let persistInFlight: Promise<PersistResult> | null = null;
 let persistPendingFollowup = false;
 let externalReloadTimer: ReturnType<typeof setTimeout> | null = null;
 let externalReloadToken = 0;
+/** 本地工作区挂载序号：后发起的挂载会作废先发起者，避免旧请求在 await 之后覆盖新状态 */
+let mountRequestSeq = 0;
+/** 打开项目序号：沙盒项目打开流程在 await 边界检查是否被更新的请求取代 */
+let openProjectRequestSeq = 0;
 
 function cancelScheduledPersist(): void {
   if (persistTimer !== null) {
@@ -280,6 +284,11 @@ function isEdgeKeyReferencingEntity(edgeKey: string, entityId: string): boolean 
     return srcId === entityId || tgtId === entityId;
   }
   return false;
+}
+
+export interface PersistResult {
+  ok: boolean;
+  error?: string;
 }
 
 export interface WorkspaceStoreState {
@@ -623,7 +632,7 @@ export interface WorkspaceStoreState {
   setRoutingXRay: (value: boolean) => void;
 
   // Persistence & Projects Hub helpers
-  flushPersistNow: () => Promise<void>;
+  flushPersistNow: () => Promise<PersistResult>;
   resetVfsBaseline: () => Promise<void>;
   mountNativeWorkspace: (rootDir: string, transport: NativeFsTransport) => Promise<void>;
   pickAndOpenLocalWorkspace: () => Promise<{ ok: boolean; message: string }>;
@@ -4898,11 +4907,10 @@ export const useWorkspaceStore = create<WorkspaceStoreState>((set, get) => {
       // Single-flight 串行锁：避免并发 writeWorkspace 互相竞态覆盖
       if (persistInFlight !== null) {
         persistPendingFollowup = true;
-        await persistInFlight;
-        return;
+        return await persistInFlight;
       }
 
-      const runOnce = async (): Promise<void> => {
+      const runOnce = async (): Promise<PersistResult> => {
         const state = get();
         const adapter =
           state.storageMode === 'native' && state.nativeFs !== null
@@ -4964,30 +4972,35 @@ export const useWorkspaceStore = create<WorkspaceStoreState>((set, get) => {
           } else {
             set({ projects: updatedProjects });
           }
+          return { ok: true };
         } catch (err) {
+          const message = err instanceof Error ? err.message : String(err);
           if (err instanceof HardValidationError) {
             set({
               validationReport: err.report,
-              lastPersistError: err.message,
+              lastPersistError: message,
             });
           } else {
             set({
-              lastPersistError: err instanceof Error ? err.message : String(err),
+              lastPersistError: message,
             });
           }
+          return { ok: false, error: message };
         }
       };
 
-      const loop = (async () => {
+      const loop: Promise<PersistResult> = (async () => {
+        let result: PersistResult = { ok: true };
         do {
           persistPendingFollowup = false;
-          await runOnce();
+          result = await runOnce();
         } while (persistPendingFollowup);
+        return result;
       })();
 
       persistInFlight = loop;
       try {
-        await loop;
+        return await loop;
       } finally {
         if (persistInFlight === loop) {
           persistInFlight = null;
@@ -5006,18 +5019,24 @@ export const useWorkspaceStore = create<WorkspaceStoreState>((set, get) => {
     },
 
     mountNativeWorkspace: async (rootDir, transport) => {
+      const mountId = ++mountRequestSeq;
+      const isStale = (): boolean => mountId !== mountRequestSeq;
       // 切换工作区前先冲刷待持久化防抖队列，防止最后一次编辑静默丢失
       if (persistTimer !== null) {
         await get().flushPersistNow();
       }
+      if (isStale()) return;
       cancelPendingExternalReload();
       const prevNative = get().nativeFs;
       prevNative?.dispose();
 
       const adapter = new NativeFsAdapter(transport);
       const opened = await adapter.openWorkspace(rootDir);
+      if (isStale()) return;
       const statuses = await adapter.getFileStatuses();
+      if (isStale()) return;
       const initialStagingRaw = await adapter.readFile(WORKSPACE_FILE_PATHS.STAGING_CANDIDATES);
+      if (isStale()) return;
       const initialStaging =
         initialStagingRaw !== null ? parseStagingDocument(initialStagingRaw) : null;
 
@@ -5138,6 +5157,7 @@ export const useWorkspaceStore = create<WorkspaceStoreState>((set, get) => {
         entry,
         ...prevProjects.filter((p) => p.id !== projectId),
       ]);
+      if (isStale()) return;
       saveProjectRegistry(nextProjects);
 
       dispatcher.clear();
@@ -5345,6 +5365,8 @@ export const useWorkspaceStore = create<WorkspaceStoreState>((set, get) => {
     },
 
     openProject: async (projectId) => {
+      const openSeq = ++openProjectRequestSeq;
+      const isStaleOpen = (): boolean => openSeq !== openProjectRequestSeq;
       const state = get();
       const target = state.projects.find((p) => p.id === projectId);
       if (target === undefined) {
@@ -5363,7 +5385,11 @@ export const useWorkspaceStore = create<WorkspaceStoreState>((set, get) => {
         }
         try {
           const transport = new TauriNativeFsTransport();
+          const mountSeqBefore = mountRequestSeq;
           await get().mountNativeWorkspace(target.rootDir, transport);
+          if (isStaleOpen() || mountRequestSeq !== mountSeqBefore) {
+            return { ok: false, message: '该打开请求已被更新的打开操作取代' };
+          }
           try {
             localStorage.setItem('arch_workbench_last_dir', target.rootDir);
           } catch {
@@ -5382,6 +5408,9 @@ export const useWorkspaceStore = create<WorkspaceStoreState>((set, get) => {
       // 沙盒项目：切出本地项目前先冲刷未落盘防抖队列，再断开本地监听
       if (persistTimer !== null) {
         await get().flushPersistNow();
+      }
+      if (isStaleOpen()) {
+        return { ok: false, message: '该打开请求已被更新的打开操作取代' };
       }
       cancelPendingExternalReload();
       state.nativeFs?.dispose();
@@ -5403,6 +5432,9 @@ export const useWorkspaceStore = create<WorkspaceStoreState>((set, get) => {
 
       const nextVfs = new VirtualFsAdapter(ws);
       const statuses = await nextVfs.getFileStatuses();
+      if (isStaleOpen()) {
+        return { ok: false, message: '该打开请求已被更新的打开操作取代' };
+      }
       const report = validateWorkspace(ws, buildValidateOptions(rawSource));
       const defaultViewId =
         ws.views[ws.config.defaultViewId] !== undefined

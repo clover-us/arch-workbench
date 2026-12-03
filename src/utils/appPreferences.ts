@@ -1,4 +1,5 @@
 import type { CrossingStyle } from '../core/schema/types';
+import { parseBooleanFlag } from './ime';
 
 export type ThemePreference = 'system' | 'dark' | 'light';
 export type StartupRoutePref = 'home' | 'last_workspace';
@@ -92,7 +93,7 @@ export function loadAppPreferences(): AppPreferences {
       themePreference,
       styleMode: parsed['styleMode'] === 'sketch' ? 'sketch' : 'engineering',
       crossingStyle: parsed['crossingStyle'] === 'gap' ? 'gap' : 'arc',
-      showGrid: parsed['showGrid'] !== false,
+      showGrid: parseBooleanFlag(parsed['showGrid'], true),
       zoomSensitivity,
       persistDebounceMs,
       startupRoute:
@@ -100,7 +101,7 @@ export function loadAppPreferences(): AppPreferences {
       defaultStorageMode:
         parsed['defaultStorageMode'] === 'sandbox' ? 'sandbox' : 'local',
       mcpDefaultReadOnly: parsed['mcpDefaultReadOnly'] === true,
-      autoUpdate: parsed['autoUpdate'] !== false,
+      autoUpdate: parseBooleanFlag(parsed['autoUpdate'], true),
     };
   } catch {
     return { ...DEFAULT_APP_PREFERENCES };

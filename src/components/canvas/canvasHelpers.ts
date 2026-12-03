@@ -1,5 +1,70 @@
-import { measureCardBounds, resolveEffectiveLod } from '../../core/engine/utils/cardMetrics';
-import type { Entity, LodLevel, ViewDocument } from '../../core/schema/types';
+import { measureNodeRect, resolveEffectiveLod } from '../../core/engine/utils/cardMetrics';
+import type { Entity, LodLevel, NodeProjection, Rect, ViewDocument } from '../../core/schema/types';
+
+// 与 measureNodeCardRect 共用同一 LOD 解析实现，供卡片渲染（折叠/LOD 覆盖）与热区量测保持一致
+export { resolveEffectiveLod };
+
+/**
+ * 画布左侧导航唯一宽度来源（与 LeftNavRail 的 44px 图标导轨 + 264px 展开面板严格一致）。
+ * e2e 断言 `left-nav-rail` 恒为 44px；任何画布内边距/居中/浮层定位都必须引用这里，
+ * 禁止再散落 44/308/56/320 等魔法数字。
+ */
+export const CANVAS_NAV_RAIL_WIDTH = 44;
+export const CANVAS_NAV_PANEL_WIDTH = 264;
+/** 导轨 + 展开面板的安全区总宽度（44 + 264 = 308） */
+export const CANVAS_NAV_EXPANDED_INSET = CANVAS_NAV_RAIL_WIDTH + CANVAS_NAV_PANEL_WIDTH;
+/** 浮层与左侧导航之间保留的视觉间隙（仅浮层定位使用，不计入安全区） */
+export const CANVAS_NAV_OVERLAY_GAP = 12;
+
+/**
+ * 纯函数：左侧导航实际占用的画布水平安全区内边距。
+ * Zen 模式整体隐藏时为 0；面板收起时仅图标导轨；展开时导轨 + 面板。
+ */
+export function getCanvasLeftInsetPx(opts: {
+  leftNavOpen: boolean;
+  zenMode: boolean;
+}): number {
+  if (opts.zenMode) return 0;
+  return opts.leftNavOpen ? CANVAS_NAV_EXPANDED_INSET : CANVAS_NAV_RAIL_WIDTH;
+}
+
+/**
+ * 纯函数：画布内左侧浮层（Routing X-Ray 调参卡等）的 `left` 像素值，
+ * 在安全区内边距之外再让出 12px 间隙，避免与导轨/面板贴边。
+ */
+export function getCanvasOverlayLeftInsetPx(opts: {
+  leftNavOpen: boolean;
+  zenMode: boolean;
+}): number {
+  if (opts.zenMode) return 16;
+  return getCanvasLeftInsetPx(opts) + CANVAS_NAV_OVERLAY_GAP;
+}
+
+/**
+ * 纯函数：画布“安全区”中心相对视口中心的水平偏移量。
+ * 语义确认：旧代码 `calc(50% + 132px)` 的 132 是“展开面板宽 264 / 2”（面板中心），
+ * 并非安全区中心；扣除导轨后安全区中心应为 (44 + 264) / 2 = 154px。
+ * 空态引导卡/时序图提示需要在整个可视安全区内居中，因此统一按安全区中心推导。
+ */
+export function getCanvasSafeAreaCenterOffsetPx(opts: {
+  leftNavOpen: boolean;
+  zenMode: boolean;
+}): number {
+  return getCanvasLeftInsetPx(opts) / 2;
+}
+
+/**
+ * 纯函数：节点最终渲染矩形（含 node.lodOverride / collapsed / width / height）。
+ * 画布所有量测（热区、吸附、框选、拟合、小地图）必须走这里，禁止直接用 view lod
+ * 调用 measureCardBounds —— 否则 LOD 覆盖节点会出现“卡片已折叠/放大、热区仍是旧矩形”的错位。
+ */
+export function measureNodeCardRect(
+  entity: Entity,
+  node: NodeProjection,
+  viewLod: LodLevel,
+): Rect {
+  return measureNodeRect(entity, node, viewLod);
+}
 
 export interface GroupL2BadgeInfo {
   hasL2View: boolean;
@@ -31,10 +96,9 @@ export function resolveVisualGroupLinkedDomainId(
     const ent = entities[nid];
     if (ent?.parentId === undefined) continue;
     if (entities[ent.parentId]?.kind !== 'domain') continue;
-    const effLod = resolveEffectiveLod(lod, node.lodOverride);
-    const bounds = measureCardBounds(ent, node.x, node.y, effLod, node.collapsed === true);
-    const cx = node.x + (node.width ?? bounds.width) / 2;
-    const cy = node.y + (node.height ?? bounds.height) / 2;
+    const bounds = measureNodeCardRect(ent, node, lod);
+    const cx = node.x + bounds.width / 2;
+    const cy = node.y + bounds.height / 2;
     if (cx >= group.x && cx <= group.x + group.width && cy >= group.y && cy <= group.y + group.height) {
       domainCounts.set(ent.parentId, (domainCounts.get(ent.parentId) ?? 0) + 1);
     }
@@ -266,7 +330,10 @@ export function computeVisibleCanvasRect(
   viewportHeight: number,
   panels: CanvasPanelLayoutInput,
 ): VisibleCanvasRect {
-  const leftInset = panels.zenMode ? 0 : panels.leftNavOpen ? 308 : 44;
+  const leftInset = getCanvasLeftInsetPx({
+    leftNavOpen: panels.leftNavOpen,
+    zenMode: panels.zenMode,
+  });
   const rightInset = panels.zenMode
     ? 0
     : panels.flowEditorOpen
@@ -317,7 +384,9 @@ export function computeBottomFilterReservedPx(opts: {
   rightOverlayPx: number;
   showMinimapOffset: boolean;
 }): number {
-  const leftEdge = opts.leftNavOpen ? 320 : 56;
+  // 与浮层/画布内边距共用同一来源：展开 308 或收起 44，再让出 12px 视觉间隙（保持原 320/56 像素不变）
+  const leftEdge =
+    (opts.leftNavOpen ? CANVAS_NAV_EXPANDED_INSET : CANVAS_NAV_RAIL_WIDTH) + CANVAS_NAV_OVERLAY_GAP;
   const zoomBarWidth = 36;
   const minimapOffset = opts.showMinimapOffset ? 214 : 0;
   const safetyGap = 16;

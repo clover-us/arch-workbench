@@ -6,6 +6,7 @@ import {
   TauriNativeFsTransport,
   type BundledMcpInfo,
 } from '../../utils/tauriBridge';
+import { isImeComposing } from '../../utils/ime';
 
 const MCP_TOOLS_SUMMARY: Array<{ name: string; mode: 'read' | 'write'; desc: string }> = [
   { name: 'arch_get_summary', mode: 'read', desc: '读取拓扑总览、视图/链路清单与 Lint 健康状态' },
@@ -32,6 +33,7 @@ export function McpConfigModal() {
   const [readOnly, setReadOnly] = useState(defaultReadOnly);
   const [clientTab, setClientTab] = useState<'json' | 'cli'>('json');
   const [copied, setCopied] = useState(false);
+  const [copyError, setCopyError] = useState(false);
   const [bundledMcp, setBundledMcp] = useState<BundledMcpInfo | null>(null);
 
   useEffect(() => {
@@ -61,13 +63,17 @@ export function McpConfigModal() {
   useEffect(() => {
     if (!open) return;
     const onKeyDown = (e: KeyboardEvent): void => {
+      // 组词中的 Esc 用于取消候选词，不关闭 MCP 配置弹窗
+      if (isImeComposing(e)) return;
       if (e.key === 'Escape') {
         e.preventDefault();
+        // 捕获阶段拦截并阻止冒泡，避免同一次 Esc 同时清空画布选中态
+        e.stopPropagation();
         closeMcpConfig();
       }
     };
-    window.addEventListener('keydown', onKeyDown);
-    return () => window.removeEventListener('keydown', onKeyDown);
+    window.addEventListener('keydown', onKeyDown, true);
+    return () => window.removeEventListener('keydown', onKeyDown, true);
   }, [open, closeMcpConfig]);
 
   const workspacePath = useMemo(() => {
@@ -119,11 +125,18 @@ export function McpConfigModal() {
 
   const handleCopy = async (): Promise<void> => {
     try {
+      if (navigator.clipboard === undefined) {
+        throw new Error('Clipboard API unavailable');
+      }
+      // 仅在 await 成功后再提示已复制
       await navigator.clipboard.writeText(configSnippet);
+      setCopyError(false);
       setCopied(true);
       window.setTimeout(() => setCopied(false), 1800);
     } catch {
       setCopied(false);
+      setCopyError(true);
+      window.setTimeout(() => setCopyError(false), 2200);
     }
   };
 
@@ -217,8 +230,16 @@ export function McpConfigModal() {
               }}
               className="absolute right-2.5 top-2.5 inline-flex items-center gap-1 rounded-lg border border-sky-500/40 bg-sky-500/15 px-2.5 py-1 text-[11px] font-medium text-sky-400 transition hover:bg-sky-500/25"
             >
-              {copied ? <Check className="h-3.5 w-3.5 text-emerald-400" /> : <Copy className="h-3.5 w-3.5" />}
-              <span>{copied ? '已复制' : '复制配置'}</span>
+              {copyError ? (
+                <X className="h-3.5 w-3.5 text-rose-400" />
+              ) : copied ? (
+                <Check className="h-3.5 w-3.5 text-emerald-400" />
+              ) : (
+                <Copy className="h-3.5 w-3.5" />
+              )}
+              <span className={copyError ? 'text-rose-400' : ''}>
+                {copyError ? '复制失败' : copied ? '已复制' : '复制配置'}
+              </span>
             </button>
             <pre className="overflow-x-auto p-3.5 pr-28 font-mono text-[11px] leading-relaxed">
               {configSnippet}

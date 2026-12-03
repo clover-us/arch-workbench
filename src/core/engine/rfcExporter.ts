@@ -75,8 +75,23 @@ function compareAscii(a: string, b: string): number {
   return 0;
 }
 
-function escapeMd(text: string): string {
-  return text.replace(/\|/g, '\\|').replace(/\r?\n/g, ' ');
+/**
+ * 转义 Markdown 表格单元格 / 图片 alt 文本中的危险字符：
+ * - `\` 先行转义，避免后续转义序列被二次解释；
+ * - `|` 转义为 `\|`，防止截断表格列；
+ * - 反引号、方括号转义，防止提前闭合 code span / link；
+ * - 换行与连续空白折叠为单个空格，保证单行表格单元格仍然合法。
+ */
+export function escapeMd(text: string): string {
+  return text
+    .replace(/\r\n?/g, '\n')
+    .replace(/\\/g, '\\\\')
+    .replace(/\|/g, '\\|')
+    .replace(/`/g, '\\`')
+    .replace(/\[/g, '\\[')
+    .replace(/\]/g, '\\]')
+    .replace(/\s+/g, ' ')
+    .trim();
 }
 
 function escapeHtml(text: string): string {

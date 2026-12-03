@@ -38,6 +38,7 @@ import type {
   ViewKind,
 } from '../../../core/schema/types';
 import { useWorkspaceStore } from '../../../store/useWorkspaceStore';
+import { isImeComposing } from '../../../utils/ime';
 import type { LeftNavPaneProps } from './navIcons';
 
 type NewViewTemplateId =
@@ -138,6 +139,11 @@ export function ViewsTabPane({
   );
   const [addingSeqServiceId, setAddingSeqServiceId] = useState<string | null>(null);
   const [newSvcSeqName, setNewSvcSeqName] = useState('');
+  const [pendingDelete, setPendingDelete] = useState<{
+    kind: 'view' | 'flow';
+    id: string;
+    label: string;
+  } | null>(null);
 
   const q = query.trim().toLowerCase();
 
@@ -236,6 +242,16 @@ export function ViewsTabPane({
     filteredServiceSeqGroups.reduce((acc, g) => acc + g.items.length, 0) +
     filteredGlobalSeqViews.length +
     filteredGlobalFlows.length;
+
+  const confirmPendingDelete = (): void => {
+    if (pendingDelete === null) return;
+    if (pendingDelete.kind === 'view') {
+      deleteView(pendingDelete.id);
+    } else {
+      deleteFlow(pendingDelete.id);
+    }
+    setPendingDelete(null);
+  };
 
   const renderViewRow = ({ view, depth }: ViewTreeRow, preserveIndent: boolean) => {
     const active = view.id === activeViewId && !sequencePreviewMode;
@@ -373,6 +389,7 @@ export function ViewsTabPane({
                 onChange={(e) => setRenameViewDraft(e.target.value)}
                 onBlur={commitRename}
                 onKeyDown={(e) => {
+                  if (isImeComposing(e)) return;
                   e.stopPropagation();
                   if (e.key === 'Enter') {
                     e.preventDefault();
@@ -469,14 +486,40 @@ export function ViewsTabPane({
                 {badgeLabel}
               </span>
               {Object.keys(workspace.views).length > 1 && (
-                <button
-                  type="button"
-                  onClick={() => deleteView(view.id)}
-                  className="rounded p-1 opacity-0 transition group-hover:opacity-60 hover:!bg-rose-500/15 hover:!text-rose-400 hover:!opacity-100"
-                  title={`删除视图 ${displayName}`}
-                >
-                  <Trash2 className="h-3 w-3" />
-                </button>
+                <>
+                  {pendingDelete !== null &&
+                  pendingDelete.kind === 'view' &&
+                  pendingDelete.id === view.id ? (
+                    <div className="flex shrink-0 items-center gap-0.5 rounded bg-rose-500/10 px-1 py-0.5">
+                      <span className="text-[8.5px] font-medium text-rose-300">不可撤销</span>
+                      <button
+                        type="button"
+                        onClick={confirmPendingDelete}
+                        className="rounded bg-rose-500/25 px-1 py-0.5 text-[9px] font-semibold text-rose-200 hover:bg-rose-500/35"
+                      >
+                        确认
+                      </button>
+                      <button
+                        type="button"
+                        onClick={() => setPendingDelete(null)}
+                        className="rounded px-1 py-0.5 text-[9px] opacity-70 hover:bg-white/10"
+                      >
+                        取消
+                      </button>
+                    </div>
+                  ) : (
+                    <button
+                      type="button"
+                      onClick={() =>
+                        setPendingDelete({ kind: 'view', id: view.id, label: displayName })
+                      }
+                      className="rounded p-1 opacity-0 transition group-hover:opacity-60 hover:!bg-rose-500/15 hover:!text-rose-400 hover:!opacity-100"
+                      title={`删除视图 ${displayName}（需二次确认，删除后不可撤销）`}
+                    >
+                      <Trash2 className="h-3 w-3" />
+                    </button>
+                  )}
+                </>
               )}
             </div>
           </>
@@ -956,23 +999,56 @@ export function ViewsTabPane({
                                 >
                                   {item.stepCount}步
                                 </span>
-                                <button
-                                  type="button"
-                                  onClick={() => {
-                                    if (
-                                      item.viewId !== undefined &&
-                                      Object.keys(workspace.views).length > 1
-                                    ) {
-                                      deleteView(item.viewId);
-                                    } else if (item.flowId !== undefined) {
-                                      deleteFlow(item.flowId);
-                                    }
-                                  }}
-                                  className="rounded p-0.5 opacity-0 transition group-hover:opacity-60 hover:!bg-rose-500/15 hover:!text-rose-400 hover:!opacity-100"
-                                  title={`删除时序 ${item.label}`}
-                                >
-                                  <Trash2 className="h-3 w-3" />
-                                </button>
+                                {pendingDelete !== null &&
+                                (pendingDelete.kind === 'view'
+                                  ? pendingDelete.id === item.viewId
+                                  : pendingDelete.id === item.flowId) ? (
+                                  <div className="flex shrink-0 items-center gap-0.5 rounded bg-rose-500/10 px-1 py-0.5">
+                                    <span className="text-[8.5px] font-medium text-rose-300">
+                                      不可撤销
+                                    </span>
+                                    <button
+                                      type="button"
+                                      onClick={confirmPendingDelete}
+                                      className="rounded bg-rose-500/25 px-1 py-0.5 text-[9px] font-semibold text-rose-200 hover:bg-rose-500/35"
+                                    >
+                                      确认
+                                    </button>
+                                    <button
+                                      type="button"
+                                      onClick={() => setPendingDelete(null)}
+                                      className="rounded px-1 py-0.5 text-[9px] opacity-70 hover:bg-white/10"
+                                    >
+                                      取消
+                                    </button>
+                                  </div>
+                                ) : (
+                                  <button
+                                    type="button"
+                                    onClick={() => {
+                                      if (
+                                        item.viewId !== undefined &&
+                                        Object.keys(workspace.views).length > 1
+                                      ) {
+                                        setPendingDelete({
+                                          kind: 'view',
+                                          id: item.viewId,
+                                          label: item.label,
+                                        });
+                                      } else if (item.flowId !== undefined) {
+                                        setPendingDelete({
+                                          kind: 'flow',
+                                          id: item.flowId,
+                                          label: item.label,
+                                        });
+                                      }
+                                    }}
+                                    className="rounded p-0.5 opacity-0 transition group-hover:opacity-60 hover:!bg-rose-500/15 hover:!text-rose-400 hover:!opacity-100"
+                                    title={`删除时序 ${item.label}（需二次确认，删除后不可撤销）`}
+                                  >
+                                    <Trash2 className="h-3 w-3" />
+                                  </button>
+                                )}
                               </div>
                             </div>
                           );
@@ -1036,6 +1112,7 @@ export function ViewsTabPane({
                               value={newSvcSeqName}
                               onChange={(e) => setNewSvcSeqName(e.target.value)}
                               onKeyDown={(e) => {
+                                if (isImeComposing(e)) return;
                                 if (e.key === 'Escape') {
                                   setAddingSeqServiceId(null);
                                 }
@@ -1188,6 +1265,7 @@ export function ViewsTabPane({
           value={newViewName}
           onChange={(e) => setNewViewName(e.target.value)}
           onKeyDown={(e) => {
+            if (isImeComposing(e)) return;
             if (e.key === 'Enter') {
               e.preventDefault();
               handleCreateNewView();

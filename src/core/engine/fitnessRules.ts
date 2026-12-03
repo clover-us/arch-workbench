@@ -369,6 +369,7 @@ export function parseArchitectureRulesYaml(
   }
 
   const rules: ArchitectureRule[] = [];
+  const seenRuleIds = new Set<string>();
   for (let i = 0; i < rawRules.length; i += 1) {
     const item = rawRules[i];
     if (!isPlainRecord(item)) continue;
@@ -378,6 +379,20 @@ export function parseArchitectureRulesYaml(
     const kindRaw = typeof item['kind'] === 'string' ? item['kind'].trim() : '';
 
     if (id === '' || name === '') continue;
+
+    // 同一 rules.yaml 内重复 ID 必须显式报硬错误，绝不静默覆盖（写盘入口据此硬阻断）。
+    if (seenRuleIds.has(id)) {
+      diagnostics.push({
+        code: 'E_DUPLICATE_ID',
+        severity: 'error',
+        message: `文件 ${filePath} 中规则 ID "${id}" 重复（第 ${i + 1} 条），仅保留首次出现，本条已忽略`,
+        filePath,
+        targetId: id,
+      });
+      continue;
+    }
+    // 先登记再校验其余字段：即使首条定义本身非法，后续同 ID 也会被识别为重复而非静默补位。
+    seenRuleIds.add(id);
 
     if (severityRaw !== 'error' && severityRaw !== 'warning') {
       diagnostics.push({
@@ -661,27 +676,69 @@ function isCrossDomainRelation(
   return srcDom !== null && tgtDom !== null && srcDom !== tgtDom;
 }
 
+/**
+ * 依赖图 DFS 最大遍历深度。超深链路（如自动生成的超大依赖网）在此截断，
+ * 由调用方降级为诊断，绝不因递归过深导致 RangeError: Maximum call stack size exceeded。
+ * AGENTS.md §2.8：parentId / 图遍历必须维护 visited 防环保护。
+ */
+export const MAX_FITNESS_GRAPH_DEPTH = 2048;
+
+interface CycleScanResult {
+  cycles: string[][];
+  /** 是否因超过 MAX_FITNESS_GRAPH_DEPTH 而截断深层遍历 */
+  depthLimitExceeded: boolean;
+}
+
 function findCyclesInGraph(
   nodeIds: readonly string[],
   adj: ReadonlyMap<string, readonly string[]>,
-): string[][] {
+): CycleScanResult {
   const sortedNodes = [...nodeIds].sort(compareAscii);
   const color = new Map<string, 0 | 1 | 2>(); // 0=unvisited, 1=visiting, 2=done
+  const visited = new Set<string>();
   const stack: string[] = [];
   const stackIdx = new Map<string, number>();
+  const frames: Array<{ node: string; neighbors: readonly string[]; next: number }> = [];
   const uniqueCycleKeys = new Set<string>();
   const cycles: string[][] = [];
+  let depthLimitExceeded = false;
 
-  const dfs = (u: string): void => {
-    color.set(u, 1);
-    stackIdx.set(u, stack.length);
-    stack.push(u);
+  const pushNode = (node: string): void => {
+    color.set(node, 1);
+    stackIdx.set(node, stack.length);
+    stack.push(node);
+    visited.add(node);
+    frames.push({
+      node,
+      neighbors: [...(adj.get(node) ?? [])].sort(compareAscii),
+      next: 0,
+    });
+  };
 
-    const neighbors = [...(adj.get(u) ?? [])].sort(compareAscii);
-    for (const v of neighbors) {
-      const state = color.get(v) ?? 0;
+  for (const root of sortedNodes) {
+    if (visited.has(root)) continue;
+    pushNode(root);
+
+    // 显式栈替代递归 DFS：既保证 visited 防环，又让超深链路不会撑爆调用栈。
+    while (frames.length > 0) {
+      const frame = frames[frames.length - 1];
+      if (frame === undefined) break;
+
+      if (frame.next >= frame.neighbors.length) {
+        frames.pop();
+        stack.pop();
+        stackIdx.delete(frame.node);
+        color.set(frame.node, 2);
+        continue;
+      }
+
+      const neighbor = frame.neighbors[frame.next];
+      frame.next += 1;
+      if (neighbor === undefined) continue;
+
+      const state = color.get(neighbor) ?? 0;
       if (state === 1) {
-        const start = stackIdx.get(v) ?? 0;
+        const start = stackIdx.get(neighbor) ?? 0;
         const cycleBody = stack.slice(start);
         // 规范化循环起始点（最小字典序节点），避免同一环路被重复报告
         let minIdx = 0;
@@ -694,23 +751,17 @@ function findCyclesInGraph(
           uniqueCycleKeys.add(key);
           cycles.push([...canonical, canonical[0]!]);
         }
-      } else if (state === 0) {
-        dfs(v);
+      } else if (!visited.has(neighbor)) {
+        if (stack.length >= MAX_FITNESS_GRAPH_DEPTH) {
+          depthLimitExceeded = true;
+          continue;
+        }
+        pushNode(neighbor);
       }
-    }
-
-    stack.pop();
-    stackIdx.delete(u);
-    color.set(u, 2);
-  };
-
-  for (const id of sortedNodes) {
-    if ((color.get(id) ?? 0) === 0) {
-      dfs(id);
     }
   }
 
-  return cycles;
+  return { cycles, depthLimitExceeded };
 }
 
 export interface EvaluateFitnessRulesOptions {
@@ -860,7 +911,10 @@ export function evaluateArchitectureRules(
           }
           const u = rel.source.entityId;
           const v = rel.target.entityId;
-          if (u === v) continue;
+          // 自环（u === v）同样是成环，必须进入规则评估；不再静默跳过。
+          // 五类规则对自环均有明确语义：forbid_cycle 立即成环、max_degree 同时计入出入度、
+          // require_relation_policy / forbid_relation 按源与目标选择器校验、require_fields 与边无关，
+          // 因此无需为任何规则单独声明“不适用自环”。
           if (scopedSet.has(u) && scopedSet.has(v)) {
             const list = adj.get(u);
             if (list !== undefined && !list.includes(v)) {
@@ -869,8 +923,8 @@ export function evaluateArchitectureRules(
           }
         }
 
-        const cycles = findCyclesInGraph(scopedIds, adj);
-        for (const cyclePath of cycles) {
+        const cycleScan = findCyclesInGraph(scopedIds, adj);
+        for (const cyclePath of cycleScan.cycles) {
           const readableCycle = cyclePath.map((id) => formatEntityLabel(id)).join(' → ');
           violations.push({
             ruleId: rule.id,
@@ -882,6 +936,18 @@ export function evaluateArchitectureRules(
             filePath: WORKSPACE_FILE_PATHS.RELATIONS,
             ...(cyclePath[0] !== undefined ? { targetId: cyclePath[0] } : {}),
             relatedIds: cyclePath,
+          });
+        }
+        if (cycleScan.depthLimitExceeded) {
+          // 超深依赖图降级为 warning 诊断，不伪装成规则违规，也绝不让进程栈溢出。
+          violations.push({
+            ruleId: rule.id,
+            ruleName: rule.name,
+            ruleKind: rule.kind,
+            severity: 'warning',
+            message: `规则「${rule.name}」的依赖图深度超过 ${MAX_FITNESS_GRAPH_DEPTH} 跳，已截断深层遍历；成环检测结果可能不完整（降级为诊断，未栈溢出）`,
+            ...(rule.suggestion !== undefined ? { suggestion: rule.suggestion } : {}),
+            filePath: WORKSPACE_FILE_PATHS.RELATIONS,
           });
         }
         break;

@@ -478,6 +478,13 @@ async fn arch_download_and_run_installer(
         let expected_hash = expected_sha256
             .map(|s| s.trim().to_lowercase())
             .filter(|s| s.len() == 64 && s.chars().all(|c| c.is_ascii_hexdigit()));
+        // 安全红线：更新不提供官方 SHA-256 就拒绝安装（绝不「无校验直接运行」下载物）
+        let Some(expected_hash) = expected_hash else {
+            return Err(
+                "该更新未提供有效的 SHA-256 校验值，已拒绝自动安装；请前往 Releases 页面手动下载并校验"
+                    .to_string(),
+            );
+        };
         let total_bytes = expected_size.filter(|&s| s > 0);
         let app_for_emit = app.clone();
         let file_name_for_emit = final_name.clone();
@@ -621,8 +628,6 @@ async fn arch_download_and_run_installer(
                     .args([
                         "-NoProfile",
                         "-NonInteractive",
-                        "-ExecutionPolicy",
-                        "Bypass",
                         "-Command",
                         &script,
                     ])
@@ -676,16 +681,15 @@ async fn arch_download_and_run_installer(
                 emit("error", bytes.len() as u64, verified_total, None, None, Some(msg.clone()));
                 return Err(msg);
             }
-            if let Some(ref exp) = expected_hash {
-                let actual = compute_sha256_hex(&bytes);
-                if &actual != exp {
-                    let _ = std::fs::remove_file(&part_path);
-                    let msg = format!(
-                        "安装包 SHA-256 校验不匹配（期望 {exp}，实际 {actual}），已中止安装"
-                    );
-                    emit("error", bytes.len() as u64, verified_total, None, None, Some(msg.clone()));
-                    return Err(msg);
-                }
+            let actual = compute_sha256_hex(&bytes);
+            if actual != expected_hash {
+                let _ = std::fs::remove_file(&part_path);
+                let msg = format!(
+                    "安装包 SHA-256 校验不匹配（期望 {}，实际 {actual}），已中止安装",
+                    expected_hash
+                );
+                emit("error", bytes.len() as u64, verified_total, None, None, Some(msg.clone()));
+                return Err(msg);
             }
 
             emit(
@@ -900,21 +904,33 @@ async fn arch_export_files_to_dir(
 
 #[tauri::command]
 fn arch_reveal_in_explorer(path: String) -> Result<(), String> {
-    let target = PathBuf::from(path.trim());
+    let raw = path.trim();
+    if raw.is_empty() || raw.contains('"') || raw.contains('\n') || raw.contains('\r') {
+        return Err("目标路径非法".to_string());
+    }
+    let target = PathBuf::from(raw);
+    if !target.is_absolute() {
+        return Err("仅允许定位绝对路径".to_string());
+    }
+    let target = std::fs::canonicalize(&target).map_err(|_| "目标路径不存在".to_string())?;
     if !target.exists() {
         return Err("目标路径不存在".to_string());
+    }
+    let display = target.to_string_lossy().to_string();
+    if display.contains('"') {
+        return Err("目标路径包含非法字符".to_string());
     }
 
     #[cfg(target_os = "windows")]
     {
         if target.is_dir() {
             std::process::Command::new("explorer")
-                .arg(&target)
+                .arg(&display)
                 .spawn()
                 .map_err(|e| format!("打开资源管理器失败: {e}"))?;
         } else {
             std::process::Command::new("explorer")
-                .arg(format!("/select,{}", target.to_string_lossy()))
+                .arg(format!("/select,\"{display}\""))
                 .spawn()
                 .map_err(|e| format!("定位文件失败: {e}"))?;
         }

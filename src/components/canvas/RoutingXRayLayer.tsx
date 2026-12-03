@@ -2,6 +2,7 @@ import React from 'react';
 import { Radar, RotateCcw, X } from 'lucide-react';
 import type { RoutingResult } from '../../core/schema/types';
 import { useWorkspaceStore } from '../../store/useWorkspaceStore';
+import { getCanvasOverlayLeftInsetPx } from './canvasHelpers';
 
 interface RoutingXRayLayerProps {
   routing: RoutingResult;
@@ -164,7 +165,8 @@ export function RoutingXRayTunerCard({
   const borderClass = isDark ? 'border-slate-800' : 'border-slate-200';
   const mutedText = isDark ? 'text-slate-400' : 'text-slate-500';
   const bottomPx = zenMode ? 16 : (drawerOpen ? drawerHeight + 88 : 88);
-  const leftPx = zenMode ? 16 : (leftNavOpen ? 320 : 56);
+  // 左侧导轨/展开面板的唯一来源：收起 44+12=56，展开 44+264+12=320，Zen 16
+  const leftPx = getCanvasOverlayLeftInsetPx({ leftNavOpen, zenMode });
 
   return (
     <div

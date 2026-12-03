@@ -152,9 +152,19 @@ export function createPreferencesActions(
       const remaining = state.projects.filter((p) => p.kind !== 'sandbox');
       saveProjectRegistry(remaining);
       const activeStillExists = remaining.some((p) => p.id === state.activeProjectId);
+      const activeWasDeleted = !activeStillExists && state.activeProjectId !== null;
       set({
         projects: remaining,
-        activeProjectId: activeStillExists ? state.activeProjectId : (remaining[0]?.id ?? null),
+        // 当前打开的项目被删除时不能把 activeProjectId 指向别的项目，
+        // 否则后续自动保存会把已删除项目的内容写进另一个项目。
+        activeProjectId: activeStillExists ? state.activeProjectId : null,
+        ...(activeWasDeleted
+          ? {
+              appRoute: 'home' as const,
+              commandPaletteOpen: false,
+              drawerOpen: false,
+            }
+          : {}),
       });
     },
 
@@ -276,6 +286,16 @@ export function createPreferencesActions(
       if (isTauriDesktopRuntime()) {
         const transport = new TauriNativeFsTransport();
         if (info?.downloadUrl !== null && info?.downloadUrl !== undefined) {
+          if (info.expectedSha256 === null) {
+            set({
+              updateCheckStatus: 'error',
+              updateError:
+                '该版本发布未提供 SHA-256 校验值，为安全起见已阻止自动安装；请在 Releases 页面手动下载并校验。',
+              updateDownloadProgress: null,
+            });
+            void transport.openExternalUrl(targetUrl);
+            return;
+          }
           set({
             updateCheckStatus: 'downloading',
             updateError: null,

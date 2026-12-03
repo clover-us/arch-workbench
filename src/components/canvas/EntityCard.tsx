@@ -8,8 +8,8 @@ import {
   ER_CARD_HEADER_HEIGHT,
   ER_CARD_ROW_HEIGHT,
   getVisibleTableColumns,
-  measureCardBounds,
 } from '../../core/engine/router';
+import { measureNodeCardRect, resolveEffectiveLod } from './canvasHelpers';
 import type { StyleMode, ThemeMode } from '../../store/useWorkspaceStore';
 
 export type CardPortSide = 'top' | 'right' | 'bottom' | 'left';
@@ -85,12 +85,6 @@ function measureTechPill(raw: string): { label: string; width: number } {
   };
 }
 
-function getEffectiveLod(viewLod: LodLevel, node: NodeProjection): LodLevel {
-  if (node.lodOverride === 'compact') return 'macro';
-  if (node.lodOverride === 'detail') return 'detail';
-  return viewLod;
-}
-
 interface ComponentVisualRole {
   accent: string;
   label: string;
@@ -135,6 +129,38 @@ function getTierOrSlaBadge(entity: Entity): string | null {
     return entity.spec.retention;
   }
   return null;
+}
+
+/**
+ * 自定义比较器：平移/缩放只改变 viewport，不触碰 node / entity / 选中态 / LOD / 回调，
+ * 因此这些引用（值）不变时整卡跳过重渲；拖拽瞬态只比较 dragDx/dragDy 两个标量。
+ */
+function areEntityCardPropsEqual(prev: EntityCardProps, next: EntityCardProps): boolean {
+  return (
+    prev.entity === next.entity &&
+    prev.node === next.node &&
+    prev.lod === next.lod &&
+    prev.theme === next.theme &&
+    prev.styleMode === next.styleMode &&
+    prev.selected === next.selected &&
+    prev.highlighted === next.highlighted &&
+    prev.dimmed === next.dimmed &&
+    prev.diffStatus === next.diffStatus &&
+    prev.hasDrillDown === next.hasDrillDown &&
+    prev.isLocked === next.isLocked &&
+    prev.canvasInteractionMode === next.canvasInteractionMode &&
+    prev.isConnectTarget === next.isConnectTarget &&
+    prev.isRenaming === next.isRenaming &&
+    prev.dragDx === next.dragDx &&
+    prev.dragDy === next.dragDy &&
+    prev.onPointerDown === next.onPointerDown &&
+    prev.onDoubleClick === next.onDoubleClick &&
+    prev.onDrillDown === next.onDrillDown &&
+    prev.onContextMenu === next.onContextMenu &&
+    prev.onPortPointerDown === next.onPortPointerDown &&
+    prev.onCommitRename === next.onCommitRename &&
+    prev.onCancelRename === next.onCancelRename
+  );
 }
 
 export const EntityCard = React.memo(function EntityCard({
@@ -183,11 +209,12 @@ export const EntityCard = React.memo(function EntityCard({
       });
     }
   }, [isRenaming, renameSourceLabel]);
-  const effectiveLod = getEffectiveLod(lod, node);
   const collapsed = node.collapsed === true;
-  const measured = measureCardBounds(entity, node.x, node.y, effectiveLod, collapsed);
-  const width = node.width ?? measured.width;
-  const height = node.height ?? measured.height;
+  const effectiveLod = resolveEffectiveLod(lod, node.lodOverride);
+  // 与画布热区量测共用同一解析函数（含 node.lodOverride / collapsed / 显式 width、height）
+  const measured = measureNodeCardRect(entity, node, lod);
+  const width = measured.width;
+  const height = measured.height;
 
   const isDark = theme === 'dark';
   const isSketch = styleMode === 'sketch';
@@ -1140,4 +1167,4 @@ export const EntityCard = React.memo(function EntityCard({
       )}
     </g>
   );
-});
+}, areEntityCardPropsEqual);

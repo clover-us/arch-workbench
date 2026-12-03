@@ -1,6 +1,7 @@
 import { useMemo, useState } from 'react';
 import { GitCommitHorizontal, Pencil, Plus, Trash2 } from 'lucide-react';
 import { useWorkspaceStore } from '../../../store/useWorkspaceStore';
+import { isImeComposing } from '../../../utils/ime';
 import type { LeftNavPaneProps } from './navIcons';
 
 export function FlowsTabPane({
@@ -21,6 +22,7 @@ export function FlowsTabPane({
   const [flowGroupMode, setFlowGroupMode] = useState<'endpoint' | 'category'>('endpoint');
   const [newFlowName, setNewFlowName] = useState('');
   const [newFlowCrit, setNewFlowCrit] = useState<'P0' | 'P1' | 'P2'>('P1');
+  const [pendingDeleteFlowId, setPendingDeleteFlowId] = useState<string | null>(null);
 
   const q = query.trim().toLowerCase();
 
@@ -167,14 +169,37 @@ export function FlowsTabPane({
                       >
                         <Pencil className="h-3 w-3" />
                       </button>
-                      <button
-                        type="button"
-                        onClick={() => deleteFlow(flow.id)}
-                        className="rounded p-1 opacity-0 transition group-hover:opacity-65 hover:!bg-rose-500/15 hover:!text-rose-400 hover:!opacity-100"
-                        title={`删除链路 ${flow.name}`}
-                      >
-                        <Trash2 className="h-3 w-3" />
-                      </button>
+                      {pendingDeleteFlowId === flow.id ? (
+                        <div className="flex shrink-0 items-center gap-0.5 rounded bg-rose-500/10 px-1 py-0.5">
+                          <span className="text-[8.5px] font-medium text-rose-300">不可撤销</span>
+                          <button
+                            type="button"
+                            onClick={() => {
+                              deleteFlow(flow.id);
+                              setPendingDeleteFlowId(null);
+                            }}
+                            className="rounded bg-rose-500/25 px-1 py-0.5 text-[9px] font-semibold text-rose-200 hover:bg-rose-500/35"
+                          >
+                            确认
+                          </button>
+                          <button
+                            type="button"
+                            onClick={() => setPendingDeleteFlowId(null)}
+                            className="rounded px-1 py-0.5 text-[9px] opacity-70 hover:bg-white/10"
+                          >
+                            取消
+                          </button>
+                        </div>
+                      ) : (
+                        <button
+                          type="button"
+                          onClick={() => setPendingDeleteFlowId(flow.id)}
+                          className="rounded p-1 opacity-0 transition group-hover:opacity-65 hover:!bg-rose-500/15 hover:!text-rose-400 hover:!opacity-100"
+                          title={`删除链路 ${flow.name}（需二次确认，删除后不可撤销）`}
+                        >
+                          <Trash2 className="h-3 w-3" />
+                        </button>
+                      )}
                     </div>
                   </div>
                 );
@@ -194,6 +219,7 @@ export function FlowsTabPane({
           value={newFlowName}
           onChange={(e) => setNewFlowName(e.target.value)}
           onKeyDown={(e) => {
+            if (isImeComposing(e)) return;
             if (e.key === 'Enter' && newFlowName.trim() !== '') {
               e.preventDefault();
               createFlow({

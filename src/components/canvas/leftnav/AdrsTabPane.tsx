@@ -33,6 +33,7 @@ export function AdrsTabPane({
   const [adrConsequences, setAdrConsequences] = useState('');
   const [adrEntityIds, setAdrEntityIds] = useState<string[]>([]);
   const [adrError, setAdrError] = useState<string | null>(null);
+  const [pendingDeleteAdrId, setPendingDeleteAdrId] = useState<string | null>(null);
 
   useEffect(() => {
     setAdrError(null);
@@ -365,14 +366,37 @@ export function AdrsTabPane({
                     >
                       <Pencil className="h-3 w-3" />
                     </button>
-                    <button
-                      type="button"
-                      onClick={() => deleteAdr(adr.id)}
-                      className="rounded p-1 opacity-65 hover:bg-rose-500/15 hover:text-rose-400 hover:opacity-100"
-                      title="删除 ADR"
-                    >
-                      <Trash2 className="h-3 w-3" />
-                    </button>
+                    {pendingDeleteAdrId === adr.id ? (
+                      <div className="flex shrink-0 items-center gap-0.5 rounded bg-rose-500/10 px-1 py-0.5">
+                        <span className="text-[8.5px] font-medium text-rose-300">不可撤销</span>
+                        <button
+                          type="button"
+                          onClick={() => {
+                            deleteAdr(adr.id);
+                            setPendingDeleteAdrId(null);
+                          }}
+                          className="rounded bg-rose-500/25 px-1 py-0.5 text-[9px] font-semibold text-rose-200 hover:bg-rose-500/35"
+                        >
+                          确认
+                        </button>
+                        <button
+                          type="button"
+                          onClick={() => setPendingDeleteAdrId(null)}
+                          className="rounded px-1 py-0.5 text-[9px] opacity-70 hover:bg-white/10"
+                        >
+                          取消
+                        </button>
+                      </div>
+                    ) : (
+                      <button
+                        type="button"
+                        onClick={() => setPendingDeleteAdrId(adr.id)}
+                        className="rounded p-1 opacity-65 hover:bg-rose-500/15 hover:text-rose-400 hover:opacity-100"
+                        title={`删除 ADR ${adr.id}（需二次确认，删除后不可撤销）`}
+                      >
+                        <Trash2 className="h-3 w-3" />
+                      </button>
+                    )}
                   </div>
                 </div>
                 <div className="mt-1 text-[11.5px] font-medium leading-snug">{adr.title}</div>

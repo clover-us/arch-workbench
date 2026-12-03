@@ -100,6 +100,30 @@ export function normalizeArchRelativePath(rawPath: string): string {
   return segments.join('/');
 }
 
+const MANAGED_WORKSPACE_FILES: ReadonlySet<string> = new Set([
+  WORKSPACE_FILE_PATHS.WORKSPACE,
+  WORKSPACE_FILE_PATHS.ENTITIES,
+  WORKSPACE_FILE_PATHS.SCHEMAS,
+  WORKSPACE_FILE_PATHS.RELATIONS,
+  WORKSPACE_FILE_PATHS.FLOWS,
+  WORKSPACE_FILE_PATHS.ADRS,
+  WORKSPACE_FILE_PATHS.RULES,
+]);
+
+/**
+ * 判定某路径是否由序列化器完全托管（因而允许在整份写盘时清理）。
+ *
+ * 只有 `.arch/` 下的「工作区/模型/规则/视图/环境覆盖层」这五类文件由应用独占生成；
+ * `sources.yaml`、`staging/candidates.yaml`、`model/flows/*.yaml` 分片以及用户自建 YAML
+ * 属于 CLI / MCP / 人工维护的资产，序列化器从不产出它们 —— 绝不能在保存时被删除。
+ */
+export function isManagedWorkspaceFilePath(normalizedPath: string): boolean {
+  if (MANAGED_WORKSPACE_FILES.has(normalizedPath)) return true;
+  if (/^views\/[^/]+\.view\.yaml$/.test(normalizedPath)) return true;
+  if (/^model\/overlays\/[^/]+\.yaml$/.test(normalizedPath)) return true;
+  return false;
+}
+
 /**
  * v0.5 本地文件系统适配器（NativeFsAdapter）：
  * - 统一实现 WorkspaceStorageAdapter，与 v0.3 VirtualFsAdapter 无缝替换
@@ -277,7 +301,21 @@ export class NativeFsAdapter implements WorkspaceStorageAdapter {
       candidateFiles[p] = c;
     }
 
-    if (candidateFiles[WORKSPACE_FILE_PATHS.WORKSPACE] !== undefined) {
+    // 托管文件必须连同 workspace.yaml 一起校验，避免「只写视图/模型」绕过 Hard Error 门禁
+    const workspaceFilePresent =
+      candidateFiles[WORKSPACE_FILE_PATHS.WORKSPACE] !== undefined;
+    if (!workspaceFilePresent) {
+      const unvalidatedManagedWrite = changedEntries.find(([p]) =>
+        isManagedWorkspaceFilePath(p),
+      );
+      if (unvalidatedManagedWrite !== undefined) {
+        throw new Error(
+          `工作区未加载 workspace.yaml，拒绝写入未经校验的托管文件：${unvalidatedManagedWrite[0]}`,
+        );
+      }
+    }
+
+    if (workspaceFilePresent) {
       const { workspace, rawEntityFileSource, diagnostics } =
         deserializeWorkspaceWithDiagnostics(candidateFiles);
       const report = validateWorkspace(workspace, {
@@ -326,6 +364,7 @@ export class NativeFsAdapter implements WorkspaceStorageAdapter {
     workspace: WorkspaceState,
     options?: ValidateOptions,
   ): Promise<WorkspaceWriteResult> {
+    this.assertNoCorruptManagedFiles();
     const report = validateWorkspace(workspace, options);
     if (report.hasHardErrors) {
       throw new HardValidationError(report);
@@ -362,7 +401,8 @@ export class NativeFsAdapter implements WorkspaceStorageAdapter {
     }
 
     for (const existingPath of Array.from(this.currentFiles.keys()).sort(compareAscii)) {
-      if (serialized[existingPath] === undefined) {
+      // 仅清理序列化器托管且已从工作区移除的文件；sources.yaml / staging / flows 分片等外部资产原样保留
+      if (serialized[existingPath] === undefined && isManagedWorkspaceFilePath(existingPath)) {
         this.selfDeletedAt.set(existingPath, Date.now());
         try {
           await this.transport.deleteFile(existingPath);
@@ -378,6 +418,32 @@ export class NativeFsAdapter implements WorkspaceStorageAdapter {
     }
 
     return { writtenPaths, deletedPaths, report };
+  }
+
+  /**
+   * 写盘前拦截结构层损坏（空文件 / 根节点非映射 / YAML 语法错误）。
+   * 这类损坏只能靠恢复原文件解决；若照常写盘，内存中已经丢失的数据会永久覆盖磁盘原文。
+   */
+  private assertNoCorruptManagedFiles(): void {
+    const managedFiles: SerializedWorkspaceFiles = {};
+    for (const [p, c] of this.currentFiles.entries()) {
+      if (isManagedWorkspaceFilePath(p)) managedFiles[p] = c;
+    }
+    if (managedFiles[WORKSPACE_FILE_PATHS.WORKSPACE] === undefined) return;
+    const parsed = deserializeWorkspaceWithDiagnostics(managedFiles);
+    const structural = parsed.diagnostics.filter(
+      (d) =>
+        d.code === 'E_YAML_EMPTY' ||
+        d.code === 'E_YAML_SHAPE' ||
+        d.code === 'E_YAML_SYNTAX',
+    );
+    if (structural.length === 0) return;
+    throw new HardValidationError(
+      validateWorkspace(parsed.workspace, {
+        rawEntityFileSource: parsed.rawEntityFileSource,
+        extraDiagnostics: structural,
+      }),
+    );
   }
 
   public async getFileStatuses(): Promise<FileStatus[]> {

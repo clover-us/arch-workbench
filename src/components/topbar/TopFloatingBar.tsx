@@ -53,6 +53,7 @@ import {
   type ExportOperationResult,
 } from '../../utils/exportDownload';
 import { isTauriDesktopRuntime } from '../../utils/tauriBridge';
+import { isImeComposing } from '../../utils/ime';
 import type { ArchCanvasStats } from '../canvas/ArchCanvas';
 import {
   computeBottomFilterReservedPx,
@@ -188,11 +189,19 @@ export function TopFloatingBar({ stats, onFitView }: TopFloatingBarProps) {
   >('architecture');
   const [newFlowName, setNewFlowName] = useState('');
   const [newFlowCrit, setNewFlowCrit] = useState<'P0' | 'P1' | 'P2'>('P1');
+  const [pendingDeleteFlowId, setPendingDeleteFlowId] = useState<string | null>(null);
+  const [pendingDeleteViewId, setPendingDeleteViewId] = useState<string | null>(null);
   const menuContainerRef = useRef<HTMLDivElement | null>(null);
   const filterDockRef = useRef<HTMLDivElement | null>(null);
 
   const dropdownOpenRef = useRef(false);
   dropdownOpenRef.current = viewMenuOpen || flowMenuOpen || exportMenuOpen || moreMenuOpen;
+
+  // 菜单收起后清除「待确认删除」状态，避免下次打开菜单时误触确认
+  useEffect(() => {
+    if (!viewMenuOpen) setPendingDeleteViewId(null);
+    if (!flowMenuOpen) setPendingDeleteFlowId(null);
+  }, [viewMenuOpen, flowMenuOpen]);
 
   useEffect(() => {
     const onPointerDown = (e: PointerEvent): void => {
@@ -209,6 +218,8 @@ export function TopFloatingBar({ stats, onFitView }: TopFloatingBarProps) {
       }
     };
     const onKeyDown = (e: KeyboardEvent): void => {
+      // 组词中的 Esc 用于取消候选词，不能顺带收起菜单或清空画布选中态
+      if (isImeComposing(e)) return;
       if (e.key === 'Escape' && dropdownOpenRef.current) {
         // 捕获阶段优先拦截：若顶栏/底栏菜单展开，仅收起当前菜单并阻止本次 Esc 穿透清空画布选中态或 Zen 模式
         e.preventDefault();
@@ -332,13 +343,18 @@ export function TopFloatingBar({ stats, onFitView }: TopFloatingBarProps) {
   useEffect(() => {
     const onKeyDown = (e: KeyboardEvent): void => {
       const targetEl = e.target instanceof HTMLElement ? e.target : null;
+      // 输入法组词中的组合键不触发全局快捷复制
+      if (isImeComposing(e)) return;
       if (
         shouldSilenceGlobalShortcut(
           targetEl !== null
             ? {
                 tagName: targetEl.tagName,
                 isContentEditable: targetEl.isContentEditable,
-                insideContentEditable: targetEl.closest('[contenteditable="true"]') !== null,
+                // 显式判空 + Element 检查，避免 undefined !== null 恒为 true
+                insideContentEditable:
+                  targetEl instanceof Element &&
+                  targetEl.closest('[contenteditable="true"]') !== null,
               }
             : null,
         )
@@ -555,14 +571,38 @@ export function TopFloatingBar({ stats, onFitView }: TopFloatingBarProps) {
                       </span>
                     )}
                   </button>
-                  <button
-                    type="button"
-                    onClick={() => deleteFlow(flow.id)}
-                    className="ml-1 rounded p-1 opacity-45 hover:bg-rose-500/15 hover:text-rose-400 hover:opacity-100"
-                    title={`删除链路 ${flow.name}`}
-                  >
-                    <Trash2 className="h-3 w-3" />
-                  </button>
+                  {pendingDeleteFlowId === flow.id ? (
+                    <div className="ml-1 flex shrink-0 items-center gap-1 rounded-md bg-rose-500/10 px-1 py-0.5">
+                      <span className="text-[9px] font-medium text-rose-300">删除后不可撤销</span>
+                      <button
+                        type="button"
+                        onClick={() => {
+                          deleteFlow(flow.id);
+                          setPendingDeleteFlowId(null);
+                          setFlowMenuOpen(false);
+                        }}
+                        className="rounded bg-rose-500/25 px-1 py-0.5 text-[9px] font-semibold text-rose-200 hover:bg-rose-500/35"
+                      >
+                        确认删除
+                      </button>
+                      <button
+                        type="button"
+                        onClick={() => setPendingDeleteFlowId(null)}
+                        className="rounded px-1 py-0.5 text-[9px] text-slate-400 hover:bg-white/10"
+                      >
+                        取消
+                      </button>
+                    </div>
+                  ) : (
+                    <button
+                      type="button"
+                      onClick={() => setPendingDeleteFlowId(flow.id)}
+                      className="ml-1 rounded p-1 opacity-45 hover:bg-rose-500/15 hover:text-rose-400 hover:opacity-100"
+                      title={`删除链路 ${flow.name}（需二次确认，删除后不可撤销）`}
+                    >
+                      <Trash2 className="h-3 w-3" />
+                    </button>
+                  )}
                 </div>
               );
             })}
@@ -576,6 +616,7 @@ export function TopFloatingBar({ stats, onFitView }: TopFloatingBarProps) {
             value={newFlowName}
             onChange={(e) => setNewFlowName(e.target.value)}
             onKeyDown={(e) => {
+              if (isImeComposing(e)) return;
               if (e.key === 'Enter' && newFlowName.trim() !== '') {
                 e.preventDefault();
                 createFlow({
@@ -855,14 +896,42 @@ export function TopFloatingBar({ stats, onFitView }: TopFloatingBarProps) {
                           </span>
                         </button>
                         {canDelete && (
-                          <button
-                            type="button"
-                            onClick={() => deleteView(v.id)}
-                            className="ml-1 rounded p-1 opacity-45 hover:bg-rose-500/15 hover:text-rose-400 hover:opacity-100"
-                            title={`删除视图 ${liveName}`}
-                          >
-                            <Trash2 className="h-3 w-3" />
-                          </button>
+                          <>
+                            {pendingDeleteViewId === v.id ? (
+                              <div className="ml-1 flex shrink-0 items-center gap-1 rounded-md bg-rose-500/10 px-1 py-0.5">
+                                <span className="text-[9px] font-medium text-rose-300">
+                                  删除后不可撤销
+                                </span>
+                                <button
+                                  type="button"
+                                  onClick={() => {
+                                    deleteView(v.id);
+                                    setPendingDeleteViewId(null);
+                                    setViewMenuOpen(false);
+                                  }}
+                                  className="rounded bg-rose-500/25 px-1 py-0.5 text-[9px] font-semibold text-rose-200 hover:bg-rose-500/35"
+                                >
+                                  确认删除
+                                </button>
+                                <button
+                                  type="button"
+                                  onClick={() => setPendingDeleteViewId(null)}
+                                  className="rounded px-1 py-0.5 text-[9px] text-slate-400 hover:bg-white/10"
+                                >
+                                  取消
+                                </button>
+                              </div>
+                            ) : (
+                              <button
+                                type="button"
+                                onClick={() => setPendingDeleteViewId(v.id)}
+                                className="ml-1 rounded p-1 opacity-45 hover:bg-rose-500/15 hover:text-rose-400 hover:opacity-100"
+                                title={`删除视图 ${liveName}（需二次确认，删除后不可撤销）`}
+                              >
+                                <Trash2 className="h-3 w-3" />
+                              </button>
+                            )}
+                          </>
                         )}
                       </div>
                     );
@@ -876,6 +945,7 @@ export function TopFloatingBar({ stats, onFitView }: TopFloatingBarProps) {
                     value={newViewName}
                     onChange={(e) => setNewViewName(e.target.value)}
                     onKeyDown={(e) => {
+                      if (isImeComposing(e)) return;
                       if (e.key === 'Enter' && newViewName.trim() !== '') {
                         e.preventDefault();
                         const opts: {

@@ -34,6 +34,23 @@ const TARGETS = [
     replace: (txt, next) => txt.replace(/("version":\s*")[^"]+(")/, `$1${next}$2`),
   },
   {
+    // package-lock.json 的根版本与 packages[""] 版本必须同时与 package.json 一致，
+    // 否则 `npm ci` 会因 lock 与包清单不匹配而拒绝安装。
+    file: 'package-lock.json',
+    extract: (txt) => {
+      const root = txt.match(/"version":\s*"([^"]+)"/)?.[1] ?? null;
+      const self = txt.match(/"packages":\s*\{\s*"":\s*\{[^}]*?"version":\s*"([^"]+)"/s)?.[1] ?? null;
+      return root !== null && root === self ? root : null;
+    },
+    replace: (txt, next) =>
+      txt
+        .replace(/("version":\s*")[^"]+(")/, `$1${next}$2`)
+        .replace(
+          /("packages":\s*\{\s*"":\s*\{[^}]*?"version":\s*")[^"]+(")/s,
+          `$1${next}$2`,
+        ),
+  },
+  {
     file: 'src/cli/archCli.ts',
     extract: (txt) => txt.match(/const CLI_VERSION = '([^']+)'/)?.[1] ?? null,
     replace: (txt, next) => txt.replace(/(const CLI_VERSION = ')[^']+(')/, `$1${next}$2`),

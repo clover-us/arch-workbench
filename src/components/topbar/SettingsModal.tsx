@@ -41,6 +41,7 @@ import {
   formatBytes,
   formatDownloadSpeed,
 } from '../../utils/updateChecker';
+import { isImeComposing, parseBooleanFlag } from '../../utils/ime';
 
 type SettingsTab = SettingsTabId;
 
@@ -182,6 +183,7 @@ function SettingsModalDialog() {
   const [confirmClear, setConfirmClear] = useState(false);
   const [mcpClientTab, setMcpClientTab] = useState<'json' | 'cli'>('json');
   const [mcpCopied, setMcpCopied] = useState(false);
+  const [mcpCopyError, setMcpCopyError] = useState(false);
   const [resetNotice, setResetNotice] = useState(false);
   const [bundledMcp, setBundledMcp] = useState<BundledMcpInfo | null>(null);
 
@@ -207,13 +209,17 @@ function SettingsModalDialog() {
 
   useEffect(() => {
     const onKeyDown = (e: KeyboardEvent): void => {
+      // 输入法组词中的 Esc 用于取消候选词，不关闭设置弹窗
+      if (isImeComposing(e)) return;
       if (e.key === 'Escape') {
         e.preventDefault();
+        // 捕获阶段拦截并阻止冒泡，避免同一次 Esc 穿透到画布清空选中态
+        e.stopPropagation();
         closeSettings();
       }
     };
-    window.addEventListener('keydown', onKeyDown);
-    return () => window.removeEventListener('keydown', onKeyDown);
+    window.addEventListener('keydown', onKeyDown, true);
+    return () => window.removeEventListener('keydown', onKeyDown, true);
   }, [closeSettings]);
 
   const workspacePath = useMemo(() => {
@@ -283,11 +289,18 @@ function SettingsModalDialog() {
 
   const handleCopyMcp = async (): Promise<void> => {
     try {
+      if (navigator.clipboard === undefined) {
+        throw new Error('Clipboard API unavailable');
+      }
+      // 仅在写入成功后提示「已复制」
       await navigator.clipboard.writeText(mcpSnippet);
+      setMcpCopyError(false);
       setMcpCopied(true);
       window.setTimeout(() => setMcpCopied(false), 1800);
     } catch {
       setMcpCopied(false);
+      setMcpCopyError(true);
+      window.setTimeout(() => setMcpCopyError(false), 2200);
     }
   };
 
@@ -582,8 +595,11 @@ function SettingsModalDialog() {
                     </div>
                   </div>
                   {renderToggle(
-                    appPreferences.showGrid,
-                    () => updateAppPreferences({ showGrid: !appPreferences.showGrid }),
+                    parseBooleanFlag(appPreferences.showGrid, true),
+                    () =>
+                      updateAppPreferences({
+                        showGrid: !parseBooleanFlag(appPreferences.showGrid, true),
+                      }),
                     '显示画布点阵网格',
                   )}
                 </div>
@@ -957,7 +973,12 @@ function SettingsModalDialog() {
                       onClick={() => void handleCopyMcp()}
                       className="inline-flex items-center gap-1.5 rounded-lg border border-sky-500/40 bg-sky-500/15 px-2.5 py-1 text-[11px] font-medium text-sky-400 transition hover:bg-sky-500/25"
                     >
-                      {mcpCopied ? (
+                      {mcpCopyError ? (
+                        <>
+                          <AlertCircle className="h-3 w-3 text-rose-400" />
+                          <span className="text-rose-400">复制失败</span>
+                        </>
+                      ) : mcpCopied ? (
                         <>
                           <Check className="h-3 w-3 text-emerald-400" />
                           <span className="text-emerald-400">已复制</span>
@@ -1384,10 +1405,10 @@ function SettingsModalDialog() {
                       </div>
                     </div>
                     {renderToggle(
-                      appPreferences.autoUpdate,
+                      parseBooleanFlag(appPreferences.autoUpdate, true),
                       () =>
                         updateAppPreferences({
-                          autoUpdate: !appPreferences.autoUpdate,
+                          autoUpdate: !parseBooleanFlag(appPreferences.autoUpdate, true),
                         }),
                       '自动更新开关',
                     )}

@@ -110,6 +110,10 @@ export function FreehandColorPopover({
   const popoverRef = useRef<HTMLDivElement | null>(null);
   const draggingSvRef = useRef(false);
   const draggingHueRef = useRef(false);
+  // 取色板屏幕矩形缓存：只在 pointerdown（起手）读取一次，pointermove 全程只用缓存，
+  // 满足“严禁在 pointermove 中 getBoundingClientRect”的性能红线。
+  const svRectRef = useRef<{ left: number; top: number; width: number; height: number } | null>(null);
+  const hueRectRef = useRef<{ left: number; top: number; width: number; height: number } | null>(null);
 
   // 外部点选预设色时同步内部 HSV 与 Hex 草稿
   useEffect(() => {
@@ -146,10 +150,11 @@ export function FreehandColorPopover({
     };
   }, [onClose]);
 
-  const updateSvFromClient = (clientX: number, clientY: number): void => {
-    const el = svBoxRef.current;
-    if (el === null) return;
-    const rect = el.getBoundingClientRect();
+  const updateSvFromClient = (
+    clientX: number,
+    clientY: number,
+    rect: { left: number; top: number; width: number; height: number },
+  ): void => {
     const s = clamp((clientX - rect.left) / Math.max(1, rect.width), 0, 1);
     const v = clamp(1 - (clientY - rect.top) / Math.max(1, rect.height), 0, 1);
     const nextHsv = { h: hsv.h, s, v };
@@ -159,10 +164,10 @@ export function FreehandColorPopover({
     onChange(nextHex);
   };
 
-  const updateHueFromClient = (clientX: number): void => {
-    const el = hueBarRef.current;
-    if (el === null) return;
-    const rect = el.getBoundingClientRect();
+  const updateHueFromClient = (
+    clientX: number,
+    rect: { left: number; top: number; width: number; height: number },
+  ): void => {
     const h = clamp(((clientX - rect.left) / Math.max(1, rect.width)) * 360, 0, 360);
     const nextHsv = { h, s: hsv.s, v: hsv.v };
     setHsv(nextHsv);
@@ -192,11 +197,20 @@ export function FreehandColorPopover({
           e.preventDefault();
           draggingSvRef.current = true;
           e.currentTarget.setPointerCapture(e.pointerId);
-          updateSvFromClient(e.clientX, e.clientY);
+          const rect = e.currentTarget.getBoundingClientRect();
+          svRectRef.current = {
+            left: rect.left,
+            top: rect.top,
+            width: rect.width,
+            height: rect.height,
+          };
+          updateSvFromClient(e.clientX, e.clientY, svRectRef.current);
         }}
         onPointerMove={(e) => {
           if (!draggingSvRef.current) return;
-          updateSvFromClient(e.clientX, e.clientY);
+          const rect = svRectRef.current;
+          if (rect === null) return;
+          updateSvFromClient(e.clientX, e.clientY, rect);
         }}
         onPointerUp={(e) => {
           draggingSvRef.current = false;
@@ -242,11 +256,20 @@ export function FreehandColorPopover({
           e.preventDefault();
           draggingHueRef.current = true;
           e.currentTarget.setPointerCapture(e.pointerId);
-          updateHueFromClient(e.clientX);
+          const rect = e.currentTarget.getBoundingClientRect();
+          hueRectRef.current = {
+            left: rect.left,
+            top: rect.top,
+            width: rect.width,
+            height: rect.height,
+          };
+          updateHueFromClient(e.clientX, hueRectRef.current);
         }}
         onPointerMove={(e) => {
           if (!draggingHueRef.current) return;
-          updateHueFromClient(e.clientX);
+          const rect = hueRectRef.current;
+          if (rect === null) return;
+          updateHueFromClient(e.clientX, rect);
         }}
         onPointerUp={(e) => {
           draggingHueRef.current = false;

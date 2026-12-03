@@ -128,9 +128,21 @@ function sanitizeErType(raw: string | undefined): string {
   return cleaned === '' ? 'string' : cleaned;
 }
 
-function sanitizeErColumnName(raw: string): string {
-  const cleaned = raw.trim().replace(/[^a-zA-Z0-9_]/g, '_');
-  return cleaned === '' ? 'col' : cleaned;
+/**
+ * ER 列名清洗：保留 Unicode 字母/数字与下划线，其余字符替换为 '_'。
+ * 同一张表内重名时追加 _2/_3 后缀，保证 Mermaid 属性名唯一且永不为空串。
+ */
+function sanitizeErColumnName(raw: string, used: Set<string>): string {
+  const cleaned = raw.trim().replace(/[^\p{L}\p{N}_]/gu, '_');
+  const base = cleaned === '' ? 'col' : cleaned;
+  let name = base;
+  let seq = 2;
+  while (used.has(name)) {
+    name = `${base}_${seq}`;
+    seq += 1;
+  }
+  used.add(name);
+  return name;
 }
 
 /**
@@ -321,15 +333,21 @@ export function generateViewMermaid(
   if (view.kind === 'er' && tableEntities.length > 0 && tableEntities.length === visibleEntities.length) {
     const lines: string[] = ['erDiagram'];
     for (const table of tableEntities) {
-      const tid = safeMermaidId(table.name || table.id);
-      lines.push(`  ${tid} {`);
+      // ER 节点 id 必须使用 Entity.id，避免跨库同名表（如 public.users / auth.users）
+      // 因为显示名相同而被 Mermaid 合并为一个节点；显示名通过别名保留。
+      const tid = safeMermaidId(table.id);
+      const displayName = escapeMermaidLabel(table.name);
+      lines.push(
+        displayName !== '' ? `  ${tid}["${displayName}"] {` : `  ${tid} {`,
+      );
       const columns = (table.members ?? []).filter((m) => m.kind === 'column');
+      const usedColumnNames = new Set<string>();
       if (columns.length === 0) {
         lines.push('    string id PK');
       } else {
         for (const col of columns) {
           const colType = sanitizeErType(col.dataType);
-          const colName = sanitizeErColumnName(col.name);
+          const colName = sanitizeErColumnName(col.name, usedColumnNames);
           const keyFlags: string[] = [];
           if (col.constraints?.includes('PK')) keyFlags.push('PK');
           if (col.constraints?.includes('FK')) keyFlags.push('FK');
@@ -350,7 +368,7 @@ export function generateViewMermaid(
       const card = cardinalityToMermaid(rel?.cardinality);
       const label = escapeMermaidLabel(edge.badgeText || rel?.label || 'relates');
       lines.push(
-        `  ${safeMermaidId(srcEnt.name || srcEnt.id)} ${card} ${safeMermaidId(tgtEnt.name || tgtEnt.id)} : "${label}"`,
+        `  ${safeMermaidId(srcEnt.id)} ${card} ${safeMermaidId(tgtEnt.id)} : "${label}"`,
       );
     }
 

@@ -19,3 +19,11 @@
 ## ADR-005：拒绝全量代码双向同步与运行态监控内嵌
 - **决策：** 仅支持结构化契约（SQL DDL / Compose / OpenAPI）的精确同步与外链锚点（Deep Links），不做通用源码 Round-Trip Engineering，也不内嵌实时监控指标。
 - **原因：** 守住设计态高信噪比心智模型的产品边界，避免沦为重型运维平台或脆弱的 AST 往返器。
+
+## ADR-006：写盘只允许「托管文件白名单 + 硬错误阻断」
+- **决策：** 目录型工作区的写盘入口只删除 `workspace.yaml`、`model/{entities,schemas,relations,flows,adrs}.yaml`、`rules.yaml`、`views/*.view.yaml`、`model/overlays/*.yaml` 这类由引擎序列化产出的托管文件；`sources.yaml`、`staging/`、`model/flows/*.flows.yaml` 等外部输入/暂存文件永不被引擎删除。MCP / CLI 直接写盘前必须通过全工作区语义校验，出现任何 `E_*` 硬错误即拒绝落盘。
+- **原因：** 目录型工作区里既有引擎拥有的文件，也有用户与外部工具（Git、脚本）拥有的文件；只有明确所有权才能安全删除。Agent 经 MCP 写入的非受控内容不得绕过与 UI 相同的校验红线。
+
+## ADR-007：更新安装必须携带官方 SHA-256
+- **决策：** 桌面端自动安装只接受带合法 64 位十六进制 SHA-256 的更新包；缺失、格式非法或与下载物不匹配一律中止，并提示手动前往 Releases 下载。下载兜底通道不再使用 `-ExecutionPolicy Bypass`。
+- **原因：** 官方 Release 资产是唯一信任源，但 HTTPS 路径白名单与 MZ/CFB 魔数不足以证明内容完整；缺少摘要时“照常安装”等于把自动更新变成任意代码执行通道。

@@ -1,10 +1,9 @@
-import React, { useEffect, useMemo, useRef, useState } from 'react';
+import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { X } from 'lucide-react';
-import { measureCardBounds } from '../../core/engine/router';
 import { ENTITY_ACCENT_COLORS } from '../../core/schema/constants';
 import type { SemanticModel, ViewDocument, ViewportState } from '../../core/schema/types';
 import { useWorkspaceStore } from '../../store/useWorkspaceStore';
-import { computeRightOverlayOffsetPx } from './canvasHelpers';
+import { computeRightOverlayOffsetPx, measureNodeCardRect } from './canvasHelpers';
 
 interface CanvasMinimapProps {
   model: SemanticModel;
@@ -32,6 +31,17 @@ export function CanvasMinimap({
   onClose,
 }: CanvasMinimapProps) {
   const dragBoxRef = useRef<{ left: number; top: number; width: number; height: number } | null>(null);
+  // 迷你图屏幕矩形缓存：仅在 pointerenter / 窗口尺寸变化时读取一次，
+  // pointerdown 与 pointermove 都只用缓存；pointermove 内绝不 getBoundingClientRect。
+  const svgRef = useRef<SVGSVGElement | null>(null);
+  const svgRectRef = useRef<{ left: number; top: number; width: number; height: number } | null>(null);
+
+  const cacheSvgRect = useCallback((): void => {
+    const el = svgRef.current;
+    if (el === null) return;
+    const rect = el.getBoundingClientRect();
+    svgRectRef.current = { left: rect.left, top: rect.top, width: rect.width, height: rect.height };
+  }, []);
   const [winSize, setWinSize] = useState<{ w: number; h: number }>(() => ({
     w: typeof window !== 'undefined' ? window.innerWidth : 1440,
     h: typeof window !== 'undefined' ? window.innerHeight : 900,
@@ -57,9 +67,9 @@ export function CanvasMinimap({
       const ent = model.entities[id];
       const node = view.nodes[id];
       if (ent === undefined || node === undefined) continue;
-      const b = measureCardBounds(ent, node.x, node.y, 'standard', node.collapsed ?? false);
-      const w = node.width ?? b.width;
-      const h = node.height ?? b.height;
+      const b = measureNodeCardRect(ent, node, 'standard');
+      const w = b.width;
+      const h = b.height;
       rects.push({
         id,
         x: node.x,
@@ -120,10 +130,16 @@ export function CanvasMinimap({
 
   const handlePointerDown = (e: React.PointerEvent<SVGSVGElement>): void => {
     e.stopPropagation();
-    const rect = e.currentTarget.getBoundingClientRect();
-    dragBoxRef.current = { left: rect.left, top: rect.top, width: rect.width, height: rect.height };
+    let box = svgRectRef.current;
+    if (box === null) {
+      // 降级路径：缓存未建立时只在 pointerdown 读取一次（红线禁止的是 pointermove 逐帧读取）
+      cacheSvgRect();
+      box = svgRectRef.current;
+    }
+    if (box === null) return;
+    dragBoxRef.current = box;
     e.currentTarget.setPointerCapture(e.pointerId);
-    panFromClient(e.clientX, e.clientY, dragBoxRef.current);
+    panFromClient(e.clientX, e.clientY, box);
   };
 
   const handlePointerMove = (e: React.PointerEvent<SVGSVGElement>): void => {
@@ -152,6 +168,11 @@ export function CanvasMinimap({
   });
   const isDark = theme === 'dark';
   const zoomPercent = Math.round(viewport.zoom * 100);
+
+  // 迷你图尺寸固定，但窗口缩放 / 悬浮位置变化后其屏幕坐标会变，这里统一刷新缓存（非 pointermove）
+  useEffect(() => {
+    cacheSvgRect();
+  }, [cacheSvgRect, winSize.w, winSize.h, bottomOffset, rightOffset]);
 
   return (
     <div
@@ -189,8 +210,10 @@ export function CanvasMinimap({
       </button>
 
       <svg
+        ref={svgRef}
         width={MINI_W}
         height={MINI_H}
+        onPointerEnter={cacheSvgRect}
         onPointerDown={handlePointerDown}
         onPointerMove={handlePointerMove}
         onPointerUp={handlePointerUp}

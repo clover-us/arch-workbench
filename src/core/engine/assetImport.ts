@@ -78,11 +78,30 @@ function sanitizeSlug(raw: string): string {
   return /^[a-z]/.test(cleaned) ? cleaned : `n_${cleaned}`;
 }
 
+/**
+ * 匹配键归一化：保留 Unicode 字母/数字，仅把标点、空白与符号折叠为单个空格。
+ * 注意：纯符号名称（或纯 emoji）归一化后仍可能为空串，因此调用方必须使用
+ * buildMatchKey 提供的稳定回退键，严禁把空串直接用于实体匹配。
+ */
 function normalizeMatchTokens(raw: string): string {
   return raw
+    .normalize('NFKC')
     .toLowerCase()
-    .replace(/[^a-z0-9]+/g, ' ')
+    .replace(/[^\p{L}\p{N}]+/gu, ' ')
     .trim();
+}
+
+/**
+ * 构建稳定且不会碰撞的实体匹配键：
+ * - 归一化结果非空时使用 Unicode token；
+ * - 归一化结果为空时回退到原始名称串（再退化为实体 id），
+ *   从而保证「订单服务」与「用户服务」不会因为都归一化为空串而被当成同一实体。
+ */
+function buildMatchKey(raw: string, fallback: string): string {
+  const tokens = normalizeMatchTokens(raw);
+  if (tokens !== '') return `tokens:${tokens}`;
+  const trimmed = raw.trim();
+  return `raw:${trimmed !== '' ? trimmed : fallback}`;
 }
 
 function toDisplayName(serviceName: string): string {
@@ -288,6 +307,10 @@ export function parseDockerComposeServices(composeYaml: string): ParsedComposeSe
   return parsed;
 }
 
+function isAsciiServiceName(raw: string): boolean {
+  return /^[\x20-\x7e]+$/.test(raw);
+}
+
 /**
  * 将 Compose 服务名非破坏性地匹配到模型中已有实体（复用原 Entity.id）
  */
@@ -297,6 +320,10 @@ function findMatchingEntity(
 ): Entity | undefined {
   const targetSlug = sanitizeSlug(service.serviceName);
   const targetTokens = normalizeMatchTokens(service.serviceName);
+  const targetMatchKey = buildMatchKey(service.serviceName, service.serviceName);
+  // 非 ASCII 服务名（如「订单服务」）不能参与 slug/id 匹配：
+  // sanitizeSlug 会把它们统一折叠成 'item'，否则不同中文服务会互相误配。
+  const canMatchBySlug = isAsciiServiceName(service.serviceName) && targetTokens !== '';
 
   for (const ent of Object.values(entities)) {
     if (
@@ -310,11 +337,13 @@ function findMatchingEntity(
     if (ent.meta?.['composeService']?.toLowerCase() === service.serviceName.toLowerCase()) {
       return ent;
     }
-    if (ent.id === `${prefixForKind(ent.kind)}${targetSlug}` || ent.id === targetSlug) {
+    if (
+      canMatchBySlug &&
+      (ent.id === `${prefixForKind(ent.kind)}${targetSlug}` || ent.id === targetSlug)
+    ) {
       return ent;
     }
-    const entTokens = normalizeMatchTokens(ent.name);
-    if (entTokens === targetTokens) {
+    if (buildMatchKey(ent.name, ent.id) === targetMatchKey) {
       return ent;
     }
     // 兼容简称匹配（如 order-db <-> Order DB、kafka <-> Event Bus 若 image 含 kafka）

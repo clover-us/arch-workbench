@@ -13,6 +13,7 @@
 // ============================================================================
 
 import { isDataSchemaEntityKind } from '../schema/constants';
+import { compareCodePoints } from './deterministicSort';
 import type {
   DataModelKind,
   Entity,
@@ -134,7 +135,7 @@ export function resolveParentViewId(
 
   const archViews = Object.values(views)
     .filter((v) => v.kind === 'architecture' && v.id !== targetView.id)
-    .sort((a, b) => a.name.localeCompare(b.name) || (a.id < b.id ? -1 : a.id > b.id ? 1 : 0));
+    .sort((a, b) => compareCodePoints(a.name, b.name) || compareCodePoints(a.id, b.id));
   if (archViews.length === 0) return null;
 
   const l1Views = archViews.filter((v) => resolveArchitectureViewLevel(model, v) === 'l1');
@@ -206,9 +207,9 @@ export function buildArchitectureViewTree(
     const la = levelRank[resolveArchitectureViewLevel(model, a)];
     const lb = levelRank[resolveArchitectureViewLevel(model, b)];
     if (la !== lb) return la - lb;
-    const cmp = a.name.localeCompare(b.name);
+    const cmp = compareCodePoints(a.name, b.name);
     if (cmp !== 0) return cmp;
-    return a.id < b.id ? -1 : a.id > b.id ? 1 : 0;
+    return compareCodePoints(a.id, b.id);
   };
 
   const childrenMap = new Map<string, ViewDocument[]>();

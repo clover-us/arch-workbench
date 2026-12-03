@@ -34,7 +34,7 @@ import {
 } from '../../core/engine/impactAnalysis';
 import { applyEnvironmentOverlayToModel } from '../../core/engine/overlays';
 import { projectView, resolveVisibleAncestor } from '../../core/engine/projection';
-import { measureCardBounds, routeViewEdges } from '../../core/engine/router';
+import { routeViewEdges } from '../../core/engine/router';
 import { resolveViewContextKind } from '../../core/engine/viewRules';
 import { isDataSchemaEntityKind } from '../../core/schema/constants';
 import { CanvasContextMenus } from './CanvasContextMenus';
@@ -46,6 +46,9 @@ import {
 import {
   computeGroupL2BadgeMap,
   computeWheelViewportUpdate,
+  getCanvasLeftInsetPx,
+  getCanvasSafeAreaCenterOffsetPx,
+  measureNodeCardRect,
   resolveCanvasEscapeLayer,
 } from './canvasHelpers';
 import type {
@@ -65,6 +68,7 @@ import {
   type FreehandStroke,
 } from '../../store/useWorkspaceStore';
 import { getZoomFactorForSensitivity } from '../../utils/appPreferences';
+import { isImeComposing } from '../../utils/ime';
 import { CanvasMinimap } from './CanvasMinimap';
 import { EdgeLayer, type EdgeDragPreview } from './EdgeLayer';
 import { EntityCard, type CardPortSide } from './EntityCard';
@@ -446,6 +450,7 @@ export function ArchCanvas({ onFitViewRef, onStatsChange }: ArchCanvasProps) {
     const onKeyDown = (e: KeyboardEvent): void => {
       if (e.code !== 'Space' || e.metaKey || e.ctrlKey || e.altKey) return;
       if (isEditableEventTarget(e.target)) return;
+      if (isImeComposing(e)) return;
       const snap = useWorkspaceStore.getState();
       if (
         snap.commandPaletteOpen ||
@@ -676,13 +681,18 @@ export function ArchCanvas({ onFitViewRef, onStatsChange }: ArchCanvasProps) {
     );
   }, [effectiveModel, activeView, projection.edges, projection.visibleNodeIds, lod, routerOptions]);
 
-  // 拖拽实体或域/视觉分组期间（严格遵守 AGENTS.md 2.4）：
+  // 拖拽实体或域/视觉分组期间的瞬态位移（严格遵守 AGENTS.md 2.4）：
+  // 只作为“受影响边预览”的输入，绝不进入 routeViewEdges 的依赖，也不重建全量路径。
   // - 内部连线 O(1) 整体平移（零 A*）
-  // - 跨边界连线使用 O(1) 轻量 3 段正交橡皮筋预览（杜绝 pointermove 逐帧重建稀疏网格跑 A*，确保稳定 60fps），pointerup 落位后自动触发精确避障路由
-  const routing = useMemo(() => {
-    if (activeView === undefined) {
-      return baseRouting;
-    }
+  // - 跨边界连线使用 O(1) 轻量 3 段正交橡皮筋预览（杜绝 pointermove 逐帧重建稀疏网格跑 A*，确保稳定 60fps），
+  //   pointerup 落位后自动触发精确避障路由
+  const transientMove = useMemo<{
+    ids: readonly string[];
+    movedSet: ReadonlySet<string>;
+    dx: number;
+    dy: number;
+  } | null>(() => {
+    if (activeView === undefined) return null;
 
     let movedIds: readonly string[] = [];
     let moveDx = 0;
@@ -711,34 +721,66 @@ export function ArchCanvas({ onFitViewRef, onStatsChange }: ArchCanvasProps) {
       moveDy = groupDragTransient.dy ?? 0;
     }
 
-    if (movedIds.length === 0) {
-      return baseRouting;
-    }
+    if (movedIds.length === 0) return null;
+    return { ids: movedIds, movedSet: new Set<string>(movedIds), dx: moveDx, dy: moveDy };
+  }, [activeView, dragTransient, groupDragTransient]);
 
-    const movedSet = new Set<string>(movedIds);
-    const updatedPaths: typeof baseRouting.paths = {};
-
+  // 仅收集“有一个端点正在移动”的边 ID。这里只做 Set 命中，不构造任何路径点。
+  const transientEdgeIds = useMemo<readonly string[]>(() => {
+    if (transientMove === null) return [];
+    const ids: string[] = [];
     for (const edge of projection.edges) {
       if (edge.hidden) continue;
-      const prevPath = baseRouting.paths[edge.id];
+      if (baseRouting.paths[edge.id] === undefined) continue;
+      if (
+        transientMove.movedSet.has(edge.sourceEntityId) ||
+        transientMove.movedSet.has(edge.targetEntityId)
+      ) {
+        ids.push(edge.id);
+      }
+    }
+    return ids;
+  }, [baseRouting, projection.edges, transientMove]);
+
+  // 受影响边集合在整段拖拽中保持不变；用字符串键锁定，避免每帧生成新的 RoutingResult 对象击穿 EdgeLayer 的 React.memo。
+  const transientEdgeKey = transientEdgeIds.join('\u0001');
+
+  // 主 EdgeLayer 使用“移除受影响边”的稳定 routing：拖拽期间引用不变 → 未受影响的全量边零重渲。
+  const stableRouting = useMemo(() => {
+    if (transientEdgeKey === '') return baseRouting;
+    const paths: typeof baseRouting.paths = { ...baseRouting.paths };
+    for (const id of transientEdgeKey.split('\u0001')) {
+      delete paths[id];
+    }
+    return { paths, crossings: baseRouting.crossings, debug: baseRouting.debug };
+  }, [baseRouting, transientEdgeKey]);
+
+  // 覆盖层 routing：每帧只重建受影响边（O(k)），松手后自动消失，结果与原先全量预览完全一致。
+  const transientRouting = useMemo(() => {
+    if (transientMove === null || transientEdgeIds.length === 0) return null;
+    const { movedSet, dx: moveDx, dy: moveDy } = transientMove;
+    const updatedPaths: typeof baseRouting.paths = {};
+    const edgeById = new Map(projection.edges.map((edge) => [edge.id, edge] as const));
+
+    for (const edgeId of transientEdgeIds) {
+      const prevPath = baseRouting.paths[edgeId];
       if (prevPath === undefined) continue;
+      const edge = edgeById.get(edgeId);
+      if (edge === undefined) continue;
       const srcMoved = movedSet.has(edge.sourceEntityId);
       const tgtMoved = movedSet.has(edge.targetEntityId);
       if (srcMoved && tgtMoved) {
         // 域/分组内部连线：直接随内部卡片整体平移（零 A* 开销，60fps 且完全保形）
-        updatedPaths[edge.id] = {
+        updatedPaths[edgeId] = {
           ...prevPath,
           sourcePort: { x: prevPath.sourcePort.x + moveDx, y: prevPath.sourcePort.y + moveDy },
           targetPort: { x: prevPath.targetPort.x + moveDx, y: prevPath.targetPort.y + moveDy },
           sourceStub: { x: prevPath.sourceStub.x + moveDx, y: prevPath.sourceStub.y + moveDy },
           targetStub: { x: prevPath.targetStub.x + moveDx, y: prevPath.targetStub.y + moveDy },
           labelPoint: { x: prevPath.labelPoint.x + moveDx, y: prevPath.labelPoint.y + moveDy },
-          points: prevPath.points.map((pt) => ({
-            x: pt.x + moveDx,
-            y: pt.y + moveDy,
-          })),
+          points: prevPath.points.map((pt) => ({ x: pt.x + moveDx, y: pt.y + moveDy })),
         };
-      } else if (srcMoved || tgtMoved) {
+      } else {
         const sPort = srcMoved
           ? { x: prevPath.sourcePort.x + moveDx, y: prevPath.sourcePort.y + moveDy }
           : prevPath.sourcePort;
@@ -757,7 +799,7 @@ export function ArchCanvas({ onFitViewRef, onStatsChange }: ArchCanvasProps) {
         const previewPoints = horizontalBias
           ? [sPort, sStub, { x: midX, y: sStub.y }, { x: midX, y: tStub.y }, tStub, tPort]
           : [sPort, sStub, { x: sStub.x, y: midY }, { x: tStub.x, y: midY }, tStub, tPort];
-        updatedPaths[edge.id] = {
+        updatedPaths[edgeId] = {
           ...prevPath,
           sourcePort: sPort,
           targetPort: tPort,
@@ -769,22 +811,20 @@ export function ArchCanvas({ onFitViewRef, onStatsChange }: ArchCanvasProps) {
       }
     }
 
-    if (Object.keys(updatedPaths).length === 0) return baseRouting;
+    if (Object.keys(updatedPaths).length === 0) return null;
     return {
-      paths: {
-        ...baseRouting.paths,
-        ...updatedPaths,
-      },
+      paths: updatedPaths,
       crossings: baseRouting.crossings,
       debug: baseRouting.debug,
     };
-  }, [
-    activeView,
-    baseRouting,
-    dragTransient,
-    groupDragTransient,
-    projection.edges,
-  ]);
+  }, [baseRouting, projection.edges, transientEdgeIds, transientMove]);
+
+  // 覆盖层只渲染受影响的边；每帧重建的是小数组，主 EdgeLayer 与其它边完全不受影响。
+  const transientEdges = useMemo(() => {
+    if (transientEdgeIds.length === 0) return [];
+    const halfSet = new Set(transientEdgeIds);
+    return displayEdges.filter((edge) => halfSet.has(edge.id));
+  }, [displayEdges, transientEdgeIds]);
 
   useEffect(() => {
     if (onStatsChange !== undefined) {
@@ -817,9 +857,9 @@ export function ArchCanvas({ onFitViewRef, onStatsChange }: ArchCanvasProps) {
     for (const [entityId, node] of Object.entries(latestView.nodes)) {
       const entity = latestModel.entities[entityId];
       if (entity === undefined) continue;
-      const bounds = measureCardBounds(entity, node.x, node.y, fitLod, node.collapsed === true);
-      const w = node.width ?? bounds.width;
-      const h = node.height ?? bounds.height;
+      const bounds = measureNodeCardRect(entity, node, fitLod);
+      const w = bounds.width;
+      const h = bounds.height;
       if (node.x < minX) minX = node.x;
       if (node.y < minY) minY = node.y;
       if (node.x + w > maxX) maxX = node.x + w;
@@ -855,7 +895,10 @@ export function ArchCanvas({ onFitViewRef, onStatsChange }: ArchCanvasProps) {
 
     const vw = typeof window !== 'undefined' ? window.innerWidth : 1280;
     const vh = typeof window !== 'undefined' ? window.innerHeight : 800;
-    const leftInset = uiSnap.zenMode ? 0 : uiSnap.leftNavOpen ? 308 : 44;
+    const leftInset = getCanvasLeftInsetPx({
+      leftNavOpen: uiSnap.leftNavOpen,
+      zenMode: uiSnap.zenMode,
+    });
     const rightInset =
       !uiSnap.zenMode &&
       ((uiSnap.flowEditorOpen && uiSnap.activeFlowId !== null) ||
@@ -913,6 +956,8 @@ export function ArchCanvas({ onFitViewRef, onStatsChange }: ArchCanvasProps) {
   useEffect(() => {
     const handleKeyDown = (e: KeyboardEvent): void => {
       if (isEditableEventTarget(e.target)) return;
+      // 输入法组词中的 Enter / Escape / 方向键属于候选词确认与取消，不得触发画布命令
+      if (isImeComposing(e)) return;
       const storeSnap = useWorkspaceStore.getState();
       if (
         storeSnap.commandPaletteOpen ||
@@ -1016,7 +1061,10 @@ export function ArchCanvas({ onFitViewRef, onStatsChange }: ArchCanvasProps) {
         const vw = typeof window !== 'undefined' ? window.innerWidth : 1280;
         const vh = typeof window !== 'undefined' ? window.innerHeight : 800;
         const vp = storeSnap.viewports[storeSnap.activeViewId] ?? { x: 100, y: 80, zoom: 1 };
-        const leftInset = storeSnap.leftNavOpen ? 308 : 44;
+        const leftInset = getCanvasLeftInsetPx({
+          leftNavOpen: storeSnap.leftNavOpen,
+          zenMode: storeSnap.zenMode,
+        });
         const centerX = Math.round(leftInset + Math.max(200, vw - leftInset) / 2);
         const centerY = Math.round(vh / 2);
         setQuickSpawnMenu({
@@ -1324,12 +1372,22 @@ export function ArchCanvas({ onFitViewRef, onStatsChange }: ArchCanvasProps) {
         return;
       }
 
+      // 瞬时读取最新 viewport（Zustand getState）而非把 viewport 放进 useCallback 依赖：
+      // 这样平移/缩放期间卡片收到的 onPointerDown 引用保持稳定，EntityCard 的 memo 才能整卡跳过重渲。
+      const stateAtPointerDown = useWorkspaceStore.getState();
+      const pageViewport =
+        stateAtPointerDown.viewports[stateAtPointerDown.activeViewId] ?? {
+          x: 100,
+          y: 80,
+          zoom: 1,
+        };
+
       // 推演连线模式：点击首个节点设为连线起点并开启实时跟手预览
       if (toolMode === 'connect') {
         setConnectSourceId(entityId);
         setConnectCursorWorld({
-          x: (e.clientX - viewport.x) / viewport.zoom,
-          y: (e.clientY - viewport.y) / viewport.zoom,
+          x: (e.clientX - pageViewport.x) / pageViewport.zoom,
+          y: (e.clientY - pageViewport.y) / pageViewport.zoom,
         });
         selectEntity(entityId);
         return;
@@ -1366,9 +1424,9 @@ export function ArchCanvas({ onFitViewRef, onStatsChange }: ArchCanvasProps) {
       }
 
       const movingIdSet = new Set(movingEntities.map((m) => m.entityId));
-      const dragBounds = measureCardBounds(entity, node.x, node.y, lod, node.collapsed === true);
-      const dragWidth = node.width ?? dragBounds.width;
-      const dragHeight = node.height ?? dragBounds.height;
+      const dragBounds = measureNodeCardRect(entity, node, lod);
+      const dragWidth = dragBounds.width;
+      const dragHeight = dragBounds.height;
 
       // 预计算其他可见节点的包围盒供磁吸对齐使用（排除本次整体移动的全部节点，pointermove 零重算）
       const otherRects: Rect[] = [];
@@ -1377,18 +1435,12 @@ export function ArchCanvas({ onFitViewRef, onStatsChange }: ArchCanvasProps) {
         const otherEnt = workspace.model.entities[otherId];
         const otherNode = activeView.nodes[otherId];
         if (otherEnt === undefined || otherNode === undefined) continue;
-        const ob = measureCardBounds(
-          otherEnt,
-          otherNode.x,
-          otherNode.y,
-          lod,
-          otherNode.collapsed === true,
-        );
+        const ob = measureNodeCardRect(otherEnt, otherNode, lod);
         otherRects.push({
           x: otherNode.x,
           y: otherNode.y,
-          width: otherNode.width ?? ob.width,
-          height: otherNode.height ?? ob.height,
+          width: ob.width,
+          height: ob.height,
         });
       }
 
@@ -1405,7 +1457,7 @@ export function ArchCanvas({ onFitViewRef, onStatsChange }: ArchCanvasProps) {
         dragWidth,
         dragHeight,
         otherRects,
-        zoomAtStart: viewport.zoom,
+        zoomAtStart: pageViewport.zoom,
         lastDx: 0,
         lastDy: 0,
       };
@@ -1423,9 +1475,6 @@ export function ArchCanvas({ onFitViewRef, onStatsChange }: ArchCanvasProps) {
       showRuleNotice,
       toggleEntitySelection,
       toolMode,
-      viewport.x,
-      viewport.y,
-      viewport.zoom,
       workspace.model.entities,
     ],
   );
@@ -1503,11 +1552,18 @@ export function ArchCanvas({ onFitViewRef, onStatsChange }: ArchCanvasProps) {
       setEntityContextMenu(null);
       // 仅在点击空白背景时弹出（避免覆盖实体或边菜单）
       const targetEl = e.target instanceof Element ? e.target : null;
-      if (targetEl?.closest('[data-entity-id], [data-edge-id]') !== null) {
+      // 显式判空：`undefined !== null` 为 true，旧写法会把“目标不是 Element”误判成命中卡片/边而吞掉菜单
+      if (targetEl !== null && targetEl.closest('[data-entity-id], [data-edge-id]') !== null) {
         return;
       }
-      const worldX = (e.clientX - viewport.x) / viewport.zoom;
-      const worldY = (e.clientY - viewport.y) / viewport.zoom;
+      const ctxViewport =
+        useWorkspaceStore.getState().viewports[useWorkspaceStore.getState().activeViewId] ?? {
+          x: 100,
+          y: 80,
+          zoom: 1,
+        };
+      const worldX = (e.clientX - ctxViewport.x) / ctxViewport.zoom;
+      const worldY = (e.clientY - ctxViewport.y) / ctxViewport.zoom;
       setCanvasContextMenu({
         clientX: e.clientX,
         clientY: e.clientY,
@@ -1515,7 +1571,7 @@ export function ArchCanvas({ onFitViewRef, onStatsChange }: ArchCanvasProps) {
         worldY,
       });
     },
-    [viewport.x, viewport.y, viewport.zoom],
+    [],
   );
 
   // 从卡片四边悬浮句柄拖拽拉线（Drag-to-Connect；绘制/Space 平移模式放行）
@@ -1575,10 +1631,10 @@ export function ArchCanvas({ onFitViewRef, onStatsChange }: ArchCanvasProps) {
           if (node === undefined) continue;
           const bounds =
             ent !== undefined
-              ? measureCardBounds(ent, node.x, node.y, lod, node.collapsed === true)
+              ? measureNodeCardRect(ent, node, lod)
               : { x: node.x, y: node.y, width: node.width ?? 230, height: node.height ?? 100 };
-          const cx = node.x + (node.width ?? bounds.width) / 2;
-          const cy = node.y + (node.height ?? bounds.height) / 2;
+          const cx = node.x + bounds.width / 2;
+          const cy = node.y + bounds.height / 2;
           if (
             cx >= group.x &&
             cx <= group.x + group.width &&
@@ -1597,7 +1653,9 @@ export function ArchCanvas({ onFitViewRef, onStatsChange }: ArchCanvasProps) {
         groupId: group.id,
         startClientX: e.clientX,
         startClientY: e.clientY,
-        zoomAtStart: viewport.zoom,
+        zoomAtStart:
+          (useWorkspaceStore.getState().viewports[useWorkspaceStore.getState().activeViewId]?.zoom ??
+            1),
         origX: group.x,
         origY: group.y,
         origW: group.width,
@@ -1610,7 +1668,7 @@ export function ArchCanvas({ onFitViewRef, onStatsChange }: ArchCanvasProps) {
         hasMoved: false,
       };
     },
-    [activeView, lod, projection.visibleNodeIds, toolMode, viewport.zoom, workspace.model.entities],
+    [activeView, lod, projection.visibleNodeIds, toolMode, workspace.model.entities],
   );
 
   // VisualGroup 四角缩放（瞬态 60fps，仅 pointerup 落单条 ViewCommand）
@@ -1631,7 +1689,9 @@ export function ArchCanvas({ onFitViewRef, onStatsChange }: ArchCanvasProps) {
         corner,
         startClientX: e.clientX,
         startClientY: e.clientY,
-        zoomAtStart: viewport.zoom,
+        zoomAtStart:
+          (useWorkspaceStore.getState().viewports[useWorkspaceStore.getState().activeViewId]?.zoom ??
+            1),
         origX: group.x,
         origY: group.y,
         origW: group.width,
@@ -1652,7 +1712,7 @@ export function ArchCanvas({ onFitViewRef, onStatsChange }: ArchCanvasProps) {
         mode: 'resize',
       });
     },
-    [toolMode, viewport.zoom],
+    [toolMode],
   );
 
   const handleGroupContextMenu = useCallback(
@@ -1717,9 +1777,9 @@ export function ArchCanvas({ onFitViewRef, onStatsChange }: ArchCanvasProps) {
           const ent = effectiveModel.entities[nid];
           const node = activeView.nodes[nid];
           if (ent === undefined || node === undefined) continue;
-          const bounds = measureCardBounds(ent, node.x, node.y, lod, node.collapsed === true);
-          const w = node.width ?? bounds.width;
-          const h = node.height ?? bounds.height;
+          const bounds = measureNodeCardRect(ent, node, lod);
+          const w = bounds.width;
+          const h = bounds.height;
           if (wx >= node.x - 10 && wx <= node.x + w + 10 && wy >= node.y - 10 && wy <= node.y + h + 10) {
             hitTarget = nid;
             break;
@@ -2110,9 +2170,9 @@ export function ArchCanvas({ onFitViewRef, onStatsChange }: ArchCanvasProps) {
             const ent = workspace.model.entities[entityId];
             const node = activeView.nodes[entityId];
             if (ent === undefined || node === undefined) continue;
-            const b = measureCardBounds(ent, node.x, node.y, lod, node.collapsed === true);
-            const w = node.width ?? b.width;
-            const h = node.height ?? b.height;
+            const b = measureNodeCardRect(ent, node, lod);
+            const w = b.width;
+            const h = b.height;
             const intersects =
               node.x < rect.x + rect.width &&
               node.x + w > rect.x &&
@@ -2611,12 +2671,12 @@ export function ArchCanvas({ onFitViewRef, onStatsChange }: ArchCanvasProps) {
             onCancelRenameGroup={handleCancelRenameGroup}
           />
 
-          {routingXRayEnabled && <RoutingXRayLayer routing={routing} />}
+          {routingXRayEnabled && <RoutingXRayLayer routing={baseRouting} />}
 
           <EdgeLayer
             model={effectiveModel}
             edges={displayEdges}
-            routing={routing}
+            routing={stableRouting}
             lod={lod}
             theme={theme}
             styleMode={styleMode}
@@ -2632,6 +2692,29 @@ export function ArchCanvas({ onFitViewRef, onStatsChange }: ArchCanvasProps) {
             onSegmentPointerDown={handleSegmentPointerDown}
             onEdgeContextMenu={handleEdgeContextMenu}
           />
+
+          {/* 拖拽瞬态预览层：只包含受影响边，主 EdgeLayer 的 routing 在拖拽期间保持稳定引用，未受影响边零重渲 */}
+          {transientRouting !== null && transientEdges.length > 0 && (
+            <EdgeLayer
+              model={effectiveModel}
+              edges={transientEdges}
+              routing={transientRouting}
+              lod={lod}
+              theme={theme}
+              styleMode={styleMode}
+              crossingStyle={routerOptions.crossingStyle}
+              selectedEdgeId={selectedEdgeId}
+              flowLensActive={activeFlowId !== null}
+              edgeDragPreview={edgeDragPreview}
+              manualWaypointEdgeIds={manualWaypointEdgeIds}
+              canvasInteractionMode={canvasInteractionMode}
+              {...(edgeDiffStatusMap !== undefined ? { edgeDiffStatusMap } : {})}
+              onSelectEdge={handleSelectEdgeStable}
+              onDoubleClickEdge={handleDoubleClickEdgeStable}
+              onSegmentPointerDown={handleSegmentPointerDown}
+              onEdgeContextMenu={handleEdgeContextMenu}
+            />
+          )}
 
           <g data-layer="entities">
             {projection.visibleNodeIds.map((entityId) => {
@@ -2832,15 +2915,9 @@ export function ArchCanvas({ onFitViewRef, onStatsChange }: ArchCanvasProps) {
             const srcNode = activeView.nodes[connectSourceId];
             const srcEnt = effectiveModel.entities[connectSourceId];
             if (srcNode === undefined || srcEnt === undefined) return null;
-            const bounds = measureCardBounds(
-              srcEnt,
-              srcNode.x,
-              srcNode.y,
-              lod,
-              srcNode.collapsed === true,
-            );
-            const sx = srcNode.x + (srcNode.width ?? bounds.width) / 2;
-            const sy = srcNode.y + (srcNode.height ?? bounds.height) / 2;
+            const bounds = measureNodeCardRect(srcEnt, srcNode, lod);
+            const sx = srcNode.x + bounds.width / 2;
+            const sy = srcNode.y + bounds.height / 2;
             return (
               <g data-layer="connect-mode-preview" pointerEvents="none">
                 <line
@@ -2930,7 +3007,11 @@ export function ArchCanvas({ onFitViewRef, onStatsChange }: ArchCanvasProps) {
         <div
           data-testid="empty-canvas-starter"
           style={{
-            left: leftNavOpen ? 'calc(50% + 132px)' : '50%',
+            // 语义确认：旧值 132px 是“展开面板宽 264 / 2”（面板中心），并非安全区中心；
+            // 空态卡需在扣除 44px 导轨后的整块安全区内居中，偏移应为 (44 + 264) / 2 = 154px。
+            left: leftNavOpen
+              ? `calc(50% + ${getCanvasSafeAreaCenterOffsetPx({ leftNavOpen, zenMode })}px)`
+              : '50%',
           }}
           className={`fixed top-1/2 z-20 w-[440px] max-w-[90vw] -translate-x-1/2 -translate-y-1/2 rounded-2xl border p-5 text-center backdrop-blur-xl shadow-2xl transition-[left] ${
             isDark
@@ -3073,6 +3154,8 @@ export function ArchCanvas({ onFitViewRef, onStatsChange }: ArchCanvasProps) {
           (useWorkspaceStore.getState().flowEditorOpen && activeFlowId !== null) ||
           (inspectorOpen && (selectedEntityId !== null || selectedEdgeId !== null));
         const inspectorW = useWorkspaceStore.getState().inspectorWidth;
+        // 影响面横幅与空态卡同口径：按左侧导航安全区（44 / 308）居中，而非只扣除导轨宽度
+        const bannerLeftInset = getCanvasLeftInsetPx({ leftNavOpen, zenMode });
         return (
           <div
             data-testid="impact-lens-banner"
@@ -3080,8 +3163,8 @@ export function ArchCanvas({ onFitViewRef, onStatsChange }: ArchCanvasProps) {
               top: `${secondaryBannerTopPx}px`,
               ...(hasRightInspector
                 ? {
-                    left: `calc(22px + (100vw - ${inspectorW + 44}px) / 2)`,
-                    maxWidth: `calc(100vw - ${inspectorW + 76}px)`,
+                    left: `calc(${bannerLeftInset / 2}px + (100vw - ${inspectorW + bannerLeftInset}px) / 2)`,
+                    maxWidth: `calc(100vw - ${inspectorW + bannerLeftInset + 32}px)`,
                   }
                 : {}),
             }}
@@ -3786,9 +3869,9 @@ export function ArchCanvas({ onFitViewRef, onStatsChange }: ArchCanvasProps) {
 
       {/* Routing X-Ray 开启时左下角浮现的实时调参微卡 */}
       <RoutingXRayTunerCard
-        gridCols={routing.debug.gridX.length}
-        gridRows={routing.debug.gridY.length}
-        crossingCount={routing.crossings.length}
+        gridCols={baseRouting.debug.gridX.length}
+        gridRows={baseRouting.debug.gridY.length}
+        crossingCount={baseRouting.crossings.length}
       />
     </>
   );

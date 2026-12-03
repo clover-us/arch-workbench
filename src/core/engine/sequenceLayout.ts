@@ -17,6 +17,7 @@ import type {
   SemanticModel,
 } from '../schema/types';
 import { collectDescendantIds } from './boundaryContext';
+import { compareCodePoints } from './deterministicSort';
 import { resolveEntityDomain } from './viewSyncTree';
 
 export interface SequenceLayoutOptions {
@@ -1044,7 +1045,7 @@ export function computeSequenceLayout(
     const sortedDomainIds = Array.from(distinctDomainIds).sort((a, b) => {
       const na = model.entities[a]?.name ?? a;
       const nb = model.entities[b]?.name ?? b;
-      return na.localeCompare(nb) || compareAscii(a, b);
+      return compareCodePoints(na, nb) || compareAscii(a, b);
     });
     const colorIndexByDomain = new Map<string, number>();
     sortedDomainIds.forEach((did, idx) => colorIndexByDomain.set(did, idx));

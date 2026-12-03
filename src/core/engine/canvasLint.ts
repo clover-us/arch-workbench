@@ -11,10 +11,12 @@ import type {
   LodLevel,
   Point,
   Rect,
+  RouterOptions,
   SemanticModel,
   ViewDocument,
   WorkspaceState,
 } from '../schema/types';
+import { DEFAULT_ROUTER_OPTIONS } from '../schema/constants';
 import { projectView } from './projection';
 import { measureCardBounds, resolveEffectiveLod, routeViewEdges } from './router';
 
@@ -25,6 +27,11 @@ export interface CanvasLintOptions {
   minNodeGap?: number;
   /** 离群节点阈值（与主群中心距离超过该像素则告警，默认 4500） */
   outlierDistance?: number;
+  /**
+   * 路由参数（与画布同源）。缺省时使用 DEFAULT_ROUTER_OPTIONS，
+   * 避免 lint 用另一套默认值而误报/漏报连线穿透。
+   */
+  routerOptions?: Partial<RouterOptions>;
 }
 
 export interface ViewCanvasLintResult {
@@ -117,8 +124,48 @@ function segmentPenetratesRectInterior(p1: Point, p2: Point, rect: Rect): boolea
   return t0 < t1;
 }
 
+/**
+ * East Asian Width 近似：Unicode 全角 / 宽字符（CJK、假名、谚文、全角标点、emoji）
+ * 按 2 个半角宽度计，其余按 1。仅用于渲染前标签包围盒估算，不依赖 ICU。
+ */
+const WIDE_CODE_POINT_RANGES: ReadonlyArray<readonly [number, number]> = [
+  [0x1100, 0x115f],
+  [0x2e80, 0x303e],
+  [0x3041, 0x33ff],
+  [0x3400, 0x4dbf],
+  [0x4e00, 0x9fff],
+  [0xa000, 0xa4cf],
+  [0xa960, 0xa97f],
+  [0xac00, 0xd7a3],
+  [0xf900, 0xfaff],
+  [0xfe10, 0xfe19],
+  [0xfe30, 0xfe6f],
+  [0xff00, 0xff60],
+  [0xffe0, 0xffe6],
+  [0x1f300, 0x1faff],
+  [0x20000, 0x3fffd],
+];
+
+function isWideCodePoint(codePoint: number): boolean {
+  for (const [start, end] of WIDE_CODE_POINT_RANGES) {
+    if (codePoint >= start && codePoint <= end) return true;
+  }
+  return false;
+}
+
+/** 纯函数：按 East Asian Width 近似估算文本显示宽度（半角单位）。 */
+export function estimateTextDisplayWidth(text: string): number {
+  let width = 0;
+  for (const char of text) {
+    const codePoint = char.codePointAt(0);
+    if (codePoint === undefined) continue;
+    width += isWideCodePoint(codePoint) ? 2 : 1;
+  }
+  return width;
+}
+
 function estimateLabelRect(labelPoint: Point, text: string): Rect {
-  const charCount = Math.max(2, Math.min(36, text.length));
+  const charCount = Math.max(2, Math.min(36, estimateTextDisplayWidth(text)));
   const width = Math.round(charCount * 6.8 + 14);
   const height = 20;
   return {
@@ -148,7 +195,15 @@ export function lintViewCanvas(
 
   const warnings: DiagnosticItem[] = [];
   const proj = projectView(model, view);
-  const routed = routeViewEdges(model, view, proj.edges, lod, undefined, proj.visibleNodeIds);
+  const routerOptions = options.routerOptions ?? DEFAULT_ROUTER_OPTIONS;
+  const routed = routeViewEdges(
+    model,
+    view,
+    proj.edges,
+    lod,
+    routerOptions,
+    proj.visibleNodeIds,
+  );
 
   // 1. 构建全部可见卡片的精确包围盒（排除 domain 分组标签以防误报，并统一遵守 node.lodOverride）
   const cardRects = new Map<string, Rect>();

@@ -13,6 +13,7 @@ import type {
   SemanticModel,
   ViewDocument,
 } from '../schema/types';
+import { compareCodePoints } from './deterministicSort';
 
 export interface ResolvedEntityDomain {
   domainId: string;
@@ -134,7 +135,7 @@ export function buildDataViewSyncList(
 ): DataViewSyncResult {
   const materializedViews = Object.values(views)
     .filter((v) => v.kind === 'er')
-    .sort((a, b) => a.name.localeCompare(b.name) || compareAscii(a.id, b.id));
+    .sort((a, b) => compareCodePoints(a.name, b.name) || compareAscii(a.id, b.id));
 
   const coveredRootIds = new Set<string>();
   for (const v of materializedViews) {
@@ -158,7 +159,7 @@ export function buildDataViewSyncList(
     .sort(
       (a, b) =>
         dataHostKindOrder(a.kind) - dataHostKindOrder(b.kind) ||
-        a.name.localeCompare(b.name) ||
+        compareCodePoints(a.name, b.name) ||
         compareAscii(a.id, b.id),
     );
 
@@ -227,16 +228,16 @@ export function buildSequenceViewSyncTree(
     .sort(
       (a, b) =>
         (a.kind === 'gateway' ? 0 : 1) - (b.kind === 'gateway' ? 0 : 1) ||
-        a.name.localeCompare(b.name) ||
+        compareCodePoints(a.name, b.name) ||
         compareAscii(a.id, b.id),
     );
 
   const serviceHostIds = new Set<string>(serviceHosts.map((s) => s.id));
   const allFlowViews = Object.values(views)
     .filter((v) => v.kind === 'flow')
-    .sort((a, b) => a.name.localeCompare(b.name) || compareAscii(a.id, b.id));
+    .sort((a, b) => compareCodePoints(a.name, b.name) || compareAscii(a.id, b.id));
   const allFlows = Object.values(model.flows).sort(
-    (a, b) => a.name.localeCompare(b.name) || compareAscii(a.id, b.id),
+    (a, b) => compareCodePoints(a.name, b.name) || compareAscii(a.id, b.id),
   );
 
   // 将每个独立 flow 视图归属到对应服务（优先 rootEntityId，其次 defaultFlowId.entryPoint.entityId）
@@ -399,7 +400,7 @@ export function buildSequenceViewSyncTree(
   }
 
   const sortedDomains = Array.from(groupsByDomain.values()).sort(
-    (a, b) => a.domainName.localeCompare(b.domainName) || compareAscii(a.domainId, b.domainId),
+    (a, b) => compareCodePoints(a.domainName, b.domainName) || compareAscii(a.domainId, b.domainId),
   );
   for (const d of sortedDomains) {
     domainBuckets.push({

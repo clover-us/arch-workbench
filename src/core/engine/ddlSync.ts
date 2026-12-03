@@ -21,8 +21,10 @@ export interface DdlSyncResult {
 }
 
 interface ParsedForeignKey {
+  sourceSchema: string;
   sourceTable: string;
   sourceColumn: string;
+  targetSchema: string;
   targetTable: string;
   targetColumn: string;
 }
@@ -42,6 +44,7 @@ interface ParsedTable {
 }
 
 interface ParsedIndex {
+  schemaName: string;
   tableName: string;
   columns: string[];
   unique: boolean;
@@ -297,6 +300,38 @@ function splitQualifiedName(rawName: string): { schemaName: string; tableName: s
   return { schemaName: 'public', tableName: stripQuotes(rawName) };
 }
 
+/**
+ * 表匹配键：schema + NUL + 小写表名。
+ * NUL 不可能出现在 SQL 标识符中，因此 public.users 与 auth.users 不会互相覆盖。
+ * SQL 未显式写 schema 时，splitQualifiedName 已默认采用 'public'。
+ */
+function tableMatchKey(schemaName: string | undefined, tableName: string): string {
+  return `${schemaName ?? ''}\u0000${tableName.toLowerCase()}`;
+}
+
+/**
+ * 解析已有表：先按 schema 精确匹配；若 SQL 使用默认 public schema，
+ * 而历史模型未写 schemaName（早期版本常见），则回退复用同名表，
+ * 避免同一张表被重复导入成 users_2。
+ */
+function resolveExistingTable(
+  tableByKey: Map<string, TableEntity>,
+  schemaName: string | undefined,
+  tableName: string,
+): TableEntity | undefined {
+  const key = tableMatchKey(schemaName, tableName);
+  const exact = tableByKey.get(key);
+  if (exact !== undefined) return exact;
+  if ((schemaName ?? '').toLowerCase() === 'public') {
+    const legacy = tableByKey.get(tableMatchKey(undefined, tableName));
+    if (legacy !== undefined) {
+      tableByKey.set(key, legacy);
+      return legacy;
+    }
+  }
+  return undefined;
+}
+
 function addConstraintUnique(list: ColumnConstraint[], c: ColumnConstraint): void {
   if (!list.includes(c)) {
     list.push(c);
@@ -363,6 +398,7 @@ function extractDefaultExpression(afterDefault: string): string {
 
 function parseColumnDefinition(
   clause: string,
+  schemaName: string,
   tableName: string,
   foreignKeys: ParsedForeignKey[],
 ): ParsedColumn | null {
@@ -427,12 +463,16 @@ function parseColumnDefinition(
     );
   if (refMatch !== null) {
     addConstraintUnique(constraints, 'FK');
-    const { tableName: targetTable } = splitQualifiedName(refMatch[1] ?? '');
+    const { schemaName: targetSchema, tableName: targetTable } = splitQualifiedName(
+      refMatch[1] ?? '',
+    );
     const targetCol = stripQuotes(refMatch[2] ?? 'id');
     if (targetTable !== '') {
       foreignKeys.push({
+        sourceSchema: schemaName,
         sourceTable: tableName,
         sourceColumn: colName,
+        targetSchema,
         targetTable,
         targetColumn: targetCol,
       });
@@ -567,7 +607,9 @@ function parseCreateTableStatement(
         .split(',')
         .map((c) => stripQuotes(c))
         .filter((c) => c !== '');
-      const { tableName: tgtTable } = splitQualifiedName(fkMatch[2] ?? '');
+      const { schemaName: targetSchema, tableName: tgtTable } = splitQualifiedName(
+        fkMatch[2] ?? '',
+      );
       const tgtCols = (fkMatch[3] ?? 'id')
         .split(',')
         .map((c) => stripQuotes(c))
@@ -578,8 +620,10 @@ function parseCreateTableStatement(
         const tc = tgtCols[k] ?? tgtCols[0] ?? 'id';
         if (sc !== undefined && tgtTable !== '') {
           foreignKeys.push({
+            sourceSchema: schemaName,
             sourceTable: tableName,
             sourceColumn: sc,
+            targetSchema,
             targetTable: tgtTable,
             targetColumn: tc,
           });
@@ -608,7 +652,7 @@ function parseCreateTableStatement(
       continue;
     }
 
-    const parsedCol = parseColumnDefinition(clause, tableName, foreignKeys);
+    const parsedCol = parseColumnDefinition(clause, schemaName, tableName, foreignKeys);
     if (parsedCol !== null) {
       columns.push(parsedCol);
     }
@@ -623,7 +667,12 @@ function parseCreateTableStatement(
     if (target !== undefined) addConstraintUnique(target.constraints, 'UQ');
   }
   for (const fk of foreignKeys) {
-    if (fk.sourceTable.toLowerCase() !== tableName.toLowerCase()) continue;
+    if (
+      fk.sourceSchema !== schemaName ||
+      fk.sourceTable.toLowerCase() !== tableName.toLowerCase()
+    ) {
+      continue;
+    }
     const target = columns.find(
       (c) => c.name.toLowerCase() === fk.sourceColumn.toLowerCase(),
     );
@@ -642,7 +691,7 @@ function parseAlterTableForeignKeys(
       stmt,
     );
   if (headerMatch === null) return;
-  const { tableName } = splitQualifiedName(headerMatch[1] ?? '');
+  const { schemaName, tableName } = splitQualifiedName(headerMatch[1] ?? '');
   if (tableName === '') return;
 
   const actions = splitTopLevel(headerMatch[2] ?? '', ',');
@@ -656,7 +705,9 @@ function parseAlterTableForeignKeys(
       .split(',')
       .map((c) => stripQuotes(c))
       .filter((c) => c !== '');
-    const { tableName: tgtTable } = splitQualifiedName(addMatch[2] ?? '');
+    const { schemaName: targetSchema, tableName: tgtTable } = splitQualifiedName(
+      addMatch[2] ?? '',
+    );
     const tgtCols = (addMatch[3] ?? 'id')
       .split(',')
       .map((c) => stripQuotes(c))
@@ -666,8 +717,10 @@ function parseAlterTableForeignKeys(
       const tc = tgtCols[k] ?? tgtCols[0] ?? 'id';
       if (sc !== undefined && tgtTable !== '') {
         foreignKeys.push({
+          sourceSchema: schemaName,
           sourceTable: tableName,
           sourceColumn: sc,
+          targetSchema,
           targetTable: tgtTable,
           targetColumn: tc,
         });
@@ -684,7 +737,7 @@ function parseCreateIndexStatement(stmt: string): ParsedIndex | null {
   if (match === null) return null;
 
   const unique = match[1] !== undefined && match[1].trim() !== '';
-  const { tableName } = splitQualifiedName(match[2] ?? '');
+  const { schemaName, tableName } = splitQualifiedName(match[2] ?? '');
   const cols = (match[3] ?? '')
     .split(',')
     .map((part) => {
@@ -694,7 +747,7 @@ function parseCreateIndexStatement(stmt: string): ParsedIndex | null {
     .filter((c) => c !== '');
 
   if (tableName === '' || cols.length === 0) return null;
-  return { tableName, columns: cols, unique };
+  return { schemaName, tableName, columns: cols, unique };
 }
 
 function rectsOverlap(a: Rect, b: Rect, pad: number): boolean {
@@ -786,6 +839,15 @@ export function syncSqlDdlToWorkspace(
     }
   }
 
+  // 同一 DDL 内若重复定义同名同 schema 的表，只保留最后一次定义（后者覆盖），
+  // 使一次同步内的行为确定，避免重复语句把多份列定义合并成一张混合表。
+  const parsedTableByKey = new Map<string, ParsedTable>();
+  for (const table of parsedTables) {
+    parsedTableByKey.set(tableMatchKey(table.schemaName, table.name), table);
+  }
+  parsedTables.length = 0;
+  parsedTables.push(...parsedTableByKey.values());
+
   // 构建已占用全局 ID 集合
   const usedGlobalIds = new Set<string>([
     nextWorkspace.config.id,
@@ -797,27 +859,30 @@ export function syncSqlDdlToWorkspace(
     ...Object.keys(nextWorkspace.views),
   ]);
 
-  // 索引目标数据库下已存在的表（按小写表名 -> TableEntity）
+  // 索引目标数据库下已存在的表（schema + 小写表名 -> TableEntity）
   // 优先精确匹配 parentId === databaseEntityId；若未指定数据库（''）或存在无父库表则复用同名表，杜绝重复扫描生成 _2/_3
-  const tableByLowerName = new Map<string, TableEntity>();
+  const tableByKey = new Map<string, TableEntity>();
   const targetParentId = databaseEntityId.trim() === '' ? undefined : databaseEntityId;
   for (const entity of Object.values(nextWorkspace.model.entities)) {
     if (entity.kind === 'table' && entity.parentId === targetParentId) {
-      tableByLowerName.set(entity.name.toLowerCase(), entity);
+      tableByKey.set(tableMatchKey(entity.spec?.schemaName, entity.name), entity);
     }
   }
   for (const entity of Object.values(nextWorkspace.model.entities)) {
-    if (entity.kind === 'table' && !tableByLowerName.has(entity.name.toLowerCase())) {
+    if (entity.kind !== 'table') continue;
+    const key = tableMatchKey(entity.spec?.schemaName, entity.name);
+    if (!tableByKey.has(key)) {
       if (targetParentId === undefined || entity.parentId === undefined) {
-        tableByLowerName.set(entity.name.toLowerCase(), entity);
+        tableByKey.set(key, entity);
       }
     }
   }
 
   // 把 CREATE INDEX 合并到刚解析的 ParsedTable 或已有表中
   for (const idx of parsedIndexes) {
+    const idxKey = tableMatchKey(idx.schemaName, idx.tableName);
     const targetParsed = parsedTables.find(
-      (t) => t.name.toLowerCase() === idx.tableName.toLowerCase(),
+      (t) => tableMatchKey(t.schemaName, t.name) === idxKey,
     );
     if (targetParsed !== undefined) {
       if (idx.columns.length === 1 && idx.columns[0] !== undefined) {
@@ -835,7 +900,7 @@ export function syncSqlDdlToWorkspace(
     }
 
     // 针对已存在但本次 SQL 仅追加了 CREATE INDEX 的表
-    const existingTable = tableByLowerName.get(idx.tableName.toLowerCase());
+    const existingTable = resolveExistingTable(tableByKey, idx.schemaName, idx.tableName);
     if (existingTable !== undefined) {
       if (idx.columns.length === 1 && idx.columns[0] !== undefined) {
         const member = existingTable.members?.find(
@@ -862,47 +927,67 @@ export function syncSqlDdlToWorkspace(
   const updatedTables: string[] = [];
 
   for (const parsed of parsedTables) {
-    const lowerName = parsed.name.toLowerCase();
-    const existing = tableByLowerName.get(lowerName);
+    const parsedKey = tableMatchKey(parsed.schemaName, parsed.name);
+    const existing = resolveExistingTable(tableByKey, parsed.schemaName, parsed.name);
 
     if (existing !== undefined) {
-      // 非破坏性更新：复用原 Entity.id、原字段 id 与原视图坐标
+      // 非破坏性更新：复用原 Entity.id、原字段 id 与原视图坐标。
+      // 成员采用增量合并：本次 DDL 列出的列原地更新类型/nullable/default 等属性，
+      // 新列追加，本次 DDL 未列出的旧列保留（绝不删除），避免旧 memberId 的 FK 悬空。
       const existingMembers = existing.members ?? [];
-      const existingByName = new Map<string, EntityMember>();
-      const usedMemberIds = new Set<string>(existingMembers.map((m) => m.id));
-      for (const m of existingMembers) {
-        existingByName.set(m.name.toLowerCase(), m);
+      const originalNames = new Set(existingMembers.map((m) => m.name.toLowerCase()));
+      const parsedByName = new Map<string, ParsedColumn>();
+      for (const col of parsed.columns) {
+        parsedByName.set(col.name.toLowerCase(), col);
       }
 
-      const tableSlug = sanitizeSlug(parsed.name).slice(0, 12);
-      const nextMembers: EntityMember[] = parsed.columns.map((col) => {
-        const prevMember = existingByName.get(col.name.toLowerCase());
-        const memberId =
-          prevMember !== undefined
-            ? prevMember.id
-            : makeUniqueValidId(`col_${tableSlug}_`, sanitizeSlug(col.name), usedMemberIds);
-        usedMemberIds.add(memberId);
+      const nextMembers: EntityMember[] = existingMembers.map((member) => {
+        const parsedCol = parsedByName.get(member.name.toLowerCase());
+        if (parsedCol === undefined) return member;
 
-        const nextMember: EntityMember = {
+        member.name = parsedCol.name;
+        member.kind = 'column';
+        member.dataType = parsedCol.dataType;
+        if (parsedCol.constraints.length > 0) {
+          member.constraints = [...parsedCol.constraints];
+        } else {
+          delete member.constraints;
+        }
+        if (parsedCol.defaultValue !== undefined) {
+          member.defaultValue = parsedCol.defaultValue;
+        } else {
+          delete member.defaultValue;
+        }
+        // sensitive / description / contractRef 等既有标注保持不变
+        return member;
+      });
+
+      const tableSlug = sanitizeSlug(parsed.name).slice(0, 12);
+      const usedMemberIds = new Set<string>(existingMembers.map((m) => m.id));
+      for (const col of parsed.columns) {
+        const lowerColName = col.name.toLowerCase();
+        if (originalNames.has(lowerColName)) continue;
+        const memberId = makeUniqueValidId(
+          `col_${tableSlug}_`,
+          sanitizeSlug(col.name),
+          usedMemberIds,
+        );
+        usedMemberIds.add(memberId);
+        const member: EntityMember = {
           id: memberId,
           name: col.name,
           kind: 'column',
           dataType: col.dataType,
         };
         if (col.constraints.length > 0) {
-          nextMember.constraints = [...col.constraints];
+          member.constraints = [...col.constraints];
         }
         if (col.defaultValue !== undefined) {
-          nextMember.defaultValue = col.defaultValue;
+          member.defaultValue = col.defaultValue;
         }
-        if (prevMember?.sensitive === true) {
-          nextMember.sensitive = true;
-        }
-        if (prevMember?.description !== undefined) {
-          nextMember.description = prevMember.description;
-        }
-        return nextMember;
-      });
+        nextMembers.push(member);
+        originalNames.add(lowerColName);
+      }
 
       const nextSpec: Partial<TableSpec> = {
         ...existing.spec,
@@ -973,7 +1058,7 @@ export function syncSqlDdlToWorkspace(
     }
 
     nextWorkspace.model.entities[tableId] = newTable;
-    tableByLowerName.set(lowerName, newTable);
+    tableByKey.set(parsedKey, newTable);
     addedTables.push(parsed.name);
 
     if (erView !== undefined) {
@@ -985,8 +1070,8 @@ export function syncSqlDdlToWorkspace(
   // 合并外键关系（foreign_key）
   let addedForeignKeys = 0;
   for (const fk of parsedForeignKeys) {
-    const srcTable = tableByLowerName.get(fk.sourceTable.toLowerCase());
-    const tgtTable = tableByLowerName.get(fk.targetTable.toLowerCase());
+    const srcTable = tableByKey.get(tableMatchKey(fk.sourceSchema, fk.sourceTable));
+    const tgtTable = tableByKey.get(tableMatchKey(fk.targetSchema, fk.targetTable));
     if (srcTable === undefined || tgtTable === undefined) continue;
 
     const srcMember = srcTable.members?.find(

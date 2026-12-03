@@ -99,7 +99,7 @@ export function sanitizeExportFilename(raw: string, fallback = 'diagram'): strin
     .replace(/\s+/g, '-')
     .replace(/-+/g, '-')
     .replace(/^[-.]+|[-.]+$/g, '');
-  return cleaned === '' ? fallback : cleaned.slice(0, 80);
+  return cleaned === '' ? fallback : truncateByCodePoints(cleaned, 80);
 }
 
 export interface ExportedSvgDocument {
@@ -117,9 +117,21 @@ function escapeXml(raw: string): string {
     .replace(/'/g, '&apos;');
 }
 
+/**
+ * 按 Unicode 码点安全截断（emoji / 生僻字等代理对绝不从中间切断），
+ * 超长时在末尾追加省略号 `…`，返回值仍是合法 UTF-16 字符串。
+ */
+export function truncateByCodePoints(text: string, maxLen: number): string {
+  const limit = Math.max(0, Math.floor(maxLen));
+  if (limit === 0) return '';
+  const codePoints = Array.from(text);
+  if (codePoints.length <= limit) return text;
+  if (limit === 1) return '…';
+  return `${codePoints.slice(0, limit - 1).join('')}…`;
+}
+
 function truncate(text: string, maxLen: number): string {
-  if (text.length <= maxLen) return text;
-  return `${text.slice(0, Math.max(1, maxLen - 1))}…`;
+  return truncateByCodePoints(text, maxLen);
 }
 
 function getEdgeStroke(kind: RelationKind, theme: ExportTheme): string {

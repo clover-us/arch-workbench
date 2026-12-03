@@ -204,13 +204,17 @@ export class TauriNativeFsTransport implements NativeFsTransport {
   public async downloadAndRunInstaller(
     downloadUrl: string,
     fileName: string,
-    expectedSha256?: string | null,
+    expectedSha256: string,
     expectedSize?: number | null,
   ): Promise<void> {
+    const normalized = expectedSha256.trim().toLowerCase();
+    if (!/^[a-f0-9]{64}$/.test(normalized)) {
+      throw new Error('安装包 SHA-256 校验值缺失或格式非法，已拒绝自动安装');
+    }
     await this.getInternals().invoke('arch_download_and_run_installer', {
       downloadUrl,
       fileName,
-      expectedSha256: expectedSha256 ?? null,
+      expectedSha256: normalized,
       expectedSize: expectedSize ?? null,
     });
   }

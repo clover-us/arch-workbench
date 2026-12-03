@@ -434,7 +434,14 @@ export function createVersioningActions(
       }));
 
       try {
-        await get().flushPersistNow();
+        const flushed = await get().flushPersistNow();
+        if (!flushed.ok) {
+          const error = `保存版本前写盘失败：${flushed.error ?? '未知错误'}`;
+          set((prev) => ({
+            versionHistory: { ...prev.versionHistory, busy: false, error, notice: null },
+          }));
+          return { ok: false, error };
+        }
         const latest = get();
         if (latest.validationReport.hasHardErrors) {
           const error =
@@ -564,7 +571,10 @@ export function createVersioningActions(
       }));
 
       try {
-        await get().flushPersistNow();
+        const flushed = await get().flushPersistNow();
+        if (!flushed.ok) {
+          throw new Error(`回退版本前写盘失败：${flushed.error ?? '未知错误'}`);
+        }
         const state = get();
         const isNativeGit =
           state.storageMode === 'native' &&

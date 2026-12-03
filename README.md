@@ -58,7 +58,7 @@ npm install
 npm run typecheck   # TypeScript 严格模式检查
 npm run build:mcp   # 构建单文件 dist-mcp/arch-mcp-server.mjs
 npm run build:cli   # 构建单文件 dist-cli/arch-cli.mjs
-npm test            # 运行全部 26 套测试（121 项用例，含空白多画布初始化、跨视图自动挂载联动、多域时序树与泳道分组、防重叠落位、边标签防穿线、单/多业务域隔离自动布局、L1 一步入 L2、Visual Diff、版本回退、嵌套时序片段、视图实时同步、规则引擎、CLI 与 MCP stdio E2E）
+npm test            # 运行全部 34 套测试（187 项用例，含空白多画布初始化、跨视图自动挂载联动、多域时序树与泳道分组、防重叠落位、边标签防穿线、单/多业务域隔离自动布局、L1 一步入 L2、Visual Diff、版本回退、嵌套时序片段、视图实时同步、规则引擎、CLI 与 MCP stdio E2E）
 npm run test:e2e    # 运行 Playwright 真实浏览器关键路径 UI E2E 回归套件（0 控制台错误/警告）
 npm run dev         # 启动前端开发服务器 (http://localhost:5173)
 ```
@@ -98,12 +98,12 @@ arch-workbench/
 │   │   ├── schema/          # 强类型契约、常量、种子数据与项目模板
 │   │   ├── engine/          # 校验器、确定性序列化、投影、A* 路由、DDL 同步、资产导入与漂移检测
 │   │   ├── storage/         # VirtualFsAdapter 与 NativeFsAdapter
-│   │   └── mcp/             # MCP JSON-RPC 2.0 协议、工具定义与 21 工具纯 TS 内核
+│   │   └── mcp/             # MCP JSON-RPC 2.0 协议、工具定义与 24 工具纯 TS 内核
 │   ├── mcp/                 # Node.js stdio 运行时宿主与共享事件循环
-│   ├── cli/                 # 零依赖独立 arch CLI（13 子命令、Git Diff 加载与 SVG 光栅化）
+│   ├── cli/                 # 零依赖独立 arch CLI（15 子命令、Git Diff 加载与 SVG 光栅化）
 │   ├── store/               # Zustand 双轨状态管理与原子 PatchOp 指令总线
 │   ├── components/          # 全屏 SVG 画布、左侧导航与组件库、项目主页、浮层检查器与底部抽屉
-│   └── tests/               # 23 套自动化单元与集成/E2E 测试（102 项用例）
+│   └── tests/               # 34 套自动化单元与集成/E2E 测试（187 项用例）
 ├── src-tauri/               # Tauri 2.0 纯 Rust 桌面宿主（notify + sha2 + rfd + NSIS/WiX 定制）
 ├── src-installer/           # 无边框现代 Windows 安装/卸载程序（白名单安全卸载）
 └── docs/                    # 演进路线图与架构决策记录（ADR）

@@ -33,7 +33,12 @@ import type { EntityKind, FlowLoopKind, FlowStepLoop, RelationKind } from '../..
 import { shouldSilenceGlobalShortcut } from '../../store/commandSearch';
 import { useWorkspaceStore } from '../../store/useWorkspaceStore';
 import { getZoomFactorForSensitivity } from '../../utils/appPreferences';
-import { computeVisibleCanvasRect, computeWheelViewportUpdate } from './canvasHelpers';
+import {
+  computeVisibleCanvasRect,
+  computeWheelViewportUpdate,
+  getCanvasOverlayLeftInsetPx,
+  getCanvasSafeAreaCenterOffsetPx,
+} from './canvasHelpers';
 
 interface SequenceViewCanvasProps {
   onFitViewRef?: React.MutableRefObject<(() => void) | null>;
@@ -748,6 +753,33 @@ export function SequenceViewCanvas({
     moved: boolean;
   } | null>(null);
 
+  // 平移期间不写 store：viewport 通过 ref 镜像，直接改根 <g> 的 transform 与网格 pattern 的 x/y，
+  // 松手时一次性提交，避免 60fps setViewport 导致整棵步骤卡片树重渲。
+  const viewportRef = useRef(viewport);
+  viewportRef.current = viewport;
+  const viewportRootRef = useRef<SVGGElement | null>(null);
+  const gridPatternRef = useRef<SVGPatternElement | null>(null);
+  const pendingPanViewportRef = useRef<{ x: number; y: number; zoom: number } | null>(null);
+
+  const applyPanToDom = useCallback((next: { x: number; y: number; zoom: number }): void => {
+    const root = viewportRootRef.current;
+    if (root !== null) {
+      root.setAttribute('transform', `translate(${next.x}, ${next.y}) scale(${next.zoom})`);
+    }
+    const grid = gridPatternRef.current;
+    if (grid !== null) {
+      const gridSize = 20 * next.zoom;
+      grid.setAttribute('x', String(((next.x % gridSize) + gridSize) % gridSize));
+      grid.setAttribute('y', String(((next.y % gridSize) + gridSize) % gridSize));
+    }
+  }, []);
+
+  // 若拖拽期间发生无关重渲（React 会用 store 旧 viewport 覆写 transform），这里把待提交平移重新贴回 DOM
+  useEffect(() => {
+    const pending = pendingPanViewportRef.current;
+    if (pending !== null) applyPanToDom(pending);
+  });
+
   const fitSequenceView = useCallback(() => {
     if (layout === null) return;
     const vw = typeof window !== 'undefined' ? window.innerWidth : 1280;
@@ -935,12 +967,12 @@ export function SequenceViewCanvas({
         pointerId: e.pointerId,
         startX: e.clientX,
         startY: e.clientY,
-        originX: viewport.x,
-        originY: viewport.y,
+        originX: viewportRef.current.x,
+        originY: viewportRef.current.y,
         moved: false,
       };
     },
-    [viewport.x, viewport.y],
+    [],
   );
 
   const handlePointerMove = useCallback(
@@ -1151,13 +1183,25 @@ export function SequenceViewCanvas({
       const dx = e.clientX - pan.startX;
       const dy = e.clientY - pan.startY;
       if (Math.abs(dx) > 3 || Math.abs(dy) > 3) pan.moved = true;
-      setViewport(viewportKey, {
+      const nextViewport = {
         x: pan.originX + dx,
         y: pan.originY + dy,
-        zoom: viewport.zoom,
-      });
+        zoom: viewportRef.current.zoom,
+      };
+      pendingPanViewportRef.current = nextViewport;
+      // 仅改 DOM transform：不触发 React 状态更新，步骤卡片列表保持零重建
+      applyPanToDom(nextViewport);
     },
-    [layout?.lifelines, layout?.messages, setViewport, viewport.x, viewport.y, viewport.zoom, viewportKey],
+    [
+      applyPanToDom,
+      layout?.lifelines,
+      layout?.messages,
+      setViewport,
+      viewport.x,
+      viewport.y,
+      viewport.zoom,
+      viewportKey,
+    ],
   );
 
   const handlePointerUp = useCallback(
@@ -1307,6 +1351,15 @@ export function SequenceViewCanvas({
       if (e.currentTarget.hasPointerCapture(e.pointerId)) {
         e.currentTarget.releasePointerCapture(e.pointerId);
       }
+      const pendingPan = pendingPanViewportRef.current;
+      pendingPanViewportRef.current = null;
+      if (pan.moved && pendingPan !== null) {
+        // 拖拽结束一次性提交（仅一次整树重渲），最终 store 值与逐帧 setViewport 完全一致
+        setViewport(viewportKey, pendingPan);
+      } else {
+        // 未越过阈值：把 DOM 恢复为 store 中的真实值，避免 1~3px 的视觉残留
+        applyPanToDom(viewportRef.current);
+      }
       if (!pan.moved) {
         clearSelection();
       }
@@ -1314,18 +1367,24 @@ export function SequenceViewCanvas({
     [
       activeView?.kind,
       addSequenceMessageBetween,
+      applyPanToDom,
       clearSelection,
       isTransientPreview,
       layout,
       reorderFlowSteps,
       resolvedFlow,
       resolvedFlowId,
+      setViewport,
       updateActiveView,
+      viewportKey,
     ],
   );
 
   const handlePointerCancel = useCallback(() => {
     panRef.current = null;
+    pendingPanViewportRef.current = null;
+    // 取消平移时把 DOM transform 回滚到 store 中的真实 viewport（与 React 渲染值一致）
+    applyPanToDom(viewportRef.current);
     connectRef.current = null;
     connectGhostRef.current = null;
     setConnectGhost(null);
@@ -1336,7 +1395,7 @@ export function SequenceViewCanvas({
     lifelineReorderGhostRef.current = null;
     setLifelineReorderGhost(null);
     frameDragRef.current = null;
-  }, []);
+  }, [applyPanToDom]);
 
   // 原生 non-passive wheel 监听，消除 Chromium/WebView2 passive listener 控制台警告
   const seqWheelStateRef = useRef({
@@ -1494,6 +1553,7 @@ export function SequenceViewCanvas({
       >
         <defs>
           <pattern
+            ref={gridPatternRef}
             id="seq-dot-grid"
             width={scaledGrid}
             height={scaledGrid}
@@ -1535,7 +1595,10 @@ export function SequenceViewCanvas({
         )}
 
         {layout !== null && layout.lifelines.length > 0 && (
-          <g transform={`translate(${viewport.x}, ${viewport.y}) scale(${viewport.zoom})`}>
+          <g
+            ref={viewportRootRef}
+            transform={`translate(${viewport.x}, ${viewport.y}) scale(${viewport.zoom})`}
+          >
             {/* 顶部链路标题与触发入口摘要 */}
             <g transform="translate(72, 16)">
               <text
@@ -4010,7 +4073,7 @@ export function SequenceViewCanvas({
       {!zenMode && flowCallStack.length > 0 && resolvedFlow !== undefined && (
         <div
           data-testid="sequence-callstack-breadcrumb"
-          style={{ left: `${leftNavOpen ? 320 : 56}px` }}
+          style={{ left: `${getCanvasOverlayLeftInsetPx({ leftNavOpen, zenMode })}px` }}
           className={`fixed top-[52px] z-[28] flex max-w-[min(520px,calc(100vw-360px))] select-none items-center gap-1 rounded-full border px-3 py-1 font-mono text-[10.5px] shadow-md backdrop-blur-xl transition-[left] duration-150 ${
             isDark
               ? 'border-teal-500/35 bg-[#111827]/95 text-slate-200'
@@ -4049,7 +4112,10 @@ export function SequenceViewCanvas({
       {!zenMode && (layout === null || layout.lifelines.length === 0) && (
         <div
           style={{
-            left: leftNavOpen ? 'calc(50% + 132px)' : '50%',
+            // 与 ArchCanvas 空态卡同口径：132px 是旧面板中心，安全区中心应为 (44+264)/2 = 154px
+            left: leftNavOpen
+              ? `calc(50% + ${getCanvasSafeAreaCenterOffsetPx({ leftNavOpen, zenMode })}px)`
+              : '50%',
           }}
           className={`fixed top-1/2 z-20 w-96 -translate-x-1/2 -translate-y-1/2 rounded-2xl border p-5 text-center backdrop-blur-xl shadow-2xl transition-[left] ${
             isDark

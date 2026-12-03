@@ -480,8 +480,12 @@ export function formatPreChangeBriefMarkdown(
   if (brief.flows.length > 0) {
     lines.push('', '## Impacted Business Flows');
     for (const f of brief.flows) {
+      const stepLabel =
+        f.matchedStepOrders.length === 0
+          ? '#1（未命名步骤）'
+          : f.matchedStepOrders.map((order) => `#${order}`).join(', ');
       lines.push(
-        `- \`${f.flowId}\` **${f.name}** [${f.criticality ?? 'P1'}] — steps #${f.matchedStepOrders.join(', #')}${f.touchesEntryPoint ? ' (entryPoint)' : ''}`,
+        `- \`${f.flowId}\` **${f.name}** [${f.criticality ?? 'P1'}] — steps ${stepLabel}${f.touchesEntryPoint ? ' (entryPoint)' : ''}`,
       );
     }
   }

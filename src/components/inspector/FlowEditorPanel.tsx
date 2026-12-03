@@ -20,6 +20,7 @@ import type {
   FlowStepLoop,
 } from '../../core/schema/types';
 import { useWorkspaceStore } from '../../store/useWorkspaceStore';
+import { isImeComposing } from '../../utils/ime';
 
 /**
  * 外层薄壳：未打开链路编辑器或处于 Zen 模式时零订阅 workspace、零重算关系列表。
@@ -93,11 +94,14 @@ function FlowEditorPanelContent({ activeFlowId }: { activeFlowId: string }) {
   const [draggingStepIdx, setDraggingStepIdx] = useState<number | null>(null);
   const [dragOverStepIdx, setDragOverStepIdx] = useState<number | null>(null);
   const [copiedId, setCopiedId] = useState(false);
+  const [copyError, setCopyError] = useState(false);
   const [confirmDeleteFlow, setConfirmDeleteFlow] = useState(false);
 
   const flow = workspace.model.flows[activeFlowId];
   const [nameDraft, setNameDraft] = useState<string>(flow?.name ?? '');
   const nameInputFocusedRef = useRef(false);
+  // Esc 取消后 onBlur 仍会触发一次，必须用一次性标记跳过提交，避免旧草稿回写
+  const nameInputCanceledRef = useRef(false);
 
   useEffect(() => {
     if (!nameInputFocusedRef.current && flow !== undefined) {
@@ -108,6 +112,8 @@ function FlowEditorPanelContent({ activeFlowId }: { activeFlowId: string }) {
   useEffect(() => {
     setConfirmDeleteFlow(false);
     setCopiedId(false);
+    setCopyError(false);
+    nameInputCanceledRef.current = false;
   }, [activeFlowId]);
 
   const relationOptions = useMemo(() => {
@@ -209,11 +215,25 @@ function FlowEditorPanelContent({ activeFlowId }: { activeFlowId: string }) {
               <button
                 type="button"
                 onClick={() => {
-                  if (typeof navigator !== 'undefined' && navigator.clipboard !== undefined) {
-                    void navigator.clipboard.writeText(flow.id);
-                    setCopiedId(true);
-                    window.setTimeout(() => setCopiedId(false), 1400);
-                  }
+                  void (async () => {
+                    try {
+                      if (
+                        typeof navigator === 'undefined' ||
+                        navigator.clipboard === undefined
+                      ) {
+                        throw new Error('Clipboard API unavailable');
+                      }
+                      // 仅 await 成功后才提示「已复制」，失败明确提示
+                      await navigator.clipboard.writeText(flow.id);
+                      setCopyError(false);
+                      setCopiedId(true);
+                      window.setTimeout(() => setCopiedId(false), 1400);
+                    } catch {
+                      setCopiedId(false);
+                      setCopyError(true);
+                      window.setTimeout(() => setCopyError(false), 1800);
+                    }
+                  })();
                 }}
                 className={`inline-flex max-w-[160px] items-center gap-1 rounded-md px-1.5 py-0.5 font-mono text-[10.5px] transition ${
                   isDark ? 'hover:bg-white/10' : 'hover:bg-slate-200/70'
@@ -221,7 +241,9 @@ function FlowEditorPanelContent({ activeFlowId }: { activeFlowId: string }) {
                 title={`点击复制链路 ID：${flow.id}`}
               >
                 <span className="truncate">{flow.id}</span>
-                {copiedId ? (
+                {copyError ? (
+                  <span className="shrink-0 text-[9px] font-medium text-rose-400">复制失败</span>
+                ) : copiedId ? (
                   <Check className="h-2.5 w-2.5 shrink-0 text-emerald-400" />
                 ) : (
                   <Copy className="h-2.5 w-2.5 shrink-0 opacity-60" />
@@ -296,6 +318,7 @@ function FlowEditorPanelContent({ activeFlowId }: { activeFlowId: string }) {
               value={nameDraft}
               onFocus={() => {
                 nameInputFocusedRef.current = true;
+                nameInputCanceledRef.current = false;
               }}
               onChange={(e) => {
                 const v = e.target.value;
@@ -306,6 +329,12 @@ function FlowEditorPanelContent({ activeFlowId }: { activeFlowId: string }) {
               }}
               onBlur={() => {
                 nameInputFocusedRef.current = false;
+                if (nameInputCanceledRef.current) {
+                  // Esc 已取消：跳过本次 blur 提交，并把草稿恢复为已保存名称
+                  nameInputCanceledRef.current = false;
+                  setNameDraft(flow.name);
+                  return;
+                }
                 const trimmed = nameDraft.trim();
                 if (trimmed === '') {
                   setNameDraft(flow.name);
@@ -314,9 +343,12 @@ function FlowEditorPanelContent({ activeFlowId }: { activeFlowId: string }) {
                 }
               }}
               onKeyDown={(e) => {
+                // 输入法组词确认/取消不触发提交或 Esc 取消
+                if (isImeComposing(e)) return;
                 if (e.key === 'Enter') {
                   e.currentTarget.blur();
                 } else if (e.key === 'Escape') {
+                  nameInputCanceledRef.current = true;
                   setNameDraft(flow.name);
                   e.currentTarget.blur();
                 }

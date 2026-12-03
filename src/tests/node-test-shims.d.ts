@@ -1,5 +1,7 @@
 interface NodeReadableStream {
   on(event: string, listener: (...args: unknown[]) => void): this;
+  pause(): void;
+  resume(): void;
 }
 
 interface NodeWritableStream {

@@ -2,6 +2,7 @@ import { useMemo, useState } from 'react';
 import { GripVertical, Route, UserPlus } from 'lucide-react';
 import { getViewRuleProfile } from '../../../core/engine/viewRules';
 import type { EntityKind } from '../../../core/schema/types';
+import { isImeComposing } from '../../../utils/ime';
 import {
   useWorkspaceStore,
   type EntityCreationPreset,
@@ -302,7 +303,9 @@ export function PaletteTabPane({
                           <div
                             key={preset.id}
                             data-testid={`palette-preset-${preset.id}`}
+                            role="button"
                             tabIndex={0}
+                            aria-label={`创建 ${preset.title}`}
                             draggable
                             onMouseEnter={() => setHoveredDetail(detail)}
                             onFocus={() => setFocusedDetail(detail)}
@@ -323,6 +326,13 @@ export function PaletteTabPane({
                               e.dataTransfer.effectAllowed = 'copy';
                             }}
                             onClick={() => {
+                              setFocusedDetail(detail);
+                              handlePresetCreate(preset);
+                            }}
+                            onKeyDown={(e) => {
+                              if (isImeComposing(e)) return;
+                              if (e.key !== 'Enter' && e.key !== ' ') return;
+                              e.preventDefault();
                               setFocusedDetail(detail);
                               handlePresetCreate(preset);
                             }}

@@ -470,6 +470,8 @@ export type DiagnosticSeverity = 'error' | 'warning';
 export type DiagnosticCode =
   | 'E_SCHEMA_VERSION'
   | 'E_YAML_SYNTAX'
+  | 'E_YAML_EMPTY'
+  | 'E_YAML_SHAPE'
   | 'E_INVALID_ID'
   | 'E_DUPLICATE_ID'
   | 'E_PARENT_CYCLE'

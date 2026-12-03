@@ -21,6 +21,7 @@ import {
   downloadDualThemePng,
   downloadDualThemeSvg,
 } from '../../utils/exportDownload';
+import { isImeComposing } from '../../utils/ime';
 
 interface CommandPaletteProps {
   onFitView: () => void;
@@ -339,6 +340,8 @@ function CommandPaletteDialog({ onFitView }: CommandPaletteProps) {
             value={query}
             onChange={(e) => setQuery(e.target.value)}
             onKeyDown={(e) => {
+              // 输入法组词中的 Enter 用于确认候选词，绝不能执行命令（命令含删除/重排）
+              if (isImeComposing(e)) return;
               if (e.key === 'Escape') {
                 e.preventDefault();
                 e.stopPropagation();

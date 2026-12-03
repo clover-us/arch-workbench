@@ -1,4 +1,5 @@
 import type React from 'react';
+import { useEffect, useState } from 'react';
 import {
   AlertTriangle,
   ArrowDownRight,
@@ -297,6 +298,12 @@ export function CanvasContextMenus({
   const selectEdge = useWorkspaceStore((s) => s.selectEdge);
   const toggleEdgeHidden = useWorkspaceStore((s) => s.toggleEdgeHidden);
   const deleteRelationsFromModel = useWorkspaceStore((s) => s.deleteRelationsFromModel);
+
+  // 永久删除实体需二次确认；菜单关闭/切换到其他实体时清除确认态
+  const [confirmPermanentEntityId, setConfirmPermanentEntityId] = useState<string | null>(null);
+  useEffect(() => {
+    setConfirmPermanentEntityId(null);
+  }, [entityContextMenu?.entityId]);
 
   const vw = typeof window !== 'undefined' ? window.innerWidth : 1280;
   const vh = typeof window !== 'undefined' ? window.innerHeight : 800;
@@ -910,13 +917,27 @@ export function CanvasContextMenus({
             <button
               type="button"
               onClick={() => {
+                if (confirmPermanentEntityId !== entity.id) {
+                  setConfirmPermanentEntityId(entity.id);
+                  return;
+                }
                 deleteEntityFromModel(entity.id);
+                setConfirmPermanentEntityId(null);
                 setEntityContextMenu(null);
               }}
               className="flex w-full items-center gap-2 rounded-lg px-2.5 py-1.5 text-left text-rose-400 transition hover:bg-rose-500/15"
+              title={
+                confirmPermanentEntityId === entity.id
+                  ? '再次点击确认：从模型永久删除，删除后不可撤销'
+                  : '从模型永久删除（需二次确认）'
+              }
             >
               <Trash2 className="h-3.5 w-3.5" />
-              <span>从模型永久删除</span>
+              <span>
+                {confirmPermanentEntityId === entity.id
+                  ? '确认永久删除（不可撤销）'
+                  : '从模型永久删除'}
+              </span>
             </button>
           </div>
         );
