@@ -1,6 +1,6 @@
 {
   "name": "arch-workbench",
-  "version": "0.17.11",
+  "version": "0.18.0",
   "private": true,
   "type": "module",
   "bin": {
