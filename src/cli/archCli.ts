@@ -1117,21 +1117,61 @@ async function cmdInit(parsed: ParsedFlags): Promise<number> {
 
   const files = serializeWorkspace(initialWorkspace);
   const writtenFiles: string[] = [];
-  for (const [relPath, content] of Object.entries(files).sort(([a], [b]) => (a < b ? -1 : a > b ? 1 : 0))) {
-    const outPath = path.join(archDir, relPath);
-    fs.mkdirSync(path.dirname(outPath), { recursive: true });
-    fs.writeFileSync(outPath, content, 'utf8');
-    writtenFiles.push(relPath);
+
+  // --force 覆盖既有工作区前先做目录级备份，避免误操作直接抹掉用户模型
+  let backupDir: string | null = null;
+  if (force && fs.existsSync(workspaceYamlPath)) {
+    const stamp = new Date().toISOString().replace(/[:.]/g, '-');
+    backupDir = `${archDir}.backup-${stamp}`;
+    fs.cpSync(archDir, backupDir, { recursive: true });
+  }
+
+  // 多文件写入以补偿事务提交：任一文件失败时逆序恢复已写文件，避免留下半个工作区
+  const previousContents = new Map<string, string | null>();
+  try {
+    for (const [relPath, content] of Object.entries(files).sort(([a], [b]) => (a < b ? -1 : a > b ? 1 : 0))) {
+      const outPath = path.join(archDir, relPath);
+      fs.mkdirSync(path.dirname(outPath), { recursive: true });
+      previousContents.set(outPath, fs.existsSync(outPath) ? fs.readFileSync(outPath, 'utf8') : null);
+      fs.writeFileSync(outPath, content, 'utf8');
+      writtenFiles.push(relPath);
+    }
+  } catch (error) {
+    const rollbackFailures: string[] = [];
+    for (const [outPath, previous] of Array.from(previousContents.entries()).reverse()) {
+      try {
+        if (previous === null) {
+          fs.rmSync(outPath, { force: true });
+        } else {
+          fs.writeFileSync(outPath, previous, 'utf8');
+        }
+      } catch {
+        rollbackFailures.push(path.relative(archDir, outPath));
+      }
+    }
+    const detail = error instanceof Error ? error.message : String(error);
+    const suffix =
+      rollbackFailures.length === 0
+        ? `已回滚 ${previousContents.size} 个文件到初始化前状态`
+        : `回滚未完全成功，需人工检查：${rollbackFailures.join('、')}`;
+    throw new Error(`初始化工作区写盘失败：${detail}（${suffix}）`, { cause: error });
   }
 
   if (asJson) {
     process.stdout.write(
-      `${JSON.stringify({ ok: true, archDir, workspaceId: wsId, name: rawName, writtenFiles }, null, 2)}\n`,
+      `${JSON.stringify(
+        { ok: true, archDir, workspaceId: wsId, name: rawName, writtenFiles, backupDir },
+        null,
+        2,
+      )}\n`,
     );
   } else {
+    const backupNote =
+      backupDir !== null ? `       已备份原工作区: ${backupDir}\n` : '';
     process.stdout.write(
       `[INIT] 已初始化标准 .arch/ 骨架: ${archDir}\n` +
         `       workspaceId: ${wsId} | name: ${rawName} | files: ${writtenFiles.length}\n` +
+        backupNote +
         `       下一步可运行: arch scan "${repoRoot}"\n`,
     );
   }

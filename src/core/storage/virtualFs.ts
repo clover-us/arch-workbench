@@ -10,6 +10,7 @@ import { validateWorkspace, type ValidateOptions } from '../engine/validator';
 import { WORKSPACE_FILE_PATHS } from '../schema/constants';
 import type { ValidationReport, WorkspaceState } from '../schema/types';
 import type { FileSnapshot, FileStatus, WorkspaceStorageAdapter } from './adapter';
+import { isManagedWorkspaceFilePath } from './managedWorkspaceFiles';
 
 function compareAscii(a: string, b: string): number {
   if (a < b) return -1;
@@ -290,7 +291,12 @@ export class VirtualFsAdapter implements WorkspaceStorageAdapter {
     }
 
     for (const existingPath of Array.from(this.currentFiles.keys()).sort(compareAscii)) {
-      if (serialized[existingPath] === undefined) {
+      // 与本地文件系统适配器保持一致：只清理序列化器托管文件，
+      // sources.yaml / staging / flows 分片等外部资产绝不在保存时被删除
+      if (
+        serialized[existingPath] === undefined &&
+        isManagedWorkspaceFilePath(existingPath)
+      ) {
         this.currentFiles.delete(existingPath);
         deletedPaths.push(existingPath);
       }

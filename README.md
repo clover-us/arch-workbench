@@ -28,7 +28,7 @@
 
 ### 3. Local-First 无边框原生桌面端（Tauri 2.0 + 纯 Rust 文件引擎）
 - **无边框沉浸窗口：** 移除系统原生白色标题栏，主页顶栏、工作台胶囊与 Zen 模式无缝融入拖拽、双击最大化/还原及关闭前自动落盘；内置多分辨率居中对齐应用图标。
-- 原生目录选择器直接打开任意代码仓库 `.arch/`（空目录自动一键初始化骨架）；Rust 侧实现 `notify` 150ms 防抖双向热重载 + **SHA-256 自写回声消除** + `tmp -> sync_all -> rename` 原子写盘 + Git 分支与 `HEAD` 行级 Diff。
+- 原生目录选择器直接打开任意代码仓库 `.arch/`（空目录自动一键初始化骨架）；Rust 侧实现 `notify` 150ms 防抖双向热重载 + **SHA-256 自写回声消除** + `tmp -> sync_all -> rename` 原子写盘 + **多文件保存失败逆序回滚**（回滚失败会显式列出需人工检查的路径）+ Git 分支与 `HEAD` 行级 Diff。
 - **项目主页导航与实时更新进度：** 支持本地仓库与多沙盒项目管理、置顶、归档、模板新建、独立资产导入弹窗、明暗双套孪生图标与 6 分区设置中心；支持 Rust 侧实时采集并推送新版本下载字节、百分比、下载速率与 SHA-256 校验阶段状态（设置页进度卡片 + 主页顶栏轻量进度胶囊）。
 
 ### 4. 真实工程资产摄取、候选模型 Staging 与持续漂移闭环
@@ -58,7 +58,7 @@ npm install
 npm run typecheck   # TypeScript 严格模式检查
 npm run build:mcp   # 构建单文件 dist-mcp/arch-mcp-server.mjs
 npm run build:cli   # 构建单文件 dist-cli/arch-cli.mjs
-npm test            # 运行全部 34 套测试（187 项用例，含空白多画布初始化、跨视图自动挂载联动、多域时序树与泳道分组、防重叠落位、边标签防穿线、单/多业务域隔离自动布局、L1 一步入 L2、Visual Diff、版本回退、嵌套时序片段、视图实时同步、规则引擎、CLI 与 MCP stdio E2E）
+npm test            # 运行全部 36 套测试（196 项用例，含空白多画布初始化、跨视图自动挂载联动、多域时序树与泳道分组、防重叠落位、边标签防穿线、单/多业务域隔离自动布局、L1 一步入 L2、Visual Diff、版本回退、嵌套时序片段、视图实时同步、规则引擎、CLI 与 MCP stdio E2E）
 npm run test:e2e    # 运行 Playwright 真实浏览器关键路径 UI E2E 回归套件（0 控制台错误/警告）
 npm run dev         # 启动前端开发服务器 (http://localhost:5173)
 ```
@@ -103,7 +103,7 @@ arch-workbench/
 │   ├── cli/                 # 零依赖独立 arch CLI（15 子命令、Git Diff 加载与 SVG 光栅化）
 │   ├── store/               # Zustand 双轨状态管理与原子 PatchOp 指令总线
 │   ├── components/          # 全屏 SVG 画布、左侧导航与组件库、项目主页、浮层检查器与底部抽屉
-│   └── tests/               # 34 套自动化单元与集成/E2E 测试（187 项用例）
+│   └── tests/               # 36 套自动化单元与集成/E2E 测试（196 项用例）
 ├── src-tauri/               # Tauri 2.0 纯 Rust 桌面宿主（notify + sha2 + rfd + NSIS/WiX 定制）
 ├── src-installer/           # 无边框现代 Windows 安装/卸载程序（白名单安全卸载）
 └── docs/                    # 演进路线图与架构决策记录（ADR）

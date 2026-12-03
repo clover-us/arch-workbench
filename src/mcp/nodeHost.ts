@@ -335,7 +335,17 @@ export class NodeMcpWorkspaceHost implements McpWorkspaceHost {
     } finally {
       fs.closeSync(fd);
     }
-    fs.renameSync(tmpPath, targetPath);
+    try {
+      fs.renameSync(tmpPath, targetPath);
+    } catch (err) {
+      // rename 失败时目标文件仍是旧内容，清理临时文件即可保证「要么旧、要么新」
+      try {
+        fs.unlinkSync(tmpPath);
+      } catch {
+        // ignore cleanup
+      }
+      throw err;
+    }
   }
 
   public async deleteWorkspaceFile(relativePath: string): Promise<void> {

@@ -15,6 +15,8 @@ import {
   sha256Hex,
   type WorkspaceWriteResult,
 } from './virtualFs';
+import { WriteJournal, type WriteJournalIo } from './writeJournal';
+import { isManagedWorkspaceFilePath } from './managedWorkspaceFiles';
 
 export type GitFileChangeKind = 'modified' | 'added' | 'deleted' | 'untracked';
 
@@ -102,29 +104,12 @@ export function normalizeArchRelativePath(rawPath: string): string {
   return segments.join('/');
 }
 
-const MANAGED_WORKSPACE_FILES: ReadonlySet<string> = new Set([
-  WORKSPACE_FILE_PATHS.WORKSPACE,
-  WORKSPACE_FILE_PATHS.ENTITIES,
-  WORKSPACE_FILE_PATHS.SCHEMAS,
-  WORKSPACE_FILE_PATHS.RELATIONS,
-  WORKSPACE_FILE_PATHS.FLOWS,
-  WORKSPACE_FILE_PATHS.ADRS,
-  WORKSPACE_FILE_PATHS.RULES,
-]);
-
 /**
  * 判定某路径是否由序列化器完全托管（因而允许在整份写盘时清理）。
  *
- * 只有 `.arch/` 下的「工作区/模型/规则/视图/环境覆盖层」这五类文件由应用独占生成；
- * `sources.yaml`、`staging/candidates.yaml`、`model/flows/*.yaml` 分片以及用户自建 YAML
- * 属于 CLI / MCP / 人工维护的资产，序列化器从不产出它们 —— 绝不能在保存时被删除。
+ * 实现集中在 `managedWorkspaceFiles.ts`，这里转出以保持既有导入路径稳定。
  */
-export function isManagedWorkspaceFilePath(normalizedPath: string): boolean {
-  if (MANAGED_WORKSPACE_FILES.has(normalizedPath)) return true;
-  if (/^views\/[^/]+\.view\.yaml$/.test(normalizedPath)) return true;
-  if (/^model\/overlays\/[^/]+\.yaml$/.test(normalizedPath)) return true;
-  return false;
-}
+export { isManagedWorkspaceFilePath } from './managedWorkspaceFiles';
 
 /**
  * v0.5 本地文件系统适配器（NativeFsAdapter）：
@@ -333,22 +318,11 @@ export class NativeFsAdapter implements WorkspaceStorageAdapter {
       }
     }
 
-    // 原子落盘：先登记 SHA-256 防回声表，再调用原子写盘
-    for (const [normPath, content] of changedEntries) {
-      const hash = sha256Hex(content);
-      const prevHash = this.lastWrittenHash.get(normPath);
-      this.lastWrittenHash.set(normPath, hash);
-      this.selfDeletedAt.delete(normPath);
-      try {
-        const res = await this.transport.writeFileAtomic(normPath, content);
-        this.lastWrittenHash.set(normPath, res.sha256 || hash);
-        this.currentFiles.set(normPath, content);
-      } catch (err) {
-        if (prevHash !== undefined) this.lastWrittenHash.set(normPath, prevHash);
-        else this.lastWrittenHash.delete(normPath);
-        throw err;
-      }
-    }
+    // 原子落盘：多文件以补偿事务方式提交，失败时回滚到保存前状态
+    await this.commitAtomicWrites(
+      changedEntries.map(([path, content]) => ({ path, content })),
+      [],
+    );
 
     // 同步更新 canonicalFiles，避免后续 writeWorkspace 比对过期规范化快照
     if (candidateFiles[WORKSPACE_FILE_PATHS.WORKSPACE] !== undefined) {
@@ -380,6 +354,7 @@ export class NativeFsAdapter implements WorkspaceStorageAdapter {
     const writtenPaths: string[] = [];
     const deletedPaths: string[] = [];
 
+    const pendingWrites: Array<{ path: string; content: string }> = [];
     for (const rawPath of Object.keys(serialized).sort(compareAscii)) {
       const nextContent = serialized[rawPath];
       if (nextContent === undefined) continue;
@@ -391,39 +366,102 @@ export class NativeFsAdapter implements WorkspaceStorageAdapter {
           : this.currentFiles.get(normPath) !== nextContent;
 
       if (hasSemanticOrLayoutChange) {
-        const hash = sha256Hex(nextContent);
-        this.lastWrittenHash.set(normPath, hash);
-        try {
-          const res = await this.transport.writeFileAtomic(normPath, nextContent);
-          this.lastWrittenHash.set(normPath, res.sha256 || hash);
-          this.currentFiles.set(normPath, nextContent);
-          this.canonicalFiles.set(normPath, nextContent);
-          writtenPaths.push(normPath);
-        } catch (err) {
-          this.lastWrittenHash.delete(normPath);
-          throw err;
-        }
+        pendingWrites.push({ path: normPath, content: nextContent });
       }
     }
 
+    const pendingDeletions: string[] = [];
     for (const existingPath of Array.from(this.currentFiles.keys()).sort(compareAscii)) {
       // 仅清理序列化器托管且已从工作区移除的文件；sources.yaml / staging / flows 分片等外部资产原样保留
       if (serialized[existingPath] === undefined && isManagedWorkspaceFilePath(existingPath)) {
-        this.selfDeletedAt.set(existingPath, Date.now());
-        try {
-          await this.transport.deleteFile(existingPath);
-        } catch (err) {
-          this.selfDeletedAt.delete(existingPath);
-          throw err;
-        }
-        this.currentFiles.delete(existingPath);
-        this.canonicalFiles.delete(existingPath);
-        this.lastWrittenHash.delete(existingPath);
-        deletedPaths.push(existingPath);
+        pendingDeletions.push(existingPath);
       }
     }
 
+    await this.commitAtomicWrites(pendingWrites, pendingDeletions);
+
+    writtenPaths.push(...pendingWrites.map((op) => op.path));
+    deletedPaths.push(...pendingDeletions);
+
     return { writtenPaths, deletedPaths, report, serialized };
+  }
+
+  /**
+   * 以「补偿事务」方式提交一次保存涉及的全部文件：先写入新内容，再删除被清理的托管文件。
+   * 任一文件失败都会按逆序把已落盘文件恢复为事务开始前的磁盘内容，并把内存快照退回旧状态，
+   * 使下一次保存能重新比对并纠正；回滚本身失败时会列出仍需人工检查的路径，绝不静默吞掉。
+   */
+  private async commitAtomicWrites(
+    writes: ReadonlyArray<{ path: string; content: string }>,
+    deletions: ReadonlyArray<string>,
+  ): Promise<void> {
+    if (writes.length === 0 && deletions.length === 0) return;
+
+    const previousFiles = new Map(this.currentFiles);
+    const previousCanonical = new Map(this.canonicalFiles);
+    const previousHashes = new Map(this.lastWrittenHash);
+    const previousSelfDeleted = new Map(this.selfDeletedAt);
+
+    const journal = new WriteJournal();
+    for (const op of writes) journal.record(op.path, previousFiles.get(op.path));
+    for (const path of deletions) journal.record(path, previousFiles.get(path));
+
+    try {
+      for (const op of writes) {
+        const hash = sha256Hex(op.content);
+        this.lastWrittenHash.set(op.path, hash);
+        this.selfDeletedAt.delete(op.path);
+        const res = await this.transport.writeFileAtomic(op.path, op.content);
+        this.lastWrittenHash.set(op.path, res.sha256 || hash);
+        this.currentFiles.set(op.path, op.content);
+        this.canonicalFiles.set(op.path, op.content);
+      }
+      for (const path of deletions) {
+        this.selfDeletedAt.set(path, Date.now());
+        await this.transport.deleteFile(path);
+        this.currentFiles.delete(path);
+        this.canonicalFiles.delete(path);
+        this.lastWrittenHash.delete(path);
+      }
+      return;
+    } catch (error) {
+      const io: WriteJournalIo = {
+        write: async (path, content) => {
+          const res = await this.transport.writeFileAtomic(path, content);
+          this.lastWrittenHash.set(path, res.sha256 || sha256Hex(content));
+        },
+        remove: async (path) => {
+          await this.transport.deleteFile(path);
+          this.lastWrittenHash.delete(path);
+        },
+      };
+      const failures = await journal.rollback(io);
+
+      this.restoreMap(this.currentFiles, previousFiles);
+      this.restoreMap(this.canonicalFiles, previousCanonical);
+      this.restoreMap(this.lastWrittenHash, previousHashes);
+      this.restoreMap(this.selfDeletedAt, previousSelfDeleted);
+
+      const detail = error instanceof Error ? error.message : String(error);
+      if (failures.length === 0) {
+        throw new Error(
+          `写盘失败，已将 ${journal.size} 个文件回滚到保存前状态：${detail}`,
+          { cause: error },
+        );
+      }
+      const failedPaths = failures.map((failure) => failure.path).join('、');
+      throw new Error(
+        `写盘失败，且回滚未完全成功：${failures.length}/${journal.size} 个文件需人工检查（${failedPaths}）：${detail}`,
+        { cause: error },
+      );
+    }
+  }
+
+  private restoreMap<K, V>(target: Map<K, V>, snapshot: Map<K, V>): void {
+    target.clear();
+    for (const [key, value] of snapshot.entries()) {
+      target.set(key, value);
+    }
   }
 
   /**
