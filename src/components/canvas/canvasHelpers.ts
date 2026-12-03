@@ -239,6 +239,8 @@ export interface CanvasPanelLayoutInput {
   zenMode: boolean;
   leftNavOpen: boolean;
   inspectorOpen: boolean;
+  /** 右侧详情抽屉实时宽度（未传时回退兼容默认 292px） */
+  inspectorWidth?: number;
   flowEditorOpen: boolean;
   drawerOpen: boolean;
   drawerHeight: number;
@@ -270,7 +272,7 @@ export function computeVisibleCanvasRect(
     : panels.flowEditorOpen
       ? 320
       : panels.inspectorOpen
-        ? 292
+        ? (panels.inspectorWidth ?? 292)
         : 0;
   const topInset = panels.zenMode ? 12 : 48;
   const bottomInset = panels.zenMode ? 12 : panels.drawerOpen ? panels.drawerHeight + 28 : 28;
@@ -295,9 +297,12 @@ export function computeVisibleCanvasRect(
 export function computeRightOverlayOffsetPx(opts: {
   flowEditorVisible: boolean;
   inspectorVisible: boolean;
+  inspectorWidth?: number;
 }): number {
   if (opts.flowEditorVisible) return 332;
-  if (opts.inspectorVisible) return 304;
+  if (opts.inspectorVisible) {
+    return opts.inspectorWidth !== undefined ? opts.inspectorWidth + 16 : 304;
+  }
   return 16;
 }
 

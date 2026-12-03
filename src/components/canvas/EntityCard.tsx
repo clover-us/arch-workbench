@@ -65,6 +65,23 @@ function truncate(text: string, maxLen: number): string {
   return `${text.slice(0, Math.max(1, maxLen - 1))}…`;
 }
 
+function estimateMonoTextWidthPx(text: string): number {
+  let w = 0;
+  for (const ch of text) {
+    w += ch.charCodeAt(0) > 0x2e7f ? 10 : 6.1;
+  }
+  return w;
+}
+
+function measureTechPill(raw: string): { label: string; width: number } {
+  const label = truncate(raw, 15);
+  const textW = estimateMonoTextWidthPx(label);
+  return {
+    label,
+    width: Math.min(116, Math.max(34, Math.ceil(textW + 14))),
+  };
+}
+
 function getEffectiveLod(viewLod: LodLevel, node: NodeProjection): LodLevel {
   if (node.lodOverride === 'compact') return 'macro';
   if (node.lodOverride === 'detail') return 'detail';
@@ -536,15 +553,27 @@ export const EntityCard = React.memo(function EntityCard({
                     {truncate(entity.spec.responsibility.trim(), 22)}
                   </text>
                 )}
-              {techBadges.map((tech, i) => {
-                const prevLen = i === 0 ? 0 : (techBadges[0]?.length ?? 0) * 6.4 + 20;
-                const pillW = Math.min(110, Math.max(46, tech.length * 6.4 + 14));
-                return (
-                  <g key={tech} transform={`translate(${prevLen}, 0)`}>
+              {(() => {
+                const drillReserve = hasDrillDown ? 56 : 0;
+                const maxBadgeRowW = Math.max(80, width - 28 - drillReserve);
+                const pillItems: Array<{ key: string; label: string; x: number; w: number }> = [];
+                let cursorX = 0;
+                for (let i = 0; i < techBadges.length; i++) {
+                  const raw = techBadges[i];
+                  if (raw === undefined) continue;
+                  const { label, width: pillW } = measureTechPill(raw);
+                  if (i > 0 && cursorX + pillW > maxBadgeRowW) break;
+                  const finalW = Math.min(pillW, maxBadgeRowW - cursorX);
+                  if (finalW < 26) break;
+                  pillItems.push({ key: `${raw}-${i}`, label, x: cursorX, w: finalW });
+                  cursorX += finalW + 6;
+                }
+                return pillItems.map((item) => (
+                  <g key={item.key} transform={`translate(${item.x}, 0)`}>
                     <rect
                       x={0}
                       y={0}
-                      width={pillW}
+                      width={item.w}
                       height={19}
                       rx={4}
                       fill={pillBg}
@@ -552,17 +581,18 @@ export const EntityCard = React.memo(function EntityCard({
                       strokeWidth={0.75}
                     />
                     <text
-                      x={7}
+                      x={item.w / 2}
                       y={12.5}
+                      textAnchor="middle"
                       fill={textSecondary}
                       fontSize={9.5}
                       className="font-mono"
                     >
-                      {truncate(tech, 15)}
+                      {item.label}
                     </text>
                   </g>
-                );
-              })}
+                ));
+              })()}
 
               {hasDrillDown && (() => {
                 const drillMeta =

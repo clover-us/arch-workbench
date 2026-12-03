@@ -383,6 +383,7 @@ export interface PaletteTemplateItem {
   kind: EntityKind;
   title: string;
   badge: string;
+  description: string;
   keywords: string;
   toneDark: {
     iconBg: string;
@@ -405,6 +406,7 @@ export const PALETTE_TEMPLATES: PaletteTemplateItem[] = [
     kind: 'service',
     title: '业务服务',
     badge: 'Service',
+    description: '承载核心业务逻辑的独立服务节点（微服务 / Worker）；支持声明接口成员并下钻 L3 内部模块视图。',
     keywords: 'service microservice go java api 微服务 业务服务',
     toneDark: {
       iconBg: 'bg-indigo-500/12',
@@ -425,6 +427,7 @@ export const PALETTE_TEMPLATES: PaletteTemplateItem[] = [
     kind: 'gateway',
     title: 'API 接入网关',
     badge: 'Gateway',
+    description: '系统统一流量入口，负责路由转发、认证鉴权（JWT / mTLS）与限流保护，通常位于架构最上游。',
     keywords: 'gateway ingress envoy nginx 网关 接入',
     toneDark: {
       iconBg: 'bg-cyan-500/12',
@@ -445,6 +448,7 @@ export const PALETTE_TEMPLATES: PaletteTemplateItem[] = [
     kind: 'database',
     title: 'PostgreSQL 数据库',
     badge: 'DB',
+    description: '关系型持久化存储容器；双击或在左侧数据视图展开 ER 模型，支持表结构建模与 SQL DDL 双向同步。',
     keywords: 'database postgres mysql sql db 数据库 存储',
     toneDark: {
       iconBg: 'bg-amber-500/12',
@@ -465,6 +469,7 @@ export const PALETTE_TEMPLATES: PaletteTemplateItem[] = [
     kind: 'component',
     title: '内部核心组件',
     badge: 'Module',
+    description: '服务内部代码模块（Handler / Domain / Worker / Repository），用于 L3 服务内部职责拆解。',
     keywords: 'component module worker 内部 组件 模块',
     toneDark: {
       iconBg: 'bg-violet-500/12',
@@ -485,6 +490,7 @@ export const PALETTE_TEMPLATES: PaletteTemplateItem[] = [
     kind: 'cache',
     title: 'Redis 分布式缓存',
     badge: 'Cache',
+    description: '低延迟内存缓存与分布式锁容器；可展开 Cache Key-Space 视图建模键名模式、数据结构与 TTL 策略。',
     keywords: 'cache redis memcached 缓存 分布式',
     toneDark: {
       iconBg: 'bg-rose-500/12',
@@ -505,6 +511,7 @@ export const PALETTE_TEMPLATES: PaletteTemplateItem[] = [
     kind: 'queue',
     title: '消息队列 (MQ)',
     badge: 'Kafka',
+    description: '异步解耦、削峰填谷与事件广播总线；可展开 Event 视图建模 Topic 契约、分区键与死信队列。',
     keywords: 'queue kafka mq rabbitmq event bus 消息队列 事件总线',
     toneDark: {
       iconBg: 'bg-emerald-500/12',
@@ -525,6 +532,7 @@ export const PALETTE_TEMPLATES: PaletteTemplateItem[] = [
     kind: 'table',
     title: 'ER 数据表',
     badge: 'Table',
+    description: '关系型数据库表结构实体，用于建模字段类型、主键/外键约束与表间关联。',
     keywords: 'table er schema column 数据表 字段',
     toneDark: {
       iconBg: 'bg-amber-500/12',
@@ -545,6 +553,7 @@ export const PALETTE_TEMPLATES: PaletteTemplateItem[] = [
     kind: 'domain',
     title: '业务域边界',
     badge: 'Domain',
+    description: '划分限界上下文、VPC 或 K8s 命名空间；支持下钻 L2 域架构图，并在时序图中按业务域自动分泳道。',
     keywords: 'domain vpc namespace boundary 业务域 边界',
     toneDark: {
       iconBg: 'bg-purple-500/12',
@@ -565,6 +574,7 @@ export const PALETTE_TEMPLATES: PaletteTemplateItem[] = [
     kind: 'external',
     title: '第三方外部依赖',
     badge: '3rd',
+    description: '外部支付渠道、短信或第三方 SaaS 接口，用于显式标注跨组织边界、SLA 风险与降级策略。',
     keywords: 'external third party vendor saas 第三方 外部依赖',
     toneDark: {
       iconBg: 'bg-slate-500/15',

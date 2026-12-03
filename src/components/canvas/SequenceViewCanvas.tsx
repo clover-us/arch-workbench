@@ -684,6 +684,7 @@ export function SequenceViewCanvas({
       zenMode,
       leftNavOpen,
       inspectorOpen: inspectorOpen && selectedEntityId !== null,
+      inspectorWidth: useWorkspaceStore.getState().inspectorWidth,
       flowEditorOpen: flowEditorOpen && resolvedFlowId !== null,
       drawerOpen,
       drawerHeight,

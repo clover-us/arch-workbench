@@ -61,6 +61,13 @@ describe('P1 时序画布对齐与浮层防重叠回归验证', () => {
       expect(computeRightOverlayOffsetPx({ flowEditorVisible: true, inspectorVisible: true })).toBe(
         332,
       );
+      expect(
+        computeRightOverlayOffsetPx({
+          flowEditorVisible: false,
+          inspectorVisible: true,
+          inspectorWidth: 420,
+        }),
+      ).toBe(436);
     });
 
     it('computeBottomFilterReservedPx：开启左栏 + 右栏 + 小地图时，左下筛选栏与右下缩放条严格零重叠', () => {

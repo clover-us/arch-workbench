@@ -606,7 +606,7 @@ function assignArchitecturalLayers(
       for (const c of consumers) {
         minCons = Math.min(minCons, layerOf.get(c) ?? maxServiceTier);
       }
-      layerOf.set(id, Math.max(1, minCons));
+      layerOf.set(id, Math.max(0, minCons - 1));
     } else {
       layerOf.set(id, maxServiceTier + 1);
     }
@@ -706,6 +706,12 @@ function assignSemanticLayers(
       const targetTier =
         maxProd >= 3 && maxCons <= maxProd ? maxProd : Math.min(4, maxProd + 1);
       layerOf.set(id, targetTier);
+    } else if (consumers.length > 0) {
+      let minCons = 2;
+      for (const c of consumers) {
+        minCons = Math.min(minCons, layerOf.get(c) ?? 2);
+      }
+      layerOf.set(id, Math.max(0, minCons - 1));
     } else {
       layerOf.set(id, 2);
     }
@@ -2315,7 +2321,8 @@ function scoreLayoutCandidate(
   const aspectRatio = spanW / spanH;
   const idealMinAspect = candidate.view.kind === 'er' ? 1.1 : 1.25;
   const idealMaxAspect = candidate.view.kind === 'er' ? 2.4 : 3.4;
-  // 黄金宽屏舒适区（1.25..3.4）仅施加极轻的居中微调；超出舒适区才按幂次强力惩罚细长竖条或极端拉面条
+  // 黄金宽屏舒适区（1.25..3.4）仅施加极轻的居中微调；超出舒适区才按幂次惩罚细长竖条或极端拉面条。
+  // 对于 2-3 节点的极小图（如 MQ -> Service），自然单链在 LR 下宽高比天然较大，按比例衰减权重避免压过主方向流向。
   let aspectPenalty = 0;
   if (aspectRatio < idealMinAspect) {
     aspectPenalty = Math.pow(Math.log(idealMinAspect / aspectRatio), 1.5) * 320;
@@ -2324,6 +2331,9 @@ function scoreLayoutCandidate(
   } else {
     const mid = (idealMinAspect + idealMaxAspect) / 2;
     aspectPenalty = Math.abs(Math.log(aspectRatio / mid)) * 22;
+  }
+  if (nodeCount <= 3) {
+    aspectPenalty *= 0.15;
   }
   const areaPenalty = (spanW * spanH) / 180000;
 

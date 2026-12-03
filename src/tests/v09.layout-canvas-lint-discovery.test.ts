@@ -742,4 +742,56 @@ message ChargeRequest { int64 amount = 1; }
     expect(lint.overlapCount).toBe(0);
     expect(lint.cardPenetrationCount).toBe(0);
   });
+
+  it('无上游生产者的 Queue -> Service 小图：LR 严格左右排布，TB 严格上下排布', () => {
+    const model: SemanticModel = {
+      schemaVersion: '0.2',
+      entities: {
+        mq_1: {
+          id: 'mq_1',
+          kind: 'queue',
+          name: 'Message Queue 1',
+          tech: ['Kafka 3.7'],
+          spec: { engine: 'Kafka 3.7', retention: '7d' },
+        },
+        svc_core: {
+          id: 'svc_core',
+          kind: 'service',
+          name: 'Core Service',
+          tech: ['TypeScript'],
+          spec: { tier: 'P1' },
+        },
+      },
+      relations: {
+        rel_mq_core: {
+          id: 'rel_mq_core',
+          kind: 'async',
+          source: { entityId: 'mq_1' },
+          target: { entityId: 'svc_core' },
+          protocol: 'Kafka',
+        },
+      },
+      flows: {},
+    };
+    const view: ViewDocument = {
+      schemaVersion: '0.2',
+      id: 'view_l1',
+      name: 'L1',
+      kind: 'architecture',
+      nodes: {
+        mq_1: { x: 200, y: 120 },
+        svc_core: { x: 200, y: 300 },
+      },
+    };
+
+    const lr = computeSmartAutoLayout(model, view, { direction: 'LR', lod: 'standard' });
+    expect(lr.layerCount).toBe(2);
+    expect(lr.view.nodes['mq_1']!.x).toBeLessThan(lr.view.nodes['svc_core']!.x);
+    expect(Math.abs(lr.view.nodes['mq_1']!.y - lr.view.nodes['svc_core']!.y)).toBeLessThanOrEqual(20);
+
+    const tb = computeSmartAutoLayout(model, view, { direction: 'TB', lod: 'standard' });
+    expect(tb.layerCount).toBe(2);
+    expect(tb.view.nodes['mq_1']!.y).toBeLessThan(tb.view.nodes['svc_core']!.y);
+    expect(Math.abs(tb.view.nodes['mq_1']!.x - tb.view.nodes['svc_core']!.x)).toBeLessThanOrEqual(20);
+  });
 });

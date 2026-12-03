@@ -1,5 +1,5 @@
 import { useMemo, useState } from 'react';
-import { EyeOff, Lock, Plus } from 'lucide-react';
+import { Eye, EyeOff, Lock } from 'lucide-react';
 import { canPlaceEntityInView } from '../../../core/engine/viewRules';
 import { ENTITY_ACCENT_COLORS } from '../../../core/schema/constants';
 import type { Entity, EntityKind } from '../../../core/schema/types';
@@ -186,7 +186,7 @@ export function EntitiesTabPane({
                           inView
                             ? `点击聚焦 ${ent.name} (${ent.id})`
                             : placement.allowed
-                              ? `未在当前视图显示，点击放入画布 (${ent.id})`
+                              ? `当前视图已隐藏，点击取消隐藏 (${ent.id})`
                               : `${placement.reason ?? '受当前视图规则限制'}（点击将跳转至对应视图）`
                         }
                       >
@@ -200,21 +200,28 @@ export function EntitiesTabPane({
                         {inView ? (
                           <button
                             type="button"
+                            data-testid={`entity-visibility-toggle-${ent.id}`}
+                            aria-label="隐藏"
                             onClick={() => removeEntityFromActiveView(ent.id)}
-                            className="rounded p-1 opacity-0 transition group-hover:opacity-65 hover:!bg-amber-500/15 hover:!text-amber-400 hover:!opacity-100"
-                            title="仅从当前视图隐藏（不删除模型实体）"
+                            className="rounded p-1 opacity-0 transition group-hover:opacity-70 hover:!bg-amber-500/15 hover:!text-amber-400 hover:!opacity-100"
+                            title="当前视图已显示（点击隐藏，保留原位且不删除模型实体）"
                           >
-                            <EyeOff className="h-3 w-3" />
+                            <Eye className="h-3.5 w-3.5" />
                           </button>
                         ) : placement.allowed ? (
                           <button
                             type="button"
+                            data-testid={`entity-visibility-toggle-${ent.id}`}
+                            aria-label="取消隐藏"
                             onClick={() => addEntityToActiveView(ent.id)}
-                            className="inline-flex items-center gap-0.5 rounded border border-sky-500/40 bg-sky-500/15 px-1.5 py-0.5 font-mono text-[9.5px] text-sky-400 hover:bg-sky-500/25"
-                            title="放入当前画布视图（仅脏标当前 .view.yaml）"
+                            className={`rounded p-1 transition ${
+                              isDark
+                                ? 'text-slate-500 hover:bg-sky-500/15 hover:text-sky-400'
+                                : 'text-slate-400 hover:bg-sky-100 hover:text-sky-600'
+                            }`}
+                            title="当前视图已隐藏（点击取消隐藏并恢复原位）"
                           >
-                            <Plus className="h-2.5 w-2.5" />
-                            <span>放入</span>
+                            <EyeOff className="h-3.5 w-3.5" />
                           </button>
                         ) : (
                           <span
@@ -282,7 +289,7 @@ export function EntitiesTabPane({
                     inView
                       ? `点击聚焦 ${ent.name}`
                       : placement.allowed
-                        ? `点击放入当前画布`
+                        ? `当前视图已隐藏，点击取消隐藏`
                         : `${placement.reason ?? '受当前视图规则限制'}（点击将跳转至对应视图）`
                   }
                 >
@@ -295,19 +302,28 @@ export function EntitiesTabPane({
                 {inView ? (
                   <button
                     type="button"
+                    data-testid={`entity-visibility-toggle-${ent.id}`}
+                    aria-label="隐藏"
                     onClick={() => removeEntityFromActiveView(ent.id)}
-                    className="rounded p-1 text-emerald-400/70 transition hover:bg-amber-500/15 hover:text-amber-400"
-                    title="已在当前视图显示（点击从当前视图隐藏）"
+                    className="rounded p-1 opacity-0 transition group-hover:opacity-70 hover:!bg-amber-500/15 hover:!text-amber-400 hover:!opacity-100"
+                    title="当前视图已显示（点击隐藏，保留原位且不删除模型实体）"
                   >
-                    <EyeOff className="h-3 w-3" />
+                    <Eye className="h-3.5 w-3.5" />
                   </button>
                 ) : placement.allowed ? (
                   <button
                     type="button"
+                    data-testid={`entity-visibility-toggle-${ent.id}`}
+                    aria-label="取消隐藏"
                     onClick={() => addEntityToActiveView(ent.id)}
-                    className="rounded border border-sky-500/40 bg-sky-500/15 px-1 py-0.5 font-mono text-[9.5px] text-sky-400 hover:bg-sky-500/25"
+                    className={`rounded p-1 transition ${
+                      isDark
+                        ? 'text-slate-500 hover:bg-sky-500/15 hover:text-sky-400'
+                        : 'text-slate-400 hover:bg-sky-100 hover:text-sky-600'
+                    }`}
+                    title="当前视图已隐藏（点击取消隐藏并恢复原位）"
                   >
-                    +放入
+                    <EyeOff className="h-3.5 w-3.5" />
                   </button>
                 ) : (
                   <span

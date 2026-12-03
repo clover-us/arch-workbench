@@ -187,10 +187,23 @@ describe('v0.10 · M1 回归修复、Flow 编排、ADR CRUD、左栏投影与 MC
     // 4. 重置基线后从左栏移除并拖拽精确坐标放入当前视图：仅脏标当前 views/*.view.yaml，model/*.yaml 为 Clean
     await useWorkspaceStore.getState().resetVfsBaseline();
     const activeViewId = useWorkspaceStore.getState().activeViewId;
+    const origOrderNode = structuredClone(
+      useWorkspaceStore.getState().workspace.views[activeViewId]?.nodes['svc_order'],
+    );
+    expect(origOrderNode).toBeDefined();
+
+    // 隐藏后再无参取消隐藏：必须原位恢复原坐标，不得当作新节点重新落位
     useWorkspaceStore.getState().removeEntityFromActiveView('svc_order');
     expect(
       useWorkspaceStore.getState().workspace.views[activeViewId]?.nodes['svc_order'],
     ).toBeUndefined();
+    expect(useWorkspaceStore.getState().addEntityToActiveView('svc_order')).toBe(true);
+    expect(
+      useWorkspaceStore.getState().workspace.views[activeViewId]?.nodes['svc_order'],
+    ).toEqual(origOrderNode);
+
+    // 显式拖放坐标放置仍严格落位并对齐网格
+    useWorkspaceStore.getState().removeEntityFromActiveView('svc_order');
     const placed = useWorkspaceStore.getState().addEntityToActiveView('svc_order', { x: 412, y: 268 });
     expect(placed).toBe(true);
     expect(

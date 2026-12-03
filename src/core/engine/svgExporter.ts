@@ -256,9 +256,15 @@ function renderEntityCardSvg(
     const techs = (entity.tech ?? []).slice(0, 2);
     let offsetX = 14;
     for (const tech of techs) {
-      const pw = Math.min(110, Math.max(46, tech.length * 6.4 + 14));
+      const label = truncate(tech, 15);
+      let textW = 0;
+      for (const ch of label) {
+        textW += ch.charCodeAt(0) > 0x2e7f ? 10 : 6.1;
+      }
+      const pw = Math.min(116, Math.max(34, Math.ceil(textW + 14)));
+      if (offsetX + pw > w - 12 && offsetX > 14) break;
       inner.push(`<rect x="${offsetX}" y="54" width="${pw}" height="19" rx="4" fill="${pillBg}" stroke="${pillBorder}" stroke-width="0.75" />`);
-      inner.push(`<text x="${offsetX + 7}" y="66.5" fill="${textSecondary}" font-size="9.5" class="mono">${escapeXml(truncate(tech, 15))}</text>`);
+      inner.push(`<text x="${offsetX + pw / 2}" y="66.5" text-anchor="middle" fill="${textSecondary}" font-size="9.5" class="mono">${escapeXml(label)}</text>`);
       offsetX += pw + 6;
     }
   }

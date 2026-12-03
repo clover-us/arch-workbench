@@ -785,17 +785,22 @@ export function ArchCanvas({ onFitViewRef, onStatsChange }: ArchCanvasProps) {
   ]);
 
   const fitToView = useCallback(() => {
-    if (activeView === undefined) return;
+    // 始终直接从 Zustand Store 读取最新视图与模型状态，彻底杜绝自动布局后 rAF 回调命中过期闭包的问题
+    const uiSnap = useWorkspaceStore.getState();
+    const latestView = uiSnap.workspace.views[uiSnap.activeViewId];
+    if (latestView === undefined) return;
+    const latestModel = uiSnap.workspace.model;
+    const fitLod = latestView.kind === 'er' ? 'detail' : 'standard';
+
     let minX = Number.POSITIVE_INFINITY;
     let minY = Number.POSITIVE_INFINITY;
     let maxX = Number.NEGATIVE_INFINITY;
     let maxY = Number.NEGATIVE_INFINITY;
 
-    for (const entityId of projection.visibleNodeIds) {
-      const entity = workspace.model.entities[entityId];
-      const node = activeView.nodes[entityId];
-      if (entity === undefined || node === undefined) continue;
-      const bounds = measureCardBounds(entity, node.x, node.y, 'standard', node.collapsed);
+    for (const [entityId, node] of Object.entries(latestView.nodes)) {
+      const entity = latestModel.entities[entityId];
+      if (entity === undefined) continue;
+      const bounds = measureCardBounds(entity, node.x, node.y, fitLod, node.collapsed === true);
       const w = node.width ?? bounds.width;
       const h = node.height ?? bounds.height;
       if (node.x < minX) minX = node.x;
@@ -804,8 +809,8 @@ export function ArchCanvas({ onFitViewRef, onStatsChange }: ArchCanvasProps) {
       if (node.y + h > maxY) maxY = node.y + h;
     }
 
-    if (activeView.visualGroups !== undefined) {
-      for (const g of activeView.visualGroups) {
+    if (latestView.visualGroups !== undefined) {
+      for (const g of latestView.visualGroups) {
         if (g.x < minX) minX = g.x;
         if (g.y < minY) minY = g.y;
         if (g.x + g.width > maxX) maxX = g.x + g.width;
@@ -813,13 +818,14 @@ export function ArchCanvas({ onFitViewRef, onStatsChange }: ArchCanvasProps) {
       }
     }
 
-    if (serviceBoundary !== null) {
-      const sr = serviceBoundary.scopeRect;
+    const latestBoundary = computeServiceBoundaryContext(latestModel, latestView, fitLod);
+    if (latestBoundary !== null) {
+      const sr = latestBoundary.scopeRect;
       if (sr.x < minX) minX = sr.x;
       if (sr.y - 20 < minY) minY = sr.y - 20;
       if (sr.x + sr.width > maxX) maxX = sr.x + sr.width;
       if (sr.y + sr.height > maxY) maxY = sr.y + sr.height;
-      for (const stub of [...serviceBoundary.upstreamStubs, ...serviceBoundary.downstreamStubs]) {
+      for (const stub of [...latestBoundary.upstreamStubs, ...latestBoundary.downstreamStubs]) {
         const r = stub.rect;
         if (r.x < minX) minX = r.x;
         if (r.y < minY) minY = r.y;
@@ -832,13 +838,12 @@ export function ArchCanvas({ onFitViewRef, onStatsChange }: ArchCanvasProps) {
 
     const vw = typeof window !== 'undefined' ? window.innerWidth : 1280;
     const vh = typeof window !== 'undefined' ? window.innerHeight : 800;
-    const uiSnap = useWorkspaceStore.getState();
     const leftInset = uiSnap.zenMode ? 0 : uiSnap.leftNavOpen ? 308 : 44;
     const rightInset =
       !uiSnap.zenMode &&
       uiSnap.inspectorOpen &&
       (uiSnap.selectedEntityId !== null || uiSnap.selectedEdgeId !== null)
-        ? 296
+        ? uiSnap.inspectorWidth
         : 0;
     const topInset = uiSnap.zenMode ? 32 : 84;
     const bottomInset = uiSnap.zenMode ? 32 : uiSnap.drawerOpen ? uiSnap.drawerHeight + 48 : 84;
@@ -861,12 +866,12 @@ export function ArchCanvas({ onFitViewRef, onStatsChange }: ArchCanvasProps) {
     const nextX = Math.round(viewCenterX - centerX * nextZoom);
     const nextY = Math.round(viewCenterY - centerY * nextZoom);
 
-    setViewport(activeView.id, {
+    setViewport(latestView.id, {
       x: nextX,
       y: nextY,
       zoom: Math.round(nextZoom * 100) / 100,
     });
-  }, [activeView, projection.visibleNodeIds, workspace.model.entities, serviceBoundary, setViewport]);
+  }, [setViewport]);
 
   useEffect(() => {
     if (onFitViewRef !== undefined) {
@@ -3052,14 +3057,21 @@ export function ArchCanvas({ onFitViewRef, onStatsChange }: ArchCanvasProps) {
         const depthButtons: Array<1 | 2 | 3> = [1, 2, 3];
         const hasRightInspector =
           inspectorOpen && (selectedEntityId !== null || selectedEdgeId !== null);
+        const inspectorW = useWorkspaceStore.getState().inspectorWidth;
         return (
           <div
             data-testid="impact-lens-banner"
-            style={{ top: `${secondaryBannerTopPx}px` }}
+            style={{
+              top: `${secondaryBannerTopPx}px`,
+              ...(hasRightInspector
+                ? {
+                    left: `calc(22px + (100vw - ${inspectorW + 44}px) / 2)`,
+                    maxWidth: `calc(100vw - ${inspectorW + 76}px)`,
+                  }
+                : {}),
+            }}
             className={`fixed z-30 flex -translate-x-1/2 flex-wrap items-center gap-1.5 rounded-full border px-3 py-1.5 font-mono text-[11px] backdrop-blur-xl shadow-xl ${
-              hasRightInspector
-                ? 'left-[calc(22px+(100vw-300px)/2)] max-w-[calc(100vw-348px)] xl:left-1/2'
-                : 'left-1/2 max-w-[92vw]'
+              hasRightInspector ? '' : 'left-1/2 max-w-[92vw]'
             } ${
               isDark
                 ? 'border-rose-500/40 bg-[#111827]/95 text-slate-100'

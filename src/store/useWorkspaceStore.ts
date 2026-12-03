@@ -307,6 +307,8 @@ export interface WorkspaceStoreState {
   selectedEntityIds: string[];
   selectedEdgeId: string | null;
   inspectorOpen: boolean;
+  /** 右侧详情抽屉宽度（纯瞬态 UI 偏好，可拖拽调整，绝不写盘） */
+  inspectorWidth: number;
 
   // 降维控制
   enabledChannels: RelationKind[];
@@ -536,6 +538,7 @@ export interface WorkspaceStoreState {
   openDrawer: (tab?: DrawerTab) => void;
   closeDrawer: () => void;
   setDrawerHeight: (height: number) => void;
+  setInspectorWidth: (width: number) => void;
 
   // DDL Sync, Asset Import & Drift / Self-Heal
   applySqlDdlSync: (
@@ -671,6 +674,8 @@ function buildValidateOptions(
   return rawSource !== undefined ? { rawEntityFileSource: rawSource } : undefined;
 }
 
+const hiddenNodeMemory = new Map<string, NodeProjection>();
+
 export const useWorkspaceStore = create<WorkspaceStoreState>((set, get) => {
   const schedulePersist = (): void => {
     if (persistTimer !== null) {
@@ -720,6 +725,20 @@ export const useWorkspaceStore = create<WorkspaceStoreState>((set, get) => {
     selectedEntityIds: [],
     selectedEdgeId: null,
     inspectorOpen: false,
+    inspectorWidth: (() => {
+      try {
+        if (typeof window !== 'undefined') {
+          const raw = window.localStorage.getItem('arch-workbench-inspector-width');
+          const parsed = raw !== null ? Number(raw) : NaN;
+          if (Number.isFinite(parsed) && parsed >= 320 && parsed <= 680) {
+            return Math.round(parsed);
+          }
+        }
+      } catch {
+        // ignore storage errors
+      }
+      return 400;
+    })(),
 
     enabledChannels: [...ALL_CHANNELS],
     consolidateEdgesOverride: null,
@@ -863,6 +882,7 @@ export const useWorkspaceStore = create<WorkspaceStoreState>((set, get) => {
         zenMode: latest.zenMode,
         leftNavOpen: latest.leftNavOpen,
         inspectorOpen: latest.inspectorOpen,
+        inspectorWidth: latest.inspectorWidth,
         flowEditorOpen: latest.flowEditorOpen && latest.activeFlowId !== null,
         drawerOpen: latest.drawerOpen,
         drawerHeight: latest.drawerHeight,
@@ -916,6 +936,7 @@ export const useWorkspaceStore = create<WorkspaceStoreState>((set, get) => {
             zenMode: state.zenMode,
             leftNavOpen: state.leftNavOpen,
             inspectorOpen: state.inspectorOpen,
+            inspectorWidth: state.inspectorWidth,
             flowEditorOpen: state.flowEditorOpen && state.activeFlowId !== null,
             drawerOpen: state.drawerOpen,
             drawerHeight: state.drawerHeight,
@@ -962,6 +983,23 @@ export const useWorkspaceStore = create<WorkspaceStoreState>((set, get) => {
           return true;
         }
         return state.focusEntityInWorkspace(entityId, false);
+      }
+
+      const memKey = `${view.id}::${entityId}`;
+      const remembered = position === undefined ? hiddenNodeMemory.get(memKey) : undefined;
+      if (remembered !== undefined) {
+        const nextView = structuredClone(view);
+        nextView.nodes[entityId] = structuredClone(remembered);
+        hiddenNodeMemory.delete(memKey);
+        get().dispatchCommand(
+          createViewMutationCommand(
+            view.id,
+            `取消隐藏 ${entity.name}`,
+            view,
+            nextView,
+          ),
+        );
+        return true;
       }
 
       const grid = Math.max(10, state.workspace.config.preferences.gridSize || 20);
@@ -1023,12 +1061,16 @@ export const useWorkspaceStore = create<WorkspaceStoreState>((set, get) => {
         }
       }
 
+      hiddenNodeMemory.delete(memKey);
       const nextView = structuredClone(view);
-      nextView.nodes[entityId] = { x: placedX, y: placedY, pinned: true };
+      nextView.nodes[entityId] =
+        position !== undefined
+          ? { x: placedX, y: placedY, pinned: true }
+          : { x: placedX, y: placedY };
       get().dispatchCommand(
         createViewMutationCommand(
           view.id,
-          `将 ${entity.name} 放入当前视图`,
+          `显示 ${entity.name}`,
           view,
           nextView,
         ),
@@ -1214,13 +1256,17 @@ export const useWorkspaceStore = create<WorkspaceStoreState>((set, get) => {
       const view = state.workspace.views[state.activeViewId];
       if (view === undefined || view.nodes[entityId] === undefined) return;
 
+      const prevNode = view.nodes[entityId];
+      if (prevNode !== undefined) {
+        hiddenNodeMemory.set(`${view.id}::${entityId}`, structuredClone(prevNode));
+      }
       const nextView = structuredClone(view);
       delete nextView.nodes[entityId];
       const entityName = state.workspace.model.entities[entityId]?.name ?? entityId;
       get().dispatchCommand(
         createViewMutationCommand(
           view.id,
-          `从视图移除 ${entityName}`,
+          `从视图隐藏 ${entityName}`,
           view,
           nextView,
         ),
@@ -1240,6 +1286,10 @@ export const useWorkspaceStore = create<WorkspaceStoreState>((set, get) => {
 
       const nextView = structuredClone(view);
       for (const id of uniqueIds) {
+        const prevNode = view.nodes[id];
+        if (prevNode !== undefined) {
+          hiddenNodeMemory.set(`${view.id}::${id}`, structuredClone(prevNode));
+        }
         delete nextView.nodes[id];
       }
       const label =
@@ -4466,6 +4516,22 @@ export const useWorkspaceStore = create<WorkspaceStoreState>((set, get) => {
     setDrawerHeight: (height) => {
       const clamped = Math.max(180, Math.min(520, Math.round(height)));
       set({ drawerHeight: clamped });
+    },
+
+    setInspectorWidth: (width) => {
+      const maxAllowed =
+        typeof window !== 'undefined'
+          ? Math.max(360, Math.min(680, Math.round(window.innerWidth * 0.56)))
+          : 680;
+      const clamped = Math.max(320, Math.min(maxAllowed, Math.round(width)));
+      try {
+        if (typeof window !== 'undefined') {
+          window.localStorage.setItem('arch-workbench-inspector-width', String(clamped));
+        }
+      } catch {
+        // ignore storage errors
+      }
+      set({ inspectorWidth: clamped });
     },
 
     applySqlDdlSync: async (databaseEntityId, erViewId, sql) => {

@@ -291,6 +291,7 @@ export function LeftNavRail() {
                       inspectorOpen:
                         snap.inspectorOpen &&
                         (snap.selectedEntityId !== null || snap.selectedEdgeId !== null),
+                      inspectorWidth: snap.inspectorWidth,
                       flowEditorOpen: snap.flowEditorOpen && snap.activeFlowId !== null,
                       drawerOpen: snap.drawerOpen,
                       drawerHeight: snap.drawerHeight,

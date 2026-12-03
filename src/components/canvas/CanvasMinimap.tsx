@@ -144,7 +144,12 @@ export function CanvasMinimap({
   const inspectorVisible = useWorkspaceStore(
     (s) => s.inspectorOpen && (s.selectedEntityId !== null || s.selectedEdgeId !== null),
   );
-  const rightOffset = computeRightOverlayOffsetPx({ flowEditorVisible, inspectorVisible });
+  const inspectorWidth = useWorkspaceStore((s) => s.inspectorWidth);
+  const rightOffset = computeRightOverlayOffsetPx({
+    flowEditorVisible,
+    inspectorVisible,
+    inspectorWidth,
+  });
   const isDark = theme === 'dark';
   const zoomPercent = Math.round(viewport.zoom * 100);
 
@@ -155,9 +160,9 @@ export function CanvasMinimap({
         bottom: `${bottomOffset}px`,
         right: `${rightOffset}px`,
       }}
-      className={`group fixed z-30 overflow-hidden rounded-2xl border backdrop-blur-xl select-none transition-[right,bottom] ${
+      className={`group fixed z-30 overflow-hidden rounded-2xl border backdrop-blur-xl select-none ${
         isDark
-          ? 'border-[#1F2937] bg-[#111827]/92 text-slate-300 shadow-[0_10px_30px_rgba(0,0,0,0.45)]'
+          ? 'border-[#1F2937] bg-[#111827]/95 text-slate-300 shadow-[0_10px_30px_rgba(0,0,0,0.45)]'
           : 'border-slate-200/90 bg-white/95 text-slate-700 shadow-[0_8px_28px_rgba(15,23,42,0.10)]'
       }`}
     >

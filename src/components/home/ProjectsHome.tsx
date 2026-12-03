@@ -6,6 +6,9 @@ import {
   ArrowRight,
   Boxes,
   Check,
+  CheckCircle2,
+  ChevronDown,
+  ChevronUp,
   Cpu,
   Database,
   Download,
@@ -79,6 +82,12 @@ export function ProjectsHome() {
   const [notice, setNotice] = useState<{ type: 'ok' | 'err'; text: string } | null>(null);
   const [openingId, setOpeningId] = useState<string | null>(null);
 
+  // 顶部 Hero 品牌区按需收缩状态（向下滚动项目区自动收起，也支持手动切换）
+  const [heroScrollCollapsed, setHeroScrollCollapsed] = useState(false);
+  const [heroManualCollapsed, setHeroManualCollapsed] = useState(false);
+  const projectScrollRef = useRef<HTMLDivElement | null>(null);
+  const collapseCooldownRef = useRef<number>(0);
+
   // 卡片更多菜单（⋮）与左上角菜单（≡）
   const [menuOpenId, setMenuOpenId] = useState<string | null>(null);
   const [topMenuOpen, setTopMenuOpen] = useState(false);
@@ -108,6 +117,24 @@ export function ProjectsHome() {
     () => PROJECT_TEMPLATES.filter((t) => t.id !== 'blank'),
     [],
   );
+
+  // 右上角悬浮提示自动定时收起（成功 3.8s，错误 6s）
+  useEffect(() => {
+    if (notice === null) return;
+    const durationMs = notice.type === 'err' ? 6000 : 3800;
+    const timer = window.setTimeout(() => {
+      setNotice((prev) => (prev === notice ? null : prev));
+    }, durationMs);
+    return () => window.clearTimeout(timer);
+  }, [notice]);
+
+  // 切换标签页或筛选词时恢复项目区滚顶与自动展开态
+  useEffect(() => {
+    setHeroScrollCollapsed(false);
+    if (projectScrollRef.current !== null) {
+      projectScrollRef.current.scrollTop = 0;
+    }
+  }, [scopeTab, query]);
 
   // 点击外部关闭卡片菜单或左上角菜单
   useEffect(() => {
@@ -202,6 +229,55 @@ export function ProjectsHome() {
   );
 
   const isDark = theme === 'dark';
+  const totalCardCount = visibleProjects.length + (scopeTab === 'active' ? 1 : 0);
+  const isHeaderCollapsed = heroManualCollapsed || heroScrollCollapsed;
+
+  const handleProjectScroll = (e: React.UIEvent<HTMLDivElement>): void => {
+    if (Date.now() < collapseCooldownRef.current) return;
+    const el = e.currentTarget;
+    if (!heroScrollCollapsed && el.scrollTop > 20 && el.scrollHeight - el.clientHeight > 20) {
+      collapseCooldownRef.current = Date.now() + 360;
+      setHeroScrollCollapsed(true);
+    }
+  };
+
+  const handleProjectWheel = (e: React.WheelEvent<HTMLDivElement>): void => {
+    if (Date.now() < collapseCooldownRef.current) return;
+    const el = e.currentTarget;
+    if (
+      !heroScrollCollapsed &&
+      e.deltaY > 12 &&
+      el.scrollHeight - el.clientHeight > 20
+    ) {
+      collapseCooldownRef.current = Date.now() + 360;
+      setHeroScrollCollapsed(true);
+    } else if (
+      heroScrollCollapsed &&
+      !heroManualCollapsed &&
+      el.scrollTop <= 2 &&
+      e.deltaY < -8
+    ) {
+      collapseCooldownRef.current = Date.now() + 360;
+      setHeroScrollCollapsed(false);
+    }
+  };
+
+  const handleToggleHeroCollapse = (): void => {
+    collapseCooldownRef.current = Date.now() + 360;
+    if (isHeaderCollapsed) {
+      setHeroManualCollapsed(false);
+      setHeroScrollCollapsed(false);
+      if (projectScrollRef.current !== null) {
+        projectScrollRef.current.scrollTo({ top: 0, behavior: 'smooth' });
+      }
+    } else {
+      setHeroManualCollapsed(true);
+    }
+  };
+
+  const topHeaderPadding = isHeaderCollapsed
+    ? '20px'
+    : 'clamp(72px, 12vh, 136px)';
 
   const handleOpenProject = async (proj: ProjectEntry): Promise<void> => {
     if (editingId === proj.id) return;
@@ -675,189 +751,273 @@ export function ProjectsHome() {
         </div>
       </header>
 
-      {/* 主内容滚动区：少量项目时按光学黄金比例垂直居中（略偏上），项目增多时平滑回落正常滚动 */}
-      <div className="relative z-10 flex-1 overflow-y-auto px-6">
-        <div className="mx-auto flex min-h-full w-full max-w-[980px] flex-col">
-          <div aria-hidden="true" className="min-h-[36px] shrink-0" style={{ flexGrow: 0.72 }} />
+      {/* 右上角毛玻璃悬浮提示窗（不挤压页面排版，自动定时消隐） */}
+      {notice !== null && (
+        <div
+          data-testid="home-floating-toast"
+          role="status"
+          aria-live="polite"
+          className={`fixed right-4 top-[52px] z-[60] flex max-w-[360px] items-center gap-2.5 rounded-xl border px-3.5 py-2.5 text-xs backdrop-blur-xl transition-all duration-200 ${
+            notice.type === 'err'
+              ? isDark
+                ? 'border-rose-500/40 bg-[#1B1320]/95 text-slate-100 shadow-[0_14px_36px_rgba(0,0,0,0.52)]'
+                : 'border-rose-200 bg-white/95 text-slate-800 shadow-[0_12px_30px_rgba(15,23,42,0.14)]'
+              : isDark
+                ? 'border-emerald-500/35 bg-[#111927]/95 text-slate-100 shadow-[0_14px_36px_rgba(0,0,0,0.52)]'
+                : 'border-emerald-200 bg-white/95 text-slate-800 shadow-[0_12px_30px_rgba(15,23,42,0.14)]'
+          }`}
+        >
+          <span
+            className={`flex h-6 w-6 shrink-0 items-center justify-center rounded-lg ${
+              notice.type === 'err'
+                ? isDark
+                  ? 'bg-rose-500/15 text-rose-400'
+                  : 'bg-rose-50 text-rose-600'
+                : isDark
+                  ? 'bg-emerald-500/15 text-emerald-400'
+                  : 'bg-emerald-50 text-emerald-600'
+            }`}
+          >
+            {notice.type === 'err' ? (
+              <AlertTriangle className="h-3.5 w-3.5" />
+            ) : (
+              <CheckCircle2 className="h-3.5 w-3.5" />
+            )}
+          </span>
+          <span className="min-w-0 flex-1 leading-snug">{notice.text}</span>
+          <button
+            type="button"
+            onClick={() => setNotice(null)}
+            className={`shrink-0 rounded-md p-1 transition ${
+              isDark
+                ? 'text-slate-400 hover:bg-white/[0.08] hover:text-slate-100'
+                : 'text-slate-400 hover:bg-slate-100 hover:text-slate-700'
+            }`}
+            aria-label="关闭提示"
+          >
+            <X className="h-3.5 w-3.5" />
+          </button>
+        </div>
+      )}
 
-          <div className="flex w-full flex-col items-center">
-            {/* 居中 Hero 品牌区 */}
-            <div className="flex flex-col items-center text-center">
-            <div className="flex items-center gap-3.5">
-              <div
-                className={`relative flex h-11 w-11 items-center justify-center overflow-hidden rounded-2xl border ${
-                  isDark
-                    ? 'border-white/[0.1] bg-white/[0.04] p-1 shadow-[0_0_28px_rgba(56,189,248,0.25)]'
-                    : 'border-sky-200/80 bg-white shadow-[0_6px_20px_rgba(14,165,233,0.16)]'
-                }`}
-              >
-                <img
-                  src={isDark ? '/icon.png' : '/icon-light.png'}
-                  alt="Arch Workbench"
-                  className={
+      {/* 主内容区：顶部品牌区与工具栏固定且支持按需平滑收缩，下方全宽独立滚动区恒定对齐 980px 卡片网格 */}
+      <div className="relative z-10 flex min-h-0 flex-1 flex-col overflow-hidden">
+        <div
+          style={{ paddingTop: topHeaderPadding }}
+          className="shrink-0 px-6 transition-[padding] duration-300 ease-out"
+        >
+          <div className="mx-auto flex w-full max-w-[980px] flex-col items-center">
+            {/* 居中 Hero 品牌区（项目列表向下滚动或手动点击时平滑折叠） */}
+            <div
+              data-testid="home-hero-section"
+              data-collapsed={isHeaderCollapsed ? 'true' : 'false'}
+              className={`flex w-full flex-col items-center overflow-hidden text-center transition-all duration-300 ease-out ${
+                isHeaderCollapsed
+                  ? 'pointer-events-none max-h-0 -translate-y-2 opacity-0'
+                  : 'max-h-[140px] translate-y-0 opacity-100'
+              }`}
+            >
+              <div className="flex items-center gap-3.5">
+                <div
+                  className={`relative flex h-11 w-11 items-center justify-center overflow-hidden rounded-2xl border ${
                     isDark
-                      ? 'h-full w-full rounded-xl object-cover'
-                      : 'h-full w-full object-cover'
-                  }
-                />
-              </div>
-
-              <h1 className="flex items-center gap-2.5 text-[28px] font-bold tracking-tight leading-none">
-                <span
-                  className={`bg-gradient-to-r bg-clip-text text-transparent ${
-                    isDark
-                      ? 'from-sky-300 via-cyan-300 to-indigo-400'
-                      : 'from-sky-600 via-cyan-600 to-indigo-600'
+                      ? 'border-white/[0.1] bg-white/[0.04] p-1 shadow-[0_0_28px_rgba(56,189,248,0.25)]'
+                      : 'border-sky-200/80 bg-white shadow-[0_6px_20px_rgba(14,165,233,0.16)]'
                   }`}
                 >
-                  Arch Workbench
-                </span>
-                <span className="text-lg font-normal opacity-35">·</span>
-                <span className={isDark ? 'text-slate-100' : 'text-slate-800'}>
-                  研构
-                </span>
-              </h1>
-            </div>
+                  <img
+                    src={isDark ? '/icon.png' : '/icon-light.png'}
+                    alt="Arch Workbench"
+                    className={
+                      isDark
+                        ? 'h-full w-full rounded-xl object-cover'
+                        : 'h-full w-full object-cover'
+                    }
+                  />
+                </div>
 
-            <p
-              className={`mt-3 font-mono text-[12px] italic tracking-wide ${
-                isDark ? 'text-sky-400/90' : 'text-sky-600'
-              }`}
-            >
-              Structure first, clarity follows.
-            </p>
-            <p className={`mt-1.5 text-[12.5px] tracking-wide ${mutedText}`}>
-              研思成构，让复杂系统清晰可见。
-            </p>
-          </div>
+                <h1 className="flex items-center gap-2.5 text-[28px] font-bold tracking-tight leading-none">
+                  <span
+                    className={`bg-gradient-to-r bg-clip-text text-transparent ${
+                      isDark
+                        ? 'from-sky-300 via-cyan-300 to-indigo-400'
+                        : 'from-sky-600 via-cyan-600 to-indigo-600'
+                    }`}
+                  >
+                    Arch Workbench
+                  </span>
+                  <span className="text-lg font-normal opacity-35">·</span>
+                  <span className={isDark ? 'text-slate-100' : 'text-slate-800'}>
+                    研构
+                  </span>
+                </h1>
+              </div>
+
+              <p
+                className={`mt-3 font-mono text-[12px] italic tracking-wide ${
+                  isDark ? 'text-sky-400/90' : 'text-sky-600'
+                }`}
+              >
+                Structure first, clarity follows.
+              </p>
+              <p className={`mt-1.5 text-[12.5px] tracking-wide ${mutedText}`}>
+                研思成构，让复杂系统清晰可见。
+              </p>
+            </div>
 
             {/* 居中搜索栏 */}
-            <div className="relative mt-8 w-full max-w-[620px]">
-            <Search
-              className={`pointer-events-none absolute left-3.5 top-1/2 h-4 w-4 -translate-y-1/2 opacity-55 ${mutedText}`}
-            />
-            <input
-              type="text"
-              value={query}
-              onChange={(e) => setQuery(e.target.value)}
-              placeholder="搜索项目、本地目录或架构标签…"
-              className={`h-10 w-full rounded-xl border pl-10 pr-9 text-[12.5px] outline-none backdrop-blur-md transition ${inputSurface}`}
-            />
-            {query !== '' && (
-              <button
-                type="button"
-                onClick={() => setQuery('')}
-                className="absolute right-2.5 top-1/2 -translate-y-1/2 rounded p-1 opacity-55 hover:opacity-100"
-              >
-                <X className="h-3.5 w-3.5" />
-              </button>
-            )}
-          </div>
+            <div
+              className={`relative w-full max-w-[620px] transition-[margin] duration-300 ease-out ${
+                isHeaderCollapsed ? 'mt-0' : 'mt-7'
+              }`}
+            >
+              <Search
+                className={`pointer-events-none absolute left-3.5 top-1/2 h-4 w-4 -translate-y-1/2 opacity-55 ${mutedText}`}
+              />
+              <input
+                type="text"
+                value={query}
+                onChange={(e) => setQuery(e.target.value)}
+                placeholder="搜索项目、本地目录或架构标签…"
+                className={`h-10 w-full rounded-xl border pl-10 pr-9 text-[12.5px] outline-none backdrop-blur-md transition ${inputSurface}`}
+              />
+              {query !== '' && (
+                <button
+                  type="button"
+                  onClick={() => setQuery('')}
+                  className="absolute right-2.5 top-1/2 -translate-y-1/2 rounded p-1 opacity-55 hover:opacity-100"
+                >
+                  <X className="h-3.5 w-3.5" />
+                </button>
+              )}
+            </div>
 
             {/* 筛选与快捷动作栏（与下方四列卡片左右严格对齐） */}
-            <div className="mt-10 flex w-full flex-wrap items-center justify-between gap-3">
-            {/* 左侧：活跃项目 / 归档项目 分段胶囊 */}
             <div
-              className={`inline-flex items-center gap-1 rounded-xl border p-1 ${
-                isDark
-                  ? 'border-white/[0.08] bg-white/[0.03]'
-                  : 'border-slate-200 bg-white/80'
+              className={`flex w-full flex-wrap items-center justify-between gap-3 transition-[margin,padding] duration-300 ease-out ${
+                isHeaderCollapsed ? 'mt-3.5 pb-3' : 'mt-8 pb-4'
               }`}
             >
-              <button
-                type="button"
-                onClick={() => setScopeTab('active')}
-                className={`inline-flex items-center gap-1.5 rounded-lg px-3 py-1.5 text-xs font-medium leading-none transition ${
-                  scopeTab === 'active'
-                    ? 'bg-gradient-to-r from-violet-600 to-indigo-500 text-white shadow-sm shadow-violet-600/30'
-                    : `${mutedText} hover:text-slate-200`
-                }`}
-              >
-                <FolderKanban className="h-3.5 w-3.5 shrink-0" />
-                <span>我的项目</span>
-              </button>
-
-              <button
-                type="button"
-                onClick={() => setScopeTab('archived')}
-                className={`inline-flex items-center gap-1.5 rounded-lg px-3 py-1.5 text-xs font-medium leading-none transition ${
-                  scopeTab === 'archived'
-                    ? 'bg-gradient-to-r from-violet-600 to-indigo-500 text-white shadow-sm shadow-violet-600/30'
-                    : `${mutedText} hover:text-slate-200`
-                }`}
-              >
-                <Archive className="h-3.5 w-3.5 shrink-0" />
-                <span>
-                  归档项目{archivedProjectsCount > 0 ? ` (${archivedProjectsCount})` : ''}
-                </span>
-              </button>
-            </div>
-
-            {/* 右侧：三个玻璃动作按钮 + 项目数 */}
-            <div className="flex flex-wrap items-center gap-2">
-              <button
-                type="button"
-                onClick={() => void handlePickLocalFolder()}
-                className={`inline-flex h-8 items-center gap-1.5 rounded-lg border px-3 text-xs font-medium leading-none transition ${
+              {/* 左侧：活跃项目 / 归档项目 分段胶囊 */}
+              <div
+                className={`inline-flex items-center gap-1 rounded-xl border p-1 ${
                   isDark
-                    ? 'border-emerald-500/25 bg-emerald-500/[0.08] text-emerald-300 hover:border-emerald-400/45 hover:bg-emerald-500/[0.14]'
-                    : 'border-emerald-200 bg-emerald-50 text-emerald-700 hover:bg-emerald-100'
+                    ? 'border-white/[0.08] bg-white/[0.03]'
+                    : 'border-slate-200 bg-white/80'
                 }`}
               >
-                <FolderOpen className="h-3.5 w-3.5 shrink-0" />
-                <span>打开本地目录</span>
-              </button>
+                <button
+                  type="button"
+                  onClick={() => setScopeTab('active')}
+                  className={`inline-flex items-center gap-1.5 rounded-lg px-3 py-1.5 text-xs font-medium leading-none transition ${
+                    scopeTab === 'active'
+                      ? 'bg-gradient-to-r from-violet-600 to-indigo-500 text-white shadow-sm shadow-violet-600/30'
+                      : `${mutedText} hover:text-slate-200`
+                  }`}
+                >
+                  <FolderKanban className="h-3.5 w-3.5 shrink-0" />
+                  <span>我的项目</span>
+                </button>
 
-              <button
-                type="button"
-                onClick={() => setImportOpen(true)}
-                className={`inline-flex h-8 items-center gap-1.5 rounded-lg border px-3 text-xs font-medium leading-none transition ${actionBtnClass}`}
-                title="从 Docker Compose / PostgreSQL SQL / OpenAPI / Protobuf 导入并创建新项目"
-              >
-                <Download className="h-3.5 w-3.5 shrink-0 text-sky-400" />
-                <span>导入工程资产</span>
-              </button>
+                <button
+                  type="button"
+                  onClick={() => setScopeTab('archived')}
+                  className={`inline-flex items-center gap-1.5 rounded-lg px-3 py-1.5 text-xs font-medium leading-none transition ${
+                    scopeTab === 'archived'
+                      ? 'bg-gradient-to-r from-violet-600 to-indigo-500 text-white shadow-sm shadow-violet-600/30'
+                      : `${mutedText} hover:text-slate-200`
+                  }`}
+                >
+                  <Archive className="h-3.5 w-3.5 shrink-0" />
+                  <span>
+                    归档项目{archivedProjectsCount > 0 ? ` (${archivedProjectsCount})` : ''}
+                  </span>
+                </button>
+              </div>
 
-              <button
-                type="button"
-                onClick={() => openCreateModal('commerce_microservices')}
-                className={`inline-flex h-8 items-center gap-1.5 rounded-lg border px-3 text-xs font-medium leading-none transition ${actionBtnClass}`}
-              >
-                <LayoutTemplate className="h-3.5 w-3.5 shrink-0 text-indigo-400" />
-                <span>从模板新建</span>
-              </button>
+              {/* 右侧：三个玻璃动作按钮 + 项目数 + 按需收起/展开顶部按钮 */}
+              <div className="flex flex-wrap items-center gap-2">
+                <button
+                  type="button"
+                  onClick={() => void handlePickLocalFolder()}
+                  className={`inline-flex h-8 items-center gap-1.5 rounded-lg border px-3 text-xs font-medium leading-none transition ${
+                    isDark
+                      ? 'border-emerald-500/25 bg-emerald-500/[0.08] text-emerald-300 hover:border-emerald-400/45 hover:bg-emerald-500/[0.14]'
+                      : 'border-emerald-200 bg-emerald-50 text-emerald-700 hover:bg-emerald-100'
+                  }`}
+                >
+                  <FolderOpen className="h-3.5 w-3.5 shrink-0" />
+                  <span>打开本地目录</span>
+                </button>
 
-              <span className={`ml-1 text-xs leading-none tabular-nums ${mutedText}`}>
-                项目 <strong className={isDark ? 'text-slate-200' : 'text-slate-800'}>
-                  {scopeTab === 'active' ? activeProjectsCount : archivedProjectsCount}
-                </strong>
-              </span>
+                <button
+                  type="button"
+                  onClick={() => setImportOpen(true)}
+                  className={`inline-flex h-8 items-center gap-1.5 rounded-lg border px-3 text-xs font-medium leading-none transition ${actionBtnClass}`}
+                  title="从 Docker Compose / PostgreSQL SQL / OpenAPI / Protobuf 导入并创建新项目"
+                >
+                  <Download className="h-3.5 w-3.5 shrink-0 text-sky-400" />
+                  <span>导入工程资产</span>
+                </button>
+
+                <button
+                  type="button"
+                  onClick={() => openCreateModal('commerce_microservices')}
+                  className={`inline-flex h-8 items-center gap-1.5 rounded-lg border px-3 text-xs font-medium leading-none transition ${actionBtnClass}`}
+                >
+                  <LayoutTemplate className="h-3.5 w-3.5 shrink-0 text-indigo-400" />
+                  <span>从模板新建</span>
+                </button>
+
+                <span className={`ml-1 text-xs leading-none tabular-nums ${mutedText}`}>
+                  项目 <strong className={isDark ? 'text-slate-200' : 'text-slate-800'}>
+                    {scopeTab === 'active' ? activeProjectsCount : archivedProjectsCount}
+                  </strong>
+                </span>
+
+                {(totalCardCount > 4 || isHeaderCollapsed) && (
+                  <button
+                    type="button"
+                    data-testid="home-hero-collapse-btn"
+                    onClick={handleToggleHeroCollapse}
+                    className={`inline-flex h-7 w-7 items-center justify-center rounded-lg border transition ${
+                      isHeaderCollapsed
+                        ? isDark
+                          ? 'border-sky-500/35 bg-sky-500/15 text-sky-300 hover:bg-sky-500/25'
+                          : 'border-sky-300 bg-sky-50 text-sky-700 hover:bg-sky-100'
+                        : isDark
+                          ? 'border-white/[0.08] bg-white/[0.03] text-slate-400 hover:border-white/[0.16] hover:text-slate-200'
+                          : 'border-slate-200 bg-white/80 text-slate-500 hover:text-slate-800'
+                    }`}
+                    title={isHeaderCollapsed ? '展开顶部品牌区' : '收起顶部品牌区以浏览更多项目'}
+                    aria-label={isHeaderCollapsed ? '展开顶部品牌区' : '收起顶部品牌区'}
+                  >
+                    {isHeaderCollapsed ? (
+                      <ChevronDown className="h-3.5 w-3.5" />
+                    ) : (
+                      <ChevronUp className="h-3.5 w-3.5" />
+                    )}
+                  </button>
+                )}
+              </div>
             </div>
           </div>
+        </div>
 
-          {notice !== null && (
-            <div
-              className={`mt-4 flex w-full items-center justify-between rounded-xl border px-3.5 py-2 text-xs ${
-                notice.type === 'err'
-                  ? 'border-rose-500/35 bg-rose-500/10 text-rose-400'
-                  : 'border-emerald-500/35 bg-emerald-500/10 text-emerald-400'
-              }`}
-            >
-              <span>{notice.text}</span>
-              <button
-                type="button"
-                onClick={() => setNotice(null)}
-                className="rounded p-0.5 hover:bg-slate-500/20"
-              >
-                <X className="h-3.5 w-3.5" />
-              </button>
-            </div>
-          )}
-
+        {/* 全宽独立滚动的项目卡片区（对称预留滚动条槽位，消除滚动条显隐导致的横向跳动） */}
+        <div
+          ref={projectScrollRef}
+          data-testid="home-projects-scroll"
+          onScroll={handleProjectScroll}
+          onWheel={handleProjectWheel}
+          style={{ scrollbarGutter: 'stable both-edges' }}
+          className="min-h-0 flex-1 overflow-y-auto px-6 pb-24 pt-1"
+        >
+          <div className="mx-auto w-full max-w-[980px]">
           {/* 响应式紧凑项目卡片网格（桌面宽屏 4 列，首卡固定为「新建空白项目」） */}
           <div
             ref={menuContainerRef}
-            className="mt-5 grid w-full grid-cols-1 gap-3.5 sm:grid-cols-2 md:grid-cols-3 lg:grid-cols-4"
+            className="grid w-full grid-cols-1 gap-3.5 sm:grid-cols-2 md:grid-cols-3 lg:grid-cols-4"
           >
             {scopeTab === 'active' && (
               <button
@@ -1140,8 +1300,6 @@ export function ProjectsHome() {
             </div>
           )}
           </div>
-
-          <div aria-hidden="true" className="min-h-[48px] shrink-0" style={{ flexGrow: 1 }} />
         </div>
       </div>
 

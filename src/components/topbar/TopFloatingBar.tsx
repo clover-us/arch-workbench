@@ -101,9 +101,11 @@ export function TopFloatingBar({ stats, onFitView }: TopFloatingBarProps) {
   const inspectorVisible = useWorkspaceStore(
     (s) => s.inspectorOpen && (s.selectedEntityId !== null || s.selectedEdgeId !== null),
   );
+  const inspectorWidth = useWorkspaceStore((s) => s.inspectorWidth);
   const rightOverlayPx = computeRightOverlayOffsetPx({
     flowEditorVisible,
     inspectorVisible,
+    inspectorWidth,
   });
   const setActiveEnvOverlay = useWorkspaceStore((s) => s.setActiveEnvOverlay);
   const toggleDomainSummaryMode = useWorkspaceStore((s) => s.toggleDomainSummaryMode);
@@ -1386,7 +1388,7 @@ export function TopFloatingBar({ stats, onFitView }: TopFloatingBarProps) {
               showMinimapOffset: !isSequenceMode && minimapOpen,
             })}px)`,
           }}
-          className={`fixed z-30 flex h-10 items-center gap-1 whitespace-nowrap rounded-full border px-2 font-sans text-[11px] leading-none backdrop-blur-md transition-[left,bottom,max-width] ${capsuleClass}`}
+          className={`fixed z-30 flex h-10 items-center gap-1 whitespace-nowrap rounded-full border px-2 font-sans text-[11px] leading-none backdrop-blur-md ${capsuleClass}`}
         >
           <button
             type="button"
@@ -1569,9 +1571,9 @@ export function TopFloatingBar({ stats, onFitView }: TopFloatingBarProps) {
           bottom: `${drawerOpen ? drawerHeight + 40 : 40}px`,
           right: `${rightOverlayPx + (!isSequenceMode && minimapOpen ? 214 : 0)}px`,
         }}
-        className={`fixed z-30 flex w-9 flex-col items-center overflow-hidden rounded-full border py-0.5 backdrop-blur-xl transition-[right,bottom] ${
+        className={`fixed z-30 flex w-9 flex-col items-center overflow-hidden rounded-full border py-0.5 backdrop-blur-xl ${
           isDark
-            ? 'border-[#1F2937] bg-[#111827]/92 text-slate-300 shadow-[0_10px_28px_rgba(0,0,0,0.45)]'
+            ? 'border-[#1F2937] bg-[#111827]/95 text-slate-300 shadow-[0_10px_28px_rgba(0,0,0,0.45)]'
             : 'border-slate-200/90 bg-white/95 text-slate-600 shadow-[0_8px_24px_rgba(15,23,42,0.10)]'
         }`}
       >
@@ -1635,8 +1637,8 @@ export function TopFloatingBar({ stats, onFitView }: TopFloatingBarProps) {
               className={`flex h-7 w-full items-center justify-center transition ${
                 minimapOpen
                   ? isDark
-                    ? 'bg-violet-500/20 text-violet-300'
-                    : 'bg-violet-50 text-violet-600'
+                    ? 'text-violet-400 hover:text-violet-300'
+                    : 'text-violet-600 hover:text-violet-700'
                   : subtleBtnClass
               }`}
               title={minimapOpen ? '收起迷你概览图 (M)' : '展开迷你概览图 (M)'}
