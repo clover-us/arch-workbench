@@ -34,7 +34,13 @@ import {
 } from '../../core/engine/impactAnalysis';
 import { applyEnvironmentOverlayToModel } from '../../core/engine/overlays';
 import { projectView, resolveVisibleAncestor } from '../../core/engine/projection';
-import { routeViewEdges } from '../../core/engine/router';
+import {
+  collectViewRelatedMemberIds,
+  resolveViewLayoutLod,
+  resolveViewLod,
+  routeViewEdges,
+} from '../../core/engine/router';
+import { getViewDisplayModeMeta } from '../../core/engine/utils/cardMetrics';
 import { resolveViewContextKind } from '../../core/engine/viewRules';
 import { isDataSchemaEntityKind } from '../../core/schema/constants';
 import { CanvasContextMenus } from './CanvasContextMenus';
@@ -56,12 +62,12 @@ import type {
   Point,
   ProjectionFilterOptions,
   Rect,
+  ViewDisplayMode,
   ViewportState,
   VisualGroup,
 } from '../../core/schema/types';
 import { shouldSilenceGlobalShortcut } from '../../store/commandSearch';
 import {
-  resolveLodFromZoom,
   useWorkspaceStore,
   type CanvasToolMode,
   type EntityCreationPreset,
@@ -383,7 +389,8 @@ export function ArchCanvas({ onFitViewRef, onStatsChange }: ArchCanvasProps) {
 
   const activeView = workspace.views[activeViewId];
   const viewport: ViewportState = viewports[activeViewId] ?? { x: 100, y: 80, zoom: 1 };
-  const lod = resolveLodFromZoom(viewport.zoom);
+  // 视图级显示模式（compact/standard/detail 锁定，缩放纯光学不变形；仅当显式选择 auto 时随缩放切换）
+  const lod = resolveViewLod(activeView?.displayMode, viewport.zoom);
   const gridSize = workspace.config.preferences.gridSize || 20;
 
   const panSessionRef = useRef<PanSession | null>(null);
@@ -404,6 +411,12 @@ export function ArchCanvas({ onFitViewRef, onStatsChange }: ArchCanvasProps) {
   const [canvasContextMenu, setCanvasContextMenu] = useState<CanvasContextMenuState | null>(null);
   const [connectSourceId, setConnectSourceId] = useState<string | null>(null);
   const [impactBannerCopied, setImpactBannerCopied] = useState(false);
+  const [displayModeToast, setDisplayModeToast] = useState<{
+    mode: ViewDisplayMode;
+    label: string;
+    detail: string;
+  } | null>(null);
+  const displayModeToastTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
   const [spacePanActive, setSpacePanActive] = useState(false);
   const spacePanRef = useRef(false);
 
@@ -566,6 +579,41 @@ export function ArchCanvas({ onFitViewRef, onStatsChange }: ArchCanvasProps) {
   const effectiveModel = useMemo(
     () => applyEnvironmentOverlayToModel(workspace.model, activeEnvOverlayId),
     [workspace.model, activeEnvOverlayId],
+  );
+
+  // 当前视图参与关系连线的字段集合（供 ER「关联字段」模式精准筛选并对齐端口；平移/缩放期间引用稳定）
+  const relatedMemberIds = useMemo(
+    () => collectViewRelatedMemberIds(effectiveModel, activeView),
+    [effectiveModel, activeView],
+  );
+
+  useEffect(() => {
+    setDisplayModeToast(null);
+    if (displayModeToastTimerRef.current !== null) {
+      clearTimeout(displayModeToastTimerRef.current);
+      displayModeToastTimerRef.current = null;
+    }
+  }, [activeViewId]);
+
+  const handleDisplayModeChanged = useCallback(
+    (info: { mode: ViewDisplayMode; autoLaidOut: boolean; restored: boolean }): void => {
+      if (activeView === undefined) return;
+      const meta = getViewDisplayModeMeta(activeView.kind, info.mode);
+      const detail = info.autoLaidOut
+        ? '已自动适配布局（原模式布局已独立保存）'
+        : info.restored
+          ? '已恢复该模式保存的布局'
+          : '已切换显示模式';
+      setDisplayModeToast({ mode: info.mode, label: meta.label, detail });
+      if (displayModeToastTimerRef.current !== null) {
+        clearTimeout(displayModeToastTimerRef.current);
+      }
+      displayModeToastTimerRef.current = setTimeout(() => {
+        displayModeToastTimerRef.current = null;
+        setDisplayModeToast(null);
+      }, 6000);
+    },
+    [activeView],
   );
 
   // 服务 L3 内部组件边界与上下游外部桩（纯派生，绝不写盘；供渲染与拖线命中共用）
@@ -847,7 +895,8 @@ export function ArchCanvas({ onFitViewRef, onStatsChange }: ArchCanvasProps) {
     const latestView = uiSnap.workspace.views[uiSnap.activeViewId];
     if (latestView === undefined) return;
     const latestModel = uiSnap.workspace.model;
-    const fitLod = latestView.kind === 'er' ? 'detail' : 'standard';
+    const fitLod = resolveViewLayoutLod(latestView);
+    const fitRelatedMembers = collectViewRelatedMemberIds(latestModel, latestView);
 
     let minX = Number.POSITIVE_INFINITY;
     let minY = Number.POSITIVE_INFINITY;
@@ -857,7 +906,7 @@ export function ArchCanvas({ onFitViewRef, onStatsChange }: ArchCanvasProps) {
     for (const [entityId, node] of Object.entries(latestView.nodes)) {
       const entity = latestModel.entities[entityId];
       if (entity === undefined) continue;
-      const bounds = measureNodeCardRect(entity, node, fitLod);
+      const bounds = measureNodeCardRect(entity, node, fitLod, fitRelatedMembers);
       const w = bounds.width;
       const h = bounds.height;
       if (node.x < minX) minX = node.x;
@@ -1424,7 +1473,7 @@ export function ArchCanvas({ onFitViewRef, onStatsChange }: ArchCanvasProps) {
       }
 
       const movingIdSet = new Set(movingEntities.map((m) => m.entityId));
-      const dragBounds = measureNodeCardRect(entity, node, lod);
+      const dragBounds = measureNodeCardRect(entity, node, lod, relatedMemberIds);
       const dragWidth = dragBounds.width;
       const dragHeight = dragBounds.height;
 
@@ -1435,7 +1484,7 @@ export function ArchCanvas({ onFitViewRef, onStatsChange }: ArchCanvasProps) {
         const otherEnt = workspace.model.entities[otherId];
         const otherNode = activeView.nodes[otherId];
         if (otherEnt === undefined || otherNode === undefined) continue;
-        const ob = measureNodeCardRect(otherEnt, otherNode, lod);
+        const ob = measureNodeCardRect(otherEnt, otherNode, lod, relatedMemberIds);
         otherRects.push({
           x: otherNode.x,
           y: otherNode.y,
@@ -1470,6 +1519,7 @@ export function ArchCanvas({ onFitViewRef, onStatsChange }: ArchCanvasProps) {
       lod,
       lockedEntitySet,
       projection.visibleNodeIds,
+      relatedMemberIds,
       selectEntity,
       selectedEntityIds,
       showRuleNotice,
@@ -1631,7 +1681,7 @@ export function ArchCanvas({ onFitViewRef, onStatsChange }: ArchCanvasProps) {
           if (node === undefined) continue;
           const bounds =
             ent !== undefined
-              ? measureNodeCardRect(ent, node, lod)
+              ? measureNodeCardRect(ent, node, lod, relatedMemberIds)
               : { x: node.x, y: node.y, width: node.width ?? 230, height: node.height ?? 100 };
           const cx = node.x + bounds.width / 2;
           const cy = node.y + bounds.height / 2;
@@ -1668,7 +1718,7 @@ export function ArchCanvas({ onFitViewRef, onStatsChange }: ArchCanvasProps) {
         hasMoved: false,
       };
     },
-    [activeView, lod, projection.visibleNodeIds, toolMode, workspace.model.entities],
+    [activeView, lod, projection.visibleNodeIds, relatedMemberIds, toolMode, workspace.model.entities],
   );
 
   // VisualGroup 四角缩放（瞬态 60fps，仅 pointerup 落单条 ViewCommand）
@@ -1777,7 +1827,7 @@ export function ArchCanvas({ onFitViewRef, onStatsChange }: ArchCanvasProps) {
           const ent = effectiveModel.entities[nid];
           const node = activeView.nodes[nid];
           if (ent === undefined || node === undefined) continue;
-          const bounds = measureNodeCardRect(ent, node, lod);
+          const bounds = measureNodeCardRect(ent, node, lod, relatedMemberIds);
           const w = bounds.width;
           const h = bounds.height;
           if (wx >= node.x - 10 && wx <= node.x + w + 10 && wy >= node.y - 10 && wy <= node.y + h + 10) {
@@ -2170,7 +2220,7 @@ export function ArchCanvas({ onFitViewRef, onStatsChange }: ArchCanvasProps) {
             const ent = workspace.model.entities[entityId];
             const node = activeView.nodes[entityId];
             if (ent === undefined || node === undefined) continue;
-            const b = measureNodeCardRect(ent, node, lod);
+            const b = measureNodeCardRect(ent, node, lod, relatedMemberIds);
             const w = b.width;
             const h = b.height;
             const intersects =
@@ -2212,6 +2262,7 @@ export function ArchCanvas({ onFitViewRef, onStatsChange }: ArchCanvasProps) {
       lod,
       moveVisualGroup,
       projection.visibleNodeIds,
+      relatedMemberIds,
       selectEntity,
       setDragTransient,
       setEdgeWaypoints,
@@ -2765,6 +2816,7 @@ export function ArchCanvas({ onFitViewRef, onStatsChange }: ArchCanvasProps) {
                   entity={entity}
                   node={node}
                   lod={lod}
+                  relatedMemberIds={relatedMemberIds}
                   theme={theme}
                   styleMode={styleMode}
                   selected={selectedEntityId === entityId || selectedEntitySet.has(entityId)}
@@ -2915,7 +2967,7 @@ export function ArchCanvas({ onFitViewRef, onStatsChange }: ArchCanvasProps) {
             const srcNode = activeView.nodes[connectSourceId];
             const srcEnt = effectiveModel.entities[connectSourceId];
             if (srcNode === undefined || srcEnt === undefined) return null;
-            const bounds = measureNodeCardRect(srcEnt, srcNode, lod);
+            const bounds = measureNodeCardRect(srcEnt, srcNode, lod, relatedMemberIds);
             const sx = srcNode.x + bounds.width / 2;
             const sy = srcNode.y + bounds.height / 2;
             return (
@@ -3604,7 +3656,48 @@ export function ArchCanvas({ onFitViewRef, onStatsChange }: ArchCanvasProps) {
         setEdgeContextMenu={setEdgeContextMenu}
         topBannerOffsetPx={secondaryBannerTopPx}
         onFitToView={fitToView}
+        onDisplayModeChanged={handleDisplayModeChanged}
       />
+
+      {/* 切换视图显示模式后的轻提示：一键按当前模式卡片尺寸整理布局，避免大片留白或拥挤重叠 */}
+      {displayModeToast !== null && !zenMode && (
+        <div
+          data-testid="display-mode-layout-toast"
+          style={{
+            bottom: `${drawerOpen ? drawerHeight + 46 : 46}px`,
+            left: `calc(50% + ${getCanvasSafeAreaCenterOffsetPx({ leftNavOpen, zenMode })}px)`,
+          }}
+          className={`fixed z-30 flex -translate-x-1/2 items-center gap-2 rounded-full border px-3 py-1.5 font-mono text-[11px] backdrop-blur-xl shadow-xl ${
+            isDark
+              ? 'border-sky-500/35 bg-[#111827]/95 text-slate-200'
+              : 'border-sky-300 bg-white/95 text-slate-800'
+          }`}
+        >
+          <span>
+            「<strong className="text-sky-400">{displayModeToast.label}</strong>」{displayModeToast.detail}
+          </span>
+          <button
+            type="button"
+            data-testid="display-mode-toast-relayout"
+            onClick={() => {
+              useWorkspaceStore.getState().autoLayoutActiveView('auto');
+              requestAnimationFrame(() => fitToView());
+              setDisplayModeToast(null);
+            }}
+            className="rounded-full bg-sky-500/20 px-2.5 py-0.5 text-[10.5px] font-semibold text-sky-400 transition hover:bg-sky-500/30"
+          >
+            重新整理布局
+          </button>
+          <button
+            type="button"
+            onClick={() => setDisplayModeToast(null)}
+            className="rounded-full p-0.5 opacity-60 transition hover:opacity-100"
+            title="关闭提示"
+          >
+            <X className="h-3 w-3" />
+          </button>
+        </div>
+      )}
 
       {/* 按需唤出的画布迷你概览图（默认隐藏，M 键或左下角按钮切换，零挤压画布） */}
       {minimapOpen && !zenMode && activeView !== undefined && (
@@ -3612,6 +3705,8 @@ export function ArchCanvas({ onFitViewRef, onStatsChange }: ArchCanvasProps) {
           model={effectiveModel}
           view={activeView}
           visibleNodeIds={projection.visibleNodeIds}
+          lod={lod}
+          relatedMemberIds={relatedMemberIds}
           viewport={viewport}
           theme={theme}
           bottomOffset={drawerOpen ? drawerHeight + 40 : 40}

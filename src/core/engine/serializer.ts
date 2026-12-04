@@ -45,7 +45,9 @@ import type {
   ServiceSpec,
   TableSpec,
   ViewDocument,
+  ViewDisplayMode,
   ViewKind,
+  ViewModeLayoutSnapshot,
   VisualGroup,
   WorkspaceConfig,
   WorkspaceState,
@@ -470,6 +472,9 @@ function normalizeViewDocument(view: ViewDocument): Record<string, unknown> {
     name: view.name,
     kind: view.kind,
   };
+  if (view.displayMode !== undefined && view.displayMode !== 'standard') {
+    out['displayMode'] = view.displayMode;
+  }
   if (view.rootEntityId !== undefined && view.rootEntityId !== '') {
     out['rootEntityId'] = view.rootEntityId;
   }
@@ -514,6 +519,43 @@ function normalizeViewDocument(view: ViewDocument): Record<string, unknown> {
 
   if (view.visualGroups !== undefined && view.visualGroups.length > 0) {
     out['visualGroups'] = view.visualGroups.map(normalizeVisualGroup);
+  }
+
+  if (view.modeLayouts !== undefined) {
+    const activeMode: ViewDisplayMode = view.displayMode ?? 'standard';
+    const normalizedModeLayouts: Record<string, Record<string, unknown>> = {};
+    for (const modeKey of sortedKeys(view.modeLayouts)) {
+      if (!isViewDisplayMode(modeKey) || modeKey === activeMode) continue;
+      const snap = view.modeLayouts[modeKey];
+      if (snap === undefined) continue;
+      const snapOut: Record<string, unknown> = {};
+      const snapNodes: Record<string, Record<string, unknown>> = {};
+      for (const nodeId of sortedKeys(snap.nodes)) {
+        const node = snap.nodes[nodeId];
+        if (node === undefined) continue;
+        snapNodes[nodeId] = normalizeNodeProjection(node);
+      }
+      snapOut['nodes'] = snapNodes;
+      if (snap.edges !== undefined) {
+        const snapEdges: Record<string, Record<string, unknown>> = {};
+        for (const edgeKey of sortedKeys(snap.edges)) {
+          const edge = snap.edges[edgeKey];
+          if (edge === undefined) continue;
+          const cleaned = normalizeEdgeProjection(edge);
+          if (cleaned !== undefined) snapEdges[edgeKey] = cleaned;
+        }
+        if (Object.keys(snapEdges).length > 0) {
+          snapOut['edges'] = snapEdges;
+        }
+      }
+      if (snap.visualGroups !== undefined && snap.visualGroups.length > 0) {
+        snapOut['visualGroups'] = snap.visualGroups.map(normalizeVisualGroup);
+      }
+      normalizedModeLayouts[modeKey] = snapOut;
+    }
+    if (Object.keys(normalizedModeLayouts).length > 0) {
+      out['modeLayouts'] = normalizedModeLayouts;
+    }
   }
 
   return out;
@@ -825,6 +867,15 @@ function isNodeLodOverride(value: string): value is NodeLodOverride {
   return value === 'auto' || value === 'compact' || value === 'detail';
 }
 
+function isViewDisplayMode(value: string): value is ViewDisplayMode {
+  return (
+    value === 'compact' ||
+    value === 'standard' ||
+    value === 'detail' ||
+    value === 'auto'
+  );
+}
+
 function isAnchorSide(value: string): value is AnchorSide {
   return (
     value === 'auto' ||
@@ -966,6 +1017,7 @@ const ALLOWED_VIEW_KEYS = new Set([
   'id',
   'name',
   'kind',
+  'displayMode',
   'dataModelKind',
   'rootEntityId',
   'autoRollupEdges',
@@ -976,6 +1028,7 @@ const ALLOWED_VIEW_KEYS = new Set([
   'nodes',
   'edges',
   'visualGroups',
+  'modeLayouts',
 ]);
 const ALLOWED_NODE_PROJECTION_KEYS = new Set([
   'x',
@@ -2034,6 +2087,21 @@ function parseViewDocument(
     nodes,
   };
 
+  const displayMode = readString(raw, 'displayMode');
+  if (displayMode !== undefined) {
+    if (isViewDisplayMode(displayMode)) {
+      view.displayMode = displayMode;
+    } else {
+      diagnostics.push({
+        code: 'E_INVALID_ENUM',
+        severity: 'error',
+        message: `视图 "${id}" 的 displayMode "${displayMode}" 非法，必须是 compact | standard | detail | auto`,
+        filePath,
+        targetId: id,
+      });
+    }
+  }
+
   const rootEntityId = readString(raw, 'rootEntityId');
   if (rootEntityId !== undefined) view.rootEntityId = rootEntityId;
 
@@ -2088,6 +2156,37 @@ function parseViewDocument(
 
   const visualGroups = parseVisualGroups(raw['visualGroups']);
   if (visualGroups !== undefined) view.visualGroups = visualGroups;
+
+  if (isPlainRecord(raw['modeLayouts'])) {
+    const parsedModeLayouts: Partial<Record<ViewDisplayMode, ViewModeLayoutSnapshot>> = {};
+    for (const modeKey of sortedKeys(raw['modeLayouts'])) {
+      if (!isViewDisplayMode(modeKey)) continue;
+      const snapRaw = raw['modeLayouts'][modeKey];
+      if (!isPlainRecord(snapRaw)) continue;
+      const snapNodes: Record<string, NodeProjection> = {};
+      if (isPlainRecord(snapRaw['nodes'])) {
+        for (const nodeId of sortedKeys(snapRaw['nodes'])) {
+          const np = parseNodeProjection(snapRaw['nodes'][nodeId]);
+          if (np !== undefined) snapNodes[nodeId] = np;
+        }
+      }
+      const snap: ViewModeLayoutSnapshot = { nodes: snapNodes };
+      if (isPlainRecord(snapRaw['edges'])) {
+        const snapEdges: Record<string, EdgeProjection> = {};
+        for (const edgeKey of sortedKeys(snapRaw['edges'])) {
+          const ep = parseEdgeProjection(snapRaw['edges'][edgeKey]);
+          if (ep !== undefined) snapEdges[edgeKey] = ep;
+        }
+        if (Object.keys(snapEdges).length > 0) snap.edges = snapEdges;
+      }
+      const snapGroups = parseVisualGroups(snapRaw['visualGroups']);
+      if (snapGroups !== undefined) snap.visualGroups = snapGroups;
+      parsedModeLayouts[modeKey] = snap;
+    }
+    if (Object.keys(parsedModeLayouts).length > 0) {
+      view.modeLayouts = parsedModeLayouts;
+    }
+  }
 
   return view;
 }

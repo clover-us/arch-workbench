@@ -8,17 +8,27 @@
 // ============================================================================
 
 import type {
+  EdgeProjection,
   Entity,
   EntityKind,
   LodLevel,
   NodeProjection,
   Rect,
   SemanticModel,
+  ViewDisplayMode,
   ViewDocument,
+  ViewModeLayoutSnapshot,
+  VisualGroup,
 } from '../schema/types';
 import { lintViewCanvas } from './canvasLint';
 import { projectView } from './projection';
-import { measureCardBounds, resolveEffectiveLod } from './utils/cardMetrics';
+import {
+  collectViewRelatedMemberIds,
+  findNonOverlappingNodePosition,
+  measureCardBounds,
+  resolveEffectiveLod,
+  resolveViewLayoutLod,
+} from './utils/cardMetrics';
 import { canPlaceEntityInView } from './viewRules';
 
 export type LayoutDirection = 'LR' | 'TB';
@@ -220,6 +230,7 @@ function buildLayoutGraph(
   // 纯视觉分组回退到几何中心命中判定。
   const groupMembersByGroupId = new Map<string, string[]>();
   const groupIdOf = new Map<string, string>();
+  const relatedMemberIds = collectViewRelatedMemberIds(model, view);
   if (view.visualGroups !== undefined && view.visualGroups.length > 0) {
     const geoMembersByGroupId = new Map<string, string[]>();
     for (const group of view.visualGroups) {
@@ -236,6 +247,7 @@ function buildLayoutGraph(
                 origNode.y,
                 resolveEffectiveLod(lod, origNode.lodOverride),
                 origNode.collapsed === true,
+                relatedMemberIds,
               )
             : {
                 x: origNode.x,
@@ -1066,9 +1078,25 @@ function runConcreteAutoLayout(
   strategy: ConcreteStrategy,
   options: AutoLayoutOptions,
 ): AutoLayoutResult {
-  const lod: LodLevel = options.lod ?? (view.kind === 'er' ? 'detail' : 'standard');
-  const layerGap = Math.max(40, options.layerGap ?? (direction === 'LR' ? 150 : 120));
-  const nodeGap = Math.max(24, options.nodeGap ?? (direction === 'LR' ? 56 : 64));
+  const lod: LodLevel = options.lod ?? resolveViewLayoutLod(view);
+  const defaultLayerGap =
+    lod === 'macro'
+      ? direction === 'LR'
+        ? 110
+        : 84
+      : direction === 'LR'
+        ? 150
+        : 120;
+  const defaultNodeGap =
+    lod === 'macro'
+      ? direction === 'LR'
+        ? 36
+        : 42
+      : direction === 'LR'
+        ? 56
+        : 64;
+  const layerGap = Math.max(40, options.layerGap ?? defaultLayerGap);
+  const nodeGap = Math.max(24, options.nodeGap ?? defaultNodeGap);
   const originX = options.originX ?? 80;
   const originY = options.originY ?? 80;
   const gridSize = Math.max(1, options.gridSize ?? 20);
@@ -1155,7 +1183,22 @@ function runConcreteAutoLayout(
     }
   }
 
-  // 1. 按选定策略分层
+  // 1. 混合图拆分主干连通图与孤立/未连线草稿节点：
+  // 当图内既有连通主干又有未连线草稿卡时，孤立节点不混入主干拓扑层，杜绝漂浮在空白天空；
+  // 若全图均无连线（如初建 L3 组件图 Handler->Domain->Repo 或纯扁平表清单），则仍按语义分层排布。
+  const hasEdgeInGraph = (id: string): boolean =>
+    (graph.allIn.get(id)?.size ?? 0) > 0 || (graph.allOut.get(id)?.size ?? 0) > 0;
+  const rawIsolatedIds = targetIds.filter(
+    (id) => !hasEdgeInGraph(id) && !graph.groupIdOf.has(id),
+  );
+  const rawConnectedIds = targetIds.filter(
+    (id) => hasEdgeInGraph(id) || graph.groupIdOf.has(id),
+  );
+  const separateIsolated = rawConnectedIds.length > 0 && rawIsolatedIds.length > 0;
+  const isolatedIds = separateIsolated ? rawIsolatedIds : [];
+  const mainLayerIds = separateIsolated ? rawConnectedIds : targetIds;
+
+  // 1b. 按选定策略对主干节点分层
   const layerOf =
     strategy === 'architectural' && view.kind !== 'er'
       ? assignArchitecturalLayers(model, graph)
@@ -1165,7 +1208,7 @@ function runConcreteAutoLayout(
           ? assignTopoLayers(model, view, graph)
           : assignCompactBfsLayers(model, view, graph);
 
-  const layers = buildCompactLayers(targetIds, layerOf);
+  const layers = buildCompactLayers(mainLayerIds, layerOf);
 
   // 2. 层内排序（交叉最小化 + 同层邻接 + 分组连续）
   orderNodesWithinLayers(model, layers, graph);
@@ -1179,13 +1222,21 @@ function runConcreteAutoLayout(
   });
 
   // 3. 精确卡片尺寸
+  const relatedMemberIds = collectViewRelatedMemberIds(model, { nodes: nextNodes });
   const sizeById = new Map<string, { width: number; height: number }>();
   for (const id of targetIds) {
     const ent = model.entities[id];
     const np = nextNodes[id];
     if (ent === undefined || np === undefined) continue;
     const effLod = resolveEffectiveLod(lod, np.lodOverride);
-    const measured = measureCardBounds(ent, 0, 0, effLod, np.collapsed ?? false);
+    const measured = measureCardBounds(
+      ent,
+      0,
+      0,
+      effLod,
+      np.collapsed ?? false,
+      relatedMemberIds,
+    );
     sizeById.set(id, {
       width: np.width ?? measured.width,
       height: np.height ?? measured.height,
@@ -1499,11 +1550,105 @@ function runConcreteAutoLayout(
     }
   }
 
-  // 5. 若视图中放置了 Domain 实体节点，将其对齐到子孙节点外框左上方
+  // 4b. 孤立/未连线节点：整齐收纳在主干连通图正下方托盘行（或全孤立图时按均衡多列网格排布），绝不漂浮与重叠
+  if (isolatedIds.length > 0) {
+    const sortedIsolated = [...isolatedIds].sort((a, b) => {
+      const ka = rolePriorityRank(model.entities[a]?.kind ?? 'service');
+      const kb = rolePriorityRank(model.entities[b]?.kind ?? 'service');
+      return ka - kb || compareAscii(a, b);
+    });
+
+    let anchorMinX = originX;
+    let anchorMaxX = originX + 760;
+    let anchorMaxY = originY;
+    let hasMainNodes = false;
+    for (const r of placedRects) {
+      if (!hasMainNodes) {
+        anchorMinX = r.x;
+        anchorMaxX = r.x + r.width;
+        anchorMaxY = r.y + r.height;
+        hasMainNodes = true;
+      } else {
+        if (r.x < anchorMinX) anchorMinX = r.x;
+        if (r.x + r.width > anchorMaxX) anchorMaxX = r.x + r.width;
+        if (r.y + r.height > anchorMaxY) anchorMaxY = r.y + r.height;
+      }
+    }
+
+    const shelfGapX = snapToGrid(Math.max(32, Math.round(nodeGap * 0.7)), gridSize);
+    const shelfGapY = snapToGrid(Math.max(28, Math.round(nodeGap * 0.65)), gridSize);
+    const shelfStartX = snapToGrid(anchorMinX, gridSize);
+    const shelfStartY = hasMainNodes
+      ? snapToGrid(anchorMaxY + Math.max(52, nodeGap), gridSize)
+      : originY;
+    const maxRowWidth = hasMainNodes
+      ? Math.max(anchorMaxX - anchorMinX, 760)
+      : Math.max(
+          760,
+          Math.min(4, Math.max(2, Math.ceil(Math.sqrt(sortedIsolated.length * 1.4)))) *
+            (224 + shelfGapX),
+        );
+
+    let cursorX = shelfStartX;
+    let cursorY = shelfStartY;
+    let rowMaxH = 0;
+
+    for (const id of sortedIsolated) {
+      const np = nextNodes[id];
+      const sz = sizeById.get(id);
+      if (np === undefined || sz === undefined) continue;
+      if (keepPinned && np.pinned === true) continue;
+
+      if (cursorX > shelfStartX && cursorX + sz.width - shelfStartX > maxRowWidth) {
+        cursorX = shelfStartX;
+        cursorY = snapToGrid(cursorY + rowMaxH + shelfGapY, gridSize);
+        rowMaxH = 0;
+      }
+
+      const pos = findNonOverlappingNodePosition({
+        preferredX: cursorX,
+        preferredY: cursorY,
+        width: sz.width,
+        height: sz.height,
+        existingRects: placedRects,
+        gridSize,
+        gapX: 24,
+        gapY: 20,
+      });
+
+      if (np.x !== pos.x || np.y !== pos.y) {
+        movedCount += 1;
+        nextNodes[id] = { ...np, x: pos.x, y: pos.y };
+      }
+      placedRects.push({ x: pos.x, y: pos.y, width: sz.width, height: sz.height });
+      cursorX = snapToGrid(pos.x + sz.width + shelfGapX, gridSize);
+      rowMaxH = Math.max(rowMaxH, sz.height);
+    }
+  }
+
+  // 5. 若视图中放置了 Domain 实体节点：有子节点时对齐到子孙左上方，空域则归入底部托盘区，统一执行防重叠校验
   if (contentIds.length > 0 && domainIds.length > 0) {
+    let allMinX = originX;
+    let allMaxY = originY;
+    if (placedRects.length > 0) {
+      allMinX = Math.min(...placedRects.map((r) => r.x));
+      allMaxY = Math.max(...placedRects.map((r) => r.y + r.height));
+    }
     for (const domId of domainIds) {
       const np = nextNodes[domId];
-      if (np === undefined || (keepPinned && np.pinned === true)) continue;
+      const domEnt = model.entities[domId];
+      if (np === undefined || domEnt === undefined || (keepPinned && np.pinned === true)) continue;
+      const domBounds = measureCardBounds(
+        domEnt,
+        0,
+        0,
+        resolveEffectiveLod(lod, np.lodOverride),
+        np.collapsed === true,
+        relatedMemberIds,
+      );
+      const domW = np.width ?? domBounds.width;
+      const domH = np.height ?? domBounds.height;
+
       let minX = Number.POSITIVE_INFINITY;
       let minY = Number.POSITIVE_INFINITY;
       for (const cid of contentIds) {
@@ -1526,14 +1671,27 @@ function runConcreteAutoLayout(
           }
         }
       }
-      if (Number.isFinite(minX) && Number.isFinite(minY)) {
-        const nextX = snapToGrid(minX, gridSize);
-        const nextY = snapToGrid(Math.max(20, minY - 110), gridSize);
-        if (np.x !== nextX || np.y !== nextY) {
-          movedCount += 1;
-          nextNodes[domId] = { ...np, x: nextX, y: nextY };
-        }
+
+      const preferredX = Number.isFinite(minX) ? minX : allMinX;
+      const preferredY = Number.isFinite(minY)
+        ? Math.max(20, minY - domH - 32)
+        : allMaxY + Math.max(40, nodeGap);
+      const pos = findNonOverlappingNodePosition({
+        preferredX,
+        preferredY,
+        width: domW,
+        height: domH,
+        existingRects: placedRects,
+        gridSize,
+        gapX: 24,
+        gapY: 20,
+      });
+      if (np.x !== pos.x || np.y !== pos.y) {
+        movedCount += 1;
+        nextNodes[domId] = { ...np, x: pos.x, y: pos.y };
       }
+      placedRects.push({ x: pos.x, y: pos.y, width: domW, height: domH });
+      allMaxY = Math.max(allMaxY, pos.y + domH);
     }
   }
 
@@ -1605,7 +1763,7 @@ function runConcreteAutoLayout(
     view: nextView,
     movedCount,
     addedCount,
-    layerCount: layers.length,
+    layerCount: layers.length > 0 ? layers.length : isolatedIds.length > 0 ? 1 : 0,
     direction,
     lod,
   };
@@ -1635,10 +1793,20 @@ function runGroupPartitionedAutoLayout(
   options: AutoLayoutOptions,
 ): AutoLayoutResult {
   const isSingleGroup = nonEmptyGroups.length === 1;
-  const lod: LodLevel = options.lod ?? (view.kind === 'er' ? 'detail' : 'standard');
+  const lod: LodLevel = options.lod ?? resolveViewLayoutLod(view);
+  const relatedMemberIds = collectViewRelatedMemberIds(model, { nodes: baseNodes });
   const nodeGap = Math.max(
     24,
-    options.nodeGap ?? (direction === 'LR' ? (isSingleGroup ? 68 : 56) : 64),
+    options.nodeGap ??
+      (lod === 'macro'
+        ? direction === 'LR'
+          ? 40
+          : 44
+        : direction === 'LR'
+          ? isSingleGroup
+            ? 68
+            : 56
+          : 64),
   );
   const originX = options.originX ?? 80;
   const originY = options.originY ?? 80;
@@ -1666,6 +1834,7 @@ function runGroupPartitionedAutoLayout(
       0,
       resolveEffectiveLod(lod, np?.lodOverride),
       np?.collapsed === true,
+      relatedMemberIds,
     );
     return {
       width: np?.width ?? measured.width,
@@ -2181,11 +2350,25 @@ function runGroupPartitionedAutoLayout(
     }
   }
 
-  // 若视图中放置了 Domain 实体节点，将其对齐到子孙节点外框左上方
+  // 若视图中放置了 Domain 实体节点，结合全部已放置节点执行防重叠定位（空域归入底部托盘区）
   if (contentIds.length > 0 && domainIds.length > 0) {
+    const occupiedRects: Rect[] = [];
+    for (const cid of contentIds) {
+      const cnp = finalNodes[cid];
+      if (cnp === undefined) continue;
+      const sz = measureNodeSize(cid, cnp);
+      occupiedRects.push({ x: cnp.x, y: cnp.y, width: sz.width, height: sz.height });
+    }
+    let fallbackMinX = originX;
+    let fallbackMaxY = originY;
+    if (occupiedRects.length > 0) {
+      fallbackMinX = Math.min(...occupiedRects.map((r) => r.x));
+      fallbackMaxY = Math.max(...occupiedRects.map((r) => r.y + r.height));
+    }
     for (const domId of domainIds) {
       const np = finalNodes[domId];
       if (np === undefined) continue;
+      const domSz = measureNodeSize(domId, np);
       let minX = Number.POSITIVE_INFINITY;
       let minY = Number.POSITIVE_INFINITY;
       for (const cid of contentIds) {
@@ -2208,13 +2391,23 @@ function runGroupPartitionedAutoLayout(
           }
         }
       }
-      if (Number.isFinite(minX) && Number.isFinite(minY)) {
-        finalNodes[domId] = {
-          ...np,
-          x: snapToGrid(minX, gridSize),
-          y: snapToGrid(Math.max(20, minY - 110), gridSize),
-        };
-      }
+      const preferredX = Number.isFinite(minX) ? minX : fallbackMinX;
+      const preferredY = Number.isFinite(minY)
+        ? Math.max(20, minY - domSz.height - 32)
+        : fallbackMaxY + Math.max(40, nodeGap);
+      const pos = findNonOverlappingNodePosition({
+        preferredX,
+        preferredY,
+        width: domSz.width,
+        height: domSz.height,
+        existingRects: occupiedRects,
+        gridSize,
+        gapX: 24,
+        gapY: 20,
+      });
+      finalNodes[domId] = { ...np, x: pos.x, y: pos.y };
+      occupiedRects.push({ x: pos.x, y: pos.y, width: domSz.width, height: domSz.height });
+      fallbackMaxY = Math.max(fallbackMaxY, pos.y + domSz.height);
     }
   }
 
@@ -2294,6 +2487,7 @@ function scoreLayoutCandidate(
   let maxX = Number.NEGATIVE_INFINITY;
   let maxY = Number.NEGATIVE_INFINITY;
   const rects = new Map<string, Rect>();
+  const relatedMemberIds = collectViewRelatedMemberIds(model, candidate.view);
 
   for (const [nid, np] of nodeEntries) {
     const ent = model.entities[nid];
@@ -2305,6 +2499,7 @@ function scoreLayoutCandidate(
             np.y,
             resolveEffectiveLod(candidate.lod, np.lodOverride),
             np.collapsed === true,
+            relatedMemberIds,
           )
         : { x: np.x, y: np.y, width: np.width ?? 230, height: np.height ?? 100 };
     const w = np.width ?? b.width;
@@ -2441,7 +2636,14 @@ function scoreLayoutCandidate(
         const ent = model.entities[nid];
         const b =
           ent !== undefined
-            ? measureCardBounds(ent, onp.x, onp.y, candidate.lod, onp.collapsed === true)
+            ? measureCardBounds(
+                ent,
+                onp.x,
+                onp.y,
+                candidate.lod,
+                onp.collapsed === true,
+                relatedMemberIds,
+              )
             : { x: onp.x, y: onp.y, width: onp.width ?? 230, height: onp.height ?? 100 };
         const cx = onp.x + (onp.width ?? b.width) / 2;
         const cy = onp.y + (onp.height ?? b.height) / 2;
@@ -2637,4 +2839,225 @@ export function computeSmartAutoLayout(
     return maybeRefineWithBreathingSpace(model, view, bestTb, bestTbDetail, bestTbStrat, baseOptions);
   }
   return maybeRefineWithBreathingSpace(model, view, bestLr, bestLrDetail, bestLrStrat, baseOptions);
+}
+
+export interface SwitchViewDisplayModeResult {
+  view: ViewDocument;
+  /** 是否首次切入目标模式并触发了自动适配布局 */
+  autoLaidOut: boolean;
+  /** 是否命中并恢复了该模式此前保存的布局快照 */
+  restored: boolean;
+}
+
+function captureModeLayoutSnapshot(view: ViewDocument): ViewModeLayoutSnapshot {
+  const nodes: Record<string, NodeProjection> = {};
+  for (const [id, np] of Object.entries(view.nodes)) {
+    nodes[id] = { ...np };
+  }
+  const snap: ViewModeLayoutSnapshot = { nodes };
+  if (view.edges !== undefined && Object.keys(view.edges).length > 0) {
+    const edges: Record<string, EdgeProjection> = {};
+    for (const [eid, ep] of Object.entries(view.edges)) {
+      edges[eid] = ep.waypoints !== undefined
+        ? { ...ep, waypoints: ep.waypoints.map((pt) => ({ x: pt.x, y: pt.y })) }
+        : { ...ep };
+    }
+    snap.edges = edges;
+  }
+  if (view.visualGroups !== undefined && view.visualGroups.length > 0) {
+    snap.visualGroups = view.visualGroups.map((g) => ({ ...g }));
+  }
+  return snap;
+}
+
+/**
+ * 纯函数：切换视图显示模式，并按模式独立保存/恢复布局：
+ * 1. 先把当前模式的 nodes / edges / visualGroups 存入 `modeLayouts[prevMode]`；
+ * 2. 若目标模式已有保存布局，则无损恢复（自动同步期间新增/删除的实体、分组与隐藏边状态，新增实体防重叠落位）；
+ * 3. 若首次切入目标模式（架构 / ER 视图且非空），按目标模式的卡片尺寸自动执行合理布局，避免留白或重叠。
+ */
+export function switchViewDisplayMode(
+  model: SemanticModel,
+  view: ViewDocument,
+  targetMode: ViewDisplayMode,
+  options?: { gridSize?: number },
+): SwitchViewDisplayModeResult {
+  const prevMode: ViewDisplayMode = view.displayMode ?? 'standard';
+  if (prevMode === targetMode) {
+    return { view, autoLaidOut: false, restored: false };
+  }
+
+  const nextModeLayouts: Partial<Record<ViewDisplayMode, ViewModeLayoutSnapshot>> = {};
+  if (view.modeLayouts !== undefined) {
+    for (const [k, snap] of Object.entries(view.modeLayouts)) {
+      if (snap !== undefined) {
+        nextModeLayouts[k as ViewDisplayMode] = structuredClone(snap);
+      }
+    }
+  }
+  // 保存离开前的当前模式布局（时序图无节点坐标，不写多余空快照）
+  if (view.kind !== 'flow' && Object.keys(view.nodes).length > 0) {
+    nextModeLayouts[prevMode] = captureModeLayoutSnapshot(view);
+  }
+  const savedTarget = nextModeLayouts[targetMode];
+  delete nextModeLayouts[targetMode];
+
+  const applyModeFields = (target: ViewDocument): ViewDocument => {
+    const out: ViewDocument = { ...target };
+    if (targetMode === 'standard') {
+      delete out.displayMode;
+    } else {
+      out.displayMode = targetMode;
+    }
+    if (Object.keys(nextModeLayouts).length > 0) {
+      out.modeLayouts = nextModeLayouts;
+    } else {
+      delete out.modeLayouts;
+    }
+    return out;
+  };
+
+  // 时序图无手动节点坐标，直接切换显示模式
+  if (view.kind === 'flow') {
+    return { view: applyModeFields(view), autoLaidOut: false, restored: false };
+  }
+
+  // 场景 A：目标模式已有保存布局 → 无损恢复并合并期间的实体/分组增删
+  if (savedTarget !== undefined) {
+    const gridSize = Math.max(1, options?.gridSize ?? 20);
+    const targetLod = resolveViewLayoutLod({ kind: view.kind, displayMode: targetMode });
+    const relatedMemberIds = collectViewRelatedMemberIds(model, view);
+    const restoredNodes: Record<string, NodeProjection> = {};
+    const existingRects: Rect[] = [];
+    const newEntityIds: string[] = [];
+
+    for (const entityId of Object.keys(view.nodes).sort(compareAscii)) {
+      const savedNode = savedTarget.nodes[entityId];
+      const liveNode = view.nodes[entityId];
+      if (liveNode === undefined) continue;
+      if (savedNode !== undefined) {
+        restoredNodes[entityId] = { ...savedNode };
+        const ent = model.entities[entityId];
+        if (ent !== undefined) {
+          const b = measureCardBounds(
+            ent,
+            savedNode.x,
+            savedNode.y,
+            resolveEffectiveLod(targetLod, savedNode.lodOverride),
+            savedNode.collapsed === true,
+            relatedMemberIds,
+          );
+          existingRects.push({
+            x: savedNode.x,
+            y: savedNode.y,
+            width: savedNode.width ?? b.width,
+            height: savedNode.height ?? b.height,
+          });
+        }
+      } else {
+        newEntityIds.push(entityId);
+      }
+    }
+
+    // 期间在其他模式下新增的实体：保留并防重叠落位
+    for (const entityId of newEntityIds) {
+      const liveNode = view.nodes[entityId];
+      if (liveNode === undefined) continue;
+      const ent = model.entities[entityId];
+      const b =
+        ent !== undefined
+          ? measureCardBounds(
+              ent,
+              liveNode.x,
+              liveNode.y,
+              resolveEffectiveLod(targetLod, liveNode.lodOverride),
+              liveNode.collapsed === true,
+              relatedMemberIds,
+            )
+          : { x: liveNode.x, y: liveNode.y, width: liveNode.width ?? 224, height: liveNode.height ?? 84 };
+      const w = liveNode.width ?? b.width;
+      const h = liveNode.height ?? b.height;
+      const pos = findNonOverlappingNodePosition({
+        preferredX: liveNode.x,
+        preferredY: liveNode.y,
+        width: w,
+        height: h,
+        existingRects,
+        gridSize,
+      });
+      restoredNodes[entityId] = { ...liveNode, x: pos.x, y: pos.y };
+      existingRects.push({ x: pos.x, y: pos.y, width: w, height: h });
+    }
+
+    const restoredView: ViewDocument = {
+      ...view,
+      nodes: restoredNodes,
+    };
+
+    // 恢复视觉分组几何坐标，但保留期间对标题/配色/层级的修改
+    if (view.visualGroups !== undefined && view.visualGroups.length > 0) {
+      const savedGroupById = new Map<string, VisualGroup>();
+      for (const g of savedTarget.visualGroups ?? []) {
+        savedGroupById.set(g.id, g);
+      }
+      restoredView.visualGroups = view.visualGroups.map((liveGrp) => {
+        const savedGrp = savedGroupById.get(liveGrp.id);
+        return savedGrp !== undefined
+          ? {
+              ...liveGrp,
+              x: savedGrp.x,
+              y: savedGrp.y,
+              width: savedGrp.width,
+              height: savedGrp.height,
+            }
+          : { ...liveGrp };
+      });
+    }
+
+    // 恢复边投影（拐点/锚点），同时保留当前边显隐状态
+    const nextEdges: Record<string, EdgeProjection> = {};
+    if (savedTarget.edges !== undefined) {
+      for (const [eid, ep] of Object.entries(savedTarget.edges)) {
+        const cloned: EdgeProjection =
+          ep.waypoints !== undefined
+            ? { ...ep, waypoints: ep.waypoints.map((pt) => ({ x: pt.x, y: pt.y })) }
+            : { ...ep };
+        delete cloned.hidden;
+        nextEdges[eid] = cloned;
+      }
+    }
+    if (view.edges !== undefined) {
+      for (const [eid, liveEp] of Object.entries(view.edges)) {
+        if (liveEp.hidden === true) {
+          nextEdges[eid] = { ...(nextEdges[eid] ?? {}), hidden: true };
+        }
+      }
+    }
+    if (Object.keys(nextEdges).length > 0) {
+      restoredView.edges = nextEdges;
+    } else {
+      delete restoredView.edges;
+    }
+
+    return { view: applyModeFields(restoredView), autoLaidOut: false, restored: true };
+  }
+
+  // 场景 B：首次切入目标模式 → 按目标模式尺寸自动执行合理布局
+  const draftView = applyModeFields(view);
+  if (Object.keys(draftView.nodes).length === 0) {
+    return { view: draftView, autoLaidOut: false, restored: false };
+  }
+
+  const targetLod = resolveViewLayoutLod(draftView);
+  const laidOut = computeSmartAutoLayout(model, draftView, {
+    direction: 'auto',
+    lod: targetLod,
+    gridSize: options?.gridSize ?? 20,
+    resetWaypoints: true,
+  });
+  return {
+    view: applyModeFields(laidOut.view),
+    autoLaidOut: true,
+    restored: false,
+  };
 }

@@ -1,6 +1,7 @@
 import { DEFAULT_ROUTER_OPTIONS } from '../schema/constants';
 import { buildManualOrthogonalPolyline } from './hybridRouting';
 import {
+  collectViewRelatedMemberIds,
   ER_CARD_FOOTER_HEIGHT,
   ER_CARD_HEADER_HEIGHT,
   ER_CARD_ROW_HEIGHT,
@@ -8,6 +9,8 @@ import {
   getVisibleTableColumns,
   measureCardBounds,
   resolveEffectiveLod,
+  resolveViewLayoutLod,
+  resolveViewLod,
 } from './utils/cardMetrics';
 import { compareAscii } from './utils/common';
 import type {
@@ -26,6 +29,7 @@ import type {
 } from '../schema/types';
 
 export {
+  collectViewRelatedMemberIds,
   ER_CARD_FOOTER_HEIGHT,
   ER_CARD_HEADER_HEIGHT,
   ER_CARD_ROW_HEIGHT,
@@ -33,6 +37,8 @@ export {
   getVisibleTableColumns,
   measureCardBounds,
   resolveEffectiveLod,
+  resolveViewLayoutLod,
+  resolveViewLod,
 };
 
 type CardinalSide = 'top' | 'right' | 'bottom' | 'left';
@@ -1159,6 +1165,8 @@ export function routeViewEdges(
       ? [...new Set(visibleNodeIds)].sort(compareAscii)
       : Object.keys(view.nodes).sort(compareAscii);
 
+  const relatedMemberIds = collectViewRelatedMemberIds(model, view);
+
   for (const entityId of obstacleIds) {
     const node = view.nodes[entityId];
     const entity = model.entities[entityId];
@@ -1166,7 +1174,14 @@ export function routeViewEdges(
 
     const effLod = resolveEffectiveLod(lod, node.lodOverride);
     const collapsed = node.collapsed === true;
-    const measured = measureCardBounds(entity, node.x, node.y, effLod, collapsed);
+    const measured = measureCardBounds(
+      entity,
+      node.x,
+      node.y,
+      effLod,
+      collapsed,
+      relatedMemberIds,
+    );
     const rect: Rect = {
       x: node.x,
       y: node.y,
@@ -1224,11 +1239,25 @@ export function routeViewEdges(
 
     const srcFixedY =
       sourceSide === 'left' || sourceSide === 'right'
-        ? getMemberAnchorY(srcEntity, srcRect, edge.sourceMemberId, srcEffLod, srcCol)
+        ? getMemberAnchorY(
+            srcEntity,
+            srcRect,
+            edge.sourceMemberId,
+            srcEffLod,
+            srcCol,
+            relatedMemberIds,
+          )
         : null;
     const tgtFixedY =
       targetSide === 'left' || targetSide === 'right'
-        ? getMemberAnchorY(tgtEntity, tgtRect, edge.targetMemberId, tgtEffLod, tgtCol)
+        ? getMemberAnchorY(
+            tgtEntity,
+            tgtRect,
+            edge.targetMemberId,
+            tgtEffLod,
+            tgtCol,
+            relatedMemberIds,
+          )
         : null;
 
     const srcSortKey =

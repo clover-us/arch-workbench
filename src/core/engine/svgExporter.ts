@@ -26,13 +26,15 @@ import {
 import { applyEnvironmentOverlayToModel } from './overlays';
 import { projectView } from './projection';
 import {
+  collectViewRelatedMemberIds,
   ER_CARD_HEADER_HEIGHT,
   ER_CARD_ROW_HEIGHT,
   getVisibleTableColumns,
   measureCardBounds,
+  resolveViewLayoutLod,
   routeViewEdges,
 } from './router';
-import { computeSequenceLayout } from './sequenceLayout';
+import { computeSequenceLayout, getSequenceLayoutOptionsForLod } from './sequenceLayout';
 import {
   buildSketchHatchPath,
   buildSketchLinePath,
@@ -518,6 +520,7 @@ function renderEntityCardSvg(
   collapsed: boolean,
   theme: ExportTheme,
   styleMode: ExportStyleMode = 'engineering',
+  relatedMemberIds?: ReadonlySet<string>,
 ): string {
   const isDark = theme === 'dark';
   const isSketch = styleMode === 'sketch';
@@ -611,7 +614,12 @@ function renderEntityCardSvg(
       const badgeW = Math.min(92, Math.max(54, schemaBadge.length * 6.5 + 14));
       const badgeX = w - badgeW - 10;
       const titleMaxChars = Math.max(14, Math.floor((badgeX - 20) / 7.5));
-      const { columns, hiddenCount } = getVisibleTableColumns(entity, lod, collapsed);
+      const { columns, hiddenCount } = getVisibleTableColumns(
+        entity,
+        lod,
+        collapsed,
+        relatedMemberIds,
+      );
       const headerPathD = buildCardHeaderBgPath(
         inset,
         inset,
@@ -1043,6 +1051,8 @@ export interface SequenceSvgExportOptions {
   participantOrder?: readonly string[];
   expandedSubFlowKeys?: ReadonlySet<string>;
   extraParticipantIds?: readonly string[];
+  /** 时序视图显示粒度（macro=脉络精简 / standard=标准交互 / detail=完整契约） */
+  lod?: LodLevel;
 }
 
 /**
@@ -1067,7 +1077,9 @@ export function generateSequenceSvg(
     };
   }
 
+  const seqLod: LodLevel = options?.lod ?? 'standard';
   const seqLayoutOpts: Parameters<typeof computeSequenceLayout>[2] = {
+    ...getSequenceLayoutOptionsForLod(seqLod),
     topMargin: 58,
   };
   if (options?.participantOrder !== undefined && options.participantOrder.length > 0) {
@@ -1189,7 +1201,9 @@ export function generateSequenceSvg(
   const lifelineSvgs = layout.lifelines
     .map((lf) => {
       const accent = ENTITY_ACCENT_COLORS[lf.entityKind];
-      const maxHeaderNameLen = lf.domainName !== undefined ? 13 : 18;
+      const isCompactSeq = seqLod === 'macro';
+      const isDetailSeq = seqLod === 'detail';
+      const maxHeaderNameLen = isCompactSeq ? 16 : lf.domainName !== undefined ? 13 : 18;
       const headerName = truncate(lf.name, maxHeaderNameLen);
       const footerRaw =
         lf.hasNameCollision === true && lf.domainName !== undefined
@@ -1197,7 +1211,7 @@ export function generateSequenceSvg(
           : lf.name;
       const footerName = truncate(footerRaw, 18);
       let domainPillSvg = '';
-      if (lf.domainName !== undefined) {
+      if (!isCompactSeq && lf.domainName !== undefined) {
         const shortDom = truncate(lf.domainName, 8);
         const pillW = Math.min(64, Math.max(30, estimateTextWidthPx(shortDom, 8.5) + 10));
         const pillX = lf.headerRect.x + lf.headerRect.width - pillW - 8;
@@ -1208,16 +1222,23 @@ export function generateSequenceSvg(
         const domText = isDark ? '#C4B5FD' : '#6D28D9';
         domainPillSvg = `<rect x="${pillX}" y="${lf.headerRect.y + 10}" width="${pillW}" height="15" rx="4" fill="${domFill}" fill-opacity="${domFillOp}" stroke="${domStroke}" stroke-opacity="${domStrokeOp}" stroke-width="0.75" /><text x="${r2(pillX + pillW / 2)}" y="${lf.headerRect.y + 20.5}" text-anchor="middle" fill="${domText}" font-size="8.5" font-weight="${titleWeight}" class="mono"${monoFontAttr}>${escapeXml(shortDom)}</text>`;
       }
+      const titleY = isCompactSeq ? lf.headerRect.y + 25 : lf.headerRect.y + 23;
+      const techSubSvg = isCompactSeq
+        ? ''
+        : `<text x="${lf.headerRect.x + (isSketch ? 16 : 14)}" y="${lf.headerRect.y + 41}" fill="${textSecondary}" font-size="9.5" class="mono"${monoFontAttr}>${escapeXml(truncate(lf.techSummary, 22))}</text>`;
+      const detailMetaSvg = isDetailSeq
+        ? `<text x="${lf.headerRect.x + (isSketch ? 16 : 14)}" y="${lf.headerRect.y + 56}" fill="${textSecondary}" font-size="8.5" opacity="0.75" class="mono"${monoFontAttr}>${escapeXml(truncate(`${lf.entityKind.toUpperCase()} · ${lf.entityId}`, 26))}</text>`
+        : '';
       if (isSketch) {
         const lineD = buildSketchLinePath(lf.centerX, lf.lineStartY, lf.centerX, lf.lineEndY, `seql:${lf.entityId}`, 0.7);
         const hatchD = buildSketchHatchPath(lf.headerRect.x + 5, lf.headerRect.y + 5, lf.headerRect.width, lf.headerRect.height, 7, `seqh:${lf.entityId}`, 12);
         const hdrPaths = buildSketchRoundedRectPaths(lf.headerRect.x, lf.headerRect.y, lf.headerRect.width, lf.headerRect.height, 12, `seqhdr:${lf.entityId}`, 0.9);
         const ftrPaths = buildSketchRoundedRectPaths(lf.footerRect.x, lf.footerRect.y, lf.footerRect.width, lf.footerRect.height, 10, `seqftr:${lf.entityId}`, 0.8);
         const seqAccentD = buildLeftAccentBarPath(lf.headerRect.x + 0.6, lf.headerRect.y + 0.6, 6.5, lf.headerRect.height - 1.2, 11.4);
-        return `<g><path d="${lineD}" fill="none" stroke="${lifelineStroke}" stroke-width="1.55" stroke-dasharray="8 6" stroke-linecap="round" /><path d="${hatchD}" fill="none" stroke="${hatchStroke}" stroke-width="1.15" stroke-opacity="0.48" stroke-linecap="round" /><rect x="${r2(lf.headerRect.x + 0.6)}" y="${r2(lf.headerRect.y + 0.6)}" width="${r2(lf.headerRect.width - 1.2)}" height="${r2(lf.headerRect.height - 1.2)}" rx="11.4" fill="${cardBg}" /><path d="${seqAccentD}" fill="${accent}" fill-opacity="0.78" /><path d="${hdrPaths.primary}" fill="none" stroke="${cardBorder}" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round" /><path d="${hdrPaths.secondary}" fill="none" stroke="${cardBorder}" stroke-opacity="0.45" stroke-width="1.05" stroke-linecap="round" stroke-linejoin="round" /><text x="${lf.headerRect.x + 16}" y="${lf.headerRect.y + 23}" fill="${textPrimary}" font-size="12.5" font-weight="${titleWeight}" class="sans"${sansFontAttr}>${escapeXml(headerName)}</text>${domainPillSvg}<text x="${lf.headerRect.x + 16}" y="${lf.headerRect.y + 41}" fill="${textSecondary}" font-size="9.5" class="mono"${monoFontAttr}>${escapeXml(truncate(lf.techSummary, 22))}</text><g opacity="0.88"><rect x="${lf.footerRect.x}" y="${lf.footerRect.y}" width="${lf.footerRect.width}" height="${lf.footerRect.height}" rx="10" fill="${cardBg}" /><path d="${ftrPaths.primary}" fill="none" stroke="${cardBorder}" stroke-width="1.45" stroke-linecap="round" stroke-linejoin="round" /><text x="${lf.centerX}" y="${lf.footerRect.y + 21}" text-anchor="middle" fill="${textSecondary}" font-size="11" class="sans"${sansFontAttr}>${escapeXml(footerName)}</text></g></g>`;
+        return `<g><path d="${lineD}" fill="none" stroke="${lifelineStroke}" stroke-width="1.55" stroke-dasharray="8 6" stroke-linecap="round" /><path d="${hatchD}" fill="none" stroke="${hatchStroke}" stroke-width="1.15" stroke-opacity="0.48" stroke-linecap="round" /><rect x="${r2(lf.headerRect.x + 0.6)}" y="${r2(lf.headerRect.y + 0.6)}" width="${r2(lf.headerRect.width - 1.2)}" height="${r2(lf.headerRect.height - 1.2)}" rx="11.4" fill="${cardBg}" /><path d="${seqAccentD}" fill="${accent}" fill-opacity="0.78" /><path d="${hdrPaths.primary}" fill="none" stroke="${cardBorder}" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round" /><path d="${hdrPaths.secondary}" fill="none" stroke="${cardBorder}" stroke-opacity="0.45" stroke-width="1.05" stroke-linecap="round" stroke-linejoin="round" /><text x="${lf.headerRect.x + 16}" y="${titleY}" fill="${textPrimary}" font-size="12.5" font-weight="${titleWeight}" class="sans"${sansFontAttr}>${escapeXml(headerName)}</text>${domainPillSvg}${techSubSvg}${detailMetaSvg}<g opacity="0.88"><rect x="${lf.footerRect.x}" y="${lf.footerRect.y}" width="${lf.footerRect.width}" height="${lf.footerRect.height}" rx="10" fill="${cardBg}" /><path d="${ftrPaths.primary}" fill="none" stroke="${cardBorder}" stroke-width="1.45" stroke-linecap="round" stroke-linejoin="round" /><text x="${lf.centerX}" y="${lf.footerRect.y + 21}" text-anchor="middle" fill="${textSecondary}" font-size="11" class="sans"${sansFontAttr}>${escapeXml(footerName)}</text></g></g>`;
       }
       const seqAccentD = buildLeftAccentBarPath(lf.headerRect.x, lf.headerRect.y, 3, lf.headerRect.height, 8);
-      return `<g><line x1="${lf.centerX}" y1="${lf.lineStartY}" x2="${lf.centerX}" y2="${lf.lineEndY}" stroke="${lifelineStroke}" stroke-width="1.3" stroke-dasharray="6 5" /><rect x="${lf.headerRect.x}" y="${lf.headerRect.y}" width="${lf.headerRect.width}" height="${lf.headerRect.height}" rx="8" fill="${cardBg}" /><path d="${seqAccentD}" fill="${accent}" /><rect x="${lf.headerRect.x}" y="${lf.headerRect.y}" width="${lf.headerRect.width}" height="${lf.headerRect.height}" rx="8" fill="none" stroke="${cardBorder}" stroke-width="1.1" /><text x="${lf.headerRect.x + 14}" y="${lf.headerRect.y + 23}" fill="${textPrimary}" font-size="12.5" font-weight="600" class="sans"${sansFontAttr}>${escapeXml(headerName)}</text>${domainPillSvg}<text x="${lf.headerRect.x + 14}" y="${lf.headerRect.y + 41}" fill="${textSecondary}" font-size="9.5" class="mono"${monoFontAttr}>${escapeXml(truncate(lf.techSummary, 22))}</text><g opacity="0.85"><rect x="${lf.footerRect.x}" y="${lf.footerRect.y}" width="${lf.footerRect.width}" height="${lf.footerRect.height}" rx="6" fill="${cardBg}" stroke="${cardBorder}" stroke-width="1" /><text x="${lf.centerX}" y="${lf.footerRect.y + 21}" text-anchor="middle" fill="${textSecondary}" font-size="11" class="sans"${sansFontAttr}>${escapeXml(footerName)}</text></g></g>`;
+      return `<g><line x1="${lf.centerX}" y1="${lf.lineStartY}" x2="${lf.centerX}" y2="${lf.lineEndY}" stroke="${lifelineStroke}" stroke-width="1.3" stroke-dasharray="6 5" /><rect x="${lf.headerRect.x}" y="${lf.headerRect.y}" width="${lf.headerRect.width}" height="${lf.headerRect.height}" rx="8" fill="${cardBg}" /><path d="${seqAccentD}" fill="${accent}" /><rect x="${lf.headerRect.x}" y="${lf.headerRect.y}" width="${lf.headerRect.width}" height="${lf.headerRect.height}" rx="8" fill="none" stroke="${cardBorder}" stroke-width="1.1" /><text x="${lf.headerRect.x + 14}" y="${titleY}" fill="${textPrimary}" font-size="12.5" font-weight="600" class="sans"${sansFontAttr}>${escapeXml(headerName)}</text>${domainPillSvg}${techSubSvg}${detailMetaSvg}<g opacity="0.85"><rect x="${lf.footerRect.x}" y="${lf.footerRect.y}" width="${lf.footerRect.width}" height="${lf.footerRect.height}" rx="6" fill="${cardBg}" stroke="${cardBorder}" stroke-width="1" /><text x="${lf.centerX}" y="${lf.footerRect.y + 21}" text-anchor="middle" fill="${textSecondary}" font-size="11" class="sans"${sansFontAttr}>${escapeXml(footerName)}</text></g></g>`;
     })
     .join('');
 
@@ -1272,7 +1293,10 @@ export function generateSequenceSvg(
       } else {
         lineSvg = `<line x1="${x1}" y1="${m.y}" x2="${x2}" y2="${m.y}" stroke="${color}" stroke-width="${msgStrokeW}"${dash} /><path d="M ${x2} ${m.y} L ${x2 - dir * 9} ${m.y - 4.5} L ${x2 - dir * 9} ${m.y + 4.5} Z" fill="${color}" />`;
       }
-      const mainLabel = `${m.memberName !== undefined ? `${m.label} · ${m.memberName}` : m.label} [${m.protocol}]`;
+      const mainLabel =
+        seqLod === 'macro'
+          ? m.label
+          : `${m.memberName !== undefined ? `${m.label} · ${m.memberName}` : m.label} [${m.protocol}]`;
       const estW = estimateTextWidthPx(mainLabel, 11.5);
       const isWideOrder = m.displayOrder.length > 2;
       const badgeW = isWideOrder ? Math.max(24, m.displayOrder.length * 6.5 + 8) : 17;
@@ -1288,11 +1312,18 @@ export function generateSequenceSvg(
         ? ''
         : `<rect x="${startX - 6}" y="${m.y - 25}" width="${totalW + 12}" height="20" rx="6" fill="${bg}" fill-opacity="0.92" />`;
 
-      const subParts = [
-        m.payloadSummary,
-        m.timeoutMs !== undefined ? `${m.timeoutMs}ms` : undefined,
-        m.note,
-      ].filter((p): p is string => p !== undefined && p !== '');
+      const relDesc =
+        seqLod === 'detail' ? effectiveModel.relations[m.relationId]?.description : undefined;
+      const subParts =
+        seqLod === 'macro'
+          ? []
+          : [
+              seqLod === 'detail' && m.condition !== undefined ? `if ${m.condition}` : undefined,
+              m.payloadSummary,
+              m.timeoutMs !== undefined ? `${m.timeoutMs}ms` : undefined,
+              relDesc,
+              m.note,
+            ].filter((p): p is string => p !== undefined && p !== '');
       const subText = subParts.join(' · ');
       let subSvg = '';
       if (subText !== '') {
@@ -1433,6 +1464,7 @@ export function generateStandaloneSvg(
       if (view.lifelineOrder !== undefined && view.lifelineOrder.length > 0) {
         seqOpts.participantOrder = view.lifelineOrder;
       }
+      seqOpts.lod = options?.lod ?? resolveViewLayoutLod(view);
       return generateSequenceSvg(workspace, targetFlowId, theme, seqOpts);
     }
   }
@@ -1441,7 +1473,8 @@ export function generateStandaloneSvg(
     workspace.model,
     options?.activeEnvOverlayId ?? null,
   );
-  const lod: LodLevel = options?.lod ?? (view.kind === 'er' ? 'detail' : 'standard');
+  const lod: LodLevel = options?.lod ?? resolveViewLayoutLod(view);
+  const relatedMemberIds = collectViewRelatedMemberIds(effectiveModel, view);
   const padding = options?.padding ?? 48;
   const projection = projectView(effectiveModel, view, options?.filterOptions);
 
@@ -1495,7 +1528,14 @@ export function generateStandaloneSvg(
         : node.lodOverride === 'detail'
           ? 'detail'
           : lod;
-    const bounds = measureCardBounds(entity, node.x, node.y, effectiveLod, node.collapsed === true);
+    const bounds = measureCardBounds(
+      entity,
+      node.x,
+      node.y,
+      effectiveLod,
+      node.collapsed === true,
+      relatedMemberIds,
+    );
     includeRect(node.x, node.y, node.width ?? bounds.width, node.height ?? bounds.height);
   }
 
@@ -1708,7 +1748,14 @@ export function generateStandaloneSvg(
           : node.lodOverride === 'detail'
             ? 'detail'
             : lod;
-      const bounds = measureCardBounds(entity, node.x, node.y, effectiveLod, collapsed);
+      const bounds = measureCardBounds(
+        entity,
+        node.x,
+        node.y,
+        effectiveLod,
+        collapsed,
+        relatedMemberIds,
+      );
       const cardSvg = renderEntityCardSvg(
         entity,
         node.x,
@@ -1719,6 +1766,7 @@ export function generateStandaloneSvg(
         collapsed,
         theme,
         options?.styleMode ?? 'engineering',
+        relatedMemberIds,
       );
       if (hasFocusLens && projection.dimmedNodeIds.has(entityId)) {
         return `<g opacity="0.28">${cardSvg}</g>`;

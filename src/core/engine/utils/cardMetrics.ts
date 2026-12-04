@@ -4,7 +4,7 @@
 // Shared across Router, AutoLayout, CanvasLint, SVG Exporter & EntityCard.
 // ============================================================================
 
-import { isDataSchemaEntityKind } from '../../schema/constants';
+import { isDataSchemaEntityKind, LOD_THRESHOLDS } from '../../schema/constants';
 import type {
   Entity,
   EntityMember,
@@ -12,11 +12,126 @@ import type {
   NodeLodOverride,
   NodeProjection,
   Rect,
+  SemanticModel,
+  ViewDisplayMode,
+  ViewDocument,
+  ViewKind,
 } from '../../schema/types';
 
 export const ER_CARD_HEADER_HEIGHT = 40;
 export const ER_CARD_ROW_HEIGHT = 24;
 export const ER_CARD_FOOTER_HEIGHT = 24;
+
+export interface ViewDisplayModeMeta {
+  readonly mode: ViewDisplayMode;
+  readonly label: string;
+  readonly shortLabel: string;
+  readonly description: string;
+}
+
+/**
+ * 纯函数：按视图类型返回 4 档视图显示模式的语义文案（精简 / 标准 / 完整 / 自动随缩放）。
+ */
+export function getViewDisplayModeOptions(viewKind: ViewKind): readonly ViewDisplayModeMeta[] {
+  if (viewKind === 'er') {
+    return [
+      { mode: 'compact', label: '仅表名', shortLabel: '仅表名', description: '看整体拓扑' },
+      { mode: 'standard', label: '关联字段', shortLabel: '关联字段', description: '只看关联关系字段' },
+      { mode: 'detail', label: '完整字段', shortLabel: '完整字段', description: '显示全部表字段' },
+      { mode: 'auto', label: '自动（随缩放）', shortLabel: '自动', description: '按缩放倍率切换' },
+    ];
+  }
+  if (viewKind === 'flow') {
+    return [
+      { mode: 'compact', label: '脉络精简', shortLabel: '脉络精简', description: '仅参与者与核心动作' },
+      { mode: 'standard', label: '标准交互', shortLabel: '标准交互', description: '动作、协议与控制框' },
+      { mode: 'detail', label: '完整契约', shortLabel: '完整契约', description: '展开路径、条件与备注' },
+      { mode: 'auto', label: '自动（随缩放）', shortLabel: '自动', description: '按缩放倍率切换' },
+    ];
+  }
+  return [
+    { mode: 'compact', label: '拓扑精简', shortLabel: '拓扑精简', description: '仅图标与实体名称' },
+    { mode: 'standard', label: '标准架构', shortLabel: '标准架构', description: '名称、技术栈与主标签' },
+    { mode: 'detail', label: '完整规格', shortLabel: '完整规格', description: '展开职责、契约与协议' },
+    { mode: 'auto', label: '自动（随缩放）', shortLabel: '自动', description: '按缩放倍率切换' },
+  ];
+}
+
+export function getViewDisplayModeMeta(
+  viewKind: ViewKind,
+  displayMode: ViewDisplayMode | undefined,
+): ViewDisplayModeMeta {
+  const mode: ViewDisplayMode = displayMode ?? 'standard';
+  const options = getViewDisplayModeOptions(viewKind);
+  return options.find((o) => o.mode === mode) ?? options[1]!;
+}
+
+/**
+ * 按画布缩放倍率解析 LOD（仅在视图 displayMode === 'auto' 时启用）
+ */
+export function resolveLodFromZoomRatio(zoom: number): LodLevel {
+  if (zoom < LOD_THRESHOLDS.MACRO_MAX) return 'macro';
+  if (zoom > LOD_THRESHOLDS.DETAIL_MIN) return 'detail';
+  return 'standard';
+}
+
+/**
+ * 解析视图当前实际渲染 LOD：
+ * - compact -> macro
+ * - standard / 未设置 -> standard（缩放纯视觉放大缩小，不跳变）
+ * - detail -> detail
+ * - auto -> 随缩放倍率动态切换
+ */
+export function resolveViewLod(
+  displayMode: ViewDisplayMode | undefined,
+  zoom = 1,
+): LodLevel {
+  if (displayMode === 'compact') return 'macro';
+  if (displayMode === 'detail') return 'detail';
+  if (displayMode === 'auto') return resolveLodFromZoomRatio(zoom);
+  return 'standard';
+}
+
+/**
+ * 解析视图执行自动布局 / 静态校验 / 无 zoom 导出时的基准 LOD：
+ * - 显式 compact / standard / detail 严格按对应粒度排版，做到紧致且零重叠；
+ * - auto 模式以 standard 作为均衡基准（避免按 detail 排版在缩小时大面积留白，也避免按 macro 排版在放大时严重重叠）。
+ */
+export function resolveViewLayoutLod(
+  view: Pick<ViewDocument, 'kind' | 'displayMode'>,
+): LodLevel {
+  if (view.displayMode === 'compact') return 'macro';
+  if (view.displayMode === 'detail') return 'detail';
+  return 'standard';
+}
+
+/**
+ * 收集模型（或指定视图内）所有参与关系连线的字段 memberId 集合，
+ * 供 ER 视图「关联字段」模式精准筛选并对齐连线端口。
+ */
+export function collectViewRelatedMemberIds(
+  model: SemanticModel,
+  view?: Pick<ViewDocument, 'nodes'>,
+): ReadonlySet<string> {
+  const ids = new Set<string>();
+  const visibleNodes = view?.nodes;
+  for (const rel of Object.values(model.relations)) {
+    if (
+      visibleNodes !== undefined &&
+      (visibleNodes[rel.source.entityId] === undefined ||
+        visibleNodes[rel.target.entityId] === undefined)
+    ) {
+      continue;
+    }
+    if (rel.source.memberId !== undefined && rel.source.memberId !== '') {
+      ids.add(rel.source.memberId);
+    }
+    if (rel.target.memberId !== undefined && rel.target.memberId !== '') {
+      ids.add(rel.target.memberId);
+    }
+  }
+  return ids;
+}
 
 /**
  * 解析节点在视图当前 LOD 与单节点 lodOverride 下的实际渲染粒度
@@ -32,11 +147,15 @@ export function resolveEffectiveLod(
 
 /**
  * 计算 ER 表 / 数据模型卡片在不同 LOD 下可见的字段列表（供 EntityCard 与路由器共享，确保字段端口零偏差）
+ * - macro（仅表名）：不展示字段行
+ * - standard（关联字段）：优先仅展示参与当前视图关系连线的字段及 FK 约束列；若该表尚无关联字段，则回退展示 PK/FK 或前 2 列
+ * - detail（完整字段）：展示全部字段
  */
 export function getVisibleTableColumns(
   entity: Entity,
   lod: LodLevel,
   collapsed = false,
+  relatedMemberIds?: ReadonlySet<string>,
 ): { columns: EntityMember[]; hiddenCount: number } {
   const allColumns = (entity.members ?? []).filter((m) => m.kind === 'column');
   if (collapsed || lod === 'macro') {
@@ -45,7 +164,20 @@ export function getVisibleTableColumns(
   if (lod === 'detail') {
     return { columns: allColumns, hiddenCount: 0 };
   }
-  // Standard LOD: 仅展示 PK / FK 关键字段；若均无则展示前 2 列
+  if (relatedMemberIds !== undefined) {
+    const relationCols = allColumns.filter(
+      (col) =>
+        relatedMemberIds.has(col.id) ||
+        (col.constraints !== undefined && col.constraints.includes('FK')),
+    );
+    if (relationCols.length > 0) {
+      return {
+        columns: relationCols,
+        hiddenCount: Math.max(0, allColumns.length - relationCols.length),
+      };
+    }
+  }
+  // 回退：尚无显式关系连线的表展示 PK / FK 关键字段；若均无则展示前 2 列
   const keyCols = allColumns.filter(
     (col) =>
       col.constraints !== undefined &&
@@ -67,6 +199,7 @@ export function getMemberAnchorY(
   memberId: string | undefined,
   lod: LodLevel,
   collapsed = false,
+  relatedMemberIds?: ReadonlySet<string>,
 ): number | null {
   if (
     !isDataSchemaEntityKind(entity.kind) ||
@@ -76,7 +209,7 @@ export function getMemberAnchorY(
   ) {
     return null;
   }
-  const { columns } = getVisibleTableColumns(entity, lod, collapsed);
+  const { columns } = getVisibleTableColumns(entity, lod, collapsed, relatedMemberIds);
   const rowIndex = columns.findIndex((col) => col.id === memberId);
   if (rowIndex < 0) {
     return null;
@@ -95,6 +228,7 @@ export function measureCardBounds(
   y: number,
   lod: LodLevel,
   collapsed = false,
+  relatedMemberIds?: ReadonlySet<string>,
 ): Rect {
   if (isDataSchemaEntityKind(entity.kind)) {
     if (lod === 'macro') {
@@ -103,7 +237,12 @@ export function measureCardBounds(
     if (collapsed) {
       return { x, y, width: lod === 'detail' ? 288 : 248, height: 44 };
     }
-    const { columns, hiddenCount } = getVisibleTableColumns(entity, lod, false);
+    const { columns, hiddenCount } = getVisibleTableColumns(
+      entity,
+      lod,
+      false,
+      relatedMemberIds,
+    );
     const width = lod === 'detail' ? 288 : 248;
     const rowsHeight = columns.length * ER_CARD_ROW_HEIGHT;
     const footerHeight = hiddenCount > 0 ? ER_CARD_FOOTER_HEIGHT : 0;
@@ -154,9 +293,17 @@ export function measureNodeRect(
   entity: Entity,
   node: NodeProjection,
   viewLod: LodLevel,
+  relatedMemberIds?: ReadonlySet<string>,
 ): Rect {
   const effLod = resolveEffectiveLod(viewLod, node.lodOverride);
-  const measured = measureCardBounds(entity, node.x, node.y, effLod, node.collapsed === true);
+  const measured = measureCardBounds(
+    entity,
+    node.x,
+    node.y,
+    effLod,
+    node.collapsed === true,
+    relatedMemberIds,
+  );
   return {
     x: node.x,
     y: node.y,

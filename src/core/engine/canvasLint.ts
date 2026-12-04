@@ -18,7 +18,13 @@ import type {
 } from '../schema/types';
 import { DEFAULT_ROUTER_OPTIONS } from '../schema/constants';
 import { projectView } from './projection';
-import { measureCardBounds, resolveEffectiveLod, routeViewEdges } from './router';
+import {
+  collectViewRelatedMemberIds,
+  measureCardBounds,
+  resolveEffectiveLod,
+  resolveViewLayoutLod,
+  routeViewEdges,
+} from './router';
 
 export interface CanvasLintOptions {
   /** 检查使用的目标 LOD（默认 architecture 用 standard，er 用 detail） */
@@ -188,7 +194,8 @@ export function lintViewCanvas(
   view: ViewDocument,
   options: CanvasLintOptions = {},
 ): ViewCanvasLintResult {
-  const lod: LodLevel = options.lod ?? (view.kind === 'er' ? 'detail' : 'standard');
+  const lod: LodLevel = options.lod ?? resolveViewLayoutLod(view);
+  const relatedMemberIds = collectViewRelatedMemberIds(model, view);
   const minNodeGap = options.minNodeGap ?? 12;
   const outlierDistance = options.outlierDistance ?? 4500;
   const filePath = `views/${view.id}.view.yaml`;
@@ -213,7 +220,14 @@ export function lintViewCanvas(
     const np = view.nodes[nid];
     if (ent === undefined || np === undefined || ent.kind === 'domain') continue;
     const effLod = resolveEffectiveLod(lod, np.lodOverride);
-    const measured = measureCardBounds(ent, np.x, np.y, effLod, np.collapsed ?? false);
+    const measured = measureCardBounds(
+      ent,
+      np.x,
+      np.y,
+      effLod,
+      np.collapsed ?? false,
+      relatedMemberIds,
+    );
     cardRects.set(nid, {
       x: np.x,
       y: np.y,

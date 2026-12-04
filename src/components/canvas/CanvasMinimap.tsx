@@ -1,7 +1,12 @@
 import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { X } from 'lucide-react';
 import { ENTITY_ACCENT_COLORS } from '../../core/schema/constants';
-import type { SemanticModel, ViewDocument, ViewportState } from '../../core/schema/types';
+import type {
+  LodLevel,
+  SemanticModel,
+  ViewDocument,
+  ViewportState,
+} from '../../core/schema/types';
 import { useWorkspaceStore } from '../../store/useWorkspaceStore';
 import { computeRightOverlayOffsetPx, measureNodeCardRect } from './canvasHelpers';
 
@@ -9,6 +14,8 @@ interface CanvasMinimapProps {
   model: SemanticModel;
   view: ViewDocument;
   visibleNodeIds: string[];
+  lod?: LodLevel;
+  relatedMemberIds?: ReadonlySet<string>;
   viewport: ViewportState;
   theme: 'dark' | 'light';
   bottomOffset: number;
@@ -24,6 +31,8 @@ export function CanvasMinimap({
   model,
   view,
   visibleNodeIds,
+  lod = 'standard',
+  relatedMemberIds,
   viewport,
   theme,
   bottomOffset,
@@ -67,7 +76,7 @@ export function CanvasMinimap({
       const ent = model.entities[id];
       const node = view.nodes[id];
       if (ent === undefined || node === undefined) continue;
-      const b = measureNodeCardRect(ent, node, 'standard');
+      const b = measureNodeCardRect(ent, node, lod, relatedMemberIds);
       const w = b.width;
       const h = b.height;
       rects.push({
@@ -102,7 +111,7 @@ export function CanvasMinimap({
     const offsetY = (MINI_H - worldH * scale) / 2 - minY * scale;
 
     return { rects, scale, offsetX, offsetY };
-  }, [model.entities, view.nodes, visibleNodeIds]);
+  }, [lod, model.entities, relatedMemberIds, view.nodes, visibleNodeIds]);
 
   const winW = winSize.w;
   const winH = winSize.h;

@@ -11,6 +11,7 @@ import type {
   Flow,
   FlowStep,
   FlowStepLoop,
+  LodLevel,
   Rect,
   Relation,
   RelationKind,
@@ -19,6 +20,39 @@ import type {
 import { collectDescendantIds } from './boundaryContext';
 import { compareCodePoints } from './deterministicSort';
 import { resolveEntityDomain } from './viewSyncTree';
+
+/**
+ * 纯函数：按时序视图显示粒度返回确定性的版面间距配置（供 SequenceViewCanvas 与 svgExporter 共用）
+ */
+export function getSequenceLayoutOptionsForLod(
+  lod: LodLevel,
+): Pick<
+  SequenceLayoutOptions,
+  'lifelineSpacing' | 'headerWidth' | 'headerHeight' | 'rowHeight'
+> {
+  if (lod === 'macro') {
+    return {
+      lifelineSpacing: 224,
+      headerWidth: 156,
+      headerHeight: 40,
+      rowHeight: 58,
+    };
+  }
+  if (lod === 'detail') {
+    return {
+      lifelineSpacing: 308,
+      headerWidth: 200,
+      headerHeight: 68,
+      rowHeight: 94,
+    };
+  }
+  return {
+    lifelineSpacing: 270,
+    headerWidth: 176,
+    headerHeight: 56,
+    rowHeight: 78,
+  };
+}
 
 export interface SequenceLayoutOptions {
   /** 相邻生命线中心水平间距（像素，默认 270） */

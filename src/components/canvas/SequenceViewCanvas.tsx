@@ -14,6 +14,7 @@ import {
   Repeat,
   Search,
   ShieldAlert,
+  Sliders,
   Trash2,
   UserPlus,
   X,
@@ -21,15 +22,26 @@ import {
 import { applyEnvironmentOverlayToModel } from '../../core/engine/overlays';
 import {
   computeSequenceLayout,
+  getSequenceLayoutOptionsForLod,
   type SequenceFrameKind,
   type SequenceMessage,
 } from '../../core/engine/sequenceLayout';
+import {
+  getViewDisplayModeOptions,
+  resolveViewLod,
+} from '../../core/engine/utils/cardMetrics';
 import { resolveEntityDomain } from '../../core/engine/viewSyncTree';
 import {
   ENTITY_ACCENT_COLORS,
   resolveEntityVisualAccent,
 } from '../../core/schema/constants';
-import type { EntityKind, FlowLoopKind, FlowStepLoop, RelationKind } from '../../core/schema/types';
+import type {
+  EntityKind,
+  FlowLoopKind,
+  FlowStepLoop,
+  RelationKind,
+  ViewDisplayMode,
+} from '../../core/schema/types';
 import { shouldSilenceGlobalShortcut } from '../../store/commandSearch';
 import { useWorkspaceStore } from '../../store/useWorkspaceStore';
 import { getZoomFactorForSensitivity } from '../../utils/appPreferences';
@@ -273,6 +285,8 @@ export function SequenceViewCanvas({
   /** 业务域泳道默认关闭（纯瞬态画布状态，与导出模块共享所见即所得，绝不写盘） */
   const showDomainLanes = useWorkspaceStore((s) => s.sequenceShowDomainLanes);
   const setShowDomainLanes = useWorkspaceStore((s) => s.setSequenceShowDomainLanes);
+  const setActiveViewDisplayMode = useWorkspaceStore((s) => s.setActiveViewDisplayMode);
+  const [previewDisplayMode, setPreviewDisplayMode] = useState<ViewDisplayMode>('standard');
   const participantPickerOpen = useWorkspaceStore((s) => s.sequenceParticipantPickerOpen);
   const setParticipantPickerOpen = useWorkspaceStore((s) => s.setSequenceParticipantPickerOpen);
   const sequenceQuickStepNonce = useWorkspaceStore((s) => s.sequenceQuickStepNonce);
@@ -611,9 +625,32 @@ export function SequenceViewCanvas({
     return resolvedFlowId !== null ? transientLifelineOrder[resolvedFlowId] : undefined;
   }, [activeView?.kind, activeView?.lifelineOrder, isTransientPreview, resolvedFlowId, transientLifelineOrder]);
 
+  const viewportKey = isTransientPreview ? `__seq_${resolvedFlowId ?? 'none'}` : activeViewId;
+  const viewport = viewports[viewportKey] ?? { x: 80, y: 76, zoom: 1 };
+
+  const currentDisplayMode: ViewDisplayMode =
+    !isTransientPreview && activeView?.kind === 'flow'
+      ? (activeView.displayMode ?? 'standard')
+      : previewDisplayMode;
+  const seqLod = resolveViewLod(currentDisplayMode, viewport.zoom);
+  const isCompactSeq = seqLod === 'macro';
+  const isDetailSeq = seqLod === 'detail';
+
+  const handleSelectSeqDisplayMode = useCallback(
+    (mode: ViewDisplayMode): void => {
+      if (!isTransientPreview && activeView?.kind === 'flow') {
+        setActiveViewDisplayMode(mode);
+      } else {
+        setPreviewDisplayMode(mode);
+      }
+    },
+    [activeView?.kind, isTransientPreview, setActiveViewDisplayMode],
+  );
+
   const layout = useMemo(() => {
     if (resolvedFlow === undefined) return null;
     const opts: Parameters<typeof computeSequenceLayout>[2] = {
+      ...getSequenceLayoutOptionsForLod(seqLod),
       expandedSubFlowKeys,
       extraParticipantIds: stagedParticipantIds,
       includeDomainLanes: showDomainLanes,
@@ -627,6 +664,7 @@ export function SequenceViewCanvas({
     activeParticipantOrder,
     effectiveModel,
     resolvedFlow,
+    seqLod,
     expandedSubFlowKeys,
     showDomainLanes,
     stagedParticipantIds,
@@ -740,9 +778,6 @@ export function SequenceViewCanvas({
       totalSubParticipantCount: totalSubCount,
     };
   }, [includeSubParticipants, layout?.lifelines, participantQuery, workspace.model]);
-
-  const viewportKey = isTransientPreview ? `__seq_${resolvedFlowId ?? 'none'}` : activeViewId;
-  const viewport = viewports[viewportKey] ?? { x: 80, y: 76, zoom: 1 };
 
   const panRef = useRef<{
     pointerId: number;
@@ -2074,17 +2109,17 @@ export function SequenceViewCanvas({
                       />
                       <text
                         x={lf.headerRect.x + 14}
-                        y={lf.headerRect.y + 23}
+                        y={isCompactSeq ? lf.headerRect.y + 25 : lf.headerRect.y + 23}
                         fill={textPrimary}
                         fontSize={12.5}
                         fontWeight={600}
                         className="font-sans"
                       >
-                        {lf.name.length > (lf.domainName !== undefined ? 13 : 18)
-                          ? `${lf.name.slice(0, lf.domainName !== undefined ? 12 : 17)}…`
+                        {lf.name.length > (isCompactSeq ? 16 : lf.domainName !== undefined ? 13 : 18)
+                          ? `${lf.name.slice(0, isCompactSeq ? 15 : lf.domainName !== undefined ? 12 : 17)}…`
                           : lf.name}
                       </text>
-                      {lf.domainName !== undefined && (() => {
+                      {!isCompactSeq && lf.domainName !== undefined && (() => {
                         const shortDom =
                           lf.domainName.length > 8
                             ? `${lf.domainName.slice(0, 7)}…`
@@ -2117,17 +2152,33 @@ export function SequenceViewCanvas({
                           </g>
                         );
                       })()}
-                      <text
-                        x={lf.headerRect.x + 14}
-                        y={lf.headerRect.y + 41}
-                        fill={textSecondary}
-                        fontSize={9.5}
-                        className="font-mono"
-                      >
-                        {lf.techSummary.length > 22
-                          ? `${lf.techSummary.slice(0, 21)}…`
-                          : lf.techSummary}
-                      </text>
+                      {!isCompactSeq && (
+                        <text
+                          x={lf.headerRect.x + 14}
+                          y={lf.headerRect.y + 41}
+                          fill={textSecondary}
+                          fontSize={9.5}
+                          className="font-mono"
+                        >
+                          {lf.techSummary.length > 22
+                            ? `${lf.techSummary.slice(0, 21)}…`
+                            : lf.techSummary}
+                        </text>
+                      )}
+                      {isDetailSeq && (
+                        <text
+                          x={lf.headerRect.x + 14}
+                          y={lf.headerRect.y + 56}
+                          fill={textSecondary}
+                          fontSize={8.5}
+                          opacity={0.75}
+                          className="font-mono"
+                        >
+                          {`${lf.entityKind.toUpperCase()} · ${lf.entityId}`.length > 26
+                            ? `${`${lf.entityKind.toUpperCase()} · ${lf.entityId}`.slice(0, 25)}…`
+                            : `${lf.entityKind.toUpperCase()} · ${lf.entityId}`}
+                        </text>
+                      )}
                     </g>
 
                     {/* 生命线底部简洁锚框 */}
@@ -2190,15 +2241,24 @@ export function SequenceViewCanvas({
                 const x2 = msg.toX - (msg.isSelfCall ? -5 : dir * 6);
                 const midX = msg.isSelfCall ? msg.fromX + 58 : (x1 + x2) / 2;
 
-                const mainText = [
-                  msg.memberName !== undefined ? `${msg.label} · ${msg.memberName}` : msg.label,
-                  `[${msg.protocol}]`,
-                ].join(' ');
-                const subParts = [
-                  msg.payloadSummary,
-                  msg.timeoutMs !== undefined ? `${msg.timeoutMs}ms` : undefined,
-                  msg.note,
-                ].filter((p) => p !== undefined && p !== '');
+                const mainText = isCompactSeq
+                  ? msg.label
+                  : [
+                      msg.memberName !== undefined ? `${msg.label} · ${msg.memberName}` : msg.label,
+                      `[${msg.protocol}]`,
+                    ].join(' ');
+                const relDesc = isDetailSeq
+                  ? effectiveModel.relations[msg.relationId]?.description
+                  : undefined;
+                const subParts = isCompactSeq
+                  ? []
+                  : [
+                      isDetailSeq && msg.condition !== undefined ? `if ${msg.condition}` : undefined,
+                      msg.payloadSummary,
+                      msg.timeoutMs !== undefined ? `${msg.timeoutMs}ms` : undefined,
+                      relDesc,
+                      msg.note,
+                    ].filter((p) => p !== undefined && p !== '');
                 const subText = subParts.join(' · ');
 
                 // 统一计算「序号胶囊 + 主文案 + 可选子时序展开/钻取芯片」整体宽度，永不重叠
@@ -3603,8 +3663,8 @@ export function SequenceViewCanvas({
       {contextMenu !== null && (() => {
         const vw = typeof window !== 'undefined' ? window.innerWidth : 1280;
         const vh = typeof window !== 'undefined' ? window.innerHeight : 800;
-        const menuX = Math.min(contextMenu.x, vw - 248);
-        const menuY = Math.min(contextMenu.y, vh - 390);
+        const menuX = Math.min(contextMenu.x, vw - 264);
+        const menuY = Math.min(contextMenu.y, vh - 470);
         const itemBtnClass = `flex w-full items-center gap-2 rounded-lg px-2.5 py-1.5 text-left text-[11.5px] transition ${
           isDark ? 'hover:bg-slate-800/90 text-slate-200' : 'hover:bg-slate-100 text-slate-800'
         }`;
@@ -3616,7 +3676,7 @@ export function SequenceViewCanvas({
             style={{ left: `${Math.max(12, menuX)}px`, top: `${Math.max(48, menuY)}px` }}
             onPointerDown={(e) => e.stopPropagation()}
             onContextMenu={(e) => e.preventDefault()}
-            className={`fixed z-50 max-h-[calc(100vh-64px)] w-[236px] overflow-y-auto rounded-xl border p-1.5 shadow-2xl backdrop-blur-xl ${
+            className={`fixed z-50 max-h-[calc(100vh-64px)] w-[252px] overflow-y-auto rounded-xl border p-1.5 shadow-2xl backdrop-blur-xl ${
               isDark
                 ? 'border-[#1F2937] bg-[#111827]/95 text-slate-200'
                 : 'border-slate-200 bg-white/95 text-slate-800'
@@ -4021,6 +4081,48 @@ export function SequenceViewCanvas({
                     <span>打开步骤编排面板</span>
                   </button>
                 )}
+                <div className={dividerCls} />
+                <div className="flex items-center justify-between px-2.5 py-1 font-mono text-[9.5px] uppercase tracking-wider opacity-55">
+                  <span className="inline-flex items-center gap-1">
+                    <Sliders className="h-3 w-3 text-sky-400" />
+                    <span>视图显示模式</span>
+                  </span>
+                  {!isTransientPreview && activeView?.kind === 'flow' && (
+                    <span className="text-[9px] normal-case opacity-75">随视图保存</span>
+                  )}
+                </div>
+                <div className="space-y-0.5 pb-0.5">
+                  {getViewDisplayModeOptions('flow').map((opt) => {
+                    const isActive = currentDisplayMode === opt.mode;
+                    return (
+                      <button
+                        key={opt.mode}
+                        type="button"
+                        data-testid={`seq-ctx-display-mode-${opt.mode}`}
+                        onClick={() => {
+                          handleSelectSeqDisplayMode(opt.mode);
+                          setContextMenu(null);
+                          requestAnimationFrame(() => fitSequenceView());
+                        }}
+                        className={`flex w-full items-center justify-between gap-2 rounded-lg px-2.5 py-1.5 text-left font-mono text-[11px] transition ${
+                          isActive
+                            ? isDark
+                              ? 'bg-sky-500/15 text-sky-300'
+                              : 'bg-sky-50 text-sky-700'
+                            : isDark
+                              ? 'text-slate-200 hover:bg-slate-800/90'
+                              : 'text-slate-800 hover:bg-slate-100'
+                        }`}
+                      >
+                        <span className="flex min-w-0 items-center gap-1.5">
+                          <span className="truncate font-medium">{opt.label}</span>
+                          <span className="truncate text-[9.5px] opacity-55">{opt.description}</span>
+                        </span>
+                        {isActive && <Check className="h-3.5 w-3.5 shrink-0 text-sky-400" />}
+                      </button>
+                    );
+                  })}
+                </div>
                 <div className={dividerCls} />
                 <button
                   type="button"

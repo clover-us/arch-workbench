@@ -62,8 +62,9 @@ export function measureNodeCardRect(
   entity: Entity,
   node: NodeProjection,
   viewLod: LodLevel,
+  relatedMemberIds?: ReadonlySet<string>,
 ): Rect {
-  return measureNodeRect(entity, node, viewLod);
+  return measureNodeRect(entity, node, viewLod, relatedMemberIds);
 }
 
 export interface GroupL2BadgeInfo {

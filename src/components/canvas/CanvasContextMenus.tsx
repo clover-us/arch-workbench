@@ -44,8 +44,16 @@ import {
   Unlock,
   X,
 } from 'lucide-react';
+import { getViewDisplayModeOptions } from '../../core/engine/utils/cardMetrics';
 import { resolveViewContextKind, type ViewContextKind } from '../../core/engine/viewRules';
-import type { EntityKind, GroupTone, RenderedEdge, ViewDocument } from '../../core/schema/types';
+import type {
+  EntityKind,
+  GroupTone,
+  NodeLodOverride,
+  RenderedEdge,
+  ViewDisplayMode,
+  ViewDocument,
+} from '../../core/schema/types';
 import {
   useWorkspaceStore,
   type EntityCreationPreset,
@@ -241,6 +249,11 @@ interface CanvasContextMenusProps {
   setEdgeContextMenu: (next: EdgeContextMenuState | null) => void;
   topBannerOffsetPx?: number;
   onFitToView: () => void;
+  onDisplayModeChanged?: (info: {
+    mode: ViewDisplayMode;
+    autoLaidOut: boolean;
+    restored: boolean;
+  }) => void;
 }
 
 export function CanvasContextMenus({
@@ -264,6 +277,7 @@ export function CanvasContextMenus({
   setEdgeContextMenu,
   topBannerOffsetPx = 52,
   onFitToView,
+  onDisplayModeChanged,
 }: CanvasContextMenusProps) {
   const workspace = useWorkspaceStore((s) => s.workspace);
   const history = useWorkspaceStore((s) => s.history);
@@ -279,6 +293,8 @@ export function CanvasContextMenus({
   const updateVisualGroup = useWorkspaceStore((s) => s.updateVisualGroup);
   const deleteVisualGroup = useWorkspaceStore((s) => s.deleteVisualGroup);
   const autoLayoutActiveView = useWorkspaceStore((s) => s.autoLayoutActiveView);
+  const setActiveViewDisplayMode = useWorkspaceStore((s) => s.setActiveViewDisplayMode);
+  const setNodeLodOverride = useWorkspaceStore((s) => s.setNodeLodOverride);
   const resetAllManualRoutes = useWorkspaceStore((s) => s.resetAllManualRoutes);
   const undo = useWorkspaceStore((s) => s.undo);
   const redo = useWorkspaceStore((s) => s.redo);
@@ -471,8 +487,10 @@ export function CanvasContextMenus({
       {canvasContextMenu !== null && (() => {
         const ctxKind = resolveViewContextKind(workspace.model, activeView);
         const createOptions = buildContextualSpawnOptions(ctxKind);
-        const menuW = 244;
-        const menuH = Math.min(vh - 40, 310 + createOptions.length * 32);
+        const displayModeOptions = getViewDisplayModeOptions(activeView.kind);
+        const currentDisplayMode: ViewDisplayMode = activeView.displayMode ?? 'standard';
+        const menuW = 256;
+        const menuH = Math.min(vh - 40, 440 + createOptions.length * 32);
         const left = Math.max(8, Math.min(canvasContextMenu.clientX, vw - menuW - 8));
         const top = Math.max(8, Math.min(canvasContextMenu.clientY, vh - menuH - 36));
 
@@ -505,6 +523,57 @@ export function CanvasContextMenus({
                 <span className="truncate">{opt.label}</span>
               </button>
             ))}
+
+            <div className={`my-1.5 border-t ${divider}`} />
+
+            <div className="flex items-center justify-between px-2 py-1 text-[10px] uppercase tracking-wider opacity-55">
+              <span className="inline-flex items-center gap-1">
+                <Sliders className="h-3 w-3 text-sky-400" />
+                <span>视图显示模式</span>
+              </span>
+              <span className="text-[9px] normal-case opacity-75">随视图保存</span>
+            </div>
+            <div className="space-y-0.5 pb-0.5">
+              {displayModeOptions.map((opt) => {
+                const isActive = currentDisplayMode === opt.mode;
+                return (
+                  <button
+                    key={opt.mode}
+                    type="button"
+                    data-testid={`ctx-display-mode-${opt.mode}`}
+                    onClick={() => {
+                      if (!isActive) {
+                        const res = setActiveViewDisplayMode(opt.mode);
+                        if (res.changed) {
+                          if (res.autoLaidOut || res.restored) {
+                            requestAnimationFrame(() => onFitToView());
+                          }
+                          onDisplayModeChanged?.({
+                            mode: opt.mode,
+                            autoLaidOut: res.autoLaidOut,
+                            restored: res.restored,
+                          });
+                        }
+                      }
+                      setCanvasContextMenu(null);
+                    }}
+                    className={`flex w-full items-center justify-between gap-2 rounded-lg px-2.5 py-1.5 text-left transition ${
+                      isActive
+                        ? isDark
+                          ? 'bg-sky-500/15 text-sky-300'
+                          : 'bg-sky-50 text-sky-700'
+                        : itemClass
+                    }`}
+                  >
+                    <span className="flex min-w-0 items-center gap-1.5">
+                      <span className="truncate font-medium">{opt.label}</span>
+                      <span className="truncate text-[9.5px] opacity-55">{opt.description}</span>
+                    </span>
+                    {isActive && <Check className="h-3.5 w-3.5 shrink-0 text-sky-400" />}
+                  </button>
+                );
+              })}
+            </div>
 
             <div className={`my-1.5 border-t ${divider}`} />
 
@@ -825,6 +894,45 @@ export function CanvasContextMenus({
               )}
               <span>{isCollapsed ? '展开卡片详情' : '折叠卡片'}</span>
             </button>
+
+            <div className="px-2 py-1">
+              <div className="mb-1 text-[9.5px] opacity-55">单卡片显示粒度</div>
+              <div className="grid grid-cols-3 gap-1">
+                {(
+                  [
+                    { id: 'compact', label: activeView.kind === 'er' ? '仅表名' : '精简' },
+                    { id: 'auto', label: '跟随视图' },
+                    { id: 'detail', label: activeView.kind === 'er' ? '完整字段' : '完整' },
+                  ] as ReadonlyArray<{ id: NodeLodOverride; label: string }>
+                ).map((item) => {
+                  const curOverride: NodeLodOverride =
+                    activeView.nodes[entity.id]?.lodOverride ?? 'auto';
+                  const active = curOverride === item.id;
+                  return (
+                    <button
+                      key={item.id}
+                      type="button"
+                      data-testid={`entity-ctx-lod-${item.id}`}
+                      onClick={() => {
+                        setNodeLodOverride(entity.id, item.id);
+                        setEntityContextMenu(null);
+                      }}
+                      className={`rounded-md border px-1.5 py-1 text-center text-[10px] transition ${
+                        active
+                          ? isDark
+                            ? 'border-sky-400/60 bg-sky-500/20 text-sky-200'
+                            : 'border-sky-500 bg-sky-50 text-sky-700'
+                          : isDark
+                            ? 'border-slate-700/70 bg-slate-800/50 text-slate-300 hover:border-sky-400/40'
+                            : 'border-slate-200 bg-slate-50 text-slate-600 hover:border-sky-400'
+                      }`}
+                    >
+                      {item.label}
+                    </button>
+                  );
+                })}
+              </div>
+            </div>
 
             <button
               type="button"

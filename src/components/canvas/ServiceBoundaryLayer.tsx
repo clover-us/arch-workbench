@@ -322,7 +322,11 @@ export const ServiceBoundaryLayer = React.memo(function ServiceBoundaryLayer({
                     strokeWidth={1.4}
                     strokeOpacity={0.72}
                     strokeDasharray="5 4"
-                    filter={isSketch ? 'url(#arch-sketch-stroke)' : undefined}
+                    filter={
+                      isSketch && Math.abs(localStubY - boundaryY) > 1
+                        ? 'url(#arch-sketch-stroke)'
+                        : undefined
+                    }
                   />
                   <path
                     d={`M ${arrowTipX} ${arrowTipY} L ${arrowTipX - arrowDir * 7} ${arrowTipY - 3.5} L ${arrowTipX - arrowDir * 7} ${arrowTipY + 3.5} Z`}

@@ -1,4 +1,5 @@
 import React from 'react';
+import { buildSketchPolylinePaths } from '../../core/engine/sketchGeometry';
 import type {
   CrossingStyle,
   LodLevel,
@@ -384,6 +385,25 @@ export const EdgeLayer = React.memo(function EdgeLayer({
         const dashArray = getEdgeDashArray(edge.kind);
         const edgeCrossings = isDraggingThis ? [] : (crossingsByEdge.get(edge.id) ?? []);
         const d = buildOrthogonalSvgPath(activePoints, edgeCrossings, crossingStyle);
+        // 草图风优先使用纯矢量手绘路径，彻底规避 SVG objectBoundingBox 滤镜把纯水平/垂直直线裁剪消失的缺陷
+        const useVectorSketch = isSketch && edgeCrossings.length === 0;
+        const sketchPaths = useVectorSketch
+          ? buildSketchPolylinePaths(activePoints, `edge:${edge.id}`, 0.85)
+          : null;
+        let hasNonZeroBbox = false;
+        if (isSketch && !useVectorSketch && activePoints.length >= 2) {
+          let minX = Number.POSITIVE_INFINITY;
+          let maxX = Number.NEGATIVE_INFINITY;
+          let minY = Number.POSITIVE_INFINITY;
+          let maxY = Number.NEGATIVE_INFINITY;
+          for (const pt of activePoints) {
+            if (pt.x < minX) minX = pt.x;
+            if (pt.x > maxX) maxX = pt.x;
+            if (pt.y < minY) minY = pt.y;
+            if (pt.y > maxY) maxY = pt.y;
+          }
+          hasNonZeroBbox = maxX - minX > 1 && maxY - minY > 1;
+        }
         const arrowD = buildArrowHeadPath(activePoints);
 
         const rawLabelText = lod === 'detail' ? buildDetailLabel(edge, model) : edge.badgeText;
@@ -455,9 +475,9 @@ export const EdgeLayer = React.memo(function EdgeLayer({
               );
             })}
 
-            {/* 主干正交线（草图风启用手绘笔触扰动与双笔复描） */}
+            {/* 主干正交线（草图风使用纯矢量双笔触，彻底避免纯水平/垂直线被滤镜裁剪消失） */}
             <path
-              d={d}
+              d={sketchPaths !== null ? sketchPaths.primary : d}
               fill="none"
               stroke={strokeColor}
               strokeWidth={
@@ -466,12 +486,12 @@ export const EdgeLayer = React.memo(function EdgeLayer({
               strokeDasharray={dashArray}
               strokeLinecap="round"
               strokeLinejoin="round"
-              filter={isSketch ? 'url(#arch-sketch-stroke)' : undefined}
+              filter={isSketch && !useVectorSketch && hasNonZeroBbox ? 'url(#arch-sketch-stroke)' : undefined}
               pointerEvents="none"
             />
             {isSketch && (
               <path
-                d={d}
+                d={sketchPaths !== null ? sketchPaths.secondary : d}
                 fill="none"
                 stroke={strokeColor}
                 strokeWidth={1.1}
@@ -479,8 +499,8 @@ export const EdgeLayer = React.memo(function EdgeLayer({
                 strokeDasharray={dashArray}
                 strokeLinecap="round"
                 strokeLinejoin="round"
-                transform="translate(1, 0.8)"
-                filter="url(#arch-sketch-stroke)"
+                transform={sketchPaths !== null ? undefined : 'translate(1, 0.8)'}
+                filter={!useVectorSketch && hasNonZeroBbox ? 'url(#arch-sketch-stroke)' : undefined}
                 pointerEvents="none"
               />
             )}

@@ -2,6 +2,8 @@ import { useMemo, useState } from 'react';
 import { AlertCircle, AlertTriangle, Check, CheckCircle2, Code2, Container, Database, FileCode2, FolderOpen, GitBranch, ShieldCheck } from 'lucide-react';
 import { evaluateArchitectureRules } from '../../core/engine/fitnessRules';
 import { applyEnvironmentOverlayToModel } from '../../core/engine/overlays';
+import { getViewDisplayModeMeta } from '../../core/engine/utils/cardMetrics';
+import type { ViewDisplayMode } from '../../core/schema/types';
 import { useWorkspaceStore, type DrawerTab } from '../../store/useWorkspaceStore';
 import { getCachedViewCanvasLint } from '../../utils/canvasLintCache';
 import type { ArchCanvasStats } from '../canvas/ArchCanvas';
@@ -27,6 +29,7 @@ export function BottomStatusBar({ stats }: BottomStatusBarProps) {
   const drawerTab = useWorkspaceStore((s) => s.drawerTab);
   const theme = useWorkspaceStore((s) => s.theme);
   const toggleDrawerTab = useWorkspaceStore((s) => s.toggleDrawerTab);
+  const setActiveViewDisplayMode = useWorkspaceStore((s) => s.setActiveViewDisplayMode);
   const [copiedPath, setCopiedPath] = useState(false);
 
   const activeView = workspace.views[activeViewId];
@@ -169,6 +172,34 @@ export function BottomStatusBar({ stats }: BottomStatusBarProps) {
             </>
           );
         })()}
+
+        {activeView !== undefined &&
+          !(sequencePreviewMode && activeFlowId !== null && activeView.kind !== 'flow') && (() => {
+            const curMode: ViewDisplayMode = activeView.displayMode ?? 'standard';
+            const meta = getViewDisplayModeMeta(activeView.kind, curMode);
+            const cycleOrder: readonly ViewDisplayMode[] = ['compact', 'standard', 'detail', 'auto'];
+            const nextMode =
+              cycleOrder[(cycleOrder.indexOf(curMode) + 1) % cycleOrder.length] ?? 'standard';
+            return (
+              <button
+                type="button"
+                data-testid="status-display-mode-btn"
+                onClick={() => setActiveViewDisplayMode(nextMode)}
+                title={`当前视图显示模式：${meta.label}（${meta.description}）· 点击循环切换，或在画布右键菜单中精确选择`}
+                className={`hidden shrink-0 items-center whitespace-nowrap rounded px-1.5 py-0.5 text-[10px] leading-none transition md:inline-flex ${
+                  curMode === 'standard'
+                    ? isDark
+                      ? 'bg-slate-800/80 text-slate-300 hover:bg-slate-700/80'
+                      : 'bg-slate-200/75 text-slate-700 hover:bg-slate-200'
+                    : isDark
+                      ? 'bg-sky-500/15 text-sky-300 hover:bg-sky-500/25'
+                      : 'bg-sky-50 text-sky-700 hover:bg-sky-100'
+                }`}
+              >
+                {meta.shortLabel}
+              </button>
+            );
+          })()}
 
         <button
           type="button"

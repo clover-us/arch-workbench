@@ -21,6 +21,7 @@ interface EntityCardProps {
   entity: Entity;
   node: NodeProjection;
   lod: LodLevel;
+  relatedMemberIds?: ReadonlySet<string>;
   theme: ThemeMode;
   styleMode?: StyleMode;
   selected: boolean;
@@ -140,6 +141,7 @@ function areEntityCardPropsEqual(prev: EntityCardProps, next: EntityCardProps): 
     prev.entity === next.entity &&
     prev.node === next.node &&
     prev.lod === next.lod &&
+    prev.relatedMemberIds === next.relatedMemberIds &&
     prev.theme === next.theme &&
     prev.styleMode === next.styleMode &&
     prev.selected === next.selected &&
@@ -167,6 +169,7 @@ export const EntityCard = React.memo(function EntityCard({
   entity,
   node,
   lod,
+  relatedMemberIds,
   theme,
   styleMode = 'engineering',
   selected,
@@ -211,8 +214,8 @@ export const EntityCard = React.memo(function EntityCard({
   }, [isRenaming, renameSourceLabel]);
   const collapsed = node.collapsed === true;
   const effectiveLod = resolveEffectiveLod(lod, node.lodOverride);
-  // 与画布热区量测共用同一解析函数（含 node.lodOverride / collapsed / 显式 width、height）
-  const measured = measureNodeCardRect(entity, node, lod);
+  // 与画布热区量测共用同一解析函数（含 node.lodOverride / collapsed / 显式 width、height / 关联字段集合）
+  const measured = measureNodeCardRect(entity, node, lod, relatedMemberIds);
   const width = measured.width;
   const height = measured.height;
 
@@ -341,7 +344,12 @@ export const EntityCard = React.memo(function EntityCard({
       );
     }
 
-    const { columns, hiddenCount } = getVisibleTableColumns(entity, effectiveLod, collapsed);
+    const { columns, hiddenCount } = getVisibleTableColumns(
+      entity,
+      effectiveLod,
+      collapsed,
+      relatedMemberIds,
+    );
     const badgeWidth = Math.min(92, Math.max(54, headerBadge.length * 6.5 + 14));
     const badgeX = width - badgeWidth - 10;
     const titleMaxChars = Math.max(14, Math.floor((badgeX - 20) / 7.5));

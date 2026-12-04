@@ -279,6 +279,14 @@ export interface SemanticModel {
 export type ViewKind = 'architecture' | 'er' | 'flow';
 export type DataModelKind = 'relational' | 'cache' | 'event' | 'lineage';
 export type NodeLodOverride = 'auto' | 'compact' | 'detail';
+/**
+ * 视图级显示模式（持久化于 views/*.view.yaml，默认 'standard' 省略不写盘）：
+ * - 'compact'：精简模式（ER 仅表名 / 架构拓扑精简 / 时序脉络精简）
+ * - 'standard'：标准模式（ER 仅关联字段 / 架构标准视图 / 时序标准交互）
+ * - 'detail'：完整模式（ER 全部字段 / 架构完整规格 / 时序完整契约）
+ * - 'auto'：自动模式（按画布缩放倍率动态切换 LOD）
+ */
+export type ViewDisplayMode = 'compact' | 'standard' | 'detail' | 'auto';
 export type GroupTone = 'neutral' | 'blue' | 'emerald' | 'amber' | 'rose' | 'violet';
 export type AnchorSide = 'auto' | 'top' | 'right' | 'bottom' | 'left';
 
@@ -329,11 +337,19 @@ export interface ViewportState {
   zoom: number;
 }
 
+export interface ViewModeLayoutSnapshot {
+  nodes: Record<string, NodeProjection>;
+  edges?: Record<string, EdgeProjection>;
+  visualGroups?: VisualGroup[];
+}
+
 export interface ViewDocument {
   schemaVersion: SchemaVersion;
   id: string;
   name: string;
   kind: ViewKind;
+  /** 视图级显示模式（compact | standard | detail | auto；缺省为 standard） */
+  displayMode?: ViewDisplayMode;
   /** v0.12 数据模型视图子类型（仅当 kind === 'er' 时生效：关系表 ER / 缓存键空间 / 事件契约 / 跨存储数据流） */
   dataModelKind?: DataModelKind;
   rootEntityId?: string;
@@ -346,6 +362,8 @@ export interface ViewDocument {
   nodes: Record<string, NodeProjection>;
   edges?: Record<string, EdgeProjection>;
   visualGroups?: VisualGroup[];
+  /** 不同显示模式下各自保存的布局快照（仅存非当前激活模式的布局，切回时无损恢复） */
+  modeLayouts?: Partial<Record<ViewDisplayMode, ViewModeLayoutSnapshot>>;
 }
 
 export interface WorkspaceConfig {

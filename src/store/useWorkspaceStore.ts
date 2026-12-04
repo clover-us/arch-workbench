@@ -11,6 +11,10 @@ import {
 } from '../core/schema/projectTemplates';
 import { createSeedWorkspace } from '../core/schema/seedWorkspace';
 import { BUILTIN_ARCHITECTURE_RULE_PRESETS } from '../core/engine/fitnessRules';
+import {
+  getViewDisplayModeMeta,
+  resolveViewLayoutLod,
+} from '../core/engine/utils/cardMetrics';
 import { serializeWorkspace } from '../core/engine/serializer';
 import {
   findFlowForEndpoint,
@@ -48,6 +52,7 @@ import type {
   Flow,
   FlowStep,
   LodLevel,
+  NodeLodOverride,
   NodeProjection,
   Point,
   Relation,
@@ -55,6 +60,7 @@ import type {
   RouterOptions,
   ValidationReport,
   ViewDocument,
+  ViewDisplayMode,
   ViewKind,
   ViewportState,
   VisualGroup,
@@ -85,6 +91,7 @@ import {
 } from '../core/engine/staging';
 import {
   computeSmartAutoLayout,
+  switchViewDisplayMode,
   type LayoutDirection,
   type SmartLayoutDirection,
 } from '../core/engine/autoLayout';
@@ -532,6 +539,10 @@ export interface WorkspaceStoreState {
     label: string,
   ) => number;
   updateActiveView: (updater: (prev: ViewDocument) => ViewDocument, label: string) => void;
+  setActiveViewDisplayMode: (
+    mode: ViewDisplayMode,
+  ) => { changed: boolean; autoLaidOut: boolean; restored: boolean };
+  setNodeLodOverride: (entityId: string, override: NodeLodOverride) => void;
   undo: () => void;
   redo: () => void;
 
@@ -2741,7 +2752,7 @@ export const useWorkspaceStore = create<WorkspaceStoreState>((set, get) => {
       const state = get();
       const view = state.workspace.views[state.activeViewId];
       if (view === undefined) return { movedCount: 0, layerCount: 0, direction: 'LR' };
-      const lod = view.kind === 'er' ? 'detail' : 'standard';
+      const lod = resolveViewLayoutLod(view);
       const result = computeSmartAutoLayout(state.workspace.model, view, {
         direction,
         lod,
@@ -4332,6 +4343,60 @@ export const useWorkspaceStore = create<WorkspaceStoreState>((set, get) => {
       const next = updater(structuredClone(prev));
       const envelope = createViewMutationCommand(prev.id, label, prev, next);
       get().dispatchCommand(envelope);
+    },
+
+    setActiveViewDisplayMode: (mode) => {
+      const state = get();
+      const prev = state.workspace.views[state.activeViewId];
+      if (prev === undefined) {
+        return { changed: false, autoLaidOut: false, restored: false };
+      }
+      const currentMode: ViewDisplayMode = prev.displayMode ?? 'standard';
+      if (currentMode === mode) {
+        return { changed: false, autoLaidOut: false, restored: false };
+      }
+      const meta = getViewDisplayModeMeta(prev.kind, mode);
+      const switched = switchViewDisplayMode(state.workspace.model, prev, mode, {
+        gridSize: state.workspace.config.preferences.gridSize,
+      });
+      const envelope = createViewMutationCommand(
+        prev.id,
+        `切换视图显示模式为「${meta.label}」`,
+        prev,
+        switched.view,
+      );
+      get().dispatchCommand(envelope);
+      return {
+        changed: true,
+        autoLaidOut: switched.autoLaidOut,
+        restored: switched.restored,
+      };
+    },
+
+    setNodeLodOverride: (entityId, override) => {
+      const state = get();
+      const prev = state.workspace.views[state.activeViewId];
+      if (prev === undefined) return;
+      const prevNode = prev.nodes[entityId];
+      if (prevNode === undefined) return;
+      const currentOverride: NodeLodOverride = prevNode.lodOverride ?? 'auto';
+      if (currentOverride === override) return;
+      const label =
+        override === 'detail'
+          ? '单卡片展开为完整模式'
+          : override === 'compact'
+            ? '单卡片收起为精简模式'
+            : '单卡片恢复跟随视图模式';
+      get().updateActiveView((draft) => {
+        const node = draft.nodes[entityId];
+        if (node === undefined) return draft;
+        if (override === 'auto') {
+          delete node.lodOverride;
+        } else {
+          node.lodOverride = override;
+        }
+        return draft;
+      }, label);
     },
 
     undo: () => {
