@@ -48,7 +48,7 @@ import { runStdioMcpLoop } from '../mcp/stdioLoop';
 import { loadArchFilesFromDir, loadArchFilesFromGitRef } from './gitLoader';
 import { rasterizeSvgToPng } from './svgRasterizer';
 
-const CLI_VERSION = '0.18.1';
+const CLI_VERSION = '0.18.2';
 
 interface ParsedFlags {
   positionals: string[];
