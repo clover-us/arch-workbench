@@ -195,4 +195,49 @@ describe('v0.19 · 导入/导出正确性回归', () => {
     expect(mmd.code).toContain('用户_id');
     expect(mmd.code).toContain('用户_id_2');
   });
+
+  it('SQL DDL 外键可关联历史未写 schemaName 的旧表，且 schema 匹配大小写不敏感', () => {
+    const ws = createSeedWorkspace();
+    // 历史旧表：spec 未声明 schemaName
+    ws.model.entities['tbl_legacy_users'] = {
+      id: 'tbl_legacy_users',
+      kind: 'table',
+      name: 'users',
+      parentId: 'db_order',
+      members: [
+        { id: 'col_legacy_users_id', name: 'id', kind: 'column', dataType: 'bigint', constraints: ['PK'] },
+      ],
+    };
+
+    const sql = `
+      CREATE TABLE PUBLIC.orders_v2 (
+        id bigint PRIMARY KEY,
+        user_id bigint REFERENCES users(id)
+      );
+      CREATE TABLE public.orders_v2 (
+        id bigint PRIMARY KEY,
+        user_id bigint REFERENCES PUBLIC.users(id),
+        amount numeric NOT NULL
+      );
+    `;
+    const res = syncSqlDdlToWorkspace(ws, 'db_order', 'view_er_order_db', sql);
+
+    // PUBLIC.orders_v2 与 public.orders_v2 应归一化为同一张表，后者覆盖前者
+    const ordersTables = Object.values(res.workspace.model.entities).filter(
+      (e) => e.kind === 'table' && e.name.toLowerCase() === 'orders_v2',
+    );
+    expect(ordersTables).toHaveLength(1);
+    expect(ordersTables[0]?.members?.some((m) => m.name === 'amount')).toBe(true);
+
+    // 外键必须成功关联到历史旧表 tbl_legacy_users
+    expect(res.addedForeignKeys).toBeGreaterThanOrEqual(1);
+    const fk = Object.values(res.workspace.model.relations).find(
+      (r) =>
+        r.kind === 'foreign_key' &&
+        r.source.entityId === ordersTables[0]?.id &&
+        r.target.entityId === 'tbl_legacy_users',
+    );
+    expect(fk).toBeDefined();
+    expect(fk?.target.memberId).toBe('col_legacy_users_id');
+  });
 });

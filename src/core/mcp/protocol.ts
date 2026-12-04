@@ -88,6 +88,11 @@ export interface McpWorkspaceHost {
   writeWorkspaceFileAtomic(relativePath: string, content: string): Promise<void>;
   /** 可选：删除 `.arch/` 下不再存在的受管文件（例如清空最后一条 ADR 后移除 model/adrs.yaml） */
   deleteWorkspaceFile?(relativePath: string): Promise<void>;
+  /** 可选：整批校验并原子提交多文件写入与删除（失败时逆序回滚），避免跨文件变更的中间态触发单文件门禁误拦 */
+  commitWorkspaceChanges?(
+    writes: ReadonlyArray<{ relativePath: string; content: string }>,
+    deletes?: ReadonlyArray<string>,
+  ): Promise<void>;
   /** 可选：读取同代码仓库内的工程资产文件（如 docker-compose.yml / schema.sql），严禁越界 */
   readRepoFile?(repoRelativePath: string): Promise<string | null>;
   /** 可选：枚举同代码仓库内的候选工程资产相对路径（用于整仓自动扫描与持续漂移检测） */

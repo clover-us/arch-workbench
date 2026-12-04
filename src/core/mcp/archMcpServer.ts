@@ -3270,44 +3270,51 @@ export class ArchMcpServer {
     }
 
     if (!options.dryRun) {
-      // 多文件原子提交保护：任一写入/删除失败均尽力回滚先前已修改文件，防止 .arch/ 落入半提交态
-      const committedWrites: string[] = [];
-      const committedDeletes: string[] = [];
-      try {
-        for (const item of pendingWrites) {
-          await this.host.writeWorkspaceFileAtomic(item.relPath, item.content);
-          committedWrites.push(item.relPath);
-        }
-        for (const relPath of pendingDeletes) {
-          if (this.host.deleteWorkspaceFile !== undefined) {
-            await this.host.deleteWorkspaceFile(relPath);
-            committedDeletes.push(relPath);
+      if (this.host.commitWorkspaceChanges !== undefined) {
+        await this.host.commitWorkspaceChanges(
+          pendingWrites.map((item) => ({ relativePath: item.relPath, content: item.content })),
+          pendingDeletes,
+        );
+      } else {
+        // 多文件原子提交保护：任一写入/删除失败均尽力回滚先前已修改文件，防止 .arch/ 落入半提交态
+        const committedWrites: string[] = [];
+        const committedDeletes: string[] = [];
+        try {
+          for (const item of pendingWrites) {
+            await this.host.writeWorkspaceFileAtomic(item.relPath, item.content);
+            committedWrites.push(item.relPath);
           }
-        }
-      } catch (err) {
-        for (const relPath of committedWrites.reverse()) {
-          const prevRaw = ctx.rawFiles[relPath];
-          try {
-            if (prevRaw !== undefined) {
-              await this.host.writeWorkspaceFileAtomic(relPath, prevRaw);
-            } else if (this.host.deleteWorkspaceFile !== undefined) {
+          for (const relPath of pendingDeletes) {
+            if (this.host.deleteWorkspaceFile !== undefined) {
               await this.host.deleteWorkspaceFile(relPath);
+              committedDeletes.push(relPath);
             }
-          } catch {
-            // best-effort rollback
           }
-        }
-        for (const relPath of committedDeletes.reverse()) {
-          const prevRaw = ctx.rawFiles[relPath];
-          if (prevRaw !== undefined) {
+        } catch (err) {
+          for (const relPath of committedWrites.reverse()) {
+            const prevRaw = ctx.rawFiles[relPath];
             try {
-              await this.host.writeWorkspaceFileAtomic(relPath, prevRaw);
+              if (prevRaw !== undefined) {
+                await this.host.writeWorkspaceFileAtomic(relPath, prevRaw);
+              } else if (this.host.deleteWorkspaceFile !== undefined) {
+                await this.host.deleteWorkspaceFile(relPath);
+              }
             } catch {
               // best-effort rollback
             }
           }
+          for (const relPath of committedDeletes.reverse()) {
+            const prevRaw = ctx.rawFiles[relPath];
+            if (prevRaw !== undefined) {
+              try {
+                await this.host.writeWorkspaceFileAtomic(relPath, prevRaw);
+              } catch {
+                // best-effort rollback
+              }
+            }
+          }
+          throw err;
         }
-        throw err;
       }
     }
 

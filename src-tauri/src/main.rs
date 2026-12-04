@@ -913,11 +913,12 @@ fn arch_reveal_in_explorer(path: String) -> Result<(), String> {
         return Err("仅允许定位绝对路径".to_string());
     }
     let target = std::fs::canonicalize(&target).map_err(|_| "目标路径不存在".to_string())?;
+    let target = strip_verbatim_prefix(&target);
     if !target.exists() {
         return Err("目标路径不存在".to_string());
     }
     let display = target.to_string_lossy().to_string();
-    if display.contains('"') {
+    if display.contains('"') || display.contains('\n') || display.contains('\r') {
         return Err("目标路径包含非法字符".to_string());
     }
 
@@ -929,8 +930,9 @@ fn arch_reveal_in_explorer(path: String) -> Result<(), String> {
                 .spawn()
                 .map_err(|e| format!("打开资源管理器失败: {e}"))?;
         } else {
+            // explorer /select,"<path>" 需要原始参数格式；使用 raw_arg 避免 Command::arg 自动转义双引号
             std::process::Command::new("explorer")
-                .arg(format!("/select,\"{display}\""))
+                .raw_arg(format!("/select,\"{display}\""))
                 .spawn()
                 .map_err(|e| format!("定位文件失败: {e}"))?;
         }

@@ -633,8 +633,9 @@ export interface WorkspaceStoreState {
 
   // Persistence & Projects Hub helpers
   flushPersistNow: () => Promise<PersistResult>;
+  flushPendingPersistIfNeeded: () => Promise<PersistResult>;
   resetVfsBaseline: () => Promise<void>;
-  mountNativeWorkspace: (rootDir: string, transport: NativeFsTransport) => Promise<void>;
+  mountNativeWorkspace: (rootDir: string, transport: NativeFsTransport) => Promise<boolean>;
   pickAndOpenLocalWorkspace: () => Promise<{ ok: boolean; message: string }>;
   openDiscoveredWorkspace: (repoRoot: string) => Promise<{ ok: boolean; message: string }>;
   dismissWorkspaceOpenPrompt: () => void;
@@ -4902,6 +4903,17 @@ export const useWorkspaceStore = create<WorkspaceStoreState>((set, get) => {
 
     ...createPreferencesActions(set, get, { syncDocumentTheme, schedulePersist }),
 
+    flushPendingPersistIfNeeded: async () => {
+      // 仅在存在尚未落盘的防抖队列时冲刷，避免页面失焦/隐藏或首页停留时无谓反序列化与校验
+      if (persistTimer === null && persistInFlight === null) {
+        return { ok: true };
+      }
+      if (persistTimer === null && persistInFlight !== null) {
+        return await persistInFlight;
+      }
+      return await get().flushPersistNow();
+    },
+
     flushPersistNow: async () => {
       cancelScheduledPersist();
       // Single-flight 串行锁：避免并发 writeWorkspace 互相竞态覆盖
@@ -5025,18 +5037,35 @@ export const useWorkspaceStore = create<WorkspaceStoreState>((set, get) => {
       if (persistTimer !== null) {
         await get().flushPersistNow();
       }
-      if (isStale()) return;
+      if (isStale()) return false;
       cancelPendingExternalReload();
       const prevNative = get().nativeFs;
       prevNative?.dispose();
 
       const adapter = new NativeFsAdapter(transport);
-      const opened = await adapter.openWorkspace(rootDir);
-      if (isStale()) return;
-      const statuses = await adapter.getFileStatuses();
-      if (isStale()) return;
-      const initialStagingRaw = await adapter.readFile(WORKSPACE_FILE_PATHS.STAGING_CANDIDATES);
-      if (isStale()) return;
+      let opened: Awaited<ReturnType<NativeFsAdapter['openWorkspace']>>;
+      let statuses: Awaited<ReturnType<NativeFsAdapter['getFileStatuses']>>;
+      let initialStagingRaw: string | null;
+      try {
+        opened = await adapter.openWorkspace(rootDir);
+        if (isStale()) {
+          adapter.dispose();
+          return false;
+        }
+        statuses = await adapter.getFileStatuses();
+        if (isStale()) {
+          adapter.dispose();
+          return false;
+        }
+        initialStagingRaw = await adapter.readFile(WORKSPACE_FILE_PATHS.STAGING_CANDIDATES);
+        if (isStale()) {
+          adapter.dispose();
+          return false;
+        }
+      } catch (err) {
+        adapter.dispose();
+        throw err;
+      }
       const initialStaging =
         initialStagingRaw !== null ? parseStagingDocument(initialStagingRaw) : null;
 
@@ -5157,7 +5186,10 @@ export const useWorkspaceStore = create<WorkspaceStoreState>((set, get) => {
         entry,
         ...prevProjects.filter((p) => p.id !== projectId),
       ]);
-      if (isStale()) return;
+      if (isStale()) {
+        adapter.dispose();
+        return false;
+      }
       saveProjectRegistry(nextProjects);
 
       dispatcher.clear();
@@ -5187,6 +5219,7 @@ export const useWorkspaceStore = create<WorkspaceStoreState>((set, get) => {
         stagingDoc: initialStaging,
         lastPersistError: null,
       });
+      return true;
     },
 
     pickAndOpenLocalWorkspace: async () => {
@@ -5385,9 +5418,8 @@ export const useWorkspaceStore = create<WorkspaceStoreState>((set, get) => {
         }
         try {
           const transport = new TauriNativeFsTransport();
-          const mountSeqBefore = mountRequestSeq;
-          await get().mountNativeWorkspace(target.rootDir, transport);
-          if (isStaleOpen() || mountRequestSeq !== mountSeqBefore) {
+          const mounted = await get().mountNativeWorkspace(target.rootDir, transport);
+          if (!mounted || isStaleOpen()) {
             return { ok: false, message: '该打开请求已被更新的打开操作取代' };
           }
           try {
@@ -5405,7 +5437,8 @@ export const useWorkspaceStore = create<WorkspaceStoreState>((set, get) => {
         }
       }
 
-      // 沙盒项目：切出本地项目前先冲刷未落盘防抖队列，再断开本地监听
+      // 沙盒项目：切出本地项目前先冲刷未落盘防抖队列，同时作废更早的本地挂载请求
+      ++mountRequestSeq;
       if (persistTimer !== null) {
         await get().flushPersistNow();
       }

@@ -3,6 +3,7 @@ import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
 import { serializeWorkspace } from '../core/engine/serializer';
+import { WORKSPACE_FILE_PATHS } from '../core/schema/constants';
 import { createSeedWorkspace } from '../core/schema/seedWorkspace';
 import { NodeMcpWorkspaceHost } from '../mcp/nodeHost';
 import {
@@ -259,6 +260,85 @@ describe('v0.19 · MCP / CLI 写盘硬错误门禁', () => {
     const host = new NodeMcpWorkspaceHost(repoDir);
     await host.writeWorkspaceFileAtomic('staging/candidates.yaml', 'schemaVersion: "0.2"\ncandidates: []\n');
     expect(fs.existsSync(path.join(archDir, 'staging/candidates.yaml'))).toBe(true);
+  });
+
+  it('commitWorkspaceChanges 支持跨分区批量提交，并拦截最终态存在硬错误的批量写入', async () => {
+    const { repoDir, archDir } = makeWorkspaceRepo();
+    const host = new NodeMcpWorkspaceHost(repoDir);
+    const seed = createSeedWorkspace();
+    // 构造跨分区变更：将已有 table 的 kind 变更为 service（从 schemas.yaml 迁移到 entities.yaml）
+    const tableEnt = Object.values(seed.model.entities).find((e) => e.kind === 'table');
+    if (tableEnt === undefined) throw new Error('seed table missing');
+    const migrated = structuredClone(seed);
+    migrated.model.entities[tableEnt.id] = {
+      id: tableEnt.id,
+      kind: 'service',
+      name: tableEnt.name,
+    };
+    const nextFiles = serializeWorkspace(migrated);
+    const entitiesYaml = nextFiles[WORKSPACE_FILE_PATHS.ENTITIES];
+    const schemasYaml = nextFiles[WORKSPACE_FILE_PATHS.SCHEMAS];
+    if (entitiesYaml === undefined || schemasYaml === undefined) {
+      throw new Error('serialized partition missing');
+    }
+
+    // 单文件先写 entities.yaml 会因中间态与 schemas.yaml ID 重复而被拒；批量提交应一次通过
+    await expect(
+      host.writeWorkspaceFileAtomic(WORKSPACE_FILE_PATHS.ENTITIES, entitiesYaml),
+    ).rejects.toThrow(/E_DUPLICATE_ID/);
+
+    await host.commitWorkspaceChanges([
+      { relativePath: WORKSPACE_FILE_PATHS.ENTITIES, content: entitiesYaml },
+      { relativePath: WORKSPACE_FILE_PATHS.SCHEMAS, content: schemasYaml },
+    ]);
+    expect(fs.readFileSync(path.join(archDir, WORKSPACE_FILE_PATHS.ENTITIES), 'utf8')).toBe(
+      entitiesYaml,
+    );
+    expect(fs.readFileSync(path.join(archDir, WORKSPACE_FILE_PATHS.SCHEMAS), 'utf8')).toBe(
+      schemasYaml,
+    );
+
+    // 最终态存在硬错误的批量提交仍必须被整体拒绝，且磁盘保持原状
+    await expect(
+      host.commitWorkspaceChanges([
+        { relativePath: WORKSPACE_FILE_PATHS.ENTITIES, content: 'schemaVersion: "0.2"\nentities: [broken\n' },
+      ]),
+    ).rejects.toThrow(/硬错误|E_YAML/);
+    expect(fs.readFileSync(path.join(archDir, WORKSPACE_FILE_PATHS.ENTITIES), 'utf8')).toBe(
+      entitiesYaml,
+    );
+  });
+});
+
+describe('v0.19 · 挂载返回值与空闲冲刷守卫', () => {
+  it('mountNativeWorkspace 正常挂载返回 true，且空闲时 flushPendingPersistIfNeeded 不触盘', async () => {
+    const seed = createSeedWorkspace();
+    let writeCount = 0;
+    const baseTransport = new MemoryTransport(serializeWorkspace(seed));
+    const countingTransport: NativeFsTransport = {
+      openWorkspace: () => baseTransport.openWorkspace(),
+      listFiles: () => baseTransport.listFiles(),
+      readFile: (p) => baseTransport.readFile(p),
+      writeFileAtomic: async (p, c) => {
+        writeCount += 1;
+        return baseTransport.writeFileAtomic(p, c);
+      },
+      deleteFile: (p) => baseTransport.deleteFile(p),
+      getGitStatus: () => baseTransport.getGitStatus(),
+      getGitBaseline: () => baseTransport.getGitBaseline(),
+      subscribeExternalChange: (h) => baseTransport.subscribeExternalChange(h),
+    };
+
+    const { useWorkspaceStore } = await import('../store/useWorkspaceStore');
+    const mounted = await useWorkspaceStore
+      .getState()
+      .mountNativeWorkspace('C:/tmp/ws-return-check', countingTransport);
+    expect(mounted).toBe(true);
+
+    // 未发生编辑时调用 flushPendingPersistIfNeeded 应直接返回 ok 且零写盘
+    const idleResult = await useWorkspaceStore.getState().flushPendingPersistIfNeeded();
+    expect(idleResult.ok).toBe(true);
+    expect(writeCount).toBe(0);
   });
 });
 

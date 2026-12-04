@@ -3163,14 +3163,15 @@ export function ArchCanvas({ onFitViewRef, onStatsChange }: ArchCanvasProps) {
               top: `${secondaryBannerTopPx}px`,
               ...(hasRightInspector
                 ? {
-                    left: `calc(${bannerLeftInset / 2}px + (100vw - ${inspectorW + bannerLeftInset}px) / 2)`,
+                    left: `calc(${bannerLeftInset}px + (100vw - ${inspectorW + bannerLeftInset}px) / 2)`,
                     maxWidth: `calc(100vw - ${inspectorW + bannerLeftInset + 32}px)`,
                   }
-                : {}),
+                : {
+                    left: `calc(50% + ${bannerLeftInset / 2}px)`,
+                    maxWidth: `calc(100vw - ${bannerLeftInset + 32}px)`,
+                  }),
             }}
             className={`fixed z-30 flex -translate-x-1/2 flex-wrap items-center gap-1.5 rounded-full border px-3 py-1.5 font-mono text-[11px] backdrop-blur-xl shadow-xl ${
-              hasRightInspector ? '' : 'left-1/2 max-w-[92vw]'
-            } ${
               isDark
                 ? 'border-rose-500/40 bg-[#111827]/95 text-slate-100'
                 : 'border-rose-400/50 bg-white/95 text-slate-900'

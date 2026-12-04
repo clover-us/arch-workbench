@@ -301,12 +301,13 @@ function splitQualifiedName(rawName: string): { schemaName: string; tableName: s
 }
 
 /**
- * 表匹配键：schema + NUL + 小写表名。
- * NUL 不可能出现在 SQL 标识符中，因此 public.users 与 auth.users 不会互相覆盖。
+ * 表匹配键：小写 schema + NUL + 小写表名。
+ * NUL 不可能出现在 SQL 标识符中，因此 public.users 与 auth.users 不会互相覆盖，
+ * 同时兼容 SQL 标识符大小写差异（如 PUBLIC.users 与 public.users）。
  * SQL 未显式写 schema 时，splitQualifiedName 已默认采用 'public'。
  */
 function tableMatchKey(schemaName: string | undefined, tableName: string): string {
-  return `${schemaName ?? ''}\u0000${tableName.toLowerCase()}`;
+  return `${(schemaName ?? '').toLowerCase()}\u0000${tableName.toLowerCase()}`;
 }
 
 /**
@@ -668,7 +669,7 @@ function parseCreateTableStatement(
   }
   for (const fk of foreignKeys) {
     if (
-      fk.sourceSchema !== schemaName ||
+      fk.sourceSchema.toLowerCase() !== schemaName.toLowerCase() ||
       fk.sourceTable.toLowerCase() !== tableName.toLowerCase()
     ) {
       continue;
@@ -1067,11 +1068,11 @@ export function syncSqlDdlToWorkspace(
     }
   }
 
-  // 合并外键关系（foreign_key）
+  // 合并外键关系（foreign_key）：复用 resolveExistingTable，确保引用历史无 schemaName 旧表的外键不丢失
   let addedForeignKeys = 0;
   for (const fk of parsedForeignKeys) {
-    const srcTable = tableByKey.get(tableMatchKey(fk.sourceSchema, fk.sourceTable));
-    const tgtTable = tableByKey.get(tableMatchKey(fk.targetSchema, fk.targetTable));
+    const srcTable = resolveExistingTable(tableByKey, fk.sourceSchema, fk.sourceTable);
+    const tgtTable = resolveExistingTable(tableByKey, fk.targetSchema, fk.targetTable);
     if (srcTable === undefined || tgtTable === undefined) continue;
 
     const srcMember = srcTable.members?.find(

@@ -99,7 +99,10 @@ export function sanitizeExportFilename(raw: string, fallback = 'diagram'): strin
     .replace(/\s+/g, '-')
     .replace(/-+/g, '-')
     .replace(/^[-.]+|[-.]+$/g, '');
-  return cleaned === '' ? fallback : truncateByCodePoints(cleaned, 80);
+  if (cleaned === '') return fallback;
+  // 按 Unicode 码点截断，既不切断代理对，也不在文件名末尾附加省略号 `…`
+  const sliced = Array.from(cleaned).slice(0, 80).join('').replace(/[-.]+$/, '');
+  return sliced === '' ? fallback : sliced;
 }
 
 export interface ExportedSvgDocument {

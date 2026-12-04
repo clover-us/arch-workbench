@@ -7,6 +7,7 @@ import {
 import { validateWorkspace } from '../core/engine/validator';
 import type { McpWorkspaceHost } from '../core/mcp/protocol';
 import { normalizeArchRelativePath } from '../core/storage/nativeFs';
+import { WriteJournal } from '../core/storage/writeJournal';
 
 export interface ResolvedArchWorkspace {
   archDir: string;
@@ -284,41 +285,56 @@ export class NodeMcpWorkspaceHost implements McpWorkspaceHost {
   /**
    * MCP / CLI 直接写盘入口的硬错误门禁：任何托管 YAML 在落盘前都必须先通过
    * 全工作区语义校验，避免 Agent 通过工具写入会破坏工作区的结构。
+   * 支持整批提交校验，避免多文件跨分区变更在中间态被单文件门禁误拦。
    */
-  private assertHardErrorFreeWrite(relativePath: string, content: string): void {
-    if (!isHardGatedWorkspacePath(relativePath)) {
+  private assertHardErrorFreeBatch(
+    writes: ReadonlyArray<{ relativePath: string; content: string }>,
+    deletes: ReadonlyArray<string>,
+  ): void {
+    const hasGatedPath =
+      writes.some((item) => isHardGatedWorkspacePath(item.relativePath)) ||
+      deletes.some((relPath) => isHardGatedWorkspacePath(relPath));
+    if (!hasGatedPath) {
       return;
     }
     const files: Record<string, string> = {};
     collectArchFilesRecursive(this.archDir, this.archDir, files);
-    if (files['workspace.yaml'] === undefined) {
+    if (
+      files['workspace.yaml'] === undefined &&
+      !writes.some((item) => item.relativePath === 'workspace.yaml')
+    ) {
       // 尚未初始化的工作区由调用方（init 等）自行保证，不做语义门禁
       return;
     }
-    files[relativePath] = content;
-    const { workspace, diagnostics } = deserializeWorkspaceWithDiagnostics(files);
+    for (const item of writes) {
+      files[item.relativePath] = item.content;
+    }
+    for (const relPath of deletes) {
+      delete files[relPath];
+    }
+    const { workspace, rawEntityFileSource, diagnostics } =
+      deserializeWorkspaceWithDiagnostics(files);
     const hardDiagnostics = diagnostics.filter((item) => item.severity === 'error');
-    const report = validateWorkspace(workspace);
+    const report = validateWorkspace(workspace, { rawEntityFileSource });
     if (hardDiagnostics.length > 0 || report.hasHardErrors) {
       const messages = [
         ...hardDiagnostics.map((item) => `${item.code}: ${item.message}`),
         ...report.errors.map((item) => `${item.code}: ${item.message}`),
       ];
-      throw new Error(`写盘被硬错误阻断（${relativePath}）：${messages.join('；')}`);
+      const label =
+        writes.length === 1 && deletes.length === 0
+          ? (writes[0]?.relativePath ?? 'workspace')
+          : `${writes.length} 写/${deletes.length} 删`;
+      throw new Error(`写盘被硬错误阻断（${label}）：${messages.join('；')}`);
     }
   }
 
-  public async writeWorkspaceFileAtomic(
-    relativePath: string,
-    content: string,
-  ): Promise<void> {
-    const safeRel = normalizeArchRelativePath(relativePath);
-    this.assertHardErrorFreeWrite(safeRel, content);
+  private writeWorkspaceFileAtomicUnchecked(safeRel: string, content: string): void {
     const targetPath = path.resolve(this.archDir, safeRel);
-    assertNoSymlinkEscape(this.archDir, targetPath, relativePath);
+    assertNoSymlinkEscape(this.archDir, targetPath, safeRel);
 
     fs.mkdirSync(path.dirname(targetPath), { recursive: true });
-    assertNoSymlinkEscape(this.archDir, targetPath, relativePath);
+    assertNoSymlinkEscape(this.archDir, targetPath, safeRel);
 
     const tmpPath = `${targetPath}.${process.pid}.${Date.now()}.arch-mcp.tmp`;
     const fd = fs.openSync(tmpPath, 'wx');
@@ -348,14 +364,93 @@ export class NodeMcpWorkspaceHost implements McpWorkspaceHost {
     }
   }
 
-  public async deleteWorkspaceFile(relativePath: string): Promise<void> {
-    const safeRel = normalizeArchRelativePath(relativePath);
+  private deleteWorkspaceFileUnchecked(safeRel: string): void {
     const targetPath = path.resolve(this.archDir, safeRel);
-    assertNoSymlinkEscape(this.archDir, targetPath, relativePath);
+    assertNoSymlinkEscape(this.archDir, targetPath, safeRel);
     if (!fs.existsSync(targetPath)) {
       return;
     }
     fs.unlinkSync(targetPath);
+  }
+
+  public async writeWorkspaceFileAtomic(
+    relativePath: string,
+    content: string,
+  ): Promise<void> {
+    const safeRel = normalizeArchRelativePath(relativePath);
+    this.assertHardErrorFreeBatch([{ relativePath: safeRel, content }], []);
+    this.writeWorkspaceFileAtomicUnchecked(safeRel, content);
+  }
+
+  public async deleteWorkspaceFile(relativePath: string): Promise<void> {
+    const safeRel = normalizeArchRelativePath(relativePath);
+    this.deleteWorkspaceFileUnchecked(safeRel);
+  }
+
+  /**
+   * 整批校验并原子提交多文件写入/删除：
+   * - 先在内存中应用全部改动并执行一次全工作区硬错误门禁，避免跨分区迁移在中间态被误拦；
+   * - 逐文件落盘前记录旧内容，任一文件失败时用底层未门禁原语逆序回滚，杜绝回滚被门禁二次阻断。
+   */
+  public async commitWorkspaceChanges(
+    writes: ReadonlyArray<{ relativePath: string; content: string }>,
+    deletes: ReadonlyArray<string> = [],
+  ): Promise<void> {
+    if (writes.length === 0 && deletes.length === 0) return;
+
+    const normalizedWrites = writes.map((item) => {
+      const safeRel = normalizeArchRelativePath(item.relativePath);
+      const targetPath = path.resolve(this.archDir, safeRel);
+      assertNoSymlinkEscape(this.archDir, targetPath, item.relativePath);
+      return { relativePath: safeRel, content: item.content, targetPath };
+    });
+    const normalizedDeletes = deletes.map((relPath) => {
+      const safeRel = normalizeArchRelativePath(relPath);
+      const targetPath = path.resolve(this.archDir, safeRel);
+      assertNoSymlinkEscape(this.archDir, targetPath, relPath);
+      return { relativePath: safeRel, targetPath };
+    });
+
+    this.assertHardErrorFreeBatch(
+      normalizedWrites.map(({ relativePath, content }) => ({ relativePath, content })),
+      normalizedDeletes.map(({ relativePath }) => relativePath),
+    );
+
+    const journal = new WriteJournal();
+    const readExisting = (targetPath: string): string | undefined =>
+      fs.existsSync(targetPath) ? fs.readFileSync(targetPath, 'utf8') : undefined;
+
+    try {
+      for (const item of normalizedWrites) {
+        journal.record(item.relativePath, readExisting(item.targetPath));
+        this.writeWorkspaceFileAtomicUnchecked(item.relativePath, item.content);
+      }
+      for (const item of normalizedDeletes) {
+        journal.record(item.relativePath, readExisting(item.targetPath));
+        this.deleteWorkspaceFileUnchecked(item.relativePath);
+      }
+    } catch (error) {
+      const failures = await journal.rollback({
+        write: async (relPath, content) => {
+          this.writeWorkspaceFileAtomicUnchecked(relPath, content);
+        },
+        remove: async (relPath) => {
+          this.deleteWorkspaceFileUnchecked(relPath);
+        },
+      });
+      const detail = error instanceof Error ? error.message : String(error);
+      if (failures.length === 0) {
+        throw new Error(
+          `批量写盘失败，已将 ${journal.size} 个文件回滚到提交前状态：${detail}`,
+          { cause: error },
+        );
+      }
+      const failedPaths = failures.map((failure) => failure.path).join('、');
+      throw new Error(
+        `批量写盘失败，且回滚未完全成功：${failures.length}/${journal.size} 个文件需人工检查（${failedPaths}）：${detail}`,
+        { cause: error },
+      );
+    }
   }
 
   public async readRepoFile(repoRelativePath: string): Promise<string | null> {

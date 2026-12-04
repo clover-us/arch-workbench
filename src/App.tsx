@@ -94,10 +94,10 @@ export default function App() {
     }
   }, [lastPersistError]);
 
-  // 页面隐藏 / 关闭前尽可能把待落盘的改动刷入磁盘，缩小“关窗即丢最后一次编辑”的窗口
+  // 页面隐藏 / 关闭前仅在存在待落盘防抖队列时刷入磁盘，缩小“关窗即丢最后一次编辑”窗口且避免空切标签触发校验
   useEffect(() => {
     const flush = (): void => {
-      void useWorkspaceStore.getState().flushPersistNow();
+      void useWorkspaceStore.getState().flushPendingPersistIfNeeded();
     };
     const onVisibilityChange = (): void => {
       if (document.visibilityState === 'hidden') flush();

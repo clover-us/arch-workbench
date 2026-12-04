@@ -322,6 +322,7 @@ export class NativeFsAdapter implements WorkspaceStorageAdapter {
     await this.commitAtomicWrites(
       changedEntries.map(([path, content]) => ({ path, content })),
       [],
+      false,
     );
 
     // 同步更新 canonicalFiles，避免后续 writeWorkspace 比对过期规范化快照
@@ -394,6 +395,7 @@ export class NativeFsAdapter implements WorkspaceStorageAdapter {
   private async commitAtomicWrites(
     writes: ReadonlyArray<{ path: string; content: string }>,
     deletions: ReadonlyArray<string>,
+    updateCanonical = true,
   ): Promise<void> {
     if (writes.length === 0 && deletions.length === 0) return;
 
@@ -402,21 +404,24 @@ export class NativeFsAdapter implements WorkspaceStorageAdapter {
     const previousHashes = new Map(this.lastWrittenHash);
     const previousSelfDeleted = new Map(this.selfDeletedAt);
 
+    // 仅在每个文件实际开始写盘/删除前登记旧内容，避免回滚触碰尚未执行到的计划文件
     const journal = new WriteJournal();
-    for (const op of writes) journal.record(op.path, previousFiles.get(op.path));
-    for (const path of deletions) journal.record(path, previousFiles.get(path));
 
     try {
       for (const op of writes) {
+        journal.record(op.path, previousFiles.get(op.path));
         const hash = sha256Hex(op.content);
         this.lastWrittenHash.set(op.path, hash);
         this.selfDeletedAt.delete(op.path);
         const res = await this.transport.writeFileAtomic(op.path, op.content);
         this.lastWrittenHash.set(op.path, res.sha256 || hash);
         this.currentFiles.set(op.path, op.content);
-        this.canonicalFiles.set(op.path, op.content);
+        if (updateCanonical) {
+          this.canonicalFiles.set(op.path, op.content);
+        }
       }
       for (const path of deletions) {
+        journal.record(path, previousFiles.get(path));
         this.selfDeletedAt.set(path, Date.now());
         await this.transport.deleteFile(path);
         this.currentFiles.delete(path);
@@ -425,12 +430,20 @@ export class NativeFsAdapter implements WorkspaceStorageAdapter {
       }
       return;
     } catch (error) {
+      // 先将防回声表退回事务前快照，再执行回滚，确保回滚写回/删除产生的防回声记录不会被后续覆写抹掉
+      this.restoreMap(this.lastWrittenHash, previousHashes);
+      this.restoreMap(this.selfDeletedAt, previousSelfDeleted);
+
       const io: WriteJournalIo = {
         write: async (path, content) => {
+          const hash = sha256Hex(content);
+          this.lastWrittenHash.set(path, hash);
+          this.selfDeletedAt.delete(path);
           const res = await this.transport.writeFileAtomic(path, content);
-          this.lastWrittenHash.set(path, res.sha256 || sha256Hex(content));
+          this.lastWrittenHash.set(path, res.sha256 || hash);
         },
         remove: async (path) => {
+          this.selfDeletedAt.set(path, Date.now());
           await this.transport.deleteFile(path);
           this.lastWrittenHash.delete(path);
         },
@@ -439,8 +452,6 @@ export class NativeFsAdapter implements WorkspaceStorageAdapter {
 
       this.restoreMap(this.currentFiles, previousFiles);
       this.restoreMap(this.canonicalFiles, previousCanonical);
-      this.restoreMap(this.lastWrittenHash, previousHashes);
-      this.restoreMap(this.selfDeletedAt, previousSelfDeleted);
 
       const detail = error instanceof Error ? error.message : String(error);
       if (failures.length === 0) {

@@ -194,6 +194,8 @@ describe('v0.19 规则校验 / 导出 / 确定性排序', () => {
     const filename = sanitizeExportFilename(`${'😀'.repeat(100)}-diagram`);
     expect(() => encodeURIComponent(filename)).not.toThrow();
     expect(filename).not.toContain('\uFFFD');
+    expect(filename).not.toContain('…');
+    expect(Array.from(filename).length).toBeLessThanOrEqual(80);
 
     const ws = createSeedWorkspace();
     const entity = ws.model.entities['svc_order'];

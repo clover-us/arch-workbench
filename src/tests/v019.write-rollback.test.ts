@@ -20,9 +20,12 @@ class FlakyTransport implements NativeFsTransport {
   public files: Record<string, string>;
   public writeCalls = 0;
   public deleteCalls = 0;
+  public writtenPathLog: string[] = [];
+  public deletedPathLog: string[] = [];
   public nextWriteFailAt: number | null = null;
   public nextDeleteFailAt: number | null = null;
   public rootDir = 'C:/tmp/ws/.arch';
+  private externalListeners = new Set<(event: ExternalFileChangeEvent) => void>();
 
   public constructor(files: Record<string, string>) {
     this.files = { ...files };
@@ -52,6 +55,7 @@ class FlakyTransport implements NativeFsTransport {
     content: string,
   ): Promise<{ sha256: string }> {
     this.writeCalls += 1;
+    this.writtenPathLog.push(relativePath);
     if (this.nextWriteFailAt !== null && this.writeCalls === this.nextWriteFailAt) {
       this.nextWriteFailAt = null;
       throw new Error('EIO: 模拟第 N 次写盘失败');
@@ -62,6 +66,7 @@ class FlakyTransport implements NativeFsTransport {
 
   public async deleteFile(relativePath: string): Promise<void> {
     this.deleteCalls += 1;
+    this.deletedPathLog.push(relativePath);
     if (this.nextDeleteFailAt !== null && this.deleteCalls === this.nextDeleteFailAt) {
       this.nextDeleteFailAt = null;
       throw new Error('EIO: 模拟删除失败');
@@ -78,9 +83,18 @@ class FlakyTransport implements NativeFsTransport {
   }
 
   public subscribeExternalChange(
-    _handler: (event: ExternalFileChangeEvent) => void,
+    handler: (event: ExternalFileChangeEvent) => void,
   ): () => void {
-    return () => undefined;
+    this.externalListeners.add(handler);
+    return () => {
+      this.externalListeners.delete(handler);
+    };
+  }
+
+  public emitExternalChange(event: ExternalFileChangeEvent): void {
+    for (const handler of this.externalListeners) {
+      handler(event);
+    }
   }
 }
 
@@ -200,5 +214,37 @@ describe('v0.19 · 写盘失败回滚（多文件补偿事务）', () => {
     expect(result.deletedPaths).toEqual([]);
     expect(await vfs.readFile('sources.yaml')).toContain('sources: []');
     expect(await vfs.readFile('staging/candidates.yaml')).toContain('candidates: []');
+  });
+
+  it('中途失败仅回滚已触碰文件，且保留回滚写回的 SHA-256 防回声记录', async () => {
+    const seed = createSeedWorkspace();
+    const { transport, adapter } = await openAdapter(seed);
+    const before = transport.snapshot();
+    const changed = buildMultiFileChange(seed);
+
+    let externalEventCount = 0;
+    adapter.onExternalChange(() => {
+      externalEventCount += 1;
+    });
+
+    // 第 2 次写盘失败：第 3/4 个计划文件尚未执行，回滚不应触碰它们
+    transport.writtenPathLog = [];
+    transport.nextWriteFailAt = transport.writeCalls + 2;
+    await expect(adapter.writeWorkspace(changed)).rejects.toThrow(/已将 2 个文件回滚到保存前状态/);
+
+    // 总写盘调用应为：2 次正向尝试（第 2 次抛错）+ 2 次回滚写回 = 4 次，未触碰第 3/4 文件
+    expect(transport.writtenPathLog).toHaveLength(4);
+    const rolledBackPath = transport.writtenPathLog[0];
+    if (rolledBackPath === undefined) throw new Error('expected rolled back path');
+    const rolledBackContent = before[rolledBackPath];
+    if (rolledBackContent === undefined) throw new Error('expected original content');
+
+    // 模拟文件监听器延迟回推回滚写回的同一内容：应被防回声表吸收，不误报外部变更
+    transport.emitExternalChange({
+      path: rolledBackPath,
+      content: rolledBackContent,
+      sha256: sha256Hex(rolledBackContent),
+    });
+    expect(externalEventCount).toBe(0);
   });
 });

@@ -35,6 +35,8 @@ declare module 'node:readline' {
   export interface Interface {
     on(event: 'line', listener: (line: string) => void): this;
     on(event: 'close', listener: () => void): this;
+    pause(): this;
+    resume(): this;
     close(): void;
   }
   export function createInterface(options: {

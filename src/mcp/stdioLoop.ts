@@ -39,7 +39,7 @@ export function runStdioMcpLoop(
     pending = Math.max(0, pending - 1);
     if (paused && pending <= RESUME_PENDING_REQUESTS) {
       paused = false;
-      process.stdin.resume();
+      rl.resume();
     }
   };
 
@@ -56,7 +56,7 @@ export function runStdioMcpLoop(
     pending += 1;
     if (!paused && pending >= MAX_PENDING_REQUESTS) {
       paused = true;
-      process.stdin.pause();
+      rl.pause();
     }
 
     queue = queue
