@@ -109,3 +109,43 @@ svg[data-style-mode='sketch'] text {
   font-family: 'Segoe Print', 'Bradley Hand', 'Comic Sans MS', 'KaiTi', 'STKaiti', cursive, sans-serif !important;
   letter-spacing: 0.015em;
 }
+
+/* 渐变按钮全局防御兜底：消除 Tailwind 空占位变量 --tw-gradient-*-position 在部分浏览器/WebView/扩展下的兼容性失效，
+   同时提供高对比度纯色 background-color 兜底，彻底杜绝浅色模式下白字白底异常 */
+.bg-gradient-to-r.from-violet-600:not(.bg-clip-text) {
+  background-color: #7c3aed;
+}
+.bg-gradient-to-r.from-violet-600.to-purple-500 {
+  background-image: linear-gradient(90deg, #7c3aed 0%, #a855f7 100%);
+}
+.bg-gradient-to-r.from-violet-600.to-indigo-500 {
+  background-image: linear-gradient(90deg, #7c3aed 0%, #6366f1 100%);
+}
+.bg-gradient-to-r.from-violet-600.to-sky-500 {
+  background-image: linear-gradient(90deg, #7c3aed 0%, #0ea5e9 100%);
+}
+.bg-gradient-to-r.from-violet-600.to-cyan-500 {
+  background-image: linear-gradient(90deg, #7c3aed 0%, #06b6d4 100%);
+}
+.bg-gradient-to-r.from-indigo-500:not(.bg-clip-text) {
+  background-color: #6366f1;
+}
+.bg-gradient-to-r.from-indigo-500.to-sky-500 {
+  background-image: linear-gradient(90deg, #6366f1 0%, #0ea5e9 100%);
+}
+.bg-gradient-to-r.from-emerald-500:not(.bg-clip-text) {
+  background-color: #059669;
+}
+.bg-gradient-to-r.from-emerald-500.to-teal-500 {
+  background-image: linear-gradient(90deg, #10b981 0%, #14b8a6 100%);
+}
+.bg-gradient-to-r.from-violet-500.via-sky-400.to-cyan-400:not(.bg-clip-text) {
+  background-color: #8b5cf6;
+  background-image: linear-gradient(90deg, #8b5cf6 0%, #38bdf8 50%, #22d3ee 100%);
+}
+.bg-gradient-to-r.from-sky-300.via-cyan-300.to-indigo-400 {
+  background-image: linear-gradient(90deg, #7dd3fc 0%, #67e8f9 50%, #818cf8 100%);
+}
+.bg-gradient-to-r.from-sky-600.via-cyan-600.to-indigo-600 {
+  background-image: linear-gradient(90deg, #0284c7 0%, #0891b2 50%, #4f46e5 100%);
+}

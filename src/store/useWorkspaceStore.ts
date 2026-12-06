@@ -163,7 +163,7 @@ function syncDocumentTheme(theme: ThemeMode): void {
     document.documentElement.classList.toggle('dark', theme === 'dark');
     const favicon = document.querySelector<HTMLLinkElement>('link[rel="icon"]');
     if (favicon !== null) {
-      favicon.href = theme === 'dark' ? '/icon.png' : '/icon-light.png';
+      favicon.href = theme === 'dark' ? './icon.png' : './icon-light.png';
     }
   }
 }

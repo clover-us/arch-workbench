@@ -1086,11 +1086,16 @@ export function TopFloatingBar({ stats, onFitView }: TopFloatingBarProps) {
                 }
                 className={`inline-flex h-[26px] shrink-0 items-center justify-center gap-1.5 rounded-full px-2.5 font-medium leading-none transition md:px-3 ${
                   sequenceParticipantPickerOpen
-                    ? 'bg-gradient-to-r from-violet-600 to-indigo-500 text-white shadow-sm shadow-indigo-600/35'
+                    ? 'bg-violet-600 bg-gradient-to-r from-violet-600 to-indigo-500 text-white shadow-sm shadow-indigo-600/35'
                     : isDark
                       ? 'text-slate-300 hover:bg-white/[0.07] hover:text-slate-100'
                       : 'text-slate-700 hover:bg-white/80 hover:text-slate-900'
                 }`}
+                style={
+                  sequenceParticipantPickerOpen
+                    ? { backgroundImage: 'linear-gradient(90deg, #7C3AED 0%, #6366F1 100%)' }
+                    : undefined
+                }
                 title={tr('向当前时序图添加参与者生命线', 'Add participant lifeline to sequence diagram')}
                 aria-label={tr('添加参与者', 'Add Participant')}
               >

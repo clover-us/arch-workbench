@@ -66,9 +66,14 @@ export function TopbarToolSwitcher({
         aria-label={tr('选择', 'Select')}
         className={`inline-flex h-[26px] shrink-0 items-center justify-center gap-1.5 rounded-full px-2.5 font-medium leading-none transition md:px-3 ${
           mode === 'select'
-            ? 'bg-gradient-to-r from-violet-600 to-purple-500 text-white shadow-sm shadow-violet-600/35'
+            ? 'bg-violet-600 bg-gradient-to-r from-violet-600 to-purple-500 text-white shadow-sm shadow-violet-600/35'
             : idleBtn
         }`}
+        style={
+          mode === 'select'
+            ? { backgroundImage: 'linear-gradient(90deg, #7C3AED 0%, #A855F7 100%)' }
+            : undefined
+        }
       >
         <MousePointer2 className="h-3.5 w-3.5 shrink-0" />
         <span className="hidden md:inline">{tr('选择', 'Select')}</span>
@@ -85,9 +90,14 @@ export function TopbarToolSwitcher({
         aria-label={tr('推演连线', 'Connect')}
         className={`inline-flex h-[26px] shrink-0 items-center justify-center gap-1.5 rounded-full px-2.5 font-medium leading-none transition md:px-3 ${
           mode === 'connect'
-            ? 'bg-gradient-to-r from-violet-600 to-indigo-500 text-white shadow-sm shadow-indigo-600/35'
+            ? 'bg-violet-600 bg-gradient-to-r from-violet-600 to-indigo-500 text-white shadow-sm shadow-indigo-600/35'
             : idleBtn
         }`}
+        style={
+          mode === 'connect'
+            ? { backgroundImage: 'linear-gradient(90deg, #7C3AED 0%, #6366F1 100%)' }
+            : undefined
+        }
       >
         <GitCommitHorizontal
           className={`h-3.5 w-3.5 shrink-0 ${
@@ -108,9 +118,14 @@ export function TopbarToolSwitcher({
         aria-label={tr('自由落绘', 'Sketch')}
         className={`inline-flex h-[26px] shrink-0 items-center justify-center gap-1.5 rounded-full px-2.5 font-medium leading-none transition md:px-3 ${
           mode === 'draw'
-            ? 'bg-gradient-to-r from-emerald-500 to-teal-500 text-white shadow-sm shadow-emerald-600/35'
+            ? 'bg-emerald-600 bg-gradient-to-r from-emerald-500 to-teal-500 text-white shadow-sm shadow-emerald-600/35'
             : idleBtn
         }`}
+        style={
+          mode === 'draw'
+            ? { backgroundImage: 'linear-gradient(90deg, #10B981 0%, #14B8A6 100%)' }
+            : undefined
+        }
       >
         <PenTool
           className={`h-3.5 w-3.5 shrink-0 ${

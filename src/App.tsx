@@ -198,12 +198,37 @@ export default function App() {
         await discoverDefaultLocalProject();
       }
       if (cancelled) return;
-      if (useWorkspaceStore.getState().appPreferences.startupRoute === 'last_workspace') {
-        const latest = useWorkspaceStore
-          .getState()
-          .projects.find((p) => !p.archived);
+      const params =
+        typeof window !== 'undefined' ? new URLSearchParams(window.location.search) : null;
+      const queryLang = params?.get('lang');
+      if (queryLang === 'en' || queryLang === 'zh') {
+        useWorkspaceStore.getState().updateAppPreferences({ locale: queryLang });
+      }
+      const queryTheme = params?.get('theme');
+      if (queryTheme === 'dark' || queryTheme === 'light') {
+        useWorkspaceStore.getState().setThemePreference(queryTheme);
+      }
+      const queryEntry = params?.get('entry');
+      if (
+        queryEntry === 'canvas' ||
+        useWorkspaceStore.getState().appPreferences.startupRoute === 'last_workspace'
+      ) {
+        const projects = useWorkspaceStore.getState().projects;
+        const latest =
+          queryEntry === 'canvas'
+            ? (projects.find((p) => p.id === 'proj_demo_commerce') ??
+              projects.find((p) => !p.archived))
+            : projects.find((p) => !p.archived);
         if (latest !== undefined) {
           await openProject(latest.id);
+          const queryView = params?.get('view');
+          if (!cancelled && (queryView === 'er' || queryView === 'flow')) {
+            const views = Object.values(useWorkspaceStore.getState().workspace.views);
+            const matched = views.find((v) => v.kind === queryView);
+            if (matched !== undefined) {
+              useWorkspaceStore.getState().setActiveView(matched.id);
+            }
+          }
         }
       }
     })();

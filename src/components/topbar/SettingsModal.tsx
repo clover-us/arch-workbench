@@ -182,7 +182,7 @@ function SettingsModalDialog() {
                 }`}
               >
                 <img
-                  src={isDark ? '/icon.png' : '/icon-light.png'}
+                  src={isDark ? './icon.png' : './icon-light.png'}
                   alt="ArchWeft"
                   className={isDark ? 'h-full w-full rounded object-cover' : 'h-full w-full object-cover'}
                 />

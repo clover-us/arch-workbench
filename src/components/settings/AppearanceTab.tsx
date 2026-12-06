@@ -106,7 +106,7 @@ export function AppearanceTab({
                 : 'border-slate-200/80 bg-[#0E111B]/90 opacity-65'
             }`}
           >
-            <img src="/icon.png" alt="Dark icon" className="h-8 w-8 rounded-lg" />
+            <img src="./icon.png" alt="Dark icon" className="h-8 w-8 rounded-lg" />
             <div>
               <div className="text-[11px] font-medium text-slate-100">
                 {tr('暗色主题图标', 'Dark Theme Icon')}
@@ -125,7 +125,7 @@ export function AppearanceTab({
                 : 'border-white/[0.08] bg-slate-100/95 opacity-65'
             }`}
           >
-            <img src="/icon-light.png" alt="Light icon" className="h-8 w-8 rounded-lg" />
+            <img src="./icon-light.png" alt="Light icon" className="h-8 w-8 rounded-lg" />
             <div>
               <div className="text-[11px] font-medium text-slate-900">
                 {tr('亮色主题图标', 'Light Theme Icon')}

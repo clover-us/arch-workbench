@@ -893,7 +893,7 @@ export function ProjectsHome() {
                   }`}
                 >
                   <img
-                    src={isDark ? '/icon.png' : '/icon-light.png'}
+                    src={isDark ? './icon.png' : './icon-light.png'}
                     alt="ArchWeft"
                     className={
                       isDark
@@ -910,6 +910,11 @@ export function ProjectsHome() {
                         ? 'from-sky-300 via-cyan-300 to-indigo-400'
                         : 'from-sky-600 via-cyan-600 to-indigo-600'
                     }`}
+                    style={{
+                      backgroundImage: isDark
+                        ? 'linear-gradient(90deg, #7DD3FC 0%, #67E8F9 50%, #818CF8 100%)'
+                        : 'linear-gradient(90deg, #0284C7 0%, #0891B2 50%, #4F46E5 100%)',
+                    }}
                   >
                     ArchWeft
                   </span>
@@ -985,9 +990,14 @@ export function ProjectsHome() {
                   onClick={() => setScopeTab('active')}
                   className={`inline-flex items-center gap-1.5 rounded-lg px-3 py-1.5 text-xs font-medium leading-none transition ${
                     scopeTab === 'active'
-                      ? 'bg-gradient-to-r from-violet-600 to-indigo-500 text-white shadow-sm shadow-violet-600/30'
-                      : `${mutedText} hover:text-slate-200`
+                      ? 'bg-violet-600 bg-gradient-to-r from-violet-600 to-indigo-500 text-white shadow-sm shadow-violet-600/30'
+                      : `${mutedText} ${isDark ? 'hover:text-slate-200' : 'hover:text-slate-900'}`
                   }`}
+                  style={
+                    scopeTab === 'active'
+                      ? { backgroundImage: 'linear-gradient(90deg, #7C3AED 0%, #6366F1 100%)' }
+                      : undefined
+                  }
                 >
                   <FolderKanban className="h-3.5 w-3.5 shrink-0" />
                   <span>{t('home.myProjects')}</span>
@@ -998,9 +1008,14 @@ export function ProjectsHome() {
                   onClick={() => setScopeTab('archived')}
                   className={`inline-flex items-center gap-1.5 rounded-lg px-3 py-1.5 text-xs font-medium leading-none transition ${
                     scopeTab === 'archived'
-                      ? 'bg-gradient-to-r from-violet-600 to-indigo-500 text-white shadow-sm shadow-violet-600/30'
-                      : `${mutedText} hover:text-slate-200`
+                      ? 'bg-violet-600 bg-gradient-to-r from-violet-600 to-indigo-500 text-white shadow-sm shadow-violet-600/30'
+                      : `${mutedText} ${isDark ? 'hover:text-slate-200' : 'hover:text-slate-900'}`
                   }`}
+                  style={
+                    scopeTab === 'archived'
+                      ? { backgroundImage: 'linear-gradient(90deg, #7C3AED 0%, #6366F1 100%)' }
+                      : undefined
+                  }
                 >
                   <Archive className="h-3.5 w-3.5 shrink-0" />
                   <span>
