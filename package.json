@@ -11,6 +11,7 @@
     "build": "tsc --noEmit && vite build",
     "build:mcp": "vite build --config vite.mcp.config.ts",
     "build:cli": "vite build --config vite.cli.config.ts",
+    "build:npm": "node scripts/build-npm-packages.mjs",
     "mcp": "node dist-mcp/arch-mcp-server.mjs",
     "cli": "node dist-cli/arch-cli.mjs",
     "preview": "vite preview",

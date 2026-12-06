@@ -29,6 +29,7 @@ import { ID_PATTERN } from '../../core/schema/constants';
 import type { WorkspaceState } from '../../core/schema/types';
 import { useWorkspaceStore } from '../../store/useWorkspaceStore';
 import { isTauriDesktopRuntime } from '../../utils/tauriBridge';
+import { joinWorkspacePreviewPath } from '../../utils/workspacePaths';
 
 type ImportSourceKind = 'compose' | 'sql' | 'api';
 
@@ -216,6 +217,10 @@ interface HomeImportModalProps {
 export function HomeImportModal({ open, onClose }: HomeImportModalProps) {
   const theme = useWorkspaceStore((s) => s.theme);
   const defaultStorageMode = useWorkspaceStore((s) => s.appPreferences.defaultStorageMode);
+  const configuredWorkspaceRoot = useWorkspaceStore((s) => s.appPreferences.defaultWorkspaceRoot);
+  const recommendedWorkspaceRoot = useWorkspaceStore((s) => s.recommendedWorkspaceRoot);
+  const resolveDefaultWorkspaceRoot = useWorkspaceStore((s) => s.resolveDefaultWorkspaceRoot);
+  const openSettings = useWorkspaceStore((s) => s.openSettings);
   const createProjectFromImportedWorkspace = useWorkspaceStore(
     (s) => s.createProjectFromImportedWorkspace,
   );
@@ -227,9 +232,23 @@ export function HomeImportModal({ open, onClose }: HomeImportModalProps) {
   const [storageMode, setStorageMode] = useState<'local' | 'sandbox'>(
     isDesktop ? defaultStorageMode : 'sandbox',
   );
+  const [localTargetMode, setLocalTargetMode] = useState<'default_workspace' | 'pick_directory'>(
+    'default_workspace',
+  );
   const [submitting, setSubmitting] = useState(false);
   const [submitError, setSubmitError] = useState<string | null>(null);
   const fileInputRef = useRef<HTMLInputElement | null>(null);
+
+  const effectiveWorkspaceRoot =
+    configuredWorkspaceRoot.trim() !== ''
+      ? configuredWorkspaceRoot.trim()
+      : (recommendedWorkspaceRoot ?? '');
+
+  useEffect(() => {
+    if (open && isDesktop) {
+      void resolveDefaultWorkspaceRoot();
+    }
+  }, [open, isDesktop, resolveDefaultWorkspaceRoot]);
 
   useEffect(() => {
     if (!open) return;
@@ -340,12 +359,22 @@ export function HomeImportModal({ open, onClose }: HomeImportModalProps) {
     try {
       const name = projectName.trim() || 'Imported Architecture';
       const ws = buildImportedWorkspace(sourceKind, name, content);
+      const useDefaultWs =
+        storageMode === 'local' &&
+        localTargetMode === 'default_workspace' &&
+        effectiveWorkspaceRoot !== '';
       const res = await createProjectFromImportedWorkspace({
         name,
         description: preview.ok ? preview.summary.replace(/^实时解析[^：]*：/, '') : '导入生成的架构项目',
         workspace: ws,
         storageMode,
         tags: ['imported', sourceKind],
+        ...(storageMode === 'local'
+          ? {
+              targetMode: useDefaultWs ? 'default_workspace' : 'pick_directory',
+              ...(useDefaultWs ? { workspaceRootDir: effectiveWorkspaceRoot } : {}),
+            }
+          : {}),
       });
       if (!res.ok) {
         if (res.message !== '已取消选择目录') {
@@ -554,6 +583,66 @@ export function HomeImportModal({ open, onClose }: HomeImportModalProps) {
             </button>
           </div>
 
+          {isDesktop && storageMode === 'local' && (
+            <div
+              className={`rounded-xl border p-3 ${borderSubtle} ${
+                isDark ? 'bg-white/[0.02]' : 'bg-slate-50/80'
+              }`}
+            >
+              <div className="flex flex-wrap items-center justify-between gap-2">
+                <div className="inline-flex items-center gap-1 rounded-lg border border-white/[0.08] p-0.5 text-[11px]">
+                  <button
+                    type="button"
+                    onClick={() => setLocalTargetMode('default_workspace')}
+                    className={`rounded-md px-2.5 py-1 font-medium transition ${
+                      localTargetMode === 'default_workspace'
+                        ? 'bg-emerald-500/20 text-emerald-300'
+                        : `${mutedText} hover:text-slate-200`
+                    }`}
+                  >
+                    默认工作空间（推荐）
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => setLocalTargetMode('pick_directory')}
+                    className={`rounded-md px-2.5 py-1 font-medium transition ${
+                      localTargetMode === 'pick_directory'
+                        ? 'bg-violet-500/20 text-violet-300'
+                        : `${mutedText} hover:text-slate-200`
+                    }`}
+                  >
+                    手动指定目录…
+                  </button>
+                </div>
+                <button
+                  type="button"
+                  onClick={() => {
+                    onClose();
+                    openSettings('workspace');
+                  }}
+                  className="text-[11px] font-medium text-sky-400 hover:underline"
+                >
+                  更改默认目录
+                </button>
+              </div>
+              <div className={`mt-2 font-mono text-[10.5px] leading-relaxed ${mutedText}`}>
+                {localTargetMode === 'default_workspace' && effectiveWorkspaceRoot !== '' ? (
+                  <span className="break-all">
+                    将自动导入至：
+                    <span className="text-emerald-400">
+                      {joinWorkspacePreviewPath(
+                        effectiveWorkspaceRoot,
+                        projectName.trim() || 'Imported Architecture',
+                      )}
+                    </span>
+                  </span>
+                ) : (
+                  <span>点击下方按钮后手动选择空白目标目录。</span>
+                )}
+              </div>
+            </div>
+          )}
+
           {submitError !== null && (
             <div className="rounded-xl border border-rose-500/40 bg-rose-500/10 px-3 py-2 text-xs text-rose-400">
               {submitError}
@@ -580,7 +669,9 @@ export function HomeImportModal({ open, onClose }: HomeImportModalProps) {
               {submitting
                 ? '导入中…'
                 : storageMode === 'local'
-                  ? '选择目录并导入'
+                  ? localTargetMode === 'default_workspace' && effectiveWorkspaceRoot !== ''
+                    ? '导入至工作空间'
+                    : '选择目录并导入'
                   : '导入并进入画布'}
             </span>
           </button>

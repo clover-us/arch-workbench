@@ -40,6 +40,7 @@ import {
 } from '../utils/projectRegistry';
 import type {
   ArchitectureDecisionRecord,
+  ArchitectureRule,
   BaseEntity,
   CacheDataStructure,
   CachePattern,
@@ -48,6 +49,7 @@ import type {
   EndpointRef,
   Entity,
   EntityKind,
+  EnvironmentOverlay,
   EventFormat,
   Flow,
   FlowStep,
@@ -80,6 +82,7 @@ import {
 } from '../core/engine/utils/cardMetrics';
 import {
   applyCandidateDecisions,
+  collectRepoAssets,
   parseStagingDocument,
   scanAssetsToStaging,
   serializeStagingDocument,
@@ -165,7 +168,14 @@ export type AlignMode =
   | 'distribute_h'
   | 'distribute_v';
 export type AppRoute = 'home' | 'workspace';
-export type SettingsTabId = 'appearance' | 'canvas' | 'workspace' | 'mcp' | 'shortcuts' | 'about';
+export type SettingsTabId =
+  | 'appearance'
+  | 'canvas'
+  | 'workspace'
+  | 'ai'
+  | 'mcp'
+  | 'shortcuts'
+  | 'about';
 export type ExportModalTabId = 'image' | 'doc' | 'batch';
 
 export interface ExportToastNotice {
@@ -383,15 +393,19 @@ export interface WorkspaceStoreState {
   freehandStrokesByView: Record<string, FreehandStroke[]>;
   routerOptions: RouterOptions;
   appPreferences: AppPreferences;
+  /** 桌面端系统推荐的默认工作空间根目录（如 ~/Documents/ArchWorkbench） */
+  recommendedWorkspaceRoot: string | null;
   commandPaletteOpen: boolean;
   /** 时序图是否展示业务域泳道（默认 false，纯瞬态画布状态，绝不写盘；供时序画布与导出所见即所得共享） */
   sequenceShowDomainLanes: boolean;
   mcpConfigOpen: boolean;
   settingsOpen: boolean;
   settingsTab: SettingsTabId;
+  overlayManagerOpen: boolean;
   exportModalOpen: boolean;
   exportModalTab: ExportModalTabId;
   exportToast: ExportToastNotice | null;
+  lastExternalReloadNotice: { at: number; message: string } | null;
   routingXRayEnabled: boolean;
 
   // 软件更新状态
@@ -418,6 +432,7 @@ export interface WorkspaceStoreState {
   removeEntityFromActiveView: (entityId: string) => void;
   removeEntitiesFromActiveView: (entityIds: string[]) => number;
   showRuleNotice: (notice: string) => void;
+  clearExternalReloadNotice: () => void;
   deleteEntityFromModel: (entityId: string) => void;
   createRelationBetween: (sourceEntityId: string, targetEntityId: string) => string | null;
   updateRelation: (
@@ -599,6 +614,12 @@ export interface WorkspaceStoreState {
   ) => Promise<ApiContractImportResult>;
   runArchitectureDriftCheck: (input: DriftCheckInput) => ArchitectureDriftReport;
   scanInlineAssetsToStaging: (assets: RepoAssetInput[]) => Promise<RepoScanResult>;
+  scanMountedLocalRepoToStaging: () => Promise<
+    RepoScanResult & {
+      scannedAssetCount: number;
+      scannedByKind: Record<string, number>;
+    }
+  >;
   reviewStagingCandidates: (
     decisions: CandidateDecisionInput[],
     targetViewId?: string,
@@ -624,6 +645,8 @@ export interface WorkspaceStoreState {
   openSettings: (tab?: SettingsTabId) => void;
   setSettingsTab: (tab: SettingsTabId) => void;
   closeSettings: () => void;
+  openOverlayManager: () => void;
+  closeOverlayManager: () => void;
   openExportModal: (tab?: ExportModalTabId) => void;
   setExportModalTab: (tab: ExportModalTabId) => void;
   closeExportModal: () => void;
@@ -668,6 +691,8 @@ export interface WorkspaceStoreState {
     templateId: ProjectTemplateId;
     canvasKinds?: ViewKind[];
     tags?: string[];
+    targetMode?: 'default_workspace' | 'pick_directory';
+    workspaceRootDir?: string;
   }) => Promise<{ ok: boolean; message: string }>;
   createProjectFromImportedWorkspace: (input: {
     name: string;
@@ -675,7 +700,13 @@ export interface WorkspaceStoreState {
     workspace: WorkspaceState;
     storageMode: 'local' | 'sandbox';
     tags?: string[];
+    targetMode?: 'default_workspace' | 'pick_directory';
+    workspaceRootDir?: string;
   }) => Promise<{ ok: boolean; message: string }>;
+  resolveDefaultWorkspaceRoot: () => Promise<string | null>;
+  scanWorkspaceRoot: (
+    rootDir?: string,
+  ) => Promise<{ ok: boolean; discovered: number; added: number; message: string }>;
   toggleProjectPinned: (projectId: string) => void;
   toggleProjectArchived: (projectId: string) => void;
   renameProject: (projectId: string, name: string, description?: string) => void;
@@ -683,6 +714,13 @@ export interface WorkspaceStoreState {
   discoverDefaultLocalProject: () => Promise<void>;
   /** v0.14 载入推荐内置架构契约治理规则至 .arch/rules.yaml（仅脏写 rules.yaml） */
   loadPresetArchitectureRules: () => number;
+  /** 可视化规则编辑器：新增/更新、切换启停与删除 .arch/rules.yaml 规则（严格隔离 model/ 与 views/） */
+  upsertArchitectureRule: (rule: ArchitectureRule) => void;
+  deleteArchitectureRule: (ruleId: string) => void;
+  toggleArchitectureRule: (ruleId: string) => void;
+  /** 环境叠加层可视化管理：新增/更新与删除 model/overlays/<id>.yaml（绝不脏改 views/） */
+  upsertEnvironmentOverlay: (overlay: EnvironmentOverlay) => void;
+  deleteEnvironmentOverlay: (overlayId: string) => void;
   /** v0.15 开启/切换画布内 Git 或会话基线可视化架构 Diff（纯瞬态只读，绝不写盘） */
   openVisualDiff: (baseRef?: string) => Promise<void>;
   closeVisualDiff: () => void;
@@ -833,14 +871,17 @@ export const useWorkspaceStore = create<WorkspaceStoreState>((set, get) => {
       crossingStyle: initialAppPrefs.crossingStyle,
     },
     appPreferences: initialAppPrefs,
+    recommendedWorkspaceRoot: null,
     commandPaletteOpen: false,
     sequenceShowDomainLanes: false,
     mcpConfigOpen: false,
     settingsOpen: false,
     settingsTab: 'appearance',
+    overlayManagerOpen: false,
     exportModalOpen: false,
     exportModalTab: 'image',
     exportToast: null,
+    lastExternalReloadNotice: null,
     routingXRayEnabled: false,
 
     updateCheckStatus: 'idle',
@@ -1360,6 +1401,18 @@ export const useWorkspaceStore = create<WorkspaceStoreState>((set, get) => {
 
     showRuleNotice: (notice) => {
       set({ lastRuleNotice: notice });
+    },
+
+    clearExternalReloadNotice: () => {
+      set({ lastExternalReloadNotice: null });
+    },
+
+    openOverlayManager: () => {
+      set({ overlayManagerOpen: true });
+    },
+
+    closeOverlayManager: () => {
+      set({ overlayManagerOpen: false });
     },
 
     deleteEntityFromModel: (entityId) => {
@@ -4827,6 +4880,41 @@ export const useWorkspaceStore = create<WorkspaceStoreState>((set, get) => {
       return result;
     },
 
+    scanMountedLocalRepoToStaging: async () => {
+      const state = get();
+      if (!isTauriDesktopRuntime()) {
+        throw new Error('整仓一键扫描仅在桌面端原生环境可用；浏览器模式可在下方粘贴 YAML/Proto 体验扫描。');
+      }
+      if (state.storageMode !== 'native' || state.nativeFs === null) {
+        throw new Error('当前为沙盒项目，请先在项目主页打开本地磁盘代码仓库后再执行整仓扫描。');
+      }
+      const transport = new TauriNativeFsTransport();
+      const rawSourcesYaml = (await state.nativeFs.readFile(WORKSPACE_FILE_PATHS.SOURCES)) ?? undefined;
+      const assets = await collectRepoAssets(
+        {
+          listRepoFiles: () => transport.listRepoFiles(),
+          readRepoFile: (relPath) => transport.readRepoFile(relPath),
+        },
+        rawSourcesYaml,
+      );
+      const scannedByKind: Record<string, number> = {};
+      for (const a of assets) {
+        scannedByKind[a.kind] = (scannedByKind[a.kind] ?? 0) + 1;
+      }
+      const result = scanAssetsToStaging(state.workspace, assets, state.stagingDoc);
+      set({ stagingDoc: result.staging });
+      await state.nativeFs.writeFiles({
+        [WORKSPACE_FILE_PATHS.STAGING_CANDIDATES]: serializeStagingDocument(result.staging),
+      });
+      const statuses = await state.nativeFs.getFileStatuses();
+      set({ fileStatuses: statuses });
+      return {
+        ...result,
+        scannedAssetCount: assets.length,
+        scannedByKind,
+      };
+    },
+
     reviewStagingCandidates: async (decisions, targetViewId) => {
       const state = get();
       if (state.stagingDoc === null || decisions.length === 0) return null;
@@ -5135,8 +5223,12 @@ export const useWorkspaceStore = create<WorkspaceStoreState>((set, get) => {
         initialStagingRaw !== null ? parseStagingDocument(initialStagingRaw) : null;
 
       // 监听外部磁盘热重载：100ms 防抖 + 版本令牌防乱序 + 校验 adapter 归属 + 清空过期 Undo 栈 + 清理悬空选中态
-      adapter.onExternalChange(() => {
+      let pendingExternalPaths = new Set<string>();
+      adapter.onExternalChange((changedPath) => {
         if (get().nativeFs !== adapter) return;
+        if (changedPath.trim() !== '') {
+          pendingExternalPaths.add(changedPath.trim());
+        }
         cancelScheduledPersist();
         if (externalReloadTimer !== null) {
           clearTimeout(externalReloadTimer);
@@ -5144,6 +5236,8 @@ export const useWorkspaceStore = create<WorkspaceStoreState>((set, get) => {
         const token = ++externalReloadToken;
         externalReloadTimer = setTimeout(() => {
           externalReloadTimer = null;
+          const changedList = Array.from(pendingExternalPaths);
+          pendingExternalPaths = new Set<string>();
           void (async () => {
             if (token !== externalReloadToken || get().nativeFs !== adapter) return;
             const paths = await adapter.listFiles();
@@ -5188,6 +5282,14 @@ export const useWorkspaceStore = create<WorkspaceStoreState>((set, get) => {
                 ? cur.activeFlowId
                 : null;
 
+            const notifyMode = cur.appPreferences.aiExternalReloadNotify;
+            const reloadMsg =
+              changedList.length === 1 && changedList[0] !== undefined
+                ? `外部同步：已热重载 ${changedList[0]}`
+                : changedList.length > 1
+                  ? `外部同步：已热重载 ${changedList[0]} 等 ${changedList.length} 个文件`
+                  : '外部同步：已热重载工作区变更';
+
             set({
               workspace: parsed.workspace,
               activeViewId: nextActiveViewId,
@@ -5201,7 +5303,13 @@ export const useWorkspaceStore = create<WorkspaceStoreState>((set, get) => {
               selectedEntityIds: nextSelectedEntityIds,
               selectedEdgeId: null,
               activeFlowId: nextActiveFlowId,
+              ...(notifyMode !== 'silent'
+                ? { lastExternalReloadNotice: { at: Date.now(), message: reloadMsg } }
+                : {}),
             });
+            if (notifyMode === 'toast') {
+              get().showExportToast({ type: 'ok', message: reloadMsg });
+            }
           })();
         }, 100);
       });
@@ -5622,6 +5730,105 @@ export const useWorkspaceStore = create<WorkspaceStoreState>((set, get) => {
       return entry;
     },
 
+    resolveDefaultWorkspaceRoot: async () => {
+      const configured = get().appPreferences.defaultWorkspaceRoot.trim();
+      if (configured !== '') return configured;
+      const cached = get().recommendedWorkspaceRoot;
+      if (cached !== null && cached.trim() !== '') return cached;
+      if (!isTauriDesktopRuntime()) return null;
+      try {
+        const transport = new TauriNativeFsTransport();
+        const rec = await transport.getRecommendedWorkspaceRoot();
+        if (rec !== null && rec.trim() !== '') {
+          set({ recommendedWorkspaceRoot: rec.trim() });
+          return rec.trim();
+        }
+      } catch {
+        // ignore
+      }
+      return null;
+    },
+
+    scanWorkspaceRoot: async (rootDir) => {
+      if (!isTauriDesktopRuntime()) {
+        return {
+          ok: false,
+          discovered: 0,
+          added: 0,
+          message: '当前为浏览器沙盒模式，请在桌面端扫描本地默认工作空间目录。',
+        };
+      }
+      const effectiveRoot = (rootDir ?? '').trim() || (await get().resolveDefaultWorkspaceRoot()) || '';
+      if (effectiveRoot === '') {
+        return {
+          ok: false,
+          discovered: 0,
+          added: 0,
+          message: '尚未配置默认工作空间根目录，请先在设置中选择目录。',
+        };
+      }
+      try {
+        const transport = new TauriNativeFsTransport();
+        const found = await transport.discoverWorkspaces(effectiveRoot);
+        let projects = get().projects;
+        let added = 0;
+        const now = Date.now();
+
+        for (const item of found) {
+          const targetDir = item.repoRoot || item.archDir;
+          const key = normalizeDirKey(targetDir);
+          const archKey = normalizeDirKey(item.archDir);
+          const exists = projects.some(
+            (p) =>
+              p.kind === 'local' &&
+              p.rootDir !== undefined &&
+              (normalizeDirKey(p.rootDir) === key || normalizeDirKey(p.rootDir) === archKey),
+          );
+          if (exists) continue;
+          const entry: ProjectEntry = {
+            id: `proj_ws_${now.toString(36)}_${added}_${Math.random().toString(36).slice(2, 5)}`,
+            name: item.name || targetDir.split(/[\\/]/).pop() || 'Local Project',
+            kind: 'local',
+            rootDir: targetDir,
+            pinned: false,
+            archived: false,
+            tags: ['local', 'workspace'],
+            entityCount: 0,
+            relationCount: 0,
+            viewCount: 0,
+            lastOpenedAt: now - added,
+            createdAt: now - added,
+          };
+          projects = sortProjectSummaries([entry, ...projects]);
+          added += 1;
+        }
+
+        if (added > 0) {
+          saveProjectRegistry(projects);
+          set({ projects });
+        }
+
+        return {
+          ok: true,
+          discovered: found.length,
+          added,
+          message:
+            found.length === 0
+              ? `工作空间目录中暂未发现 .arch/ 项目：${effectiveRoot}`
+              : added > 0
+                ? `已从默认工作空间发现 ${found.length} 个项目，新登记 ${added} 个。`
+                : `工作空间内 ${found.length} 个项目均已在列表中。`,
+        };
+      } catch (err) {
+        return {
+          ok: false,
+          discovered: 0,
+          added: 0,
+          message: `扫描工作空间失败：${err instanceof Error ? err.message : String(err)}`,
+        };
+      }
+    },
+
     createLocalProjectFromTemplate: async (input) => {
       if (!isTauriDesktopRuntime()) {
         return {
@@ -5630,9 +5837,33 @@ export const useWorkspaceStore = create<WorkspaceStoreState>((set, get) => {
         };
       }
       const transport = new TauriNativeFsTransport();
-      const pickedDir = await transport.pickDirectory();
-      if (pickedDir === null) {
-        return { ok: false, message: '已取消选择目录' };
+      const name = input.name.trim() || 'New Architecture Project';
+      let pickedDir: string | null = null;
+
+      if (input.targetMode === 'default_workspace') {
+        const wsRoot =
+          (input.workspaceRootDir ?? '').trim() ||
+          (await get().resolveDefaultWorkspaceRoot()) ||
+          '';
+        if (wsRoot === '') {
+          return {
+            ok: false,
+            message: '尚未解析到默认工作空间根目录，请先在设置中指定或改用「手动选择目录」。',
+          };
+        }
+        try {
+          pickedDir = await transport.prepareProjectDir(wsRoot, name);
+        } catch (err) {
+          return {
+            ok: false,
+            message: err instanceof Error ? err.message : String(err),
+          };
+        }
+      } else {
+        pickedDir = await transport.pickDirectory();
+        if (pickedDir === null) {
+          return { ok: false, message: '已取消选择目录' };
+        }
       }
 
       // 若目录已有 .arch/，直接无损挂载绝不覆盖既有文件
@@ -5645,7 +5876,6 @@ export const useWorkspaceStore = create<WorkspaceStoreState>((set, get) => {
       }
 
       if (!alreadyHasArch) {
-        const name = input.name.trim() || 'New Architecture Project';
         const ws = createWorkspaceFromTemplate(
           input.templateId,
           name,
@@ -5697,9 +5927,32 @@ export const useWorkspaceStore = create<WorkspaceStoreState>((set, get) => {
           };
         }
         const transport = new TauriNativeFsTransport();
-        const pickedDir = await transport.pickDirectory();
-        if (pickedDir === null) {
-          return { ok: false, message: '已取消选择目录' };
+        let pickedDir: string | null = null;
+
+        if (input.targetMode === 'default_workspace') {
+          const wsRoot =
+            (input.workspaceRootDir ?? '').trim() ||
+            (await get().resolveDefaultWorkspaceRoot()) ||
+            '';
+          if (wsRoot === '') {
+            return {
+              ok: false,
+              message: '尚未解析到默认工作空间根目录，请先在设置中指定或改用「手动选择目录」。',
+            };
+          }
+          try {
+            pickedDir = await transport.prepareProjectDir(wsRoot, name);
+          } catch (err) {
+            return {
+              ok: false,
+              message: err instanceof Error ? err.message : String(err),
+            };
+          }
+        } else {
+          pickedDir = await transport.pickDirectory();
+          if (pickedDir === null) {
+            return { ok: false, message: '已取消选择目录' };
+          }
         }
 
         let alreadyHasArch = false;
@@ -5842,6 +6095,7 @@ export const useWorkspaceStore = create<WorkspaceStoreState>((set, get) => {
     discoverDefaultLocalProject: async () => {
       if (!isTauriDesktopRuntime()) return;
       const transport = new TauriNativeFsTransport();
+      await get().resolveDefaultWorkspaceRoot();
       const candidates: string[] = [];
       try {
         const lastDir = localStorage.getItem('arch_workbench_last_dir');
@@ -5905,6 +6159,12 @@ export const useWorkspaceStore = create<WorkspaceStoreState>((set, get) => {
         saveProjectRegistry(projects);
         set({ projects });
       }
+
+      // 若默认工作空间根目录已存在，也静默同步其中的子项目到项目列表
+      const wsRoot = await get().resolveDefaultWorkspaceRoot();
+      if (wsRoot !== null && wsRoot.trim() !== '') {
+        await get().scanWorkspaceRoot(wsRoot);
+      }
     },
 
     loadPresetArchitectureRules: () => {
@@ -5934,6 +6194,96 @@ export const useWorkspaceStore = create<WorkspaceStoreState>((set, get) => {
         undoOps,
       });
       return toAdd.length;
+    },
+
+    upsertArchitectureRule: (rule) => {
+      const state = get();
+      const prev = (state.workspace.rules ?? []).find((r) => r.id === rule.id);
+      const nextRule = structuredClone(rule);
+      const doOps: PatchOp[] = [
+        { target: 'rule', action: 'upsert', id: nextRule.id, value: nextRule },
+      ];
+      const undoOps: PatchOp[] =
+        prev !== undefined
+          ? [{ target: 'rule', action: 'upsert', id: prev.id, value: structuredClone(prev) }]
+          : [{ target: 'rule', action: 'delete', id: nextRule.id }];
+      get().dispatchCommand({
+        commandId: nextCommandId('model'),
+        timestamp: Date.now(),
+        track: 'model',
+        label: prev !== undefined ? `更新架构规则 ${nextRule.name}` : `新建架构规则 ${nextRule.name}`,
+        doOps,
+        undoOps,
+      });
+    },
+
+    deleteArchitectureRule: (ruleId) => {
+      const state = get();
+      const prev = (state.workspace.rules ?? []).find((r) => r.id === ruleId);
+      if (prev === undefined) return;
+      get().dispatchCommand({
+        commandId: nextCommandId('model'),
+        timestamp: Date.now(),
+        track: 'model',
+        label: `删除架构规则 ${prev.name}`,
+        doOps: [{ target: 'rule', action: 'delete', id: ruleId }],
+        undoOps: [{ target: 'rule', action: 'upsert', id: prev.id, value: structuredClone(prev) }],
+      });
+    },
+
+    toggleArchitectureRule: (ruleId) => {
+      const state = get();
+      const prev = (state.workspace.rules ?? []).find((r) => r.id === ruleId);
+      if (prev === undefined) return;
+      const nextEnabled = prev.enabled === false;
+      const nextRule: ArchitectureRule = { ...structuredClone(prev) };
+      if (nextEnabled) {
+        delete nextRule.enabled;
+      } else {
+        nextRule.enabled = false;
+      }
+      get().dispatchCommand({
+        commandId: nextCommandId('model'),
+        timestamp: Date.now(),
+        track: 'model',
+        label: `${nextEnabled ? '启用' : '停用'}架构规则 ${prev.name}`,
+        doOps: [{ target: 'rule', action: 'upsert', id: ruleId, value: nextRule }],
+        undoOps: [{ target: 'rule', action: 'upsert', id: prev.id, value: structuredClone(prev) }],
+      });
+    },
+
+    upsertEnvironmentOverlay: (overlay) => {
+      const state = get();
+      const prev = state.workspace.model.overlays?.[overlay.id];
+      const nextOverlay = structuredClone(overlay);
+      get().dispatchCommand({
+        commandId: nextCommandId('model'),
+        timestamp: Date.now(),
+        track: 'model',
+        label: prev !== undefined ? `更新环境叠加层 ${nextOverlay.name}` : `新建环境叠加层 ${nextOverlay.name}`,
+        doOps: [{ target: 'overlay', action: 'upsert', id: nextOverlay.id, value: nextOverlay }],
+        undoOps:
+          prev !== undefined
+            ? [{ target: 'overlay', action: 'upsert', id: prev.id, value: structuredClone(prev) }]
+            : [{ target: 'overlay', action: 'delete', id: nextOverlay.id }],
+      });
+    },
+
+    deleteEnvironmentOverlay: (overlayId) => {
+      const state = get();
+      const prev = state.workspace.model.overlays?.[overlayId];
+      if (prev === undefined) return;
+      if (state.activeEnvOverlayId === overlayId) {
+        set({ activeEnvOverlayId: null });
+      }
+      get().dispatchCommand({
+        commandId: nextCommandId('model'),
+        timestamp: Date.now(),
+        track: 'model',
+        label: `删除环境叠加层 ${prev.name}`,
+        doOps: [{ target: 'overlay', action: 'delete', id: overlayId }],
+        undoOps: [{ target: 'overlay', action: 'upsert', id: prev.id, value: structuredClone(prev) }],
+      });
     },
 
     ...createVersioningActions(set, get, dispatcher),

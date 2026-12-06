@@ -249,6 +249,31 @@ function CommandPaletteDialog({ onFitView }: CommandPaletteProps) {
         case 'open_local_workspace':
           void pickAndOpenLocalWorkspace();
           break;
+        case 'scan_local_repo': {
+          openDrawer('assets');
+          const st = useWorkspaceStore.getState();
+          void st
+            .scanMountedLocalRepoToStaging()
+            .then((res) => {
+              st.showExportToast({
+                type: 'ok',
+                message: `整仓扫描完成：命中 ${res.scannedAssetCount} 份资产，生成 ${res.summary.pendingCount} 条待审候选`,
+              });
+            })
+            .catch((err: unknown) => {
+              st.showExportToast({
+                type: 'err',
+                message: err instanceof Error ? err.message : String(err),
+              });
+            });
+          break;
+        }
+        case 'open_ai_collab':
+          openSettings('ai');
+          break;
+        case 'open_overlay_manager':
+          useWorkspaceStore.getState().openOverlayManager();
+          break;
         case 'open_mcp_config':
           openMcpConfig();
           break;

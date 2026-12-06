@@ -74,8 +74,40 @@ export interface McpResourceContent {
   text: string;
 }
 
+export interface McpPromptArgument {
+  name: string;
+  description: string;
+  required?: boolean;
+}
+
+export interface McpPromptDefinition {
+  name: string;
+  description: string;
+  arguments?: McpPromptArgument[];
+}
+
+export interface McpPromptMessage {
+  role: 'user' | 'assistant';
+  content: McpTextContent;
+}
+
+export interface McpPromptGetResult {
+  description?: string;
+  messages: McpPromptMessage[];
+}
+
+export interface McpProjectDescriptor {
+  id: string;
+  name: string;
+  rootDir: string;
+  archDir?: string;
+  entityCount?: number;
+  relationCount?: number;
+  viewCount?: number;
+}
+
 /**
- * 抽象本地 `.arch/` 工作区宿主（由 Node.js stdio 宿主页或内存测试宿主实现）。
+ * 抽象本地 `.arch/` 工作区宿主（由 Node.js stdio/HTTP 宿主或内存测试宿主实现）。
  * 保持 `src/core/mcp/**` 100% 纯 TypeScript，零 Node / DOM / 框架依赖。
  */
 export interface McpWorkspaceHost {
@@ -97,6 +129,16 @@ export interface McpWorkspaceHost {
   readRepoFile?(repoRelativePath: string): Promise<string | null>;
   /** 可选：枚举同代码仓库内的候选工程资产相对路径（用于整仓自动扫描与持续漂移检测） */
   listRepoFiles?(): Promise<string[]>;
+  /** 可选：读取指定 Git ref（默认 HEAD）下的 `.arch/` 快照文件映射（用于语义级 Diff） */
+  loadGitRefFiles?(gitRef: string): Promise<Record<string, string> | null>;
+  /** 可选：返回当前默认挂载的项目描述（用于项目级权限匹配与审计记录） */
+  getCurrentProjectDescriptor?(): McpProjectDescriptor | null;
+  /** 可选：多项目 Hub 模式下，列举已登记的本地项目清单 */
+  listProjects?(): Promise<McpProjectDescriptor[]>;
+  /** 可选：多项目 Hub 模式下，按项目 ID / 名称 / 路径解析对应的单项目宿主 */
+  resolveProjectHost?(
+    projectSelector: string,
+  ): Promise<{ project: McpProjectDescriptor; host: McpWorkspaceHost } | null>;
 }
 
 export function isPlainObject(value: unknown): value is Record<string, unknown> {

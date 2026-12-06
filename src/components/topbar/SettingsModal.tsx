@@ -1,13 +1,15 @@
-import { useEffect, useMemo, useState } from 'react';
+import { useEffect, useState } from 'react';
 import {
   AlertCircle,
+  Bot,
   Boxes,
   Check,
   CheckCircle2,
-  Copy,
   Cpu,
   Download,
   ExternalLink,
+  FolderOpen,
+  Globe,
   Grid3X3,
   HardDrive,
   Info,
@@ -17,11 +19,9 @@ import {
   Palette,
   RefreshCw,
   RotateCcw,
-  Shield,
   Sliders,
   Sparkles,
   Sun,
-  Terminal,
   Trash2,
   X,
 } from 'lucide-react';
@@ -33,8 +33,9 @@ import type {
 } from '../../utils/appPreferences';
 import {
   isTauriDesktopRuntime,
-  TauriNativeFsTransport,
-  type BundledMcpInfo,
+  tauriEnsureWorkspaceRoot,
+  tauriPickWorkspaceDirectory,
+  tauriRevealInExplorer,
 } from '../../utils/tauriBridge';
 import {
   APP_VERSION,
@@ -42,66 +43,60 @@ import {
   formatDownloadSpeed,
 } from '../../utils/updateChecker';
 import { isImeComposing, parseBooleanFlag } from '../../utils/ime';
+import { useI18n, type I18nKey } from '../../utils/i18n';
+import { AiCollabTab } from '../settings/AiCollabTab';
+import { McpServerTab } from '../settings/McpServerTab';
 
 type SettingsTab = SettingsTabId;
 
 const TAB_META: ReadonlyArray<{
   id: SettingsTab;
-  label: string;
-  subtitle: string;
+  labelKey: I18nKey;
+  subtitleKey: I18nKey;
   icon: typeof Palette;
 }> = [
   {
     id: 'appearance',
-    label: '外观与主题',
-    subtitle: '明暗主题、双套品牌图标与画布视觉风格',
+    labelKey: 'settings.tab.appearance',
+    subtitleKey: 'settings.tab.appearance.sub',
     icon: Palette,
   },
   {
     id: 'canvas',
-    label: '画布与交互',
-    subtitle: '对齐网格、滚轮缩放灵敏度与正交连线细节',
+    labelKey: 'settings.tab.canvas',
+    subtitleKey: 'settings.tab.canvas.sub',
     icon: Grid3X3,
   },
   {
     id: 'workspace',
-    label: '工作区与存储',
-    subtitle: '启动落地页、落盘防抖策略与项目清单管理',
+    labelKey: 'settings.tab.workspace',
+    subtitleKey: 'settings.tab.workspace.sub',
     icon: Sliders,
   },
   {
+    id: 'ai',
+    labelKey: 'settings.tab.ai',
+    subtitleKey: 'settings.tab.ai.sub',
+    icon: Bot,
+  },
+  {
     id: 'mcp',
-    label: 'AI 协作与 MCP',
-    subtitle: '将本地 .arch/ 语义模型接入外部 AI 编程助手',
+    labelKey: 'settings.tab.mcp',
+    subtitleKey: 'settings.tab.mcp.sub',
     icon: Cpu,
   },
   {
     id: 'shortcuts',
-    label: '快捷键',
-    subtitle: '键盘优先极速建模与画布导航速查表',
+    labelKey: 'settings.tab.shortcuts',
+    subtitleKey: 'settings.tab.shortcuts.sub',
     icon: Keyboard,
   },
   {
     id: 'about',
-    label: '关于',
-    subtitle: '版本信息、运行环境与核心架构特性',
+    labelKey: 'settings.tab.about',
+    subtitleKey: 'settings.tab.about.sub',
     icon: Info,
   },
-];
-
-const MCP_TOOLS_CATALOG: ReadonlyArray<{ name: string; mode: 'read' | 'write'; desc: string }> = [
-  { name: 'arch_get_summary', mode: 'read', desc: '读取拓扑总览、视图/链路清单与 Lint 健康状态' },
-  { name: 'arch_query_entities', mode: 'read', desc: '按类型、父域、关键词检索服务/数据库/表与成员' },
-  { name: 'arch_get_entity_context', mode: 'read', desc: '读取单实体 1 跳上下文（上下游依赖、祖先域、参与链路）' },
-  { name: 'arch_get_er_schema', mode: 'read', desc: '读取数据库表结构、列约束（PK/FK/UQ）与外键关系' },
-  { name: 'arch_get_flow_trace', mode: 'read', desc: '读取端到端业务链路调用步骤与协议说明' },
-  { name: 'arch_validate_and_drift', mode: 'read', desc: '执行契约 Lint 与 Compose/OpenAPI/Protobuf 漂移检测' },
-  { name: 'arch_upsert_entity', mode: 'write', desc: '受控创建/更新语义实体（仅写 model/，Hard Error 硬阻断）' },
-  { name: 'arch_upsert_relation', mode: 'write', desc: '受控创建/更新语义关系（阻断悬空引用，支持 dryRun）' },
-  { name: 'arch_import_docker_compose', mode: 'write', desc: '无损增量导入 docker-compose.yml（复用旧 Entity.id）' },
-  { name: 'arch_sync_sql_ddl', mode: 'write', desc: '无损同步 PostgreSQL DDL 到 schemas.yaml / relations.yaml' },
-  { name: 'arch_scan_repo', mode: 'write', desc: '整仓扫描 K8s/Compose/OpenAPI/Proto/DDL 并产出待审候选层' },
-  { name: 'arch_review_candidates', mode: 'write', desc: '采纳或忽略 .arch/staging/candidates.yaml 中的待确认候选' },
 ];
 
 const SHORTCUT_GROUPS: ReadonlyArray<{
@@ -162,8 +157,8 @@ function SettingsModalDialog() {
   const routerOptions = useWorkspaceStore((s) => s.routerOptions);
   const workspace = useWorkspaceStore((s) => s.workspace);
   const projects = useWorkspaceStore((s) => s.projects);
-  const nativeRootDir = useWorkspaceStore((s) => s.nativeRootDir);
   const appPreferences = useWorkspaceStore((s) => s.appPreferences);
+  const recommendedWorkspaceRoot = useWorkspaceStore((s) => s.recommendedWorkspaceRoot);
   const updateCheckStatus = useWorkspaceStore((s) => s.updateCheckStatus);
   const updateInfo = useWorkspaceStore((s) => s.updateInfo);
   const updateError = useWorkspaceStore((s) => s.updateError);
@@ -176,42 +171,33 @@ function SettingsModalDialog() {
   const updateAppPreferences = useWorkspaceStore((s) => s.updateAppPreferences);
   const resetAppPreferences = useWorkspaceStore((s) => s.resetAppPreferences);
   const clearSandboxProjects = useWorkspaceStore((s) => s.clearSandboxProjects);
+  const resolveDefaultWorkspaceRoot = useWorkspaceStore((s) => s.resolveDefaultWorkspaceRoot);
+  const scanWorkspaceRoot = useWorkspaceStore((s) => s.scanWorkspaceRoot);
   const checkForUpdates = useWorkspaceStore((s) => s.checkForUpdates);
   const installLatestUpdate = useWorkspaceStore((s) => s.installLatestUpdate);
   const openReleasesPage = useWorkspaceStore((s) => s.openReleasesPage);
 
   const [confirmClear, setConfirmClear] = useState(false);
-  const [mcpClientTab, setMcpClientTab] = useState<'json' | 'cli'>('json');
-  const [mcpCopied, setMcpCopied] = useState(false);
-  const [mcpCopyError, setMcpCopyError] = useState(false);
   const [resetNotice, setResetNotice] = useState(false);
-  const [bundledMcp, setBundledMcp] = useState<BundledMcpInfo | null>(null);
+  const [wsRootStatus, setWsRootStatus] = useState<{ ok: boolean; text: string } | null>(null);
+  const [scanningWsRoot, setScanningWsRoot] = useState(false);
+  const { locale, t, setLocale } = useI18n();
 
   useEffect(() => {
-    if (!isTauriDesktopRuntime()) return;
-    let cancelled = false;
-    void (async () => {
-      try {
-        const info = await new TauriNativeFsTransport().getBundledMcpInfo();
-        if (!cancelled) {
-          setBundledMcp(info);
-        }
-      } catch {
-        if (!cancelled) {
-          setBundledMcp(null);
-        }
-      }
-    })();
-    return () => {
-      cancelled = true;
-    };
-  }, []);
+    if (isTauriDesktopRuntime()) {
+      void resolveDefaultWorkspaceRoot();
+    }
+  }, [resolveDefaultWorkspaceRoot]);
 
   useEffect(() => {
     const onKeyDown = (e: KeyboardEvent): void => {
       // 输入法组词中的 Esc 用于取消候选词，不关闭设置弹窗
       if (isImeComposing(e)) return;
       if (e.key === 'Escape') {
+        // 若存在嵌套子弹窗（如 MCP 调用记录），交由子弹窗优先退栈，不关闭外层设置弹窗
+        if (document.querySelector('[data-nested-modal="true"]') !== null) {
+          return;
+        }
         e.preventDefault();
         // 捕获阶段拦截并阻止冒泡，避免同一次 Esc 穿透到画布清空选中态
         e.stopPropagation();
@@ -221,42 +207,6 @@ function SettingsModalDialog() {
     window.addEventListener('keydown', onKeyDown, true);
     return () => window.removeEventListener('keydown', onKeyDown, true);
   }, [closeSettings]);
-
-  const workspacePath = useMemo(() => {
-    if (nativeRootDir !== null && nativeRootDir.trim() !== '') {
-      return nativeRootDir.replace(/\\/g, '/');
-    }
-    return '<path-to-your-repo>';
-  }, [nativeRootDir]);
-
-  const resolvedMcpScriptPath = useMemo(() => {
-    if (bundledMcp?.exists && bundledMcp.scriptPath !== null) {
-      return bundledMcp.scriptPath.replace(/\\/g, '/');
-    }
-    return '<path-to-arch-workbench>/mcp/arch-mcp-server.mjs';
-  }, [bundledMcp]);
-
-  const mcpSnippet = useMemo(() => {
-    const scriptPath = resolvedMcpScriptPath;
-    const args = [scriptPath, '--workspace', workspacePath];
-    if (appPreferences.mcpDefaultReadOnly) args.push('--readonly');
-    if (mcpClientTab === 'cli') {
-      const ro = appPreferences.mcpDefaultReadOnly ? ' --readonly' : '';
-      return `claude mcp add arch-workbench -- node "${scriptPath}" --workspace "${workspacePath}"${ro}`;
-    }
-    return JSON.stringify(
-      {
-        mcpServers: {
-          'arch-workbench': {
-            command: 'node',
-            args,
-          },
-        },
-      },
-      null,
-      2,
-    );
-  }, [appPreferences.mcpDefaultReadOnly, mcpClientTab, resolvedMcpScriptPath, workspacePath]);
 
   const isDark = theme === 'dark';
   const isDesktop = isTauriDesktopRuntime();
@@ -286,23 +236,6 @@ function SettingsModalDialog() {
   const segIdle = isDark
     ? 'text-slate-400 hover:text-slate-200'
     : 'text-slate-600 hover:text-slate-900';
-
-  const handleCopyMcp = async (): Promise<void> => {
-    try {
-      if (navigator.clipboard === undefined) {
-        throw new Error('Clipboard API unavailable');
-      }
-      // 仅在写入成功后提示「已复制」
-      await navigator.clipboard.writeText(mcpSnippet);
-      setMcpCopyError(false);
-      setMcpCopied(true);
-      window.setTimeout(() => setMcpCopied(false), 1800);
-    } catch {
-      setMcpCopied(false);
-      setMcpCopyError(true);
-      window.setTimeout(() => setMcpCopyError(false), 2200);
-    }
-  };
 
   const handleExportProjectList = (): void => {
     const blob = new Blob([JSON.stringify(projects, null, 2)], {
@@ -350,7 +283,7 @@ function SettingsModalDialog() {
       }}
     >
       <div
-        className={`flex h-[560px] max-h-[88vh] w-full max-w-3xl overflow-hidden rounded-2xl border font-sans ${modalClass}`}
+        className={`flex h-[640px] max-h-[90vh] w-full max-w-4xl overflow-hidden rounded-2xl border font-sans ${modalClass}`}
       >
         {/* 左侧导航栏 */}
         <aside className={`flex w-52 shrink-0 flex-col justify-between border-r p-3.5 ${sidebarClass}`}>
@@ -371,13 +304,13 @@ function SettingsModalDialog() {
                 />
               </div>
               <div className="min-w-0">
-                <div className="truncate text-xs font-semibold leading-tight">研构 · 设置</div>
+                <div className="truncate text-xs font-semibold leading-tight">{t('settings.brandTitle')}</div>
                 <div className={`font-mono text-[10px] leading-tight ${mutedText}`}>v{APP_VERSION}</div>
               </div>
             </div>
 
             <nav className="space-y-1 text-xs">
-              {TAB_META.map(({ id, label, icon: Icon }) => {
+              {TAB_META.map(({ id, labelKey, icon: Icon }) => {
                 const active = activeTab === id;
                 return (
                   <button
@@ -397,7 +330,7 @@ function SettingsModalDialog() {
                     }`}
                   >
                     <Icon className="h-3.5 w-3.5 shrink-0" />
-                    <span>{label}</span>
+                    <span>{t(labelKey)}</span>
                   </button>
                 );
               })}
@@ -419,12 +352,12 @@ function SettingsModalDialog() {
               {resetNotice ? (
                 <>
                   <Check className="h-3 w-3 text-emerald-400" />
-                  <span className="text-emerald-400">已恢复默认</span>
+                  <span className="text-emerald-400">{t('settings.resetDone')}</span>
                 </>
               ) : (
                 <>
                   <RotateCcw className="h-3 w-3" />
-                  <span>恢复默认设置</span>
+                  <span>{t('settings.resetDefaults')}</span>
                 </>
               )}
             </button>
@@ -436,9 +369,9 @@ function SettingsModalDialog() {
           {/* 顶部标题栏 */}
           <div className={`flex shrink-0 items-center justify-between border-b px-6 py-4 ${borderClass}`}>
             <div>
-              <h2 className="text-sm font-semibold leading-tight">{currentTabMeta.label}</h2>
+              <h2 className="text-sm font-semibold leading-tight">{t(currentTabMeta.labelKey)}</h2>
               <p className={`mt-1 text-[11.5px] leading-tight ${mutedText}`}>
-                {currentTabMeta.subtitle}
+                {t(currentTabMeta.subtitleKey)}
               </p>
             </div>
             <button
@@ -458,21 +391,56 @@ function SettingsModalDialog() {
             {/* 1. 外观与主题 */}
             {activeTab === 'appearance' && (
               <div className="space-y-4">
+                {/* 界面语言切换（简体中文 / English） */}
+                <div className={`flex flex-wrap items-center justify-between gap-3 rounded-2xl border p-4 ${cardBg}`}>
+                  <div>
+                    <div className="flex items-center gap-1.5 font-semibold">
+                      <Globe className="h-3.5 w-3.5 text-sky-400" />
+                      <span>{t('settings.language.title')}</span>
+                    </div>
+                    <div className={`mt-0.5 text-[11px] ${mutedText}`}>
+                      {t('settings.language.desc')}
+                    </div>
+                  </div>
+                  <div className={`inline-flex items-center gap-0.5 rounded-xl border p-0.5 ${segWrap}`}>
+                    <button
+                      type="button"
+                      data-testid="locale-btn-zh"
+                      onClick={() => setLocale('zh')}
+                      className={`rounded-lg px-3 py-1.5 text-[11px] font-medium leading-none transition ${
+                        locale === 'zh' ? segActive : segIdle
+                      }`}
+                    >
+                      简体中文
+                    </button>
+                    <button
+                      type="button"
+                      data-testid="locale-btn-en"
+                      onClick={() => setLocale('en')}
+                      className={`rounded-lg px-3 py-1.5 text-[11px] font-medium leading-none transition ${
+                        locale === 'en' ? segActive : segIdle
+                      }`}
+                    >
+                      English
+                    </button>
+                  </div>
+                </div>
+
                 {/* 主题三态选择 */}
                 <div className={`rounded-2xl border p-4 ${cardBg}`}>
                   <div className="flex flex-wrap items-center justify-between gap-3">
                     <div>
-                      <div className="font-semibold">色彩主题</div>
+                      <div className="font-semibold">{t('settings.theme.title')}</div>
                       <div className={`mt-0.5 text-[11px] ${mutedText}`}>
-                        自动同步切换明暗双套品牌图标与画布配色
+                        {t('settings.theme.desc')}
                       </div>
                     </div>
                     <div className={`inline-flex items-center gap-0.5 rounded-xl border p-0.5 ${segWrap}`}>
                       {(
                         [
-                          { id: 'system', label: '跟随系统', icon: Monitor },
-                          { id: 'dark', label: '暗色', icon: Moon },
-                          { id: 'light', label: '亮色', icon: Sun },
+                          { id: 'system', label: t('settings.theme.system'), icon: Monitor },
+                          { id: 'dark', label: t('settings.theme.dark'), icon: Moon },
+                          { id: 'light', label: t('settings.theme.light'), icon: Sun },
                         ] as ReadonlyArray<{ id: ThemePreference; label: string; icon: typeof Sun }>
                       ).map(({ id, label, icon: Icon }) => (
                         <button
@@ -786,6 +754,163 @@ function SettingsModalDialog() {
                   </div>
                 </div>
 
+                {/* 默认工作空间根目录 */}
+                {(() => {
+                  const configuredRoot = appPreferences.defaultWorkspaceRoot.trim();
+                  const effectiveRoot = configuredRoot !== '' ? configuredRoot : (recommendedWorkspaceRoot ?? '');
+                  const isCustomRoot = configuredRoot !== '';
+                  return (
+                    <div
+                      data-testid="default-workspace-root-card"
+                      className={`rounded-2xl border p-4 ${cardBg}`}
+                    >
+                      <div className="flex flex-wrap items-start justify-between gap-2">
+                        <div>
+                          <div className="flex items-center gap-2 font-semibold">
+                            <span>默认工作空间目录</span>
+                            {isCustomRoot ? (
+                              <span className="rounded-md bg-violet-500/15 px-1.5 py-0.5 font-mono text-[10px] text-violet-300">
+                                已自定义
+                              </span>
+                            ) : isDesktop ? (
+                              <span className="rounded-md bg-emerald-500/15 px-1.5 py-0.5 font-mono text-[10px] text-emerald-400">
+                                系统默认
+                              </span>
+                            ) : null}
+                          </div>
+                          <div className={`mt-0.5 text-[11px] ${mutedText}`}>
+                            {isDesktop
+                              ? '纯新建或导入本地项目时，将自动在此目录下创建独立子文件夹与 .arch/ 工作区（仍可随时手动挂载已有代码仓）'
+                              : '当前为浏览器预览环境，项目保存在浏览器 localStorage 沙盒；在桌面端将自动落盘到此目录'}
+                          </div>
+                        </div>
+                      </div>
+
+                      <div
+                        className={`mt-3 flex flex-wrap items-center gap-2 rounded-xl border px-3 py-2 ${borderClass} ${
+                          isDark ? 'bg-[#090A12]' : 'bg-white'
+                        }`}
+                      >
+                        <FolderOpen className="h-3.5 w-3.5 shrink-0 text-amber-400" />
+                        <span
+                          data-testid="default-workspace-root-path"
+                          className="min-w-0 flex-1 truncate font-mono text-[11px]"
+                          title={effectiveRoot || '未解析（仅桌面端生效）'}
+                        >
+                          {effectiveRoot !== ''
+                            ? effectiveRoot
+                            : isDesktop
+                              ? '正在解析系统默认目录…'
+                              : '~/Documents/ArchWorkbench（桌面端生效）'}
+                        </span>
+                      </div>
+
+                      <div className="mt-2.5 flex flex-wrap items-center gap-2">
+                        <button
+                          type="button"
+                          disabled={!isDesktop}
+                          onClick={() => {
+                            void (async () => {
+                              setWsRootStatus(null);
+                              const picked = await tauriPickWorkspaceDirectory();
+                              if (picked !== null && picked.trim() !== '') {
+                                updateAppPreferences({ defaultWorkspaceRoot: picked.trim() });
+                                setWsRootStatus({
+                                  ok: true,
+                                  text: `已将默认工作空间设为：${picked.trim()}`,
+                                });
+                              }
+                            })();
+                          }}
+                          className={`inline-flex items-center gap-1.5 rounded-lg border px-2.5 py-1.5 text-[11px] font-medium transition disabled:cursor-not-allowed disabled:opacity-40 ${borderClass} ${
+                            isDark ? 'hover:bg-white/[0.06]' : 'hover:bg-white'
+                          }`}
+                        >
+                          <FolderOpen className="h-3 w-3 text-violet-400" />
+                          <span>选择目录</span>
+                        </button>
+
+                        <button
+                          type="button"
+                          disabled={!isDesktop || effectiveRoot === ''}
+                          onClick={() => {
+                            void (async () => {
+                              setWsRootStatus(null);
+                              try {
+                                const ensured = await tauriEnsureWorkspaceRoot(effectiveRoot);
+                                await tauriRevealInExplorer(ensured);
+                              } catch (err) {
+                                setWsRootStatus({
+                                  ok: false,
+                                  text: err instanceof Error ? err.message : String(err),
+                                });
+                              }
+                            })();
+                          }}
+                          className={`inline-flex items-center gap-1.5 rounded-lg border px-2.5 py-1.5 text-[11px] font-medium transition disabled:cursor-not-allowed disabled:opacity-40 ${borderClass} ${
+                            isDark ? 'hover:bg-white/[0.06]' : 'hover:bg-white'
+                          }`}
+                        >
+                          <ExternalLink className="h-3 w-3 text-sky-400" />
+                          <span>打开目录</span>
+                        </button>
+
+                        <button
+                          type="button"
+                          disabled={!isDesktop || effectiveRoot === '' || scanningWsRoot}
+                          onClick={() => {
+                            void (async () => {
+                              setScanningWsRoot(true);
+                              setWsRootStatus(null);
+                              try {
+                                const res = await scanWorkspaceRoot(effectiveRoot);
+                                setWsRootStatus({ ok: res.ok, text: res.message });
+                              } finally {
+                                setScanningWsRoot(false);
+                              }
+                            })();
+                          }}
+                          className={`inline-flex items-center gap-1.5 rounded-lg border px-2.5 py-1.5 text-[11px] font-medium transition disabled:cursor-not-allowed disabled:opacity-40 ${borderClass} ${
+                            isDark ? 'hover:bg-white/[0.06]' : 'hover:bg-white'
+                          }`}
+                        >
+                          <RefreshCw className={`h-3 w-3 text-emerald-400 ${scanningWsRoot ? 'animate-spin' : ''}`} />
+                          <span>{scanningWsRoot ? '扫描中…' : '扫描工作空间项目'}</span>
+                        </button>
+
+                        {isCustomRoot && (
+                          <button
+                            type="button"
+                            onClick={() => {
+                              updateAppPreferences({ defaultWorkspaceRoot: '' });
+                              setWsRootStatus({
+                                ok: true,
+                                text: '已恢复为系统推荐工作空间目录。',
+                              });
+                            }}
+                            className={`inline-flex items-center gap-1 rounded-lg px-2 py-1.5 text-[11px] transition ${mutedText} hover:text-slate-200`}
+                          >
+                            <RotateCcw className="h-3 w-3" />
+                            <span>恢复默认</span>
+                          </button>
+                        )}
+                      </div>
+
+                      {wsRootStatus !== null && (
+                        <div
+                          className={`mt-2.5 rounded-lg border px-2.5 py-1.5 text-[11px] ${
+                            wsRootStatus.ok
+                              ? 'border-emerald-500/30 bg-emerald-500/10 text-emerald-400'
+                              : 'border-rose-500/30 bg-rose-500/10 text-rose-400'
+                          }`}
+                        >
+                          {wsRootStatus.text}
+                        </div>
+                      )}
+                    </div>
+                  );
+                })()}
+
                 {/* 自动落盘防抖 */}
                 <div className={`flex flex-wrap items-center justify-between gap-3 rounded-2xl border p-4 ${cardBg}`}>
                   <div>
@@ -875,190 +1000,33 @@ function SettingsModalDialog() {
               </div>
             )}
 
-            {/* 4. AI 协作与 MCP */}
+            {/* 4. AI 协作 */}
+            {activeTab === 'ai' && (
+              <AiCollabTab
+                isDark={isDark}
+                cardBg={cardBg}
+                borderClass={borderClass}
+                mutedText={mutedText}
+                segWrap={segWrap}
+                segActive={segActive}
+                segIdle={segIdle}
+                renderToggle={renderToggle}
+                onJumpToMcp={() => setActiveTab('mcp')}
+              />
+            )}
+
+            {/* 5. MCP Server 独立控制中心 */}
             {activeTab === 'mcp' && (
-              <div className="space-y-4">
-                {/* 内置 MCP Server 与运行环境探测状态 */}
-                <div className={`rounded-2xl border p-4 ${cardBg}`}>
-                  <div className="flex flex-wrap items-center justify-between gap-2">
-                    <div className="flex items-center gap-2 font-semibold">
-                      <Cpu className="h-3.5 w-3.5 text-sky-400" />
-                      <span>内置本地 MCP Server 状态</span>
-                    </div>
-                    <div className="flex flex-wrap items-center gap-1.5 font-mono text-[10.5px]">
-                      {isDesktop ? (
-                        bundledMcp?.exists ? (
-                          <span className="inline-flex items-center gap-1 rounded-md bg-emerald-500/15 px-2 py-0.5 text-emerald-400">
-                            <CheckCircle2 className="h-3 w-3" />
-                            {bundledMcp.source === 'dev' ? '开发产物就绪' : '随安装包已内置'}
-                          </span>
-                        ) : (
-                          <span className="inline-flex items-center gap-1 rounded-md bg-amber-500/15 px-2 py-0.5 text-amber-400">
-                            <AlertCircle className="h-3 w-3" />
-                            未检测到脚本
-                          </span>
-                        )
-                      ) : (
-                        <span className="inline-flex items-center gap-1 rounded-md bg-slate-500/15 px-2 py-0.5 text-slate-400">
-                          Web 预览模式
-                        </span>
-                      )}
-                      {isDesktop &&
-                        (bundledMcp?.nodeVersion !== null && bundledMcp?.nodeVersion !== undefined ? (
-                          <span className="rounded-md bg-sky-500/15 px-2 py-0.5 text-sky-400">
-                            Node {bundledMcp.nodeVersion}
-                          </span>
-                        ) : (
-                          <span className="rounded-md bg-amber-500/15 px-2 py-0.5 text-amber-400">
-                            未检测到 Node.js
-                          </span>
-                        ))}
-                    </div>
-                  </div>
-                  <div
-                    className={`mt-2 break-all rounded-xl border px-3 py-2 font-mono text-[10.5px] ${borderClass} ${
-                      isDark ? 'bg-[#090910] text-slate-300' : 'bg-white text-slate-700'
-                    }`}
-                  >
-                    {resolvedMcpScriptPath}
-                  </div>
-                </div>
-
-                <div className={`flex items-center justify-between gap-4 rounded-2xl border p-4 ${cardBg}`}>
-                  <div>
-                    <div className="flex items-center gap-1.5 font-semibold">
-                      <Shield className="h-3.5 w-3.5 text-emerald-400" />
-                      <span>默认生成只读 MCP 配置（--readonly）</span>
-                    </div>
-                    <div className={`mt-0.5 text-[11px] ${mutedText}`}>
-                      开启后仅暴露 6 个只读查询与漂移检测工具，禁止外部 AI 写回 model/*.yaml
-                    </div>
-                  </div>
-                  {renderToggle(
-                    appPreferences.mcpDefaultReadOnly,
-                    () =>
-                      updateAppPreferences({
-                        mcpDefaultReadOnly: !appPreferences.mcpDefaultReadOnly,
-                      }),
-                    '默认只读模式',
-                  )}
-                </div>
-
-                <div className={`rounded-2xl border p-4 ${cardBg}`}>
-                  <div className="mb-3 flex flex-wrap items-center justify-between gap-2">
-                    <div className={`inline-flex items-center gap-0.5 rounded-xl border p-0.5 ${segWrap}`}>
-                      <button
-                        type="button"
-                        onClick={() => setMcpClientTab('json')}
-                        className={`rounded-lg px-2.5 py-1 text-[11px] font-medium leading-none transition ${
-                          mcpClientTab === 'json' ? segActive : segIdle
-                        }`}
-                      >
-                        Antigravity / Cursor / Claude (JSON)
-                      </button>
-                      <button
-                        type="button"
-                        onClick={() => setMcpClientTab('cli')}
-                        className={`inline-flex items-center gap-1 rounded-lg px-2.5 py-1 text-[11px] font-medium leading-none transition ${
-                          mcpClientTab === 'cli' ? segActive : segIdle
-                        }`}
-                      >
-                        <Terminal className="h-3 w-3" />
-                        <span>Claude Code CLI</span>
-                      </button>
-                    </div>
-
-                    <button
-                      type="button"
-                      onClick={() => void handleCopyMcp()}
-                      className="inline-flex items-center gap-1.5 rounded-lg border border-sky-500/40 bg-sky-500/15 px-2.5 py-1 text-[11px] font-medium text-sky-400 transition hover:bg-sky-500/25"
-                    >
-                      {mcpCopyError ? (
-                        <>
-                          <AlertCircle className="h-3 w-3 text-rose-400" />
-                          <span className="text-rose-400">复制失败</span>
-                        </>
-                      ) : mcpCopied ? (
-                        <>
-                          <Check className="h-3 w-3 text-emerald-400" />
-                          <span className="text-emerald-400">已复制</span>
-                        </>
-                      ) : (
-                        <>
-                          <Copy className="h-3 w-3" />
-                          <span>复制配置</span>
-                        </>
-                      )}
-                    </button>
-                  </div>
-
-                  <pre
-                    className={`overflow-x-auto rounded-xl border p-3.5 font-mono text-[11px] leading-relaxed ${borderClass} ${
-                      isDark ? 'bg-[#090910] text-sky-300' : 'bg-white text-slate-800'
-                    }`}
-                  >
-                    {mcpSnippet}
-                  </pre>
-
-                  <p className={`mt-2.5 text-[11px] leading-relaxed ${mutedText}`}>
-                    {bundledMcp?.exists ? (
-                      <>
-                        已自动填入本机内置 <code className="font-mono text-sky-400">arch-mcp-server.mjs</code> 路径；复制配置到 AI 助手后即可直接读写{' '}
-                        <code className="font-mono text-sky-400">model/*.yaml</code>，桌面端会自动热重载画布。
-                      </>
-                    ) : (
-                      <>
-                        桌面安装包会内置 <code className="font-mono text-sky-400">mcp/arch-mcp-server.mjs</code>；源码开发态可先执行{' '}
-                        <code className="font-mono text-sky-400">npm run build:mcp</code> 生成单文件服务端。
-                      </>
-                    )}
-                  </p>
-                </div>
-
-                {/* 内置 MCP 工具清单（合并自原独立 MCP 弹窗，统一单入口） */}
-                <div className={`rounded-2xl border p-4 ${cardBg}`}>
-                  <div className="mb-2.5 flex items-center justify-between">
-                    <div className="text-xs font-semibold">
-                      内置 MCP 工具目录 ({MCP_TOOLS_CATALOG.length})
-                    </div>
-                    <span className={`font-mono text-[10px] ${mutedText}`}>
-                      {appPreferences.mcpDefaultReadOnly ? '仅开放 READ 工具' : 'READ + 受控 WRITE'}
-                    </span>
-                  </div>
-                  <div className="grid grid-cols-1 gap-1.5 sm:grid-cols-2">
-                    {MCP_TOOLS_CATALOG.map((tool) => {
-                      const disabledByReadOnly =
-                        appPreferences.mcpDefaultReadOnly && tool.mode === 'write';
-                      return (
-                        <div
-                          key={tool.name}
-                          className={`rounded-xl border px-2.5 py-2 ${borderClass} ${
-                            disabledByReadOnly ? 'opacity-45' : ''
-                          }`}
-                        >
-                          <div className="flex items-center justify-between gap-1.5">
-                            <code className="truncate font-mono text-[10.5px] font-semibold text-sky-400">
-                              {tool.name}
-                            </code>
-                            <span
-                              className={`shrink-0 rounded px-1.5 py-0.5 font-mono text-[9px] font-semibold uppercase ${
-                                tool.mode === 'read'
-                                  ? 'bg-emerald-500/15 text-emerald-400'
-                                  : 'bg-amber-500/15 text-amber-400'
-                              }`}
-                            >
-                              {tool.mode}
-                            </span>
-                          </div>
-                          <div className={`mt-1 text-[10.5px] leading-snug ${mutedText}`}>
-                            {tool.desc}
-                          </div>
-                        </div>
-                      );
-                    })}
-                  </div>
-                </div>
-              </div>
+              <McpServerTab
+                isDark={isDark}
+                cardBg={cardBg}
+                borderClass={borderClass}
+                mutedText={mutedText}
+                segWrap={segWrap}
+                segActive={segActive}
+                segIdle={segIdle}
+                renderToggle={renderToggle}
+              />
             )}
 
             {/* 5. 快捷键 */}
@@ -1435,9 +1403,9 @@ function SettingsModalDialog() {
                     </span>
                   </div>
                   <div className="flex items-center justify-between px-4 py-2.5">
-                    <span className={mutedText}>AI 协作协议</span>
+                    <span className={mutedText}>MCP 接入协议</span>
                     <span className="font-mono text-[11px] font-medium">
-                      MCP (JSON-RPC 2.0 / stdio · 2024-11-05)
+                      MCP (JSON-RPC 2.0 · stdio / Streamable HTTP · 31 Tools)
                     </span>
                   </div>
                 </div>

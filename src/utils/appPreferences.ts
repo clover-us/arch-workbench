@@ -2,11 +2,16 @@ import type { CrossingStyle } from '../core/schema/types';
 import { parseBooleanFlag } from './ime';
 
 export type ThemePreference = 'system' | 'dark' | 'light';
+export type AppLocale = 'zh' | 'en';
 export type StartupRoutePref = 'home' | 'last_workspace';
 export type ZoomSensitivity = 'fine' | 'standard' | 'fast';
 export type PersistDebounceMs = 150 | 300 | 800;
+export type AiBriefDepth = 1 | 2 | 3 | 4 | 5;
+export type AiBriefDirection = 'both' | 'upstream' | 'downstream';
+export type AiReloadNotifyMode = 'toast' | 'statusbar' | 'silent';
 
 export interface AppPreferences {
+  locale: AppLocale;
   themePreference: ThemePreference;
   styleMode: 'engineering' | 'sketch';
   crossingStyle: CrossingStyle;
@@ -15,13 +20,22 @@ export interface AppPreferences {
   persistDebounceMs: PersistDebounceMs;
   startupRoute: StartupRoutePref;
   defaultStorageMode: 'local' | 'sandbox';
+  /** 桌面端默认工作空间根目录（留空时自动使用系统推荐路径 ~/Documents/ArchWorkbench） */
+  defaultWorkspaceRoot: string;
   mcpDefaultReadOnly: boolean;
   autoUpdate: boolean;
+  aiBriefMaxDepth: AiBriefDepth;
+  aiBriefDirection: AiBriefDirection;
+  aiBriefIncludeRules: boolean;
+  aiBriefIncludeAdrs: boolean;
+  aiExternalReloadNotify: AiReloadNotifyMode;
+  aiMaskSensitiveFields: boolean;
 }
 
 const PREFS_STORAGE_KEY = 'arch_workbench_prefs_v1';
 
 export const DEFAULT_APP_PREFERENCES: AppPreferences = {
+  locale: 'zh',
   themePreference: 'dark',
   styleMode: 'engineering',
   crossingStyle: 'arc',
@@ -30,8 +44,15 @@ export const DEFAULT_APP_PREFERENCES: AppPreferences = {
   persistDebounceMs: 300,
   startupRoute: 'home',
   defaultStorageMode: 'local',
+  defaultWorkspaceRoot: '',
   mcpDefaultReadOnly: false,
   autoUpdate: true,
+  aiBriefMaxDepth: 2,
+  aiBriefDirection: 'both',
+  aiBriefIncludeRules: true,
+  aiBriefIncludeAdrs: true,
+  aiExternalReloadNotify: 'toast',
+  aiMaskSensitiveFields: true,
 };
 
 export function resolveEffectiveTheme(pref: ThemePreference): 'dark' | 'light' {
@@ -89,7 +110,26 @@ export function loadAppPreferences(): AppPreferences {
         ? rawDebounce
         : 300;
 
+    const rawDepth = parsed['aiBriefMaxDepth'];
+    const aiBriefMaxDepth: AiBriefDepth =
+      rawDepth === 1 || rawDepth === 2 || rawDepth === 3 || rawDepth === 4 || rawDepth === 5
+        ? rawDepth
+        : 2;
+
+    const rawDir = parsed['aiBriefDirection'];
+    const aiBriefDirection: AiBriefDirection =
+      rawDir === 'upstream' || rawDir === 'downstream' || rawDir === 'both'
+        ? rawDir
+        : 'both';
+
+    const rawNotify = parsed['aiExternalReloadNotify'];
+    const aiExternalReloadNotify: AiReloadNotifyMode =
+      rawNotify === 'statusbar' || rawNotify === 'silent' || rawNotify === 'toast'
+        ? rawNotify
+        : 'toast';
+
     return {
+      locale: parsed['locale'] === 'en' ? 'en' : 'zh',
       themePreference,
       styleMode: parsed['styleMode'] === 'sketch' ? 'sketch' : 'engineering',
       crossingStyle: parsed['crossingStyle'] === 'gap' ? 'gap' : 'arc',
@@ -100,8 +140,18 @@ export function loadAppPreferences(): AppPreferences {
         parsed['startupRoute'] === 'last_workspace' ? 'last_workspace' : 'home',
       defaultStorageMode:
         parsed['defaultStorageMode'] === 'sandbox' ? 'sandbox' : 'local',
+      defaultWorkspaceRoot:
+        typeof parsed['defaultWorkspaceRoot'] === 'string'
+          ? parsed['defaultWorkspaceRoot'].trim()
+          : '',
       mcpDefaultReadOnly: parsed['mcpDefaultReadOnly'] === true,
       autoUpdate: parseBooleanFlag(parsed['autoUpdate'], true),
+      aiBriefMaxDepth,
+      aiBriefDirection,
+      aiBriefIncludeRules: parseBooleanFlag(parsed['aiBriefIncludeRules'], true),
+      aiBriefIncludeAdrs: parseBooleanFlag(parsed['aiBriefIncludeAdrs'], true),
+      aiExternalReloadNotify,
+      aiMaskSensitiveFields: parseBooleanFlag(parsed['aiMaskSensitiveFields'], true),
     };
   } catch {
     return { ...DEFAULT_APP_PREFERENCES };

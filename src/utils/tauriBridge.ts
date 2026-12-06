@@ -1,3 +1,4 @@
+import type { McpAuditEntry, McpInstallSource } from '../core/mcp/policyEngine';
 import type {
   ArchVersionCommit,
   ExternalFileChangeEvent,
@@ -33,6 +34,74 @@ export interface BundledMcpInfo {
   exists: boolean;
   source: 'installed' | 'resource' | 'dev' | 'missing';
   nodeVersion: string | null;
+}
+
+export interface McpClientStatusInfo {
+  id: string;
+  label: string;
+  configPath: string;
+  configExists: boolean;
+  registered: boolean;
+  transport: 'stdio' | 'http' | null;
+}
+
+export interface McpHttpStatusInfo {
+  running: boolean;
+  pid: number | null;
+  host: string;
+  port: number;
+  url: string;
+  lastError: string | null;
+}
+
+export interface McpEnvStatusInfo {
+  installed: boolean;
+  installSource: McpInstallSource | null;
+  installedVersion: string | null;
+  latestVersion: string;
+  installDir: string;
+  defaultInstallDir: string;
+  scriptPath: string | null;
+  shimPath: string | null;
+  npmPackage: string | null;
+  bundledScriptPath: string | null;
+  bundledExists: boolean;
+  nodeVersion: string | null;
+  npmVersion: string | null;
+  policyPath: string;
+  auditPath: string;
+  clients: McpClientStatusInfo[];
+  http: McpHttpStatusInfo;
+}
+
+export interface McpInstallRequestPayload {
+  source: McpInstallSource;
+  installDir?: string | null;
+  githubTag?: string | null;
+  githubUrl?: string | null;
+  expectedSha256?: string | null;
+  npmPackage?: string | null;
+  npmRegistry?: string | null;
+}
+
+export interface McpInstallResultInfo {
+  ok: boolean;
+  source: McpInstallSource;
+  version: string;
+  installDir: string;
+  scriptPath: string;
+  shimPath: string | null;
+  message: string;
+}
+
+export interface McpTestResultInfo {
+  ok: boolean;
+  transport: 'stdio' | 'http';
+  latencyMs: number;
+  serverVersion: string | null;
+  toolCount: number | null;
+  promptCount: number | null;
+  error: string | null;
 }
 
 export interface DiscoveredWorkspaceInfo {
@@ -108,6 +177,39 @@ export async function tauriRevealInExplorer(path: string): Promise<void> {
   await core.invoke<void>('arch_reveal_in_explorer', { path });
 }
 
+export async function tauriGetRecommendedWorkspaceRoot(): Promise<string | null> {
+  const core =
+    typeof window !== 'undefined'
+      ? (window.__TAURI__?.core ?? window.__TAURI_INTERNALS__)
+      : undefined;
+  if (core === undefined) return null;
+  try {
+    return await core.invoke<string | null>('arch_recommended_workspace_root');
+  } catch {
+    return null;
+  }
+}
+
+export async function tauriEnsureWorkspaceRoot(workspaceRoot: string): Promise<string> {
+  const core =
+    typeof window !== 'undefined'
+      ? (window.__TAURI__?.core ?? window.__TAURI_INTERNALS__)
+      : undefined;
+  if (core === undefined) {
+    throw new Error('当前非 Tauri 桌面运行环境');
+  }
+  return core.invoke<string>('arch_ensure_workspace_root', { workspaceRoot });
+}
+
+export async function tauriPickWorkspaceDirectory(): Promise<string | null> {
+  const core =
+    typeof window !== 'undefined'
+      ? (window.__TAURI__?.core ?? window.__TAURI_INTERNALS__)
+      : undefined;
+  if (core === undefined) return null;
+  return core.invoke<string | null>('arch_pick_directory');
+}
+
 /**
  * Tauri 2.0 运行时 IPC 桥接（零额外 npm 依赖，零类型断言）
  */
@@ -125,6 +227,21 @@ export class TauriNativeFsTransport implements NativeFsTransport {
 
   public async getDefaultWorkspaceDir(): Promise<string | null> {
     return this.getInternals().invoke('arch_default_workspace_dir');
+  }
+
+  public async getRecommendedWorkspaceRoot(): Promise<string | null> {
+    return this.getInternals().invoke('arch_recommended_workspace_root');
+  }
+
+  public async ensureWorkspaceRoot(workspaceRoot: string): Promise<string> {
+    return this.getInternals().invoke('arch_ensure_workspace_root', { workspaceRoot });
+  }
+
+  public async prepareProjectDir(workspaceRoot: string, projectName: string): Promise<string> {
+    return this.getInternals().invoke('arch_prepare_project_dir', {
+      workspaceRoot,
+      projectName,
+    });
   }
 
   public async discoverWorkspaces(rootDir: string): Promise<DiscoveredWorkspaceInfo[]> {
@@ -171,6 +288,14 @@ export class TauriNativeFsTransport implements NativeFsTransport {
 
   public async deleteFile(relativePath: string): Promise<void> {
     await this.getInternals().invoke('arch_delete_file', { path: relativePath });
+  }
+
+  public async listRepoFiles(): Promise<string[]> {
+    return this.getInternals().invoke('arch_list_repo_files');
+  }
+
+  public async readRepoFile(relativePath: string): Promise<string | null> {
+    return this.getInternals().invoke('arch_read_repo_file', { path: relativePath });
   }
 
   public async getGitStatus(): Promise<GitStatusInfo> {
@@ -258,6 +383,122 @@ export class TauriNativeFsTransport implements NativeFsTransport {
 
   public async getBundledMcpInfo(): Promise<BundledMcpInfo> {
     return this.getInternals().invoke('arch_get_bundled_mcp_info');
+  }
+
+  public async getMcpEnvStatus(): Promise<McpEnvStatusInfo> {
+    return this.getInternals().invoke('arch_mcp_get_env_status');
+  }
+
+  public async installMcpServer(
+    request: McpInstallRequestPayload,
+  ): Promise<McpInstallResultInfo> {
+    return this.getInternals().invoke('arch_mcp_install', {
+      request: {
+        source: request.source,
+        installDir: request.installDir ?? null,
+        githubTag: request.githubTag ?? null,
+        githubUrl: request.githubUrl ?? null,
+        expectedSha256: request.expectedSha256 ?? null,
+        npmPackage: request.npmPackage ?? null,
+        npmRegistry: request.npmRegistry ?? null,
+      },
+    });
+  }
+
+  public async uninstallMcpServer(options: {
+    removeClientConfigs: boolean;
+    removePolicy: boolean;
+  }): Promise<void> {
+    await this.getInternals().invoke('arch_mcp_uninstall', {
+      removeClientConfigs: options.removeClientConfigs,
+      removePolicy: options.removePolicy,
+    });
+  }
+
+  public async syncMcpClientConfig(params: {
+    clientId: string;
+    transport: 'stdio' | 'http';
+    workspaceDir?: string | null;
+    readOnly: boolean;
+    httpUrl?: string | null;
+    httpToken?: string | null;
+  }): Promise<string> {
+    return this.getInternals().invoke('arch_mcp_sync_client_config', {
+      clientId: params.clientId,
+      transport: params.transport,
+      workspaceDir: params.workspaceDir ?? null,
+      readOnly: params.readOnly,
+      httpUrl: params.httpUrl ?? null,
+      httpToken: params.httpToken ?? null,
+    });
+  }
+
+  public async removeMcpClientConfig(clientId: string): Promise<boolean> {
+    return this.getInternals().invoke('arch_mcp_remove_client_config', {
+      clientId,
+    });
+  }
+
+  public async testMcpConnection(params: {
+    transport: 'stdio' | 'http';
+    httpUrl?: string | null;
+    httpToken?: string | null;
+  }): Promise<McpTestResultInfo> {
+    return this.getInternals().invoke('arch_mcp_test_connection', {
+      transport: params.transport,
+      httpUrl: params.httpUrl ?? null,
+      httpToken: params.httpToken ?? null,
+    });
+  }
+
+  public async loadMcpPolicyRaw(): Promise<string | null> {
+    return this.getInternals().invoke('arch_mcp_load_policy');
+  }
+
+  public async saveMcpPolicyRaw(policyJson: string): Promise<void> {
+    await this.getInternals().invoke('arch_mcp_save_policy', { policyJson });
+  }
+
+  public async readMcpAuditLogs(limit = 200): Promise<McpAuditEntry[]> {
+    return this.getInternals().invoke('arch_mcp_read_audit_logs', { limit });
+  }
+
+  public async clearMcpAuditLogs(): Promise<void> {
+    await this.getInternals().invoke('arch_mcp_clear_audit_logs');
+  }
+
+  public async startMcpHttpServer(params: {
+    port: number;
+    token?: string | null;
+    readOnly: boolean;
+  }): Promise<McpHttpStatusInfo> {
+    return this.getInternals().invoke('arch_mcp_http_start', {
+      port: params.port,
+      token: params.token ?? null,
+      readOnly: params.readOnly,
+    });
+  }
+
+  public async stopMcpHttpServer(): Promise<McpHttpStatusInfo> {
+    return this.getInternals().invoke('arch_mcp_http_stop');
+  }
+
+  public async getMcpHttpStatus(): Promise<McpHttpStatusInfo> {
+    return this.getInternals().invoke('arch_mcp_http_status');
+  }
+
+  public async writeRepoAiFile(params: {
+    repoRoot: string;
+    relativePath: 'CLAUDE.md' | 'AGENTS.md' | '.cursor/rules/arch-workbench.mdc' | '.archignore';
+    content: string;
+    appendIfExists: boolean;
+  }): Promise<string> {
+    return this.getInternals().invoke('arch_write_repo_ai_file', {
+      repoRoot: params.repoRoot,
+      relativePath: params.relativePath,
+      content: params.content,
+      appendIfExists: params.appendIfExists,
+    });
   }
 
   public async startWindowDragging(): Promise<void> {

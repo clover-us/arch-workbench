@@ -11,21 +11,22 @@ import { TopFloatingBar } from './components/topbar/TopFloatingBar';
 import { WorkspaceOpenPromptModal } from './components/topbar/WorkspaceOpenPromptModal';
 import { useWorkspaceStore } from './store/useWorkspaceStore';
 import { revealExportedPath } from './utils/exportDownload';
-import { isTauriDesktopRuntime } from './utils/tauriBridge';
+import { loadMcpPolicySynced } from './utils/mcpPolicyStorage';
+import { isTauriDesktopRuntime, TauriNativeFsTransport } from './utils/tauriBridge';
 
 const SequenceViewCanvas = lazy(() =>
   import('./components/canvas/SequenceViewCanvas').then((m) => ({
     default: m.SequenceViewCanvas,
   })),
 );
-const McpConfigModal = lazy(() =>
-  import('./components/topbar/McpConfigModal').then((m) => ({
-    default: m.McpConfigModal,
-  })),
-);
 const SettingsModal = lazy(() =>
   import('./components/topbar/SettingsModal').then((m) => ({
     default: m.SettingsModal,
+  })),
+);
+const OverlayManagerModal = lazy(() =>
+  import('./components/topbar/OverlayManagerModal').then((m) => ({
+    default: m.OverlayManagerModal,
   })),
 );
 const ExportModal = lazy(() =>
@@ -49,11 +50,13 @@ export default function App() {
   );
   const activeFlowId = useWorkspaceStore((s) => s.activeFlowId);
   const sequencePreviewMode = useWorkspaceStore((s) => s.sequencePreviewMode);
-  const mcpConfigOpen = useWorkspaceStore((s) => s.mcpConfigOpen);
   const settingsOpen = useWorkspaceStore((s) => s.settingsOpen);
+  const overlayManagerOpen = useWorkspaceStore((s) => s.overlayManagerOpen);
   const exportModalOpen = useWorkspaceStore((s) => s.exportModalOpen);
   const exportToast = useWorkspaceStore((s) => s.exportToast);
   const clearExportToast = useWorkspaceStore((s) => s.clearExportToast);
+  const lastExternalReloadNotice = useWorkspaceStore((s) => s.lastExternalReloadNotice);
+  const clearExternalReloadNotice = useWorkspaceStore((s) => s.clearExternalReloadNotice);
   const lastRuleNotice = useWorkspaceStore((s) => s.lastRuleNotice);
   const clearRuleNotice = useWorkspaceStore((s) => s.clearRuleNotice);
   const lastPersistError = useWorkspaceStore((s) => s.lastPersistError);
@@ -86,6 +89,15 @@ export default function App() {
     }, 4200);
     return () => window.clearTimeout(timer);
   }, [exportToast, clearExportToast]);
+
+  // 底部状态栏外部热重载徽章 6 秒后自动淡出
+  useEffect(() => {
+    if (lastExternalReloadNotice === null) return;
+    const timer = window.setTimeout(() => {
+      clearExternalReloadNotice();
+    }, 6000);
+    return () => window.clearTimeout(timer);
+  }, [lastExternalReloadNotice, clearExternalReloadNotice]);
 
   // 写盘错误恢复或变化时，重置已关闭状态，保证新错误必定外显
   useEffect(() => {
@@ -120,6 +132,33 @@ export default function App() {
     }, 1800);
     return () => window.clearTimeout(timer);
   }, [autoUpdate, checkForUpdates]);
+
+  // 桌面端启动时：若策略开启了 HTTP MCP 自动启动，则静默拉起本机回环 HTTP MCP 服务
+  useEffect(() => {
+    if (!isTauriDesktopRuntime()) return;
+    let cancelled = false;
+    void (async () => {
+      try {
+        const projects = useWorkspaceStore.getState().projects;
+        const policy = await loadMcpPolicySynced(projects);
+        if (cancelled || !policy.http.autoStart) return;
+        const transport = new TauriNativeFsTransport();
+        const status = await transport.getMcpHttpStatus();
+        if (!cancelled && !status.running) {
+          await transport.startMcpHttpServer({
+            port: policy.http.port,
+            token: policy.http.authToken.trim() || null,
+            readOnly: policy.globalPermission === 'read_only',
+          });
+        }
+      } catch {
+        // 静默忽略自启失败（用户可在 MCP Server 页签查看状态或手动启动）
+      }
+    })();
+    return () => {
+      cancelled = true;
+    };
+  }, []);
 
   // 跟随系统主题时监听操作系统深浅色切换
   useEffect(() => {
@@ -172,7 +211,6 @@ export default function App() {
       <main className="relative h-screen w-screen overflow-hidden">
         <ProjectsHome />
         <Suspense fallback={null}>
-          {mcpConfigOpen && <McpConfigModal />}
           {settingsOpen && <SettingsModal />}
         </Suspense>
         <WorkspaceOpenPromptModal />
@@ -201,8 +239,8 @@ export default function App() {
       <SourceSyncDrawer stats={stats} />
       <CommandPalette onFitView={handleFitView} />
       <Suspense fallback={null}>
-        {mcpConfigOpen && <McpConfigModal />}
         {settingsOpen && <SettingsModal />}
+        {overlayManagerOpen && <OverlayManagerModal />}
         {exportModalOpen && <ExportModal />}
       </Suspense>
       <WorkspaceOpenPromptModal />

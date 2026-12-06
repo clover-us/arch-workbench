@@ -39,8 +39,10 @@ import {
 } from '../../core/schema/projectTemplates';
 import type { ViewKind } from '../../core/schema/types';
 import { useWorkspaceStore } from '../../store/useWorkspaceStore';
+import { useI18n } from '../../utils/i18n';
 import type { ProjectEntry } from '../../utils/projectRegistry';
 import { isTauriDesktopRuntime } from '../../utils/tauriBridge';
+import { joinWorkspacePreviewPath } from '../../utils/workspacePaths';
 import { APP_VERSION } from '../../utils/updateChecker';
 import {
   handleNativeWindowDragDoubleClick,
@@ -59,6 +61,8 @@ export function ProjectsHome() {
   const openMcpConfig = useWorkspaceStore((s) => s.openMcpConfig);
   const openSettings = useWorkspaceStore((s) => s.openSettings);
   const appPreferences = useWorkspaceStore((s) => s.appPreferences);
+  const recommendedWorkspaceRoot = useWorkspaceStore((s) => s.recommendedWorkspaceRoot);
+  const resolveDefaultWorkspaceRoot = useWorkspaceStore((s) => s.resolveDefaultWorkspaceRoot);
   const updateCheckStatus = useWorkspaceStore((s) => s.updateCheckStatus);
   const updateInfo = useWorkspaceStore((s) => s.updateInfo);
   const updateDownloadProgress = useWorkspaceStore((s) => s.updateDownloadProgress);
@@ -74,6 +78,7 @@ export function ProjectsHome() {
   const toggleProjectArchived = useWorkspaceStore((s) => s.toggleProjectArchived);
   const renameProject = useWorkspaceStore((s) => s.renameProject);
   const removeProjectFromList = useWorkspaceStore((s) => s.removeProjectFromList);
+  const { locale, t, setLocale } = useI18n();
 
   const isDesktop = isTauriDesktopRuntime();
 
@@ -111,7 +116,21 @@ export function ProjectsHome() {
   const [newStorageMode, setNewStorageMode] = useState<'local' | 'sandbox'>(
     isDesktop ? appPreferences.defaultStorageMode : 'sandbox',
   );
+  const [localTargetMode, setLocalTargetMode] = useState<'default_workspace' | 'pick_directory'>(
+    'default_workspace',
+  );
   const [creating, setCreating] = useState(false);
+
+  const effectiveWorkspaceRoot =
+    appPreferences.defaultWorkspaceRoot.trim() !== ''
+      ? appPreferences.defaultWorkspaceRoot.trim()
+      : (recommendedWorkspaceRoot ?? '');
+
+  useEffect(() => {
+    if (isDesktop) {
+      void resolveDefaultWorkspaceRoot();
+    }
+  }, [isDesktop, resolveDefaultWorkspaceRoot]);
 
   const nonBlankTemplates = useMemo(
     () => PROJECT_TEMPLATES.filter((t) => t.id !== 'blank'),
@@ -315,6 +334,10 @@ export function ProjectsHome() {
     setNewName(tpl?.defaultProjectName ?? '未命名架构项目');
     setNewDesc('');
     setNewStorageMode(isDesktop ? appPreferences.defaultStorageMode : 'sandbox');
+    setLocalTargetMode('default_workspace');
+    if (isDesktop && effectiveWorkspaceRoot === '') {
+      void resolveDefaultWorkspaceRoot();
+    }
     setCreateOpen(true);
   };
 
@@ -356,7 +379,13 @@ export function ProjectsHome() {
       }
 
       if (newStorageMode === 'local') {
-        const res = await createLocalProjectFromTemplate(payload);
+        const useDefaultWs =
+          localTargetMode === 'default_workspace' && effectiveWorkspaceRoot !== '';
+        const res = await createLocalProjectFromTemplate({
+          ...payload,
+          targetMode: useDefaultWs ? 'default_workspace' : 'pick_directory',
+          ...(useDefaultWs ? { workspaceRootDir: effectiveWorkspaceRoot } : {}),
+        });
         if (!res.ok) {
           if (res.message !== '已取消选择目录') {
             setNotice({ type: 'err', text: res.message });
@@ -741,11 +770,25 @@ export function ProjectsHome() {
               type="button"
               onClick={() => openSettings('about')}
               className={`inline-flex h-6 items-center rounded-md px-1.5 font-sans text-[11px] font-medium leading-none tabular-nums opacity-55 transition hover:opacity-100 ${mutedText}`}
-              title="关于与检查更新"
+              title={t('home.aboutAndUpdates')}
             >
               v{APP_VERSION}
             </button>
           )}
+
+          <button
+            type="button"
+            data-testid="home-locale-toggle"
+            onClick={() => setLocale(locale === 'zh' ? 'en' : 'zh')}
+            className={`inline-flex h-6 items-center rounded-md border px-1.5 font-mono text-[10px] font-semibold leading-none transition ${
+              isDark
+                ? 'border-white/[0.1] bg-white/[0.04] text-slate-300 hover:bg-white/[0.08]'
+                : 'border-slate-200 bg-white text-slate-600 hover:bg-slate-100'
+            }`}
+            title="Switch Language / 切换语言"
+          >
+            {locale === 'zh' ? 'EN' : '中文'}
+          </button>
 
           <WindowControls theme={theme} variant="header" />
         </div>
@@ -878,7 +921,7 @@ export function ProjectsHome() {
                 type="text"
                 value={query}
                 onChange={(e) => setQuery(e.target.value)}
-                placeholder="搜索项目、本地目录或架构标签…"
+                placeholder={t('home.searchPlaceholder')}
                 className={`h-10 w-full rounded-xl border pl-10 pr-9 text-[12.5px] outline-none backdrop-blur-md transition ${inputSurface}`}
               />
               {query !== '' && (
@@ -916,7 +959,7 @@ export function ProjectsHome() {
                   }`}
                 >
                   <FolderKanban className="h-3.5 w-3.5 shrink-0" />
-                  <span>我的项目</span>
+                  <span>{t('home.myProjects')}</span>
                 </button>
 
                 <button
@@ -930,7 +973,7 @@ export function ProjectsHome() {
                 >
                   <Archive className="h-3.5 w-3.5 shrink-0" />
                   <span>
-                    归档项目{archivedProjectsCount > 0 ? ` (${archivedProjectsCount})` : ''}
+                    {t('home.archivedProjects')}{archivedProjectsCount > 0 ? ` (${archivedProjectsCount})` : ''}
                   </span>
                 </button>
               </div>
@@ -947,7 +990,7 @@ export function ProjectsHome() {
                   }`}
                 >
                   <FolderOpen className="h-3.5 w-3.5 shrink-0" />
-                  <span>打开本地目录</span>
+                  <span>{t('home.openLocalDir')}</span>
                 </button>
 
                 <button
@@ -957,7 +1000,7 @@ export function ProjectsHome() {
                   title="从 Docker Compose / PostgreSQL SQL / OpenAPI / Protobuf 导入并创建新项目"
                 >
                   <Download className="h-3.5 w-3.5 shrink-0 text-sky-400" />
-                  <span>导入工程资产</span>
+                  <span>{t('home.importAssets')}</span>
                 </button>
 
                 <button
@@ -966,11 +1009,11 @@ export function ProjectsHome() {
                   className={`inline-flex h-8 items-center gap-1.5 rounded-lg border px-3 text-xs font-medium leading-none transition ${actionBtnClass}`}
                 >
                   <LayoutTemplate className="h-3.5 w-3.5 shrink-0 text-indigo-400" />
-                  <span>从模板新建</span>
+                  <span>{t('home.newFromTemplate')}</span>
                 </button>
 
                 <span className={`ml-1 text-xs leading-none tabular-nums ${mutedText}`}>
-                  项目 <strong className={isDark ? 'text-slate-200' : 'text-slate-800'}>
+                  {t('home.projectsCount')} <strong className={isDark ? 'text-slate-200' : 'text-slate-800'}>
                     {scopeTab === 'active' ? activeProjectsCount : archivedProjectsCount}
                   </strong>
                 </span>
@@ -1541,7 +1584,7 @@ export function ProjectsHome() {
                     </div>
                     <span className={`mt-1 text-[10.5px] ${mutedText}`}>
                       {isDesktop
-                        ? '选择本地目录直接落盘 Git 友好 YAML'
+                        ? '落盘 Git 友好 YAML（支持默认工作空间或指定代码仓）'
                         : '仅桌面端可用（当前为浏览器模式）'}
                     </span>
                   </button>
@@ -1564,6 +1607,66 @@ export function ProjectsHome() {
                     </span>
                   </button>
                 </div>
+
+                {isDesktop && newStorageMode === 'local' && (
+                  <div
+                    className={`mt-2.5 rounded-xl border p-3 ${borderSubtle} ${
+                      isDark ? 'bg-white/[0.02]' : 'bg-slate-50/80'
+                    }`}
+                  >
+                    <div className="flex flex-wrap items-center justify-between gap-2">
+                      <div className="inline-flex items-center gap-1 rounded-lg border border-white/[0.08] p-0.5 text-[11px]">
+                        <button
+                          type="button"
+                          onClick={() => setLocalTargetMode('default_workspace')}
+                          className={`rounded-md px-2.5 py-1 font-medium transition ${
+                            localTargetMode === 'default_workspace'
+                              ? 'bg-emerald-500/20 text-emerald-300'
+                              : `${mutedText} hover:text-slate-200`
+                          }`}
+                        >
+                          默认工作空间（推荐）
+                        </button>
+                        <button
+                          type="button"
+                          onClick={() => setLocalTargetMode('pick_directory')}
+                          className={`rounded-md px-2.5 py-1 font-medium transition ${
+                            localTargetMode === 'pick_directory'
+                              ? 'bg-violet-500/20 text-violet-300'
+                              : `${mutedText} hover:text-slate-200`
+                          }`}
+                        >
+                          手动指定代码仓目录…
+                        </button>
+                      </div>
+                      <button
+                        type="button"
+                        onClick={() => {
+                          setCreateOpen(false);
+                          openSettings('workspace');
+                        }}
+                        className="text-[11px] font-medium text-sky-400 hover:underline"
+                      >
+                        更改默认目录
+                      </button>
+                    </div>
+                    <div className={`mt-2 font-mono text-[10.5px] leading-relaxed ${mutedText}`}>
+                      {localTargetMode === 'default_workspace' && effectiveWorkspaceRoot !== '' ? (
+                        <span className="break-all">
+                          将自动创建至：
+                          <span className="text-emerald-400">
+                            {joinWorkspacePreviewPath(
+                              effectiveWorkspaceRoot,
+                              newName.trim() || '未命名架构项目',
+                            )}
+                          </span>
+                        </span>
+                      ) : (
+                        <span>点击下方按钮后弹出系统目录选择器，适合挂载已有业务代码仓库。</span>
+                      )}
+                    </div>
+                  </div>
+                )}
               </div>
             </div>
 
@@ -1585,7 +1688,9 @@ export function ProjectsHome() {
                   {creating
                     ? '创建中…'
                     : newStorageMode === 'local'
-                      ? '选择目录并创建'
+                      ? localTargetMode === 'default_workspace' && effectiveWorkspaceRoot !== ''
+                        ? '在工作空间中创建'
+                        : '选择目录并创建'
                       : '创建并进入画布'}
                 </span>
               </button>

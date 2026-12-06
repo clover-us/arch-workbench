@@ -97,18 +97,17 @@ describe('v0.19 · 交互入口源码防线', () => {
     expect(source).toContain('复制失败');
   });
 
-  it('SettingsModal 与 McpConfigModal 在捕获阶段拦截 Esc', () => {
+  it('SettingsModal 与 McpAuditLogModal 在捕获阶段拦截 Esc', () => {
     const settings = readSource('src/components/topbar/SettingsModal.tsx');
     expect(settings).toContain("window.addEventListener('keydown', onKeyDown, true)");
     expect(settings).toContain('e.stopPropagation();');
     expect(settings).toContain('isImeComposing(e)');
     expect(settings).toContain('parseBooleanFlag(appPreferences.showGrid');
 
-    const mcp = readSource('src/components/topbar/McpConfigModal.tsx');
-    expect(mcp).toContain("window.addEventListener('keydown', onKeyDown, true)");
-    expect(mcp).toContain('e.stopPropagation();');
-    expect(mcp).toContain('isImeComposing(e)');
-    expect(mcp).toContain('复制失败');
+    const auditModal = readSource('src/components/settings/mcp/McpAuditLogModal.tsx');
+    expect(auditModal).toContain("window.addEventListener('keydown', onKeyDown, true)");
+    expect(auditModal).toContain('e.stopPropagation();');
+    expect(auditModal).toContain('isImeComposing(e)');
   });
 
   it('左侧导航三个面板的删除入口都要求二次确认', () => {

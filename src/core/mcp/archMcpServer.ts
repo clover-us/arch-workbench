@@ -25,12 +25,17 @@ import {
   formatImpactReportMarkdown,
   type ImpactDirection,
 } from '../engine/impactAnalysis';
+import { generateViewMermaid } from '../engine/mermaidExporter';
 import { applyEnvironmentOverlayToModel } from '../engine/overlays';
 import { buildPreChangeBrief } from '../engine/preChangeBrief';
 import {
   generateArchitectureRfcBundle,
   type RfcSvgMode,
 } from '../engine/rfcExporter';
+import {
+  computeSemanticDiff,
+  formatSemanticDiffMarkdown,
+} from '../engine/semanticDiff';
 import {
   applyCandidateDecisions,
   collectRepoAssets,
@@ -39,6 +44,7 @@ import {
   serializeStagingDocument,
   type CandidateDecisionInput,
 } from '../engine/staging';
+import { generateStandaloneSvg } from '../engine/svgExporter';
 import { syncSqlDdlToWorkspace } from '../engine/ddlSync';
 import {
   computeLineDiff,
@@ -46,7 +52,7 @@ import {
   serializeWorkspace,
   type SerializedWorkspaceFiles,
 } from '../engine/serializer';
-import { validateWorkspace } from '../engine/validator';
+import { healWorkspace, validateWorkspace } from '../engine/validator';
 import {
   canPlaceEntityInView,
   resolveDataModelKind,
@@ -109,16 +115,41 @@ import {
   makeToolJsonResult,
   type JsonRpcRequest,
   type JsonRpcResponse,
+  type McpProjectDescriptor,
   type McpResourceContent,
   type McpResourceDefinition,
   type McpToolCallResult,
   type McpToolDefinition,
   type McpWorkspaceHost,
 } from './protocol';
-import { RESOURCE_DEFINITIONS, buildToolDefinitions } from './toolDefinitions';
+import {
+  createDefaultMcpPolicy,
+  evaluateToolAccess,
+  formatPermissionLabel,
+  resolveEffectiveProjectAccess,
+  type EffectiveProjectAccess,
+  type McpAuditEntry,
+  type McpPolicyConfig,
+} from './policyEngine';
+import {
+  MCP_PROMPTS_DEFINITIONS,
+  getToolMeta,
+  renderBuiltinPrompt,
+  type McpPermissionLevel,
+} from './toolCatalog';
+import {
+  RESOURCE_DEFINITIONS,
+  buildPolicyFilteredToolDefinitions,
+  buildToolDefinitions,
+} from './toolDefinitions';
 
 export interface ArchMcpServerOptions {
   readOnly?: boolean;
+  policy?: McpPolicyConfig;
+  policyProvider?: () => McpPolicyConfig;
+  transport?: 'stdio' | 'http';
+  onAudit?: (entry: McpAuditEntry) => void;
+  suppressAudit?: boolean;
 }
 
 interface LoadedWorkspaceContext {
@@ -1845,21 +1876,164 @@ function buildUnifiedDiffSnippet(before: string, after: string, maxLines = 80): 
   return lines;
 }
 
+function createUnrestrictedLegacyPolicy(readOnly: boolean): McpPolicyConfig {
+  const base = createDefaultMcpPolicy();
+  return {
+    ...base,
+    globalPermission: readOnly ? 'read_only' : 'full_access',
+    runtime: {
+      ...base.runtime,
+      maskSensitiveFields: false,
+      preferDryRunHint: false,
+    },
+  };
+}
+
+function maskMembersForPii(
+  members: readonly EntityMember[] | undefined,
+  shouldMask: boolean,
+): EntityMember[] {
+  if (members === undefined) return [];
+  if (!shouldMask) return [...members];
+  return members.map((m) => {
+    if (m.sensitive !== true) return m;
+    const masked: EntityMember = { ...m };
+    if (masked.defaultValue !== undefined) {
+      masked.defaultValue = '[REDACTED_PII]';
+    }
+    return masked;
+  });
+}
+
+function maskEntityForPii(entity: Entity, shouldMask: boolean): Entity {
+  if (!shouldMask || entity.members === undefined || entity.members.length === 0) {
+    return entity;
+  }
+  const hasSensitive = entity.members.some((m) => m.sensitive === true);
+  if (!hasSensitive) return entity;
+  return {
+    ...entity,
+    members: maskMembersForPii(entity.members, true),
+  };
+}
+
+function pickHighestPermission(levels: readonly McpPermissionLevel[]): McpPermissionLevel {
+  const rank: Record<McpPermissionLevel, number> = {
+    deny: 0,
+    read_only: 1,
+    safe_write: 2,
+    full_access: 3,
+  };
+  let best: McpPermissionLevel = 'deny';
+  for (const level of levels) {
+    if (rank[level] > rank[best]) best = level;
+  }
+  return best;
+}
+
 export class ArchMcpServer {
   private readonly host: McpWorkspaceHost;
   private readonly readOnly: boolean;
+  private readonly policyProvider: () => McpPolicyConfig;
+  private readonly hasExplicitPolicy: boolean;
+  private readonly transport: 'stdio' | 'http';
+  private readonly onAudit: ((entry: McpAuditEntry) => void) | undefined;
+  private readonly suppressAudit: boolean;
 
   constructor(host: McpWorkspaceHost, options: ArchMcpServerOptions = {}) {
     this.host = host;
     this.readOnly = options.readOnly === true;
+    this.transport = options.transport ?? 'stdio';
+    this.onAudit = options.onAudit;
+    this.suppressAudit = options.suppressAudit === true;
+    if (options.policyProvider !== undefined) {
+      this.policyProvider = options.policyProvider;
+      this.hasExplicitPolicy = true;
+    } else if (options.policy !== undefined) {
+      const staticPolicy = options.policy;
+      this.policyProvider = () => staticPolicy;
+      this.hasExplicitPolicy = true;
+    } else {
+      const legacy = createUnrestrictedLegacyPolicy(this.readOnly);
+      this.policyProvider = () => legacy;
+      this.hasExplicitPolicy = false;
+    }
+  }
+
+  private getPolicy(): McpPolicyConfig {
+    return this.policyProvider();
+  }
+
+  private getDefaultEffectiveAccess(policy: McpPolicyConfig): EffectiveProjectAccess {
+    const desc = this.host.getCurrentProjectDescriptor?.() ?? null;
+    if (desc !== null) {
+      return resolveEffectiveProjectAccess(
+        policy,
+        { projectId: desc.id, rootDir: desc.rootDir },
+        this.readOnly,
+      );
+    }
+    // 多项目 Hub 模式（未绑定单工作区）：tools/list 按可见项目中最高可用权限放行，实际调用时按目标项目精确裁决
+    const ruleLevels: McpPermissionLevel[] = [];
+    for (const rule of Object.values(policy.projects)) {
+      const eff = resolveEffectiveProjectAccess(
+        policy,
+        { projectId: rule.id, rootDir: rule.rootDir },
+        this.readOnly,
+      );
+      if (eff.visible) ruleLevels.push(eff.permission);
+    }
+    if (policy.unknownProjectPolicy === 'inherit_global') {
+      const fallback = resolveEffectiveProjectAccess(policy, {}, this.readOnly);
+      if (fallback.visible) ruleLevels.push(fallback.permission);
+    }
+    if (ruleLevels.length === 0) {
+      return resolveEffectiveProjectAccess(policy, {}, this.readOnly);
+    }
+    const highest = pickHighestPermission(ruleLevels);
+    return {
+      visible: highest !== 'deny',
+      permission: highest,
+      source: this.readOnly ? 'cli_readonly' : 'global_default',
+    };
   }
 
   public getTools(): McpToolDefinition[] {
-    return buildToolDefinitions(this.readOnly);
+    if (!this.hasExplicitPolicy) {
+      return buildToolDefinitions(this.readOnly);
+    }
+    const policy = this.getPolicy();
+    const access = this.getDefaultEffectiveAccess(policy);
+    return buildPolicyFilteredToolDefinitions(policy, access);
   }
 
   public getResources(): McpResourceDefinition[] {
+    const policy = this.getPolicy();
+    if (!policy.runtime.resourcesEnabled) return [];
     return RESOURCE_DEFINITIONS;
+  }
+
+  private emitAudit(entry: McpAuditEntry): void {
+    if (this.suppressAudit || this.onAudit === undefined) return;
+    try {
+      this.onAudit(entry);
+    } catch {
+      // 审计写入失败绝不阻断 MCP 正常响应
+    }
+  }
+
+  private enforceResponseSizeLimit(
+    result: McpToolCallResult,
+    maxChars: number,
+  ): McpToolCallResult {
+    if (maxChars <= 0) return result;
+    const first = result.content[0];
+    if (first === undefined || first.text.length <= maxChars) return result;
+    const truncated = `${first.text.slice(0, maxChars)}\n\n... [Truncated by MCP runtime.maxResponseChars=${maxChars}. Use narrower filters or specific entityId/viewId.]`;
+    return {
+      ...result,
+      content: [{ type: 'text', text: truncated }],
+    };
   }
 
   /**
@@ -1874,16 +2048,24 @@ export class ArchMcpServer {
       return null;
     }
 
+    const policy = this.getPolicy();
+
     try {
       switch (req.method) {
         case 'initialize': {
           if (isNotification) return null;
+          const capabilities: Record<string, unknown> = {
+            tools: {},
+          };
+          if (policy.runtime.resourcesEnabled) {
+            capabilities['resources'] = {};
+          }
+          if (policy.runtime.promptsEnabled) {
+            capabilities['prompts'] = {};
+          }
           return makeSuccessResponse(responseId, {
             protocolVersion: MCP_PROTOCOL_VERSION,
-            capabilities: {
-              tools: {},
-              resources: {},
-            },
+            capabilities,
             serverInfo: {
               name: MCP_SERVER_NAME,
               version: MCP_SERVER_VERSION,
@@ -1922,6 +2104,13 @@ export class ArchMcpServer {
 
         case 'resources/list': {
           if (isNotification) return null;
+          if (!policy.runtime.resourcesEnabled) {
+            return makeSuccessResponse(responseId, { resources: [] });
+          }
+          const access = this.getDefaultEffectiveAccess(policy);
+          if (!access.visible || access.permission === 'deny') {
+            return makeSuccessResponse(responseId, { resources: [] });
+          }
           const resources = await this.listDynamicResources();
           return makeSuccessResponse(responseId, {
             resources,
@@ -1930,6 +2119,21 @@ export class ArchMcpServer {
 
         case 'resources/read': {
           if (isNotification) return null;
+          if (!policy.runtime.resourcesEnabled) {
+            return makeErrorResponse(
+              responseId,
+              JSON_RPC_ERROR.INVALID_REQUEST,
+              'MCP resources are disabled in runtime configuration.',
+            );
+          }
+          const access = this.getDefaultEffectiveAccess(policy);
+          if (!access.visible || access.permission === 'deny') {
+            return makeErrorResponse(
+              responseId,
+              JSON_RPC_ERROR.INVALID_REQUEST,
+              'Access to workspace resources is denied by MCP Permission Management.',
+            );
+          }
           const params = req.params ?? {};
           const uri = typeof params['uri'] === 'string' ? params['uri'] : '';
           if (uri === '') {
@@ -1950,6 +2154,50 @@ export class ArchMcpServer {
           return makeSuccessResponse(responseId, {
             contents: [content],
           });
+        }
+
+        case 'prompts/list': {
+          if (isNotification) return null;
+          if (!policy.runtime.promptsEnabled) {
+            return makeSuccessResponse(responseId, { prompts: [] });
+          }
+          return makeSuccessResponse(responseId, {
+            prompts: MCP_PROMPTS_DEFINITIONS,
+          });
+        }
+
+        case 'prompts/get': {
+          if (isNotification) return null;
+          if (!policy.runtime.promptsEnabled) {
+            return makeErrorResponse(
+              responseId,
+              JSON_RPC_ERROR.INVALID_REQUEST,
+              'MCP prompts are disabled in runtime configuration.',
+            );
+          }
+          const params = req.params ?? {};
+          const promptName = typeof params['name'] === 'string' ? params['name'] : '';
+          if (promptName === '') {
+            return makeErrorResponse(
+              responseId,
+              JSON_RPC_ERROR.INVALID_PARAMS,
+              'Missing required parameter: name',
+            );
+          }
+          const rawPromptArgs = isPlainObject(params['arguments']) ? params['arguments'] : {};
+          const stringArgs: Record<string, string> = {};
+          for (const [k, v] of Object.entries(rawPromptArgs)) {
+            if (typeof v === 'string') stringArgs[k] = v;
+          }
+          const rendered = renderBuiltinPrompt(promptName, stringArgs);
+          if (rendered === null) {
+            return makeErrorResponse(
+              responseId,
+              JSON_RPC_ERROR.INVALID_PARAMS,
+              `Unknown prompt: ${promptName}`,
+            );
+          }
+          return makeSuccessResponse(responseId, rendered);
         }
 
         default: {
@@ -2133,37 +2381,165 @@ export class ArchMcpServer {
     toolName: string,
     args: Record<string, unknown>,
   ): Promise<McpToolCallResult> {
-    // 统一 --readonly 访问控制：所有写工具与未暴露给 readonly 的工具一律在此硬拦截
-    const activeToolDefs = buildToolDefinitions(this.readOnly);
-    const activeDef = activeToolDefs.find((t) => t.name === toolName);
-    if (activeDef === undefined) {
-      const allToolDefs = buildToolDefinitions(false);
-      const existsInWriteMode = allToolDefs.some((t) => t.name === toolName);
-      if (existsInWriteMode && this.readOnly) {
-        return makeToolJsonResult(
-          { error: `Tool "${toolName}" is disabled in --readonly mode.` },
-          true,
-        );
-      }
-      return makeToolJsonResult({ error: `Unknown tool: ${toolName}` }, true);
+    const startedAt = Date.now();
+    const policy = this.getPolicy();
+    const toolMeta = getToolMeta(toolName);
+    const allToolDefs = buildToolDefinitions(false);
+    const toolDef = allToolDefs.find((t) => t.name === toolName);
+
+    let projectDesc: McpProjectDescriptor | null =
+      this.host.getCurrentProjectDescriptor?.() ?? null;
+    let targetHost: McpWorkspaceHost = this.host;
+
+    const recordAudit = (
+      status: 'ok' | 'error' | 'denied',
+      detail?: { summary?: string; error?: string },
+    ): void => {
+      const entry: McpAuditEntry = {
+        ts: Date.now(),
+        transport: this.transport,
+        projectId: projectDesc?.id ?? null,
+        projectName: projectDesc?.name ?? null,
+        tool: toolName,
+        risk: toolMeta?.risk ?? 'unknown',
+        status,
+        durationMs: Math.max(0, Date.now() - startedAt),
+      };
+      if (detail?.summary !== undefined) entry.summary = detail.summary;
+      if (detail?.error !== undefined) entry.error = detail.error;
+      this.emitAudit(entry);
+    };
+
+    if (toolDef === undefined) {
+      const errMsg = `Unknown tool: ${toolName}`;
+      recordAudit('error', { error: errMsg });
+      return makeToolJsonResult({ error: errMsg }, true);
     }
 
     // 统一运行时入参白名单校验：凡传入工具未声明的未知字段立即报错，绝不静默丢弃
-    const toolDef = activeDef;
     if (toolDef.inputSchema.additionalProperties === false) {
       const allowed = new Set(Object.keys(toolDef.inputSchema.properties));
       const unknown = findUnknownKeys(args, allowed);
       if (unknown.length > 0) {
-        return makeToolJsonResult(
-          {
-            error: `Unknown argument(s) for ${toolName}: ${unknown.join(', ')}. Allowed: ${Array.from(allowed).sort(compareAscii).join(', ')}`,
-          },
-          true,
-        );
+        const errMsg = `Unknown argument(s) for ${toolName}: ${unknown.join(', ')}. Allowed: ${Array.from(allowed).sort(compareAscii).join(', ')}`;
+        recordAudit('error', { error: errMsg });
+        return makeToolJsonResult({ error: errMsg }, true);
       }
     }
 
+    // 解析多项目 Hub 模式下的可选 `project` 参数
+    const projectSelector = readOptionalString(args, 'project')?.trim();
+    if (
+      projectSelector !== undefined &&
+      projectSelector !== '' &&
+      toolMeta?.globalScope !== true
+    ) {
+      if (this.host.resolveProjectHost === undefined) {
+        const errMsg = `Multi-project selector "project=${projectSelector}" is not supported by this single-workspace host.`;
+        recordAudit('error', { error: errMsg });
+        return makeToolJsonResult({ error: errMsg }, true);
+      }
+      const resolved = await this.host.resolveProjectHost(projectSelector);
+      if (resolved === null) {
+        const errMsg = `Project not found or unavailable: "${projectSelector}". Call arch_list_projects to inspect authorized projects.`;
+        recordAudit('denied', { error: errMsg });
+        return makeToolJsonResult({ error: errMsg }, true);
+      }
+      projectDesc = resolved.project;
+      targetHost = resolved.host;
+    }
+
+    // 统一策略与权限裁决（同时兼容传统 --readonly 标志）
+    const effectiveAccess =
+      toolMeta?.globalScope === true
+        ? this.getDefaultEffectiveAccess(policy)
+        : resolveEffectiveProjectAccess(
+            policy,
+            {
+              projectId: projectDesc?.id ?? null,
+              rootDir: projectDesc?.rootDir ?? null,
+            },
+            this.readOnly,
+          );
+
+    const decision = evaluateToolAccess(policy, toolName, effectiveAccess);
+    if (!decision.allowed) {
+      const reason =
+        decision.reason ??
+        (this.readOnly
+          ? `Tool "${toolName}" is disabled in --readonly mode.`
+          : `Tool "${toolName}" is denied by MCP policy.`);
+      recordAudit('denied', { error: reason });
+      return makeToolJsonResult(
+        {
+          error: reason,
+          code: 'MCP_POLICY_DENIED',
+          blockedBy: decision.blockedBy ?? 'permission_level',
+          effectivePermission: effectiveAccess.permission,
+        },
+        true,
+      );
+    }
+
+    // 剥离公共路由参数 `project`，避免干扰内部严格参数白名单检查
+    const cleanArgs: Record<string, unknown> = {};
+    for (const [k, v] of Object.entries(args)) {
+      if (k === 'project') continue;
+      cleanArgs[k] = v;
+    }
+
+    let result: McpToolCallResult;
+    try {
+      if (targetHost !== this.host) {
+        const scopedServer = new ArchMcpServer(targetHost, {
+          readOnly: effectiveAccess.permission === 'read_only' || this.readOnly,
+          policy,
+          transport: this.transport,
+          suppressAudit: true,
+        });
+        result = await scopedServer.dispatchToolDirect(toolName, cleanArgs);
+      } else {
+        result = await this.dispatchToolDirect(toolName, cleanArgs);
+      }
+    } catch (err) {
+      const msg = err instanceof Error ? err.message : String(err);
+      recordAudit('error', { error: msg });
+      return makeToolJsonResult({ error: msg }, true);
+    }
+
+    const bounded = this.enforceResponseSizeLimit(
+      result,
+      policy.runtime.maxResponseChars,
+    );
+    if (bounded.isError === true) {
+      let errSummary = 'Tool returned error';
+      try {
+        const parsed = JSON.parse(bounded.content[0]?.text ?? '{}') as Record<string, unknown>;
+        if (typeof parsed['error'] === 'string') errSummary = parsed['error'].slice(0, 200);
+      } catch {
+        // ignore
+      }
+      recordAudit('error', { error: errSummary });
+    } else {
+      recordAudit('ok', {
+        summary:
+          projectDesc !== null
+            ? `${toolName} @ ${projectDesc.name}`
+            : toolName,
+      });
+    }
+    return bounded;
+  }
+
+  private async dispatchToolDirect(
+    toolName: string,
+    args: Record<string, unknown>,
+  ): Promise<McpToolCallResult> {
     switch (toolName) {
+      case 'arch_list_projects':
+        return this.toolListProjects(args);
+      case 'arch_list_views':
+        return this.toolListViews(args);
       case 'arch_get_summary':
         return this.toolGetSummary();
       case 'arch_query_entities':
@@ -2184,10 +2560,14 @@ export class ArchMcpServer {
         return this.toolAnalyzeImpact(args);
       case 'arch_export_rfc':
         return this.toolExportRfc(args);
+      case 'arch_export_diagram':
+        return this.toolExportDiagram(args);
       case 'arch_pre_change_brief':
         return this.toolPreChangeBrief(args);
       case 'arch_check_rules':
         return this.toolCheckRules(args);
+      case 'arch_get_semantic_diff':
+        return this.toolGetSemanticDiff(args);
       case 'arch_upsert_entity':
         return this.toolUpsertEntity(args);
       case 'arch_upsert_relation':
@@ -2212,6 +2592,12 @@ export class ArchMcpServer {
         return this.toolReviewCandidates(args);
       case 'arch_auto_layout':
         return this.toolAutoLayout(args);
+      case 'arch_delete_entity':
+        return this.toolDeleteEntity(args);
+      case 'arch_delete_relation':
+        return this.toolDeleteRelation(args);
+      case 'arch_heal_workspace':
+        return this.toolHealWorkspace(args);
       default:
         return makeToolJsonResult(
           { error: `Unknown tool: ${toolName}` },
@@ -2268,7 +2654,10 @@ export class ArchMcpServer {
           tags: ent.tags ?? [],
         };
         if (includeMembers) {
-          record['members'] = ent.members ?? [];
+          record['members'] = maskMembersForPii(
+            ent.members,
+            this.getPolicy().runtime.maskSensitiveFields,
+          );
         }
         if (includeRelations) {
           record['outgoing'] = allRelations
@@ -2364,8 +2753,9 @@ export class ArchMcpServer {
       )
       .sort((a, b) => compareAscii(a.id, b.id));
 
+    const shouldMaskPii = this.getPolicy().runtime.maskSensitiveFields;
     return makeToolJsonResult({
-      entity,
+      entity: maskEntityForPii(entity, shouldMaskPii),
       ancestors,
       children,
       outgoingRelations: outgoing,
@@ -4006,6 +4396,482 @@ export class ArchMcpServer {
       modelOnly,
       dryRun: commit.dryRun,
       writtenFiles: commit.writtenFiles,
+      lint: commit.lint,
+    });
+  }
+
+  private async toolListProjects(args: Record<string, unknown>): Promise<McpToolCallResult> {
+    const policy = this.getPolicy();
+    const queryRaw = readOptionalString(args, 'query')?.trim().toLowerCase();
+
+    const candidates: McpProjectDescriptor[] = [];
+    if (this.host.listProjects !== undefined) {
+      candidates.push(...(await this.host.listProjects()));
+    } else {
+      const current = this.host.getCurrentProjectDescriptor?.() ?? null;
+      if (current !== null) {
+        candidates.push(current);
+      } else {
+        try {
+          const loaded = await this.host.loadWorkspaceFiles();
+          const { workspace } = deserializeWorkspaceWithDiagnostics(loaded.files);
+          candidates.push({
+            id: 'current_workspace',
+            name: workspace.config.name,
+            rootDir: loaded.rootDir,
+            entityCount: Object.keys(workspace.model.entities).length,
+            relationCount: Object.keys(workspace.model.relations).length,
+            viewCount: Object.keys(workspace.views).length,
+          });
+        } catch {
+          // Hub 无默认绑定工作区时返回空列表
+        }
+      }
+    }
+
+    const visibleProjects = candidates
+      .map((proj) => {
+        const access = resolveEffectiveProjectAccess(
+          policy,
+          { projectId: proj.id, rootDir: proj.rootDir },
+          this.readOnly,
+        );
+        return { proj, access };
+      })
+      .filter(({ proj, access }) => {
+        if (!access.visible || access.permission === 'deny') return false;
+        if (queryRaw !== undefined && queryRaw !== '') {
+          const hay = `${proj.id} ${proj.name} ${proj.rootDir}`.toLowerCase();
+          if (!hay.includes(queryRaw)) return false;
+        }
+        return true;
+      })
+      .sort((a, b) => compareAscii(a.proj.name, b.proj.name))
+      .map(({ proj, access }) => ({
+        id: proj.id,
+        name: proj.name,
+        rootDir: proj.rootDir,
+        effectivePermission: access.permission,
+        effectivePermissionLabel: formatPermissionLabel(access.permission),
+        permissionSource: access.source,
+        entityCount: proj.entityCount ?? null,
+        relationCount: proj.relationCount ?? null,
+        viewCount: proj.viewCount ?? null,
+      }));
+
+    return makeToolJsonResult({
+      count: visibleProjects.length,
+      globalPermission: policy.globalPermission,
+      projects: visibleProjects,
+    });
+  }
+
+  private async toolListViews(args: Record<string, unknown>): Promise<McpToolCallResult> {
+    const ctx = await this.loadContext();
+    const kindFilter = readOptionalString(args, 'kind')?.trim();
+    const includeNodes = readOptionalBoolean(args, 'includeNodes') ?? false;
+
+    const views = Object.values(ctx.workspace.views)
+      .filter((v) => kindFilter === undefined || kindFilter === '' || v.kind === kindFilter)
+      .sort((a, b) => compareAscii(a.id, b.id))
+      .map((v) => {
+        const item: Record<string, unknown> = {
+          id: v.id,
+          name: v.name,
+          kind: v.kind,
+          contextKind: resolveViewContextKind(ctx.workspace.model, v),
+          dataModelKind: v.kind === 'er' ? resolveDataModelKind(ctx.workspace.model, v) : null,
+          displayMode: v.displayMode ?? 'standard',
+          rootEntityId: v.rootEntityId ?? null,
+          defaultFlowId: v.defaultFlowId ?? null,
+          nodeCount: Object.keys(v.nodes).length,
+          groupCount: v.visualGroups?.length ?? 0,
+        };
+        if (includeNodes) {
+          item['nodes'] = Object.entries(v.nodes)
+            .sort(([a], [b]) => compareAscii(a, b))
+            .map(([entityId, pos]) => ({
+              entityId,
+              entityName: ctx.workspace.model.entities[entityId]?.name ?? null,
+              entityKind: ctx.workspace.model.entities[entityId]?.kind ?? null,
+              x: pos.x,
+              y: pos.y,
+              pinned: pos.pinned === true,
+              collapsed: pos.collapsed === true,
+            }));
+        }
+        return item;
+      });
+
+    return makeToolJsonResult({
+      count: views.length,
+      views,
+    });
+  }
+
+  private async toolGetSemanticDiff(args: Record<string, unknown>): Promise<McpToolCallResult> {
+    const baseRef = readOptionalString(args, 'baseRef')?.trim() || 'HEAD';
+    const includeMarkdown = readOptionalBoolean(args, 'includeMarkdown') ?? true;
+
+    if (this.host.loadGitRefFiles === undefined) {
+      return makeToolJsonResult(
+        { error: 'Current MCP host does not support Git baseline loading for semantic diff.' },
+        true,
+      );
+    }
+
+    const baseFiles = await this.host.loadGitRefFiles(baseRef);
+    if (baseFiles === null) {
+      return makeToolJsonResult(
+        { error: `Failed to load .arch/ files at Git ref "${baseRef}" (not a Git repo or ref not found).` },
+        true,
+      );
+    }
+
+    const ctx = await this.loadContext();
+    const { workspace: baseWorkspace } = deserializeWorkspaceWithDiagnostics(baseFiles);
+    const report = computeSemanticDiff(baseWorkspace, ctx.workspace);
+
+    return makeToolJsonResult({
+      baseRef,
+      hasChanges: report.hasChanges,
+      summary: report.summary,
+      diff: report,
+      markdown: includeMarkdown ? formatSemanticDiffMarkdown(report, baseRef) : undefined,
+    });
+  }
+
+  private async toolExportDiagram(args: Record<string, unknown>): Promise<McpToolCallResult> {
+    const viewId = readOptionalString(args, 'viewId')?.trim() ?? '';
+    if (viewId === '') {
+      return makeToolJsonResult({ error: 'viewId is required' }, true);
+    }
+    const format = readOptionalString(args, 'format')?.trim() || 'mermaid';
+    if (format !== 'mermaid' && format !== 'svg') {
+      return makeToolJsonResult({ error: 'format must be "mermaid" or "svg"' }, true);
+    }
+    const themeRaw = readOptionalString(args, 'theme')?.trim() || 'light';
+    if (themeRaw !== 'light' && themeRaw !== 'dark') {
+      return makeToolJsonResult({ error: 'theme must be "light" or "dark"' }, true);
+    }
+    const directionRaw = readOptionalString(args, 'direction')?.trim() || 'LR';
+    if (directionRaw !== 'LR' && directionRaw !== 'TD') {
+      return makeToolJsonResult({ error: 'direction must be "LR" or "TD"' }, true);
+    }
+    const envId = readOptionalString(args, 'env')?.trim();
+
+    const ctx = await this.loadContext();
+    const view = ctx.workspace.views[viewId];
+    if (view === undefined) {
+      return makeToolJsonResult(
+        {
+          error: `Unknown viewId "${viewId}". Available: ${Object.keys(ctx.workspace.views).sort(compareAscii).join(', ')}`,
+        },
+        true,
+      );
+    }
+
+    if (format === 'mermaid') {
+      const exported = generateViewMermaid(ctx.workspace, viewId, {
+        direction: directionRaw,
+        ...(envId !== undefined && envId !== '' ? { activeEnvOverlayId: envId } : {}),
+      });
+      return makeToolJsonResult({
+        viewId,
+        viewName: view.name,
+        format: 'mermaid',
+        diagramType: exported.diagramType,
+        code: exported.code,
+      });
+    }
+
+    const exportedSvg = generateStandaloneSvg(ctx.workspace, viewId, themeRaw, {
+      ...(envId !== undefined && envId !== '' ? { activeEnvOverlayId: envId } : {}),
+    });
+    return makeToolJsonResult({
+      viewId,
+      viewName: view.name,
+      format: 'svg',
+      theme: themeRaw,
+      width: exportedSvg.width,
+      height: exportedSvg.height,
+      svg: exportedSvg.svg,
+    });
+  }
+
+  private async toolDeleteEntity(args: Record<string, unknown>): Promise<McpToolCallResult> {
+    const entityId = readOptionalString(args, 'entityId')?.trim() ?? '';
+    if (entityId === '') {
+      return makeToolJsonResult({ error: 'entityId is required' }, true);
+    }
+    const cascade = readOptionalBoolean(args, 'cascade') ?? false;
+    const dryRun = readOptionalBoolean(args, 'dryRun') ?? false;
+
+    const ctx = await this.loadContext();
+    const target = ctx.workspace.model.entities[entityId];
+    if (target === undefined) {
+      return makeToolJsonResult({ error: `Entity not found: ${entityId}` }, true);
+    }
+
+    const childIds = Object.values(ctx.workspace.model.entities)
+      .filter((e) => e.parentId === entityId)
+      .map((e) => e.id)
+      .sort(compareAscii);
+    const incidentRelationIds = Object.values(ctx.workspace.model.relations)
+      .filter((r) => r.source.entityId === entityId || r.target.entityId === entityId)
+      .map((r) => r.id)
+      .sort(compareAscii);
+    const impactedFlowIds = Object.values(ctx.workspace.model.flows)
+      .filter(
+        (f) =>
+          f.entryPoint?.entityId === entityId ||
+          f.steps.some((s) => incidentRelationIds.includes(s.relationId)),
+      )
+      .map((f) => f.id)
+      .sort(compareAscii);
+    const impactedViewIds = Object.values(ctx.workspace.views)
+      .filter(
+        (v) =>
+          v.nodes[entityId] !== undefined ||
+          v.rootEntityId === entityId ||
+          (v.lifelineOrder?.includes(entityId) ?? false),
+      )
+      .map((v) => v.id)
+      .sort(compareAscii);
+
+    if (
+      !cascade &&
+      (childIds.length > 0 || incidentRelationIds.length > 0 || impactedFlowIds.length > 0)
+    ) {
+      return makeToolJsonResult(
+        {
+          error: `Entity "${entityId}" still has dependent children/relations/flows. Inspect impact below and pass cascade: true (recommended with dryRun: true first) to confirm deletion.`,
+          entityId,
+          impact: {
+            childIds,
+            incidentRelationIds,
+            impactedFlowIds,
+            impactedViewIds,
+          },
+        },
+        true,
+      );
+    }
+
+    const nextWorkspace = structuredClone(ctx.workspace);
+    delete nextWorkspace.model.entities[entityId];
+
+    // 清理子实体 parentId
+    for (const cid of childIds) {
+      const child = nextWorkspace.model.entities[cid];
+      if (child !== undefined) delete child.parentId;
+    }
+
+    // 清理关联关系
+    const incidentSet = new Set(incidentRelationIds);
+    for (const rid of incidentRelationIds) {
+      delete nextWorkspace.model.relations[rid];
+    }
+
+    // 清理链路中引用已删关系的步骤与入口绑定
+    for (const flow of Object.values(nextWorkspace.model.flows)) {
+      if (flow.entryPoint?.entityId === entityId) {
+        delete flow.entryPoint;
+      }
+      if (flow.steps.some((s) => incidentSet.has(s.relationId))) {
+        flow.steps = flow.steps
+          .filter((s) => !incidentSet.has(s.relationId))
+          .map((s, idx) => ({ ...s, order: idx + 1 }));
+      }
+    }
+
+    // 清理 ADR 关联
+    if (nextWorkspace.model.adrs !== undefined) {
+      for (const adr of Object.values(nextWorkspace.model.adrs)) {
+        if (adr.entityIds !== undefined) {
+          adr.entityIds = adr.entityIds.filter((id) => id !== entityId);
+        }
+        if (adr.relationIds !== undefined) {
+          adr.relationIds = adr.relationIds.filter((id) => !incidentSet.has(id));
+        }
+      }
+    }
+
+    // 清理视图节点、边投影与钻取绑定
+    for (const view of Object.values(nextWorkspace.views)) {
+      delete view.nodes[entityId];
+      if (view.rootEntityId === entityId) delete view.rootEntityId;
+      if (view.lifelineOrder !== undefined) {
+        view.lifelineOrder = view.lifelineOrder.filter((id) => id !== entityId);
+      }
+      if (view.edges !== undefined) {
+        for (const rid of incidentRelationIds) {
+          delete view.edges[rid];
+        }
+      }
+      if (view.modeLayouts !== undefined) {
+        for (const snap of Object.values(view.modeLayouts)) {
+          if (snap === undefined) continue;
+          delete snap.nodes[entityId];
+          if (snap.edges !== undefined) {
+            for (const rid of incidentRelationIds) {
+              delete snap.edges[rid];
+            }
+          }
+        }
+      }
+    }
+
+    const commit = await this.commitWorkspaceMutation(ctx, nextWorkspace, {
+      dryRun,
+      modelOnly: false,
+    });
+    if (!commit.ok) {
+      return makeToolJsonResult(
+        {
+          error: 'Delete blocked by Hard Validation Errors (zero files modified)',
+          lint: commit.lint,
+        },
+        true,
+      );
+    }
+
+    return makeToolJsonResult({
+      deletedEntityId: entityId,
+      cascade,
+      dryRun: commit.dryRun,
+      impact: {
+        clearedChildParentIds: childIds,
+        removedRelationIds: incidentRelationIds,
+        updatedFlowIds: impactedFlowIds,
+        updatedViewIds: impactedViewIds,
+      },
+      writtenFiles: commit.writtenFiles,
+      diffs: commit.diffs,
+      lint: commit.lint,
+    });
+  }
+
+  private async toolDeleteRelation(args: Record<string, unknown>): Promise<McpToolCallResult> {
+    const relationId = readOptionalString(args, 'relationId')?.trim() ?? '';
+    if (relationId === '') {
+      return makeToolJsonResult({ error: 'relationId is required' }, true);
+    }
+    const cascade = readOptionalBoolean(args, 'cascade') ?? false;
+    const dryRun = readOptionalBoolean(args, 'dryRun') ?? false;
+
+    const ctx = await this.loadContext();
+    if (ctx.workspace.model.relations[relationId] === undefined) {
+      return makeToolJsonResult({ error: `Relation not found: ${relationId}` }, true);
+    }
+
+    const impactedFlowIds = Object.values(ctx.workspace.model.flows)
+      .filter((f) => f.steps.some((s) => s.relationId === relationId))
+      .map((f) => f.id)
+      .sort(compareAscii);
+
+    if (!cascade && impactedFlowIds.length > 0) {
+      return makeToolJsonResult(
+        {
+          error: `Relation "${relationId}" is referenced by business flow(s): ${impactedFlowIds.join(', ')}. Pass cascade: true to prune those flow steps.`,
+          relationId,
+          impactedFlowIds,
+        },
+        true,
+      );
+    }
+
+    const nextWorkspace = structuredClone(ctx.workspace);
+    delete nextWorkspace.model.relations[relationId];
+
+    for (const flow of Object.values(nextWorkspace.model.flows)) {
+      if (flow.steps.some((s) => s.relationId === relationId)) {
+        flow.steps = flow.steps
+          .filter((s) => s.relationId !== relationId)
+          .map((s, idx) => ({ ...s, order: idx + 1 }));
+      }
+    }
+    if (nextWorkspace.model.adrs !== undefined) {
+      for (const adr of Object.values(nextWorkspace.model.adrs)) {
+        if (adr.relationIds !== undefined) {
+          adr.relationIds = adr.relationIds.filter((id) => id !== relationId);
+        }
+      }
+    }
+    let touchedViews = false;
+    for (const view of Object.values(nextWorkspace.views)) {
+      if (view.edges?.[relationId] !== undefined) {
+        delete view.edges[relationId];
+        touchedViews = true;
+      }
+    }
+
+    const commit = await this.commitWorkspaceMutation(ctx, nextWorkspace, {
+      dryRun,
+      modelOnly: !touchedViews,
+    });
+    if (!commit.ok) {
+      return makeToolJsonResult(
+        {
+          error: 'Delete blocked by Hard Validation Errors (zero files modified)',
+          lint: commit.lint,
+        },
+        true,
+      );
+    }
+
+    return makeToolJsonResult({
+      deletedRelationId: relationId,
+      cascade,
+      dryRun: commit.dryRun,
+      updatedFlowIds: impactedFlowIds,
+      writtenFiles: commit.writtenFiles,
+      diffs: commit.diffs,
+      lint: commit.lint,
+    });
+  }
+
+  private async toolHealWorkspace(args: Record<string, unknown>): Promise<McpToolCallResult> {
+    // 默认 dryRun: true，防止 AI 未经预览直接大面积清理
+    const dryRun = readOptionalBoolean(args, 'dryRun') ?? true;
+    const ctx = await this.loadContext();
+    const healed = healWorkspace(ctx.workspace, {
+      rawEntityFileSource: ctx.rawEntityFileSource,
+    });
+
+    if (healed.fixedCount === 0) {
+      return makeToolJsonResult({
+        dryRun,
+        fixedCount: 0,
+        fixedSummary: [],
+        writtenFiles: [],
+        lint: {
+          errorCount: ctx.report.errors.length,
+          warningCount: ctx.report.warnings.length,
+        },
+      });
+    }
+
+    const commit = await this.commitWorkspaceMutation(ctx, healed.workspace, {
+      dryRun,
+      modelOnly: false,
+    });
+    if (!commit.ok) {
+      return makeToolJsonResult(
+        {
+          error: 'Heal blocked by Hard Validation Errors (zero files modified)',
+          lint: commit.lint,
+        },
+        true,
+      );
+    }
+
+    return makeToolJsonResult({
+      dryRun: commit.dryRun,
+      fixedCount: healed.fixedCount,
+      fixedSummary: healed.fixedSummary,
+      writtenFiles: commit.writtenFiles,
+      diffs: commit.diffs,
       lint: commit.lint,
     });
   }

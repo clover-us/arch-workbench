@@ -1,11 +1,17 @@
 import fs from 'node:fs';
 import path from 'node:path';
+import { loadArchFilesFromGitRef } from '../cli/gitLoader';
 import { matchGlobPath } from '../core/engine/staging';
 import {
   deserializeWorkspaceWithDiagnostics,
 } from '../core/engine/serializer';
 import { validateWorkspace } from '../core/engine/validator';
-import type { McpWorkspaceHost } from '../core/mcp/protocol';
+import {
+  normalizeMcpPath,
+  resolveEffectiveProjectAccess,
+  type McpPolicyConfig,
+} from '../core/mcp/policyEngine';
+import type { McpProjectDescriptor, McpWorkspaceHost } from '../core/mcp/protocol';
 import { normalizeArchRelativePath } from '../core/storage/nativeFs';
 import { WriteJournal } from '../core/storage/writeJournal';
 
@@ -268,6 +274,20 @@ export class NodeMcpWorkspaceHost implements McpWorkspaceHost {
 
   public getRepoRoot(): string {
     return this.repoRoot;
+  }
+
+  public getCurrentProjectDescriptor(): McpProjectDescriptor {
+    const fallbackName = path.basename(this.repoRoot) || 'Arch Workspace';
+    return {
+      id: normalizeMcpPath(this.repoRoot),
+      name: readWorkspaceNameQuick(this.archDir, fallbackName),
+      rootDir: this.repoRoot,
+      archDir: this.archDir,
+    };
+  }
+
+  public async loadGitRefFiles(gitRef: string): Promise<Record<string, string> | null> {
+    return loadArchFilesFromGitRef(this.repoRoot, gitRef);
   }
 
   public async loadWorkspaceFiles(): Promise<{
@@ -574,5 +594,190 @@ export class NodeMcpWorkspaceHost implements McpWorkspaceHost {
 
     walk(this.repoRoot, 0);
     return out.sort();
+  }
+}
+
+/**
+ * 多项目 Hub 宿主（用于全局 MCP stdio / 本地 HTTP 服务）：
+ * - 基于 `~/.arch-workbench/mcp-policy.json` 动态列举并解析已授权本地项目；
+ * - 可选绑定一个 defaultWorkspaceDir（单仓库模式兼容），同时允许跨项目传入 `project` 参数切换；
+ * - 未指定 `project` 时若仅存在 1 个可见项目则自动命中，否则提示 AI 先调用 `arch_list_projects`。
+ */
+export class MultiProjectMcpWorkspaceHost implements McpWorkspaceHost {
+  private readonly defaultHost: NodeMcpWorkspaceHost | null;
+  private readonly policyProvider: () => McpPolicyConfig;
+  private readonly readOnlyCeiling: boolean;
+
+  constructor(options: {
+    defaultWorkspaceDir?: string;
+    policyProvider: () => McpPolicyConfig;
+    readOnlyCeiling?: boolean;
+  }) {
+    this.policyProvider = options.policyProvider;
+    this.readOnlyCeiling = options.readOnlyCeiling === true;
+    if (
+      options.defaultWorkspaceDir !== undefined &&
+      options.defaultWorkspaceDir.trim() !== ''
+    ) {
+      this.defaultHost = new NodeMcpWorkspaceHost(options.defaultWorkspaceDir);
+    } else {
+      this.defaultHost = null;
+    }
+  }
+
+  public getCurrentProjectDescriptor(): McpProjectDescriptor | null {
+    if (this.defaultHost === null) return null;
+    const base = this.defaultHost.getCurrentProjectDescriptor();
+    const policy = this.policyProvider();
+    const normRoot = normalizeMcpPath(base.rootDir);
+    for (const rule of Object.values(policy.projects)) {
+      if (normalizeMcpPath(rule.rootDir) === normRoot) {
+        return {
+          ...base,
+          id: rule.id,
+          name: rule.name || base.name,
+        };
+      }
+    }
+    return base;
+  }
+
+  public async listProjects(): Promise<McpProjectDescriptor[]> {
+    const policy = this.policyProvider();
+    const out: McpProjectDescriptor[] = [];
+    const seenPaths = new Set<string>();
+
+    for (const rule of Object.values(policy.projects)) {
+      const norm = normalizeMcpPath(rule.rootDir);
+      if (seenPaths.has(norm)) continue;
+      seenPaths.add(norm);
+      try {
+        const resolved = resolveArchWorkspace(rule.rootDir);
+        out.push({
+          id: rule.id,
+          name: rule.name || readWorkspaceNameQuick(resolved.archDir, path.basename(resolved.repoRoot)),
+          rootDir: resolved.repoRoot,
+          archDir: resolved.archDir,
+        });
+      } catch {
+        // 磁盘路径暂不可达或未初始化 .arch/ 时仍保留在清单外，避免 AI 选中无效目录
+      }
+    }
+
+    if (this.defaultHost !== null) {
+      const desc = this.getCurrentProjectDescriptor();
+      if (desc !== null && !seenPaths.has(normalizeMcpPath(desc.rootDir))) {
+        out.push(desc);
+      }
+    }
+    return out;
+  }
+
+  public async resolveProjectHost(
+    projectSelector: string,
+  ): Promise<{ project: McpProjectDescriptor; host: McpWorkspaceHost } | null> {
+    const trimmed = projectSelector.trim();
+    if (trimmed === '') return null;
+    const lower = trimmed.toLowerCase();
+    const normSelector = normalizeMcpPath(trimmed);
+
+    const projects = await this.listProjects();
+    for (const proj of projects) {
+      if (
+        proj.id === trimmed ||
+        proj.name.toLowerCase() === lower ||
+        normalizeMcpPath(proj.rootDir) === normSelector
+      ) {
+        try {
+          const host = new NodeMcpWorkspaceHost(proj.rootDir);
+          return { project: proj, host };
+        } catch {
+          return null;
+        }
+      }
+    }
+
+    // 兼容按绝对路径直接指定未登记仓库（仍受 policyEngine 的 unknownProjectPolicy 管控）
+    if (path.isAbsolute(trimmed) && fs.existsSync(trimmed)) {
+      try {
+        const host = new NodeMcpWorkspaceHost(trimmed);
+        return { project: host.getCurrentProjectDescriptor(), host };
+      } catch {
+        return null;
+      }
+    }
+    return null;
+  }
+
+  private async resolveDefaultHostOrThrow(): Promise<NodeMcpWorkspaceHost> {
+    if (this.defaultHost !== null) {
+      return this.defaultHost;
+    }
+    const policy = this.policyProvider();
+    const projects = await this.listProjects();
+    const visible = projects.filter((proj) => {
+      const eff = resolveEffectiveProjectAccess(
+        policy,
+        { projectId: proj.id, rootDir: proj.rootDir },
+        this.readOnlyCeiling,
+      );
+      return eff.visible && eff.permission !== 'deny';
+    });
+    if (visible.length === 1 && visible[0] !== undefined) {
+      return new NodeMcpWorkspaceHost(visible[0].rootDir);
+    }
+    if (visible.length === 0) {
+      throw new Error(
+        '当前处于多项目 MCP Hub 模式，但暂无已授权的本地项目。请在 Arch Workbench「设置 → MCP Server → 权限管理」中添加或开启可见项目，或使用 --workspace 指定目录。',
+      );
+    }
+    const names = visible.map((p) => `${p.id} (${p.name})`).join(', ');
+    throw new Error(
+      `当前存在 ${visible.length} 个已授权项目，请在工具参数中传入 project 字段（可选：${names}），或先调用 arch_list_projects 查看详情。`,
+    );
+  }
+
+  public async loadWorkspaceFiles(): Promise<{
+    rootDir: string;
+    files: Record<string, string>;
+  }> {
+    const host = await this.resolveDefaultHostOrThrow();
+    return host.loadWorkspaceFiles();
+  }
+
+  public async writeWorkspaceFileAtomic(
+    relativePath: string,
+    content: string,
+  ): Promise<void> {
+    const host = await this.resolveDefaultHostOrThrow();
+    return host.writeWorkspaceFileAtomic(relativePath, content);
+  }
+
+  public async deleteWorkspaceFile(relativePath: string): Promise<void> {
+    const host = await this.resolveDefaultHostOrThrow();
+    return host.deleteWorkspaceFile(relativePath);
+  }
+
+  public async commitWorkspaceChanges(
+    writes: ReadonlyArray<{ relativePath: string; content: string }>,
+    deletes?: ReadonlyArray<string>,
+  ): Promise<void> {
+    const host = await this.resolveDefaultHostOrThrow();
+    return host.commitWorkspaceChanges(writes, deletes);
+  }
+
+  public async readRepoFile(repoRelativePath: string): Promise<string | null> {
+    const host = await this.resolveDefaultHostOrThrow();
+    return host.readRepoFile(repoRelativePath);
+  }
+
+  public async listRepoFiles(): Promise<string[]> {
+    const host = await this.resolveDefaultHostOrThrow();
+    return host.listRepoFiles();
+  }
+
+  public async loadGitRefFiles(gitRef: string): Promise<Record<string, string> | null> {
+    const host = await this.resolveDefaultHostOrThrow();
+    return host.loadGitRefFiles(gitRef);
   }
 }

@@ -77,6 +77,7 @@ import { getZoomFactorForSensitivity } from '../../utils/appPreferences';
 import { isImeComposing } from '../../utils/ime';
 import { CanvasMinimap } from './CanvasMinimap';
 import { EdgeLayer, type EdgeDragPreview } from './EdgeLayer';
+import { EmptyCanvasOnboarding } from './EmptyCanvasOnboarding';
 import { EntityCard, type CardPortSide } from './EntityCard';
 import {
   DND_COMPONENT_PRESET_MIME,
@@ -3962,6 +3963,17 @@ export function ArchCanvas({ onFitViewRef, onStatsChange }: ArchCanvasProps) {
           </div>
         );
       })()}
+
+      {/* 空白项目 3 步快速 Onboarding 引导（仅当整个工作区尚未建模且非 L3 边界下钻视图时呈现） */}
+      <EmptyCanvasOnboarding
+        visible={
+          projection.visibleNodeIds.length === 0 &&
+          Object.keys(workspace.model.entities).length === 0 &&
+          activeView.rootEntityId === undefined &&
+          !zenMode &&
+          !visualDiff.active
+        }
+      />
 
       {/* Routing X-Ray 开启时左下角浮现的实时调参微卡 */}
       <RoutingXRayTunerCard

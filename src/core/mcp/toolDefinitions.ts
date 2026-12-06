@@ -4,8 +4,74 @@
 // ============================================================================
 
 import type { McpResourceDefinition, McpToolDefinition } from './protocol';
+import {
+  evaluateToolAccess,
+  type EffectiveProjectAccess,
+  type McpPolicyConfig,
+} from './policyEngine';
+import { getToolMeta } from './toolCatalog';
+
+const PROJECT_SELECTOR_SCHEMA: Record<string, unknown> = {
+  type: 'string',
+  description:
+    'Optional project selector (registered project id, name, or local directory path) for multi-project Hub mode. Omit when bound to a single --workspace.',
+};
+
+function attachProjectProperty(tools: McpToolDefinition[]): McpToolDefinition[] {
+  return tools.map((tool) => {
+    const meta = getToolMeta(tool.name);
+    if (meta?.globalScope === true) return tool;
+    if (tool.inputSchema.properties['project'] !== undefined) return tool;
+    return {
+      ...tool,
+      inputSchema: {
+        ...tool.inputSchema,
+        properties: {
+          ...tool.inputSchema.properties,
+          project: PROJECT_SELECTOR_SCHEMA,
+        },
+      },
+    };
+  });
+}
+
 export function buildToolDefinitions(readOnly: boolean): McpToolDefinition[] {
   const readTools: McpToolDefinition[] = [
+    {
+      name: 'arch_list_projects',
+      description:
+        'List all local Arch Workbench projects visible and authorized for MCP access, including project IDs, root directories, effective permission levels, and topology metrics.',
+      inputSchema: {
+        type: 'object',
+        properties: {
+          query: {
+            type: 'string',
+            description: 'Optional case-insensitive substring matching project id, name, or rootDir.',
+          },
+        },
+        additionalProperties: false,
+      },
+    },
+    {
+      name: 'arch_list_views',
+      description:
+        'List all canvas views (.arch/views/*.view.yaml) with kind, dataModelKind, displayMode, rootEntityId, defaultFlowId, and projected node IDs.',
+      inputSchema: {
+        type: 'object',
+        properties: {
+          kind: {
+            type: 'string',
+            enum: ['architecture', 'er', 'flow'],
+            description: 'Optional filter by view kind.',
+          },
+          includeNodes: {
+            type: 'boolean',
+            description: 'Include projected entity IDs and coordinates per view (default: false).',
+          },
+        },
+        additionalProperties: false,
+      },
+    },
     {
       name: 'arch_get_summary',
       description:
@@ -312,10 +378,64 @@ export function buildToolDefinitions(readOnly: boolean): McpToolDefinition[] {
         additionalProperties: false,
       },
     },
+    {
+      name: 'arch_get_semantic_diff',
+      description:
+        'Compute a semantic architecture diff comparing the current .arch/ workspace against a Git ref baseline (default: HEAD): reports added/removed/modified entities, columns/endpoints, relations, flows, ADRs, overlays, and views, with optional PR-ready Markdown.',
+      inputSchema: {
+        type: 'object',
+        properties: {
+          baseRef: {
+            type: 'string',
+            description: 'Git ref baseline to compare against (default: HEAD).',
+          },
+          includeMarkdown: {
+            type: 'boolean',
+            description: 'Include formatted Markdown diff report ready for PR comments (default: true).',
+          },
+        },
+        additionalProperties: false,
+      },
+    },
+    {
+      name: 'arch_export_diagram',
+      description:
+        'Deterministically export a specific view (architecture, ER, or sequence flow) as Mermaid source code or standalone SVG vector XML directly from SSOT.',
+      inputSchema: {
+        type: 'object',
+        properties: {
+          viewId: {
+            type: 'string',
+            description: 'Target View.id to export.',
+          },
+          format: {
+            type: 'string',
+            enum: ['mermaid', 'svg'],
+            description: 'Output format: mermaid (default) or svg.',
+          },
+          theme: {
+            type: 'string',
+            enum: ['light', 'dark'],
+            description: 'SVG theme when format="svg" (default: light).',
+          },
+          direction: {
+            type: 'string',
+            enum: ['LR', 'TD'],
+            description: 'Mermaid flowchart direction when format="mermaid" (default: LR).',
+          },
+          env: {
+            type: 'string',
+            description: 'Optional environment overlay ID to apply before exporting.',
+          },
+        },
+        required: ['viewId'],
+        additionalProperties: false,
+      },
+    },
   ];
 
   if (readOnly) {
-    return readTools;
+    return attachProjectProperty(readTools);
   }
 
   const writeTools: McpToolDefinition[] = [
@@ -921,7 +1041,93 @@ export function buildToolDefinitions(readOnly: boolean): McpToolDefinition[] {
     },
   };
 
-  return [...readTools, scanTool, ...writeTools];
+  const highRiskTools: McpToolDefinition[] = [
+    {
+      name: 'arch_delete_entity',
+      description:
+        '[HIGH RISK] Delete a semantic entity from .arch/model/. By default (cascade=false), refuses deletion if the entity still has child entities, incident relations, or flow references; pass cascade=true to cleanly prune dependent relations, flow steps, ADR links, and view projections. Supports dryRun preview.',
+      inputSchema: {
+        type: 'object',
+        properties: {
+          entityId: {
+            type: 'string',
+            description: 'Exact Entity.id to delete.',
+          },
+          cascade: {
+            type: 'boolean',
+            description: 'If true, also remove incident relations, view projections, and clear child parentId (default: false).',
+          },
+          dryRun: {
+            type: 'boolean',
+            description: 'If true, preview impacted relations/views/flows and YAML diff without writing (default: false).',
+          },
+        },
+        required: ['entityId'],
+        additionalProperties: false,
+      },
+    },
+    {
+      name: 'arch_delete_relation',
+      description:
+        '[HIGH RISK] Delete a semantic relation from .arch/model/relations.yaml. By default (cascade=false), refuses deletion if referenced by any FlowStep; pass cascade=true to also prune referencing flow steps and view edge projections. Supports dryRun preview.',
+      inputSchema: {
+        type: 'object',
+        properties: {
+          relationId: {
+            type: 'string',
+            description: 'Exact Relation.id to delete.',
+          },
+          cascade: {
+            type: 'boolean',
+            description: 'If true, also remove referencing flow steps, ADR relation links, and view edge projections (default: false).',
+          },
+          dryRun: {
+            type: 'boolean',
+            description: 'If true, preview impacted flows and YAML diff without writing (default: false).',
+          },
+        },
+        required: ['relationId'],
+        additionalProperties: false,
+      },
+    },
+    {
+      name: 'arch_heal_workspace',
+      description:
+        '[HIGH RISK] Run deterministic workspace self-healing (healWorkspace) to prune dangling references (W_DANGLING_*) and normalize misplaced entity partitions (W_PARTITION_MISMATCH). Supports dryRun preview.',
+      inputSchema: {
+        type: 'object',
+        properties: {
+          dryRun: {
+            type: 'boolean',
+            description: 'If true, preview healing actions and YAML diff without writing to disk (default: true).',
+          },
+        },
+        additionalProperties: false,
+      },
+    },
+  ];
+
+  return attachProjectProperty([...readTools, scanTool, ...writeTools, ...highRiskTools]);
+}
+
+export function buildPolicyFilteredToolDefinitions(
+  policy: McpPolicyConfig,
+  effectiveAccess: EffectiveProjectAccess,
+): McpToolDefinition[] {
+  const all = buildToolDefinitions(false);
+  return all
+    .filter((def) => evaluateToolAccess(policy, def.name, effectiveAccess).allowed)
+    .map((def) => {
+      if (!policy.runtime.preferDryRunHint) return def;
+      const meta = getToolMeta(def.name);
+      if (meta?.supportsDryRun === true && !def.description.includes('[Tip:')) {
+        return {
+          ...def,
+          description: `${def.description} [Tip: Prefer dryRun=true first to preview diffs before committing.]`,
+        };
+      }
+      return def;
+    });
 }
 
 export const RESOURCE_DEFINITIONS: McpResourceDefinition[] = [

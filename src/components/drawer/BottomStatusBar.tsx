@@ -24,6 +24,7 @@ export function BottomStatusBar({ stats }: BottomStatusBarProps) {
   const fileStatuses = useWorkspaceStore((s) => s.fileStatuses);
   const validationReport = useWorkspaceStore((s) => s.validationReport);
   const lastPersistError = useWorkspaceStore((s) => s.lastPersistError);
+  const lastExternalReloadNotice = useWorkspaceStore((s) => s.lastExternalReloadNotice);
   const driftReport = useWorkspaceStore((s) => s.driftReport);
   const drawerOpen = useWorkspaceStore((s) => s.drawerOpen);
   const drawerTab = useWorkspaceStore((s) => s.drawerTab);
@@ -252,6 +253,17 @@ export function BottomStatusBar({ stats }: BottomStatusBarProps) {
             </>
           )}
         </button>
+
+        {lastExternalReloadNotice !== null && (
+          <span
+            data-testid="external-reload-badge"
+            className="hidden max-w-[240px] shrink-0 items-center gap-1 truncate rounded bg-sky-500/15 px-1.5 py-0.5 text-[10px] font-medium leading-none text-sky-400 xl:inline-flex"
+            title={lastExternalReloadNotice.message}
+          >
+            <span className="h-1.5 w-1.5 shrink-0 rounded-full bg-sky-400" />
+            <span className="truncate">{lastExternalReloadNotice.message}</span>
+          </span>
+        )}
       </div>
 
       {/* 右侧：抽屉页签快捷入口 */}

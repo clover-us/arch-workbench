@@ -222,6 +222,126 @@ impl FsEngine {
         None
     }
 
+    /// 返回推荐的全局默认工作空间根目录（Windows: %USERPROFILE%\Documents\ArchWorkbench，macOS/Linux: ~/Documents/ArchWorkbench）
+    pub fn recommended_workspace_root() -> Option<String> {
+        let home = std::env::var_os("USERPROFILE")
+            .or_else(|| std::env::var_os("HOME"))
+            .map(PathBuf::from)?;
+        let docs = home.join("Documents");
+        let root = if docs.is_dir() {
+            docs.join("ArchWorkbench")
+        } else {
+            home.join("ArchWorkbench")
+        };
+        Some(strip_verbatim_prefix(&root).to_string_lossy().to_string())
+    }
+
+    /// 将任意项目名规整为安全的跨平台文件夹名（保留中英文与数字，去除路径分隔与 Windows 保留字符）
+    pub fn sanitize_project_folder_name(raw: &str) -> String {
+        let mut out = String::new();
+        let mut prev_sep = false;
+        for ch in raw.trim().chars() {
+            let forbidden = matches!(
+                ch,
+                '<' | '>' | ':' | '"' | '/' | '\\' | '|' | '?' | '*' | '\0'
+            ) || ch.is_control();
+            if forbidden || ch.is_whitespace() {
+                if !out.is_empty() && !prev_sep {
+                    out.push('-');
+                    prev_sep = true;
+                }
+            } else {
+                out.push(ch);
+                prev_sep = false;
+            }
+        }
+        let cleaned = out.trim_matches(|c: char| c == '-' || c == '.' || c == ' ');
+        if cleaned.is_empty() {
+            return "arch-project".to_string();
+        }
+        let upper = cleaned.to_ascii_uppercase();
+        let reserved_win = matches!(
+            upper.as_str(),
+            "CON"
+                | "PRN"
+                | "AUX"
+                | "NUL"
+                | "COM1"
+                | "COM2"
+                | "COM3"
+                | "COM4"
+                | "COM5"
+                | "COM6"
+                | "COM7"
+                | "COM8"
+                | "COM9"
+                | "LPT1"
+                | "LPT2"
+                | "LPT3"
+                | "LPT4"
+                | "LPT5"
+                | "LPT6"
+                | "LPT7"
+                | "LPT8"
+                | "LPT9"
+        );
+        let truncated: String = cleaned.chars().take(64).collect();
+        if reserved_win {
+            format!("proj-{truncated}")
+        } else {
+            truncated
+        }
+    }
+
+    /// 校验并按需创建默认工作空间根目录
+    pub fn ensure_workspace_root(workspace_root: &str) -> Result<String, String> {
+        let trimmed = workspace_root.trim();
+        if trimmed.is_empty() || trimmed.contains('\0') {
+            return Err("默认工作空间路径不能为空".to_string());
+        }
+        let path = PathBuf::from(trimmed);
+        if !path.is_absolute() {
+            return Err("默认工作空间路径必须为绝对路径".to_string());
+        }
+        if path
+            .components()
+            .any(|c| matches!(c, Component::ParentDir))
+        {
+            return Err("默认工作空间路径不允许包含 .. 上级目录段".to_string());
+        }
+        fs::create_dir_all(&path)
+            .map_err(|e| format!("无法创建默认工作空间目录 {trimmed}: {e}"))?;
+        let canonical = fs::canonicalize(&path)
+            .map(|p| strip_verbatim_prefix(&p))
+            .unwrap_or(path);
+        Ok(canonical.to_string_lossy().to_string())
+    }
+
+    /// 在默认工作空间根目录下为新项目分配不重名的专属子目录（绝不覆盖已有项目）
+    pub fn prepare_project_dir(workspace_root: &str, project_name: &str) -> Result<String, String> {
+        let root_str = Self::ensure_workspace_root(workspace_root)?;
+        let root_path = PathBuf::from(&root_str);
+        let base_folder = Self::sanitize_project_folder_name(project_name);
+
+        for idx in 1..=999usize {
+            let folder = if idx == 1 {
+                base_folder.clone()
+            } else {
+                format!("{base_folder}-{idx}")
+            };
+            let candidate = root_path.join(&folder);
+            if !candidate.exists() {
+                fs::create_dir_all(&candidate)
+                    .map_err(|e| format!("创建项目目录失败 {}: {e}", candidate.display()))?;
+                let canonical = fs::canonicalize(&candidate)
+                    .map(|p| strip_verbatim_prefix(&p))
+                    .unwrap_or(candidate);
+                return Ok(canonical.to_string_lossy().to_string());
+            }
+        }
+        Err("默认工作空间中同名项目过多，请更换项目名称或手动选择目录".to_string())
+    }
+
     /// 向下扫描指定目录内包含的所有 `.arch/` 子工作区（最多 4 层，自动跳过构建与依赖目录）
     pub fn discover_workspaces(search_root: &str) -> Vec<DiscoveredWorkspace> {
         let input = PathBuf::from(search_root);
@@ -1087,6 +1207,203 @@ impl FsEngine {
             .to_string();
         parse_arch_commit_line(&first_line)
             .ok_or_else(|| "提交成功但解析新提交元信息失败".to_string())
+    }
+
+    /// 枚举当前挂载代码仓库内的候选工程资产路径（供桌面端「一键扫描当前仓库」调用）。
+    /// 遵循与 Node MCP 宿主一致的目录忽略规则、`.archignore` 及符号链接安全隔离。
+    pub fn list_repo_asset_files(&self) -> Result<Vec<String>, String> {
+        let repo_root = {
+            let guard = self
+                .inner
+                .lock()
+                .map_err(|_| "文件引擎状态锁已损坏".to_string())?;
+            guard
+                .repo_root
+                .clone()
+                .ok_or_else(|| "尚未挂载本地代码仓库工作区".to_string())?
+        };
+        if !repo_root.is_dir() {
+            return Err(format!("代码仓库目录不存在: {}", repo_root.display()));
+        }
+
+        let ignore_patterns = load_archignore_patterns(&repo_root);
+        let mut out = Vec::new();
+        collect_repo_asset_paths(&repo_root, &repo_root, 0, &ignore_patterns, &mut out);
+        out.sort();
+        Ok(out)
+    }
+
+    /// 安全读取当前挂载代码仓库内的单个文本工程资产（严格防目录穿越与软链逃逸，单文件上限 2 MiB）。
+    pub fn read_repo_file(&self, rel_path: &str) -> Result<Option<String>, String> {
+        let repo_root = {
+            let guard = self
+                .inner
+                .lock()
+                .map_err(|_| "文件引擎状态锁已损坏".to_string())?;
+            guard
+                .repo_root
+                .clone()
+                .ok_or_else(|| "尚未挂载本地代码仓库工作区".to_string())?
+        };
+
+        let normalized = normalize_rel_path(rel_path)?;
+        let candidate = repo_root.join(&normalized);
+        if !candidate.exists() {
+            return Ok(None);
+        }
+        let lmeta = fs::symlink_metadata(&candidate)
+            .map_err(|e| format!("读取文件元数据失败: {e}"))?;
+        if lmeta.file_type().is_symlink() {
+            return Err(format!("安全阻断：禁止读取符号链接资产 {normalized}"));
+        }
+        if !lmeta.is_file() {
+            return Ok(None);
+        }
+        if lmeta.len() > 2 * 1024 * 1024 {
+            return Ok(None);
+        }
+
+        let canon_root = fs::canonicalize(&repo_root)
+            .map(|p| strip_verbatim_prefix(&p))
+            .map_err(|e| format!("解析仓库根目录失败: {e}"))?;
+        let canon_target = fs::canonicalize(&candidate)
+            .map(|p| strip_verbatim_prefix(&p))
+            .map_err(|e| format!("解析资产文件路径失败: {e}"))?;
+        if strip_arch_prefix(&canon_target, &canon_root).is_none() {
+            return Err(format!("安全阻断：路径越界逃逸出仓库根目录 {normalized}"));
+        }
+
+        match fs::read_to_string(&canon_target) {
+            Ok(text) => Ok(Some(text)),
+            Err(_) => Ok(None),
+        }
+    }
+}
+
+fn load_archignore_patterns(repo_root: &Path) -> Vec<String> {
+    let ignore_path = repo_root.join(".archignore");
+    let Ok(raw) = fs::read_to_string(ignore_path) else {
+        return Vec::new();
+    };
+    raw.lines()
+        .map(str::trim)
+        .filter(|l| !l.is_empty() && !l.starts_with('#'))
+        .map(|l| l.replace('\\', "/").trim_start_matches("./").to_string())
+        .collect()
+}
+
+fn is_ignored_by_archignore(rel_posix: &str, patterns: &[String]) -> bool {
+    for pat in patterns {
+        let trimmed = pat.trim_end_matches('/');
+        if trimmed.is_empty() {
+            continue;
+        }
+        if rel_posix == trimmed || rel_posix.starts_with(&format!("{trimmed}/")) {
+            return true;
+        }
+        if let Some(suffix) = trimmed.strip_prefix("**/*") {
+            if !suffix.is_empty() && rel_posix.ends_with(suffix) {
+                return true;
+            }
+        } else if let Some(suffix) = trimmed.strip_prefix('*') {
+            if !suffix.is_empty() && rel_posix.ends_with(suffix) {
+                return true;
+            }
+        }
+    }
+    false
+}
+
+fn collect_repo_asset_paths(
+    repo_root: &Path,
+    dir: &Path,
+    depth: usize,
+    ignore_patterns: &[String],
+    out: &mut Vec<String>,
+) {
+    if depth > 8 || out.len() >= 2000 {
+        return;
+    }
+    const IGNORED_DIRS: &[&str] = &[
+        ".git",
+        ".arch",
+        "node_modules",
+        "target",
+        "dist",
+        "dist-mcp",
+        "dist-cli",
+        "build",
+        ".vite",
+        ".next",
+        "vendor",
+        "__pycache__",
+        "extras",
+        "examples",
+        "example",
+        "samples",
+        "sample",
+        "testdata",
+        "fixtures",
+        "__tests__",
+        "e2e",
+        "helm-chart",
+        "helm-charts",
+        "charts",
+    ];
+    const ALLOWED_EXTS: &[&str] = &[".yaml", ".yml", ".json", ".proto", ".sql"];
+
+    let Ok(entries) = fs::read_dir(dir) else {
+        return;
+    };
+    for entry in entries.flatten() {
+        if out.len() >= 2000 {
+            break;
+        }
+        let Ok(ft) = entry.file_type() else {
+            continue;
+        };
+        if ft.is_symlink() {
+            continue;
+        }
+        let name_os = entry.file_name();
+        let name = name_os.to_string_lossy().to_string();
+        let full = entry.path();
+        let Some(rel) = strip_arch_prefix(&full, repo_root) else {
+            continue;
+        };
+        let lower_name = name.to_lowercase();
+        let lower_rel = rel.to_lowercase();
+
+        if ft.is_dir() {
+            if name.starts_with('.')
+                || IGNORED_DIRS.contains(&lower_name.as_str())
+                || lower_rel == "kustomize/components"
+                || lower_rel.starts_with("kustomize/components/")
+                || lower_rel == "kustomize/overlays"
+                || lower_rel.starts_with("kustomize/overlays/")
+                || is_ignored_by_archignore(&rel, ignore_patterns)
+            {
+                continue;
+            }
+            collect_repo_asset_paths(repo_root, &full, depth + 1, ignore_patterns, out);
+            continue;
+        }
+        if !ft.is_file() {
+            continue;
+        }
+        if !ALLOWED_EXTS.iter().any(|ext| lower_name.ends_with(ext)) {
+            continue;
+        }
+        if matches!(
+            lower_name.as_str(),
+            "package.json" | "package-lock.json" | "tsconfig.json"
+        ) {
+            continue;
+        }
+        if is_ignored_by_archignore(&rel, ignore_patterns) {
+            continue;
+        }
+        out.push(rel);
     }
 }
 
@@ -2011,5 +2328,79 @@ mod tests {
         assert_eq!(commits[1].message, "initial commit");
 
         let _ = fs::remove_dir_all(&tmp_repo);
+    }
+
+    #[test]
+    fn list_and_read_repo_assets_respects_archignore_and_blocks_traversal() {
+        let tmp_repo = std::env::temp_dir().join(format!(
+            "arch-wb-scan-test-{}",
+            TMP_FILE_COUNTER.fetch_add(1, Ordering::Relaxed)
+        ));
+        let _ = fs::remove_dir_all(&tmp_repo);
+        fs::create_dir_all(tmp_repo.join("deploy")).unwrap();
+        fs::create_dir_all(tmp_repo.join("ignored_dir")).unwrap();
+        fs::create_dir_all(tmp_repo.join("node_modules/pkg")).unwrap();
+
+        fs::write(tmp_repo.join(".archignore"), "ignored_dir/\n**/*.mock.yaml\n").unwrap();
+        fs::write(
+            tmp_repo.join("docker-compose.yml"),
+            "services:\n  api:\n    image: node:20\n",
+        )
+        .unwrap();
+        fs::write(
+            tmp_repo.join("deploy/service.yaml"),
+            "apiVersion: apps/v1\nkind: Deployment\n",
+        )
+        .unwrap();
+        fs::write(tmp_repo.join("deploy/fake.mock.yaml"), "mock: true\n").unwrap();
+        fs::write(tmp_repo.join("ignored_dir/db.sql"), "CREATE TABLE t(id int);\n").unwrap();
+        fs::write(tmp_repo.join("node_modules/pkg/a.yaml"), "skip: true\n").unwrap();
+
+        let engine = FsEngine::new();
+        engine
+            .init_workspace(tmp_repo.to_str().unwrap(), Some("Scan Demo"), |_| {})
+            .unwrap();
+
+        let files = engine.list_repo_asset_files().unwrap();
+        assert!(files.contains(&"docker-compose.yml".to_string()));
+        assert!(files.contains(&"deploy/service.yaml".to_string()));
+        assert!(!files.contains(&"deploy/fake.mock.yaml".to_string()));
+        assert!(!files.contains(&"ignored_dir/db.sql".to_string()));
+        assert!(!files.iter().any(|p| p.contains("node_modules")));
+
+        let compose = engine.read_repo_file("docker-compose.yml").unwrap();
+        assert!(compose.unwrap().contains("node:20"));
+        assert!(engine.read_repo_file("../outside.yaml").is_err());
+
+        let _ = fs::remove_dir_all(&tmp_repo);
+    }
+
+    #[test]
+    fn prepare_project_dir_sanitizes_names_and_avoids_collisions() {
+        let tmp_ws = std::env::temp_dir().join(format!(
+            "arch-wb-ws-root-test-{}",
+            TMP_FILE_COUNTER.fetch_add(1, Ordering::Relaxed)
+        ));
+        let _ = fs::remove_dir_all(&tmp_ws);
+
+        assert_eq!(
+            FsEngine::sanitize_project_folder_name("  电商订单 / 核心:*系统  "),
+            "电商订单-核心-系统"
+        );
+        assert_eq!(FsEngine::sanitize_project_folder_name("CON"), "proj-CON");
+        assert_eq!(FsEngine::sanitize_project_folder_name("..."), "arch-project");
+
+        // 相对路径或含 .. 的工作空间根路径必须拒绝
+        assert!(FsEngine::ensure_workspace_root("relative/path").is_err());
+        assert!(FsEngine::prepare_project_dir(tmp_ws.join("../escape").to_str().unwrap(), "demo").is_err());
+
+        let first = FsEngine::prepare_project_dir(tmp_ws.to_str().unwrap(), "Order Service").unwrap();
+        let second = FsEngine::prepare_project_dir(tmp_ws.to_str().unwrap(), "Order Service").unwrap();
+        assert_ne!(first, second);
+        assert!(PathBuf::from(&first).is_dir());
+        assert!(PathBuf::from(&second).is_dir());
+        assert!(second.ends_with("Order-Service-2"));
+
+        let _ = fs::remove_dir_all(&tmp_ws);
     }
 }

@@ -7,7 +7,10 @@ import {
   Container,
   Cpu,
   FileJson,
+  FolderSearch,
   GitPullRequestDraft,
+  LayoutGrid,
+  Loader2,
   Radar,
   Sparkles,
   X,
@@ -21,6 +24,7 @@ import {
 import { SAMPLE_K8S_MANIFEST } from '../../core/engine/k8sImport';
 import type { AssetSourceKind, CandidateConfidence } from '../../core/engine/staging';
 import { useWorkspaceStore } from '../../store/useWorkspaceStore';
+import { isTauriDesktopRuntime } from '../../utils/tauriBridge';
 
 type AssetSubMode = 'compose' | 'k8s' | 'api';
 type RightPaneTab = 'drift' | 'staging';
@@ -34,6 +38,8 @@ const CONFIDENCE_STYLE: Record<CandidateConfidence, { label: string; badge: stri
 export function AssetDriftTab() {
   const workspace = useWorkspaceStore((s) => s.workspace);
   const activeViewId = useWorkspaceStore((s) => s.activeViewId);
+  const storageMode = useWorkspaceStore((s) => s.storageMode);
+  const nativeRootDir = useWorkspaceStore((s) => s.nativeRootDir);
   const driftReport = useWorkspaceStore((s) => s.driftReport);
   const stagingDoc = useWorkspaceStore((s) => s.stagingDoc);
   const theme = useWorkspaceStore((s) => s.theme);
@@ -42,7 +48,9 @@ export function AssetDriftTab() {
   const applyApiContractImport = useWorkspaceStore((s) => s.applyApiContractImport);
   const runArchitectureDriftCheck = useWorkspaceStore((s) => s.runArchitectureDriftCheck);
   const scanInlineAssetsToStaging = useWorkspaceStore((s) => s.scanInlineAssetsToStaging);
+  const scanMountedLocalRepoToStaging = useWorkspaceStore((s) => s.scanMountedLocalRepoToStaging);
   const reviewStagingCandidates = useWorkspaceStore((s) => s.reviewStagingCandidates);
+  const autoLayoutActiveView = useWorkspaceStore((s) => s.autoLayoutActiveView);
   const focusEntityInWorkspace = useWorkspaceStore((s) => s.focusEntityInWorkspace);
   const openMcpConfig = useWorkspaceStore((s) => s.openMcpConfig);
 
@@ -69,7 +77,10 @@ export function AssetDriftTab() {
   const [composeText, setComposeText] = useState<string>(SAMPLE_DOCKER_COMPOSE);
   const [k8sText, setK8sText] = useState<string>(SAMPLE_K8S_MANIFEST);
   const [apiText, setApiText] = useState<string>(SAMPLE_PROTOBUF_CONTRACT);
-  const [banner, setBanner] = useState<{ type: 'ok' | 'err'; text: string } | null>(null);
+  const [scanningRepo, setScanningRepo] = useState(false);
+  const [banner, setBanner] = useState<{ type: 'ok' | 'err'; text: string; suggestLayout?: boolean } | null>(null);
+
+  const isDesktopNative = isTauriDesktopRuntime() && storageMode === 'native' && nativeRootDir !== null;
 
   useEffect(() => {
     if (archViews.length === 0) {
@@ -229,7 +240,34 @@ export function AssetDriftTab() {
       setBanner({
         type: 'ok',
         text: `已批量采纳 ${res.acceptedCount} 条高置信候选到正式模型（实体 ${res.appliedEntityIds.length}，关系 ${res.appliedRelationIds.length}）。`,
+        suggestLayout: res.appliedEntityIds.length > 0,
       });
+    }
+  };
+
+  const handleScanMountedRepo = async (): Promise<void> => {
+    setScanningRepo(true);
+    setBanner(null);
+    try {
+      const res = await scanMountedLocalRepoToStaging();
+      setRightTab('staging');
+      const kindSummary = Object.entries(res.scannedByKind)
+        .map(([k, count]) => `${k}:${count}`)
+        .join(' · ');
+      setBanner({
+        type: 'ok',
+        text:
+          res.scannedAssetCount === 0
+            ? '整仓扫描完成：未在当前仓库发现 K8s / Compose / OpenAPI / Proto / SQL 工程资产（可在 .arch/sources.yaml 自定义路径）。'
+            : `整仓扫描完成（命中 ${res.scannedAssetCount} 份资产${kindSummary !== '' ? ` · ${kindSummary}` : ''}）：产出 ${res.summary.pendingCount} 条待审候选（高置信 ${res.summary.highConfidenceCount} · 中置信 ${res.summary.mediumConfidenceCount}）。`,
+      });
+    } catch (err) {
+      setBanner({
+        type: 'err',
+        text: err instanceof Error ? err.message : String(err),
+      });
+    } finally {
+      setScanningRepo(false);
     }
   };
 
@@ -243,8 +281,53 @@ export function AssetDriftTab() {
 
   return (
     <div className="flex h-full w-full overflow-hidden">
-      {/* 左侧：工程资产编辑器 + 导入/检测/候选扫描操作 */}
+      {/* 左侧：一键整仓扫描横条 + 工程资产编辑器 + 导入/检测/候选扫描操作 */}
       <div className={`flex min-w-0 flex-1 flex-col border-r ${borderClass}`}>
+        <div
+          className={`flex flex-wrap items-center justify-between gap-2 border-b px-3 py-1.5 text-[11px] ${borderClass} ${
+            isDark ? 'bg-violet-500/[0.06]' : 'bg-violet-50/70'
+          }`}
+        >
+          <div className="flex min-w-0 items-center gap-2">
+            <FolderSearch className="h-3.5 w-3.5 shrink-0 text-violet-400" />
+            <span className="shrink-0 font-semibold">本地仓库一键扫描</span>
+            <span className={`truncate font-mono text-[10px] ${mutedText}`} title={nativeRootDir ?? ''}>
+              {isDesktopNative
+                ? nativeRootDir
+                : '当前为沙盒/浏览器模式（打开本地仓库后可直扫 K8s/Compose/OpenAPI/Proto/SQL）'}
+            </span>
+          </div>
+          <div className="flex shrink-0 items-center gap-1.5">
+            {banner?.suggestLayout === true && (
+              <button
+                type="button"
+                onClick={() => {
+                  autoLayoutActiveView('auto');
+                  setBanner({ type: 'ok', text: '已对当前视图执行智能自动排版。' });
+                }}
+                className="inline-flex items-center gap-1 rounded-lg border border-sky-500/40 bg-sky-500/15 px-2 py-0.5 text-[10.5px] font-medium text-sky-400 transition hover:bg-sky-500/25"
+              >
+                <LayoutGrid className="h-3 w-3" />
+                <span>自动排版</span>
+              </button>
+            )}
+            <button
+              type="button"
+              data-testid="scan-local-repo-btn"
+              disabled={!isDesktopNative || scanningRepo}
+              onClick={() => void handleScanMountedRepo()}
+              className="inline-flex items-center gap-1 rounded-lg bg-gradient-to-r from-violet-600 to-indigo-500 px-2.5 py-1 text-[10.5px] font-semibold text-white shadow-sm transition hover:brightness-110 disabled:cursor-not-allowed disabled:opacity-45"
+              title="自动遍历当前本地仓库中的 K8s / Docker Compose / OpenAPI / Protobuf / SQL 资产并写入待审 Staging 候选层"
+            >
+              {scanningRepo ? (
+                <Loader2 className="h-3 w-3 animate-spin" />
+              ) : (
+                <Radar className="h-3 w-3" />
+              )}
+              <span>{scanningRepo ? '扫描中…' : '一键扫描当前仓库'}</span>
+            </button>
+          </div>
+        </div>
         <div
           className={`flex flex-wrap items-center justify-between gap-2 border-b px-3 py-1.5 font-mono text-[11px] ${borderClass}`}
         >

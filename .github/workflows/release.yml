@@ -245,3 +245,33 @@ jobs:
           else
             gh release edit "$RELEASE_TAG" --draft=false --latest --repo "$GITHUB_REPO"
           fi
+
+  publish-npm-packages:
+    name: Publish npm Packages (arch-workbench-mcp & arch-workbench-cli)
+    needs: [verify-and-build-mcp, attach-mcp-release-asset]
+    if: ${{ secrets.NPM_TOKEN != '' }}
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Setup Node.js 22
+        uses: actions/setup-node@v4
+        with:
+          node-version: 22
+          registry-url: 'https://registry.npmjs.org'
+          cache: npm
+
+      - name: Build & assemble zero-dependency npm packages
+        run: |
+          npm ci
+          npm run build:mcp
+          npm run build:cli
+          npm run build:npm
+
+      - name: Publish arch-workbench-mcp & arch-workbench-cli to npm
+        env:
+          NODE_AUTH_TOKEN: ${{ secrets.NPM_TOKEN }}
+        run: |
+          npm publish ./dist-npm/arch-workbench-mcp --access public
+          npm publish ./dist-npm/arch-workbench-cli --access public

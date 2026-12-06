@@ -6,15 +6,20 @@ import {
   Crosshair,
   FlaskConical,
   LayoutGrid,
+  Pencil,
+  Plus,
   ShieldAlert,
   ShieldCheck,
   Sparkles,
+  Trash2,
   Undo2,
 } from 'lucide-react';
 import { evaluateArchitectureRules } from '../../core/engine/fitnessRules';
 import { applyEnvironmentOverlayToModel } from '../../core/engine/overlays';
+import type { ArchitectureRule } from '../../core/schema/types';
 import { useWorkspaceStore } from '../../store/useWorkspaceStore';
 import { getCachedViewCanvasLint } from '../../utils/canvasLintCache';
+import { RuleEditorModal } from './RuleEditorModal';
 
 type LintFilterTab = 'all' | 'contract' | 'rules' | 'canvas';
 
@@ -27,6 +32,9 @@ export function LintDiagnosticsTab() {
   const theme = useWorkspaceStore((s) => s.theme);
   const runHealWorkspace = useWorkspaceStore((s) => s.runHealWorkspace);
   const loadPresetArchitectureRules = useWorkspaceStore((s) => s.loadPresetArchitectureRules);
+  const upsertArchitectureRule = useWorkspaceStore((s) => s.upsertArchitectureRule);
+  const deleteArchitectureRule = useWorkspaceStore((s) => s.deleteArchitectureRule);
+  const toggleArchitectureRule = useWorkspaceStore((s) => s.toggleArchitectureRule);
   const focusCanvasTarget = useWorkspaceStore((s) => s.focusCanvasTarget);
   const setSelectedEntityIds = useWorkspaceStore((s) => s.setSelectedEntityIds);
   const autoLayoutActiveView = useWorkspaceStore((s) => s.autoLayoutActiveView);
@@ -38,6 +46,8 @@ export function LintDiagnosticsTab() {
 
   const [actionBanner, setActionBanner] = useState<string | null>(null);
   const [filterTab, setFilterTab] = useState<LintFilterTab>('all');
+  const [ruleModalOpen, setRuleModalOpen] = useState(false);
+  const [editingRule, setEditingRule] = useState<ArchitectureRule | null>(null);
 
   const activeView = workspace.views[activeViewId];
   const effectiveModel = useMemo(
@@ -147,6 +157,20 @@ export function LintDiagnosticsTab() {
             </button>
           )}
 
+          <button
+            type="button"
+            data-testid="lint-new-rule-btn"
+            onClick={() => {
+              setEditingRule(null);
+              setRuleModalOpen(true);
+            }}
+            className="flex items-center gap-1 rounded border border-violet-500/40 bg-violet-500/15 px-2.5 py-1 text-[10.5px] font-medium text-violet-300 transition hover:bg-violet-500/25"
+            title="可视化创建自定义架构治理规则（落盘至 .arch/rules.yaml）"
+          >
+            <Plus className="h-3 w-3" />
+            <span>新建规则</span>
+          </button>
+
           {canvasCount > 0 && (
             <button
               type="button"
@@ -225,6 +249,73 @@ export function LintDiagnosticsTab() {
       {actionBanner !== null && (
         <div className={`border-b px-3 py-1 font-mono text-[10.5px] text-sky-400 ${borderClass}`}>
           {actionBanner}
+        </div>
+      )}
+
+      {/* 契约规则页签：顶部呈现可编辑规则清单（启停 / 编辑 / 删除） */}
+      {filterTab === 'rules' && (workspace.rules?.length ?? 0) > 0 && (
+        <div className={`border-b px-3 py-2 ${borderClass}`}>
+          <div className={`mb-1.5 flex items-center justify-between text-[10px] ${mutedText}`}>
+            <span>已配置规则 ({workspace.rules?.length ?? 0} 条 · .arch/rules.yaml)</span>
+            <span>支持一键启停、可视化编辑与撤销</span>
+          </div>
+          <div className="flex flex-wrap gap-1.5">
+            {(workspace.rules ?? []).map((rule) => {
+              const enabled = rule.enabled !== false;
+              return (
+                <div
+                  key={rule.id}
+                  className={`inline-flex items-center gap-1.5 rounded-lg border px-2 py-1 text-[10.5px] ${borderClass} ${
+                    enabled
+                      ? isDark
+                        ? 'bg-white/[0.03] text-slate-200'
+                        : 'bg-slate-50 text-slate-800'
+                      : 'opacity-50'
+                  }`}
+                >
+                  <input
+                    type="checkbox"
+                    checked={enabled}
+                    onChange={() => toggleArchitectureRule(rule.id)}
+                    className="accent-violet-500"
+                    title={enabled ? '点击停用规则' : '点击启用规则'}
+                  />
+                  <span className="font-medium">{rule.name}</span>
+                  <span
+                    className={`rounded px-1 py-0.5 text-[9px] uppercase ${
+                      rule.severity === 'error'
+                        ? 'bg-rose-500/15 text-rose-400'
+                        : 'bg-amber-500/15 text-amber-400'
+                    }`}
+                  >
+                    {rule.severity}
+                  </span>
+                  <button
+                    type="button"
+                    onClick={() => {
+                      setEditingRule(rule);
+                      setRuleModalOpen(true);
+                    }}
+                    className="rounded p-0.5 opacity-65 hover:text-sky-400 hover:opacity-100"
+                    title="编辑规则"
+                  >
+                    <Pencil className="h-3 w-3" />
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => {
+                      deleteArchitectureRule(rule.id);
+                      setActionBanner(`已删除规则「${rule.name}」（可按 Ctrl+Z 撤销）。`);
+                    }}
+                    className="rounded p-0.5 opacity-65 hover:text-rose-400 hover:opacity-100"
+                    title="删除规则"
+                  >
+                    <Trash2 className="h-3 w-3" />
+                  </button>
+                </div>
+              );
+            })}
+          </div>
         </div>
       )}
 
@@ -443,6 +534,26 @@ export function LintDiagnosticsTab() {
           </div>
         )}
       </div>
+
+      {ruleModalOpen && (
+        <RuleEditorModal
+          open={ruleModalOpen}
+          isDark={isDark}
+          workspace={workspace}
+          initialRule={editingRule}
+          onSave={(rule) => {
+            upsertArchitectureRule(rule);
+            setRuleModalOpen(false);
+            setEditingRule(null);
+            setFilterTab('rules');
+            setActionBanner(`已保存架构治理规则「${rule.name}」至 .arch/rules.yaml。`);
+          }}
+          onClose={() => {
+            setRuleModalOpen(false);
+            setEditingRule(null);
+          }}
+        />
+      )}
     </div>
   );
 }

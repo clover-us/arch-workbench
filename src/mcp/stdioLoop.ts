@@ -1,29 +1,63 @@
 import { createInterface } from 'node:readline';
 import { ArchMcpServer } from '../core/mcp/archMcpServer';
+import type { McpAuditEntry, McpPolicyConfig } from '../core/mcp/policyEngine';
 import {
   JSON_RPC_ERROR,
   MCP_SERVER_NAME,
   MCP_SERVER_VERSION,
   makeErrorResponse,
   parseJsonRpcLine,
+  type McpWorkspaceHost,
 } from '../core/mcp/protocol';
-import type { NodeMcpWorkspaceHost } from './nodeHost';
 
 const MAX_STDIO_LINE_CHARS = 8 * 1024 * 1024;
 const MAX_PENDING_REQUESTS = 128;
 const RESUME_PENDING_REQUESTS = 64;
 
+export interface StdioLoopOptions {
+  readOnly: boolean;
+  label?: string;
+  policyProvider?: () => McpPolicyConfig;
+  onAudit?: (entry: McpAuditEntry) => void;
+}
+
+async function runWithOptionalTimeout<T>(promise: Promise<T>, timeoutSec: number): Promise<T> {
+  if (timeoutSec <= 0) return promise;
+  let timer: ReturnType<typeof setTimeout> | undefined;
+  try {
+    return await Promise.race([
+      promise,
+      new Promise<T>((_resolve, reject) => {
+        timer = setTimeout(() => {
+          reject(new Error(`MCP request timed out after ${timeoutSec}s`));
+        }, timeoutSec * 1000);
+      }),
+    ]);
+  } finally {
+    if (timer !== undefined) clearTimeout(timer);
+  }
+}
+
 /**
  * 启动共享的 MCP JSON-RPC 2.0 stdio 事件循环（由 `stdioServer.ts` 与 `archCli.ts` 共用）。
- * 每条消息严格串行执行且具备完整错误捕获，杜绝单次异常毒化整条 Promise 队列。
+ * 每条消息严格串行执行且具备完整错误捕获，支持策略热重载、超时保护与 JSONL 审计日志。
  */
 export function runStdioMcpLoop(
-  host: NodeMcpWorkspaceHost,
-  options: { readOnly: boolean },
+  host: McpWorkspaceHost,
+  options: StdioLoopOptions,
 ): void {
-  const server = new ArchMcpServer(host, { readOnly: options.readOnly });
+  const server = new ArchMcpServer(host, {
+    readOnly: options.readOnly,
+    transport: 'stdio',
+    ...(options.policyProvider !== undefined ? { policyProvider: options.policyProvider } : {}),
+    ...(options.onAudit !== undefined ? { onAudit: options.onAudit } : {}),
+  });
+  const scopeLabel =
+    options.label ??
+    host.getCurrentProjectDescriptor?.()?.archDir ??
+    'multi-project-hub';
   process.stderr.write(
-    `[${MCP_SERVER_NAME}] Ready (v${MCP_SERVER_VERSION}) · workspace=${host.getArchDir()} · mode=${options.readOnly ? 'readonly' : 'read-write'}\n`,
+    `[${MCP_SERVER_NAME}] Ready (v${MCP_SERVER_VERSION}) · scope=${scopeLabel} · mode=${options.readOnly ? 'readonly' : 'policy-controlled'}\n`,
   );
 
   const rl = createInterface({
@@ -67,7 +101,11 @@ export function runStdioMcpLoop(
           return;
         }
         if (parsed.request === undefined) return;
-        const response = await server.handleRequest(parsed.request);
+        const timeoutSec = options.policyProvider?.().runtime.timeoutSec ?? 0;
+        const response = await runWithOptionalTimeout(
+          server.handleRequest(parsed.request),
+          timeoutSec,
+        );
         if (response !== null) {
           process.stdout.write(`${JSON.stringify(response)}\n`);
         }

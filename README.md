@@ -3,9 +3,11 @@
 [![CI](https://github.com/clover-us/arch-workbench/actions/workflows/ci.yml/badge.svg)](https://github.com/clover-us/arch-workbench/actions/workflows/ci.yml)
 [![Release](https://github.com/clover-us/arch-workbench/actions/workflows/release.yml/badge.svg)](https://github.com/clover-us/arch-workbench/actions/workflows/release.yml)
 [![GitHub Release](https://img.shields.io/github/v/release/clover-us/arch-workbench)](https://github.com/clover-us/arch-workbench/releases)
+[![License](https://img.shields.io/badge/License-Apache_2.0-blue.svg)](LICENSE)
 
 > *Structure first, clarity follows.*  
-> 研思成构，让复杂系统清晰可见。
+> **Arch Workbench** keeps your system architecture in your repo as deterministic YAML (`.arch/`), so your team and your AI coding agents work from the same map.  
+> 研思成构，让复杂系统清晰可见 —— 把系统架构变成仓库里的确定性 YAML，让人和 AI 编程代理共用同一张不会过期的地图。
 
 **Arch Workbench（研构）** 是一款面向开发者的 **Local-First、Model/View 物理隔离、Git 友好、AI 原生** 多层级系统架构与 ER 建模工作台（提供 **2.76 MB** 纯 Rust + Tauri 2.0 桌面安装包与 Web 端，内置本地 **MCP Server**）。
 
@@ -38,9 +40,12 @@
 - **Schema v0.3 表达力：** 支持 Flow 步骤精确调用点 `memberId` / 循环与条件分支、Member 请求/响应契约字段、一等公民 ADR（`.arch/model/adrs.yaml`）与环境/部署叠加层（`.arch/model/overlays/<env>.yaml`）。
 - **100+ 节点大图可读性：** 正交通道级边捆绑、一键 Domain 域级摘要折叠、以及按需唤出的迷你概览导航（`M`）。
 
-### 5. 独立 `arch` CLI + 安装包内置本地 MCP Server（CI & AI 治理中枢）
-- **单文件 `arch` CLI（`dist-cli/arch-cli.mjs`）：** 零额外依赖，支持 **15 个子命令**（`init`、`workspaces`、`validate` + 规则门禁 / `--canvas-lint`、`rules` 架构契约规则校验与初始化、`brief` 变更前架构简报、`layout`、`summary`、`diff`、`export`、`doc` RFC 文档包导出、`impact` 变更影响面分析、`scan`、`drift`、`review` 与 `mcp`），内置 PR 门禁模板 [arch-pr-gate.yml](docs/ci-examples/arch-pr-gate.yml)。
-- **内置本地 MCP Server（`dist-mcp/arch-mcp-server.mjs`）：** 随桌面安装包自动释放至 `<安装目录>/mcp/` 与 `<安装目录>/cli/`，暴露 **`arch://` 静态 + 动态资源**（含 `arch://rules.yaml`、`arch://model/overlays/*.yaml`、`arch://views/*.view.yaml`）与 **24 个工具**（新增 `arch_pre_change_brief` 单次变更前简报、`arch_check_rules` / `arch_upsert_rule` 架构契约规则治理、`arch_export_rfc --env`，严格运行期参数白名单、源解析硬错误写阻断与多文件失败回滚）。
+### 5. 独立 `arch` CLI + 完整 MCP Server 控制中心（CI & AI 治理中枢）
+- **单文件 `arch` CLI（`dist-cli/arch-cli.mjs` / `npx arch-workbench-cli`）：** 零额外依赖，支持 **15 个子命令**（`init`、`workspaces`、`validate` + 规则门禁 / `--canvas-lint`、`rules`、`brief`、`layout`、`summary`、`diff`、`export`、`doc`、`impact`、`scan`、`drift`、`review` 与 `mcp`），内置 PR 门禁模板 [arch-pr-gate.yml](docs/ci-examples/arch-pr-gate.yml)。
+- **独立 MCP Server 控制中心（`dist-mcp/arch-mcp-server.mjs` / `npx arch-workbench-mcp`）：**
+  - 设置中心将「AI 协作」与「MCP Server」解耦：支持**离线内置 / GitHub Release（自动 SHA-256 校验）/ npm 远程包**三种自定义安装与卸载；支持**本地 stdio（多项目 Hub / 单仓库）+ 本机 `127.0.0.1` Streamable HTTP（Bearer Token）**双接入，内置 5 大 AI 客户端一键配置写入与调用审计日志。
+  - 暴露 **31 个工具**（7 大分类 / 14 工具集精细开关，含 `arch_list_projects`、`arch_list_views`、`arch_get_semantic_diff`、`arch_export_diagram`、`arch_delete_entity`/`arch_delete_relation`、`arch_heal_workspace`）、**4 个内置 MCP Prompts** 与 **`arch://` 静态 + 动态资源**，支持全局三态默认权限（`只读` / `安全读写` / `完全访问`）与按项目细粒度可见性/权限覆写。
+- **桌面端一键整仓扫描 + 3 步 Onboarding + 中英双语：** 空白画布自动呈现 3 步快速引导，桌面端支持一键直扫本地仓库 K8s/Compose/OpenAPI/Protobuf/SQL 生成 Staging 候选并自动排版；内置简体中文 / English 实时切换与规则/环境叠加层可视化编辑器。
 
 ---
 
@@ -52,13 +57,25 @@
 - `Arch.Workbench_0.18.2_x64_en-US.msi`（Windows Installer）
 - `arch-cli.mjs` / `arch-mcp-server.mjs`（零依赖单文件 CLI 与 MCP Server）
 
+### 一行命令体验 MCP & CLI（npm / npx）
+```bash
+# 1. 启动多项目 MCP Hub（配合桌面端「设置 → MCP Server → 权限管理」）
+npx -y arch-workbench-mcp --hub
+
+# 2. 扫描任意代码仓库并执行架构治理门禁
+npx -y arch-workbench-cli init .
+npx -y arch-workbench-cli scan .
+npx -y arch-workbench-cli validate . --strict
+```
+
 ### 本地开发与测试
 ```bash
 npm install
 npm run typecheck   # TypeScript 严格模式检查
 npm run build:mcp   # 构建单文件 dist-mcp/arch-mcp-server.mjs
 npm run build:cli   # 构建单文件 dist-cli/arch-cli.mjs
-npm test            # 运行全部 37 套测试（209 项用例，含空白多画布初始化、跨视图自动挂载联动、多域时序树与泳道分组、防重叠落位、边标签防穿线、单/多业务域隔离自动布局、L1 一步入 L2、Visual Diff、版本回退、嵌套时序片段、视图实时同步、规则引擎、CLI 与 MCP stdio E2E）
+npm run build:npm   # 组装可发布的 dist-npm/arch-workbench-mcp 与 arch-workbench-cli
+npm test            # 运行全量 Vitest 单元测试
 npm run test:e2e    # 运行 Playwright 真实浏览器关键路径 UI E2E 回归套件（0 控制台错误/警告）
 npm run dev         # 启动前端开发服务器 (http://localhost:5173)
 ```

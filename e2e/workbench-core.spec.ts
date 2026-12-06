@@ -355,4 +355,111 @@ test.describe('Arch Workbench 核心架构工作台回归套件', () => {
 
     assertZeroConsoleErrors(guard);
   });
+
+  test('6. 设置中心拆分 AI 协作与 MCP Server：接入方式、能力开关、项目权限与调用记录', async ({
+    page,
+  }) => {
+    const guard = attachConsoleGuards(page);
+    await enterDemoWorkspace(page);
+
+    await page.getByTitle('设置中心').click();
+    const modal = page.getByTestId('settings-modal');
+    await expect(modal).toBeVisible();
+
+    // 1. 左侧导航独立呈现「AI 协作」与「MCP Server」两个页签
+    const aiNavBtn = modal.locator('aside nav').getByRole('button', { name: 'AI 协作', exact: true });
+    const mcpNavBtn = modal.locator('aside nav').getByRole('button', { name: 'MCP Server', exact: true });
+    await expect(aiNavBtn).toBeVisible();
+    await expect(mcpNavBtn).toBeVisible();
+
+    // 2. 切入「AI 协作」页签，校验指令模板切换与简报跳数切换
+    await aiNavBtn.click();
+    await expect(modal).toContainText('仓库 AI 架构协作指令模板');
+    await modal.getByRole('button', { name: 'Cursor Rule (.mdc)' }).click();
+    await expect(modal.locator('pre')).toContainText('alwaysApply: true');
+    await modal.getByRole('button', { name: '3 跳' }).click();
+    await expect(modal.locator('pre')).toContainText('maxDepth: 3');
+
+    // 3. 点击快捷入口跳转到独立「MCP Server」控制中心
+    await modal.getByRole('button', { name: /前往 MCP Server/ }).click();
+    await expect(modal.getByRole('button', { name: '接入方式', exact: true })).toBeVisible();
+    await expect(modal.getByRole('button', { name: '能力', exact: true })).toBeVisible();
+    await expect(modal.getByRole('button', { name: '权限管理', exact: true })).toBeVisible();
+
+    // 接入方式：切换本地 stdio 与 HTTP 服务，并打开/关闭调用记录弹窗（Esc 仅关调用记录，不关闭设置）
+    await modal.getByRole('button', { name: /HTTP 服务/ }).click();
+    await expect(modal).toContainText('本地 Streamable HTTP MCP 服务');
+    await modal.getByRole('button', { name: /查看 MCP 调用记录/ }).click();
+    await expect(page.getByText('MCP 调用记录', { exact: true })).toBeVisible();
+    await page.keyboard.press('Escape');
+    await expect(page.getByText('MCP 调用记录', { exact: true })).toHaveCount(0);
+    await expect(modal).toBeVisible();
+
+    // 4. 能力管理：切换分类管理 / 全局总览，搜索并展示 31 个工具
+    await modal.getByRole('button', { name: '能力', exact: true }).click();
+    await modal.getByRole('button', { name: '全局总览', exact: true }).click();
+    await expect(modal).toContainText('31 / 31 个 MCP 工具');
+    await modal.getByPlaceholder('搜索分类、能力或工具...').fill('arch_get_semantic_diff');
+    await expect(modal).toContainText('arch_get_semantic_diff');
+
+    // 5. 权限管理：切换全局默认权限并手动添加本地目录规则，断言生效来源变化
+    await modal.getByRole('button', { name: '权限管理', exact: true }).click();
+    await modal.getByRole('button', { name: '只读', exact: true }).click();
+    await modal.getByRole('button', { name: /添加目录/ }).click();
+    await modal.getByPlaceholder('项目名称（可选）').fill('Payments Core');
+    await modal.getByPlaceholder('本地代码仓库路径（含 .arch/ 目录）').fill('D:/Repos/payments-core');
+    await modal.getByRole('button', { name: '添加', exact: true }).click();
+    await expect(modal).toContainText('Payments Core');
+    await expect(modal).toContainText(/只读\s*·\s*继承/);
+
+    // Esc 关闭设置弹窗
+    await page.keyboard.press('Escape');
+    await expect(modal).toHaveCount(0);
+
+    assertZeroConsoleErrors(guard);
+  });
+
+  test('7. 中英双语切换、规则可视化编辑器与环境叠加层管理器闭环', async ({ page }) => {
+    const guard = attachConsoleGuards(page);
+    await enterDemoWorkspace(page);
+
+    // 1. 设置页实时切换 English 与简体中文
+    await page.getByTitle('设置中心').click();
+    const settingsModal = page.getByTestId('settings-modal');
+    await expect(settingsModal).toBeVisible();
+    await settingsModal.getByTestId('locale-btn-en').click();
+    await expect(settingsModal).toContainText('AI Collaboration');
+    await expect(settingsModal).toContainText('Interface Language');
+    await settingsModal.getByTestId('locale-btn-zh').click();
+    await expect(settingsModal).toContainText('AI 协作');
+    await page.keyboard.press('Escape');
+    await expect(settingsModal).toHaveCount(0);
+
+    // 2. 底部契约校验抽屉：打开「新建规则」可视化编辑器并创建规则
+    const statusBar = page.getByTestId('bottom-status-bar');
+    await statusBar.getByRole('button', { name: /契约校验/ }).click();
+    await page.getByTestId('lint-new-rule-btn').click();
+    const ruleModal = page.getByTestId('rule-editor-modal');
+    await expect(ruleModal).toBeVisible();
+    await ruleModal.getByPlaceholder('例如：禁止外部系统直连数据库').fill('禁止外部直连数据库');
+    await ruleModal.getByTestId('rule-editor-save-btn').click();
+    await expect(ruleModal).toHaveCount(0);
+    await expect(page.getByTestId('source-sync-drawer-panel')).toContainText('禁止外部直连数据库');
+
+    // 3. 通过命令面板打开「环境叠加层管理器」并新建叠加层
+    await page.keyboard.press('Control+k');
+    const paletteInput = page.getByPlaceholder(/搜索实体/);
+    await expect(paletteInput).toBeVisible();
+    await paletteInput.fill('管理环境叠加层');
+    await page.keyboard.press('Enter');
+    const overlayModal = page.getByTestId('overlay-manager-modal');
+    await expect(overlayModal).toBeVisible();
+    await overlayModal.getByTestId('overlay-new-btn').click();
+    await overlayModal.getByTestId('overlay-save-btn').click();
+    await expect(overlayModal).toContainText('已保存环境叠加层');
+    await page.keyboard.press('Escape');
+    await expect(overlayModal).toHaveCount(0);
+
+    assertZeroConsoleErrors(guard);
+  });
 });

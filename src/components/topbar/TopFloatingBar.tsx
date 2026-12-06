@@ -117,6 +117,7 @@ export function TopFloatingBar({ stats, onFitView }: TopFloatingBarProps) {
     inspectorWidth,
   });
   const setActiveEnvOverlay = useWorkspaceStore((s) => s.setActiveEnvOverlay);
+  const openOverlayManager = useWorkspaceStore((s) => s.openOverlayManager);
   const toggleDomainSummaryMode = useWorkspaceStore((s) => s.toggleDomainSummaryMode);
   const toggleMinimap = useWorkspaceStore((s) => s.toggleMinimap);
   const theme = useWorkspaceStore((s) => s.theme);
@@ -757,9 +758,13 @@ export function TopFloatingBar({ stats, onFitView }: TopFloatingBarProps) {
                   />
                   <select
                     value={activeEnvOverlayId ?? ''}
-                    onChange={(e) =>
-                      setActiveEnvOverlay(e.target.value === '' ? null : e.target.value)
-                    }
+                    onChange={(e) => {
+                      if (e.target.value === '__manage__') {
+                        openOverlayManager();
+                        return;
+                      }
+                      setActiveEnvOverlay(e.target.value === '' ? null : e.target.value);
+                    }}
                     className={`shrink-0 rounded-md border px-1.5 py-0.5 font-mono text-[10.5px] outline-none ${
                       activeEnvOverlayId !== null
                         ? 'border-violet-500/50 bg-violet-500/15 text-violet-300'
@@ -775,6 +780,7 @@ export function TopFloatingBar({ stats, onFitView }: TopFloatingBarProps) {
                         Env: {ov.name}
                       </option>
                     ))}
+                    <option value="__manage__">⚙ 管理叠加层…</option>
                   </select>
                 </>
               )}

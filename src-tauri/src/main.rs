@@ -1,10 +1,17 @@
 #![cfg_attr(not(debug_assertions), windows_subsystem = "windows")]
 
 mod fs_engine;
+mod mcp_manager;
 
 use fs_engine::{
     compute_sha256_hex, strip_verbatim_prefix, ArchVersionCommit, DiscoveredWorkspace, FsEngine,
     GitRefOption, GitStatusInfo, OpenWorkspaceResponse, WriteFileResponse,
+};
+use mcp_manager::{
+    arch_mcp_clear_audit_logs, arch_mcp_get_env_status, arch_mcp_http_start, arch_mcp_http_status,
+    arch_mcp_http_stop, arch_mcp_install, arch_mcp_load_policy, arch_mcp_read_audit_logs,
+    arch_mcp_remove_client_config, arch_mcp_save_policy, arch_mcp_sync_client_config,
+    arch_mcp_test_connection, arch_mcp_uninstall, arch_write_repo_ai_file, McpHttpManager,
 };
 use serde::Serialize;
 #[cfg(not(target_os = "windows"))]
@@ -69,6 +76,33 @@ async fn arch_default_workspace_dir() -> Option<String> {
         .await
         .ok()
         .flatten()
+}
+
+#[tauri::command]
+async fn arch_recommended_workspace_root() -> Option<String> {
+    tauri::async_runtime::spawn_blocking(FsEngine::recommended_workspace_root)
+        .await
+        .ok()
+        .flatten()
+}
+
+#[tauri::command]
+async fn arch_ensure_workspace_root(workspace_root: String) -> Result<String, String> {
+    tauri::async_runtime::spawn_blocking(move || FsEngine::ensure_workspace_root(&workspace_root))
+        .await
+        .map_err(|e| format!("初始化默认工作空间目录失败: {e}"))?
+}
+
+#[tauri::command]
+async fn arch_prepare_project_dir(
+    workspace_root: String,
+    project_name: String,
+) -> Result<String, String> {
+    tauri::async_runtime::spawn_blocking(move || {
+        FsEngine::prepare_project_dir(&workspace_root, &project_name)
+    })
+    .await
+    .map_err(|e| format!("分配项目目录失败: {e}"))?
 }
 
 #[tauri::command]
@@ -163,6 +197,25 @@ async fn arch_delete_file(engine: State<'_, FsEngine>, path: String) -> Result<(
     tauri::async_runtime::spawn_blocking(move || eng.delete_file(&path))
         .await
         .map_err(|e| format!("删除工作区文件任务异常: {e}"))?
+}
+
+#[tauri::command]
+async fn arch_list_repo_files(engine: State<'_, FsEngine>) -> Result<Vec<String>, String> {
+    let eng = engine.inner().clone();
+    tauri::async_runtime::spawn_blocking(move || eng.list_repo_asset_files())
+        .await
+        .map_err(|e| format!("枚举本地仓库工程资产任务异常: {e}"))?
+}
+
+#[tauri::command]
+async fn arch_read_repo_file(
+    engine: State<'_, FsEngine>,
+    path: String,
+) -> Result<Option<String>, String> {
+    let eng = engine.inner().clone();
+    tauri::async_runtime::spawn_blocking(move || eng.read_repo_file(&path))
+        .await
+        .map_err(|e| format!("读取本地仓库工程资产任务异常: {e}"))?
 }
 
 #[tauri::command]
@@ -977,8 +1030,12 @@ fn main() {
         }
     }));
 
+    let mcp_http_manager = McpHttpManager::new();
+    let mcp_http_for_exit = mcp_http_manager.clone();
+
     builder
         .manage(FsEngine::new())
+        .manage(mcp_http_manager)
         .setup(|app| {
             if let Some(window) = app.get_webview_window("main") {
                 if let Ok(icon) = tauri::image::Image::from_bytes(include_bytes!("../icons/icon.png")) {
@@ -1013,6 +1070,9 @@ fn main() {
         })
         .invoke_handler(tauri::generate_handler![
             arch_default_workspace_dir,
+            arch_recommended_workspace_root,
+            arch_ensure_workspace_root,
+            arch_prepare_project_dir,
             arch_discover_workspaces,
             arch_pick_directory,
             arch_init_workspace,
@@ -1021,6 +1081,8 @@ fn main() {
             arch_read_file,
             arch_write_file_atomic,
             arch_delete_file,
+            arch_list_repo_files,
+            arch_read_repo_file,
             arch_git_status,
             arch_git_baseline,
             arch_git_list_refs,
@@ -1039,7 +1101,26 @@ fn main() {
             arch_save_file_dialog,
             arch_export_files_to_dir,
             arch_reveal_in_explorer,
+            arch_mcp_get_env_status,
+            arch_mcp_install,
+            arch_mcp_uninstall,
+            arch_mcp_sync_client_config,
+            arch_mcp_remove_client_config,
+            arch_mcp_test_connection,
+            arch_mcp_load_policy,
+            arch_mcp_save_policy,
+            arch_mcp_read_audit_logs,
+            arch_mcp_clear_audit_logs,
+            arch_mcp_http_start,
+            arch_mcp_http_stop,
+            arch_mcp_http_status,
+            arch_write_repo_ai_file,
         ])
-        .run(tauri::generate_context!())
-        .expect("error while running Arch Workbench Tauri application");
+        .build(tauri::generate_context!())
+        .expect("error while building Arch Workbench Tauri application")
+        .run(move |_app_handle, event| {
+            if matches!(event, tauri::RunEvent::Exit | tauri::RunEvent::ExitRequested { .. }) {
+                let _ = mcp_http_for_exit.stop();
+            }
+        });
 }

@@ -35,6 +35,9 @@ export interface CommandPaletteItem {
     | 'auto_layout_lr'
     | 'auto_layout_tb'
     | 'open_local_workspace'
+    | 'scan_local_repo'
+    | 'open_ai_collab'
+    | 'open_overlay_manager'
     | 'open_mcp_config'
     | 'open_settings'
     | 'toggle_left_nav'
@@ -223,11 +226,38 @@ export function buildCommandPaletteItems(
       actionId: 'open_assets',
     },
     {
+      id: 'action:scan_local_repo',
+      category: 'action',
+      title: '一键扫描当前本地仓库工程资产',
+      subtitle: '自动遍历 K8s / Compose / OpenAPI / Protobuf / SQL 并生成待审 Staging 候选',
+      keywords: 'scan repo staging discover k8s compose openapi proto sql 扫描 仓库 整仓',
+      badge: 'SCAN',
+      actionId: 'scan_local_repo',
+    },
+    {
+      id: 'action:open_ai_collab',
+      category: 'action',
+      title: '打开 AI 协作设置',
+      subtitle: '生成 CLAUDE.md / Cursor 架构引导规则、配置简报跳数与 PII 脱敏',
+      keywords: 'ai claude cursor agents brief pii 协作 引导 指令',
+      badge: 'AI',
+      actionId: 'open_ai_collab',
+    },
+    {
+      id: 'action:open_overlay_manager',
+      category: 'action',
+      title: '管理环境叠加层 (Overlays)',
+      subtitle: '可视化新建、编辑与预览 prod / staging 部署差异覆写 (model/overlays/*.yaml)',
+      keywords: 'overlay env prod staging dr 环境 叠加层 覆写',
+      badge: 'ENV',
+      actionId: 'open_overlay_manager',
+    },
+    {
       id: 'action:open_mcp_config',
       category: 'action',
-      title: '查看 / 复制本地 MCP Server 配置',
-      subtitle: '将 .arch/ 架构与 ER 模型接入 Claude Code / Cursor / Antigravity',
-      keywords: 'mcp server ai agent claude cursor antigravity stdio json-rpc 配置 接入',
+      title: '打开 MCP Server 控制中心',
+      subtitle: '自定义安装/卸载、stdio & HTTP 服务、31 个工具开关与项目权限管控',
+      keywords: 'mcp server ai agent claude cursor antigravity stdio http 权限 控制中心',
       badge: 'MCP',
       actionId: 'open_mcp_config',
     },
