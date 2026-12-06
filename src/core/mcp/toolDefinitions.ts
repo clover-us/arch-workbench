@@ -40,7 +40,7 @@ export function buildToolDefinitions(readOnly: boolean): McpToolDefinition[] {
     {
       name: 'arch_list_projects',
       description:
-        'List all local Arch Workbench projects visible and authorized for MCP access, including project IDs, root directories, effective permission levels, and topology metrics.',
+        'List all local ArchWeft projects visible and authorized for MCP access, including project IDs, root directories, effective permission levels, and topology metrics.',
       inputSchema: {
         type: 'object',
         properties: {

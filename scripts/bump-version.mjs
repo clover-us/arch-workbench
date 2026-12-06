@@ -1,6 +1,6 @@
 #!/usr/bin/env node
 /**
- * Arch Workbench · 单源版本号同步与一致性校验脚本
+ * ArchWeft · 单源版本号同步与一致性校验脚本
  * 用法：
  *   node scripts/bump-version.mjs --check        # 校验全部文件与 package.json 版本一致
  *   node scripts/bump-version.mjs 0.10.0         # 将全部版本号同步更新为 0.10.0
@@ -97,10 +97,10 @@ const TARGETS = [
   },
   {
     file: 'README.md',
-    extract: (txt) => txt.match(/^# Arch Workbench · 研构 \(v([^)]+)\)/m)?.[1] ?? null,
+    extract: (txt) => txt.match(/^# ArchWeft · 织构 \(v([^)]+)\)/m)?.[1] ?? null,
     replace: (txt, next) =>
       txt
-        .replace(/^(# Arch Workbench · 研构 \(v)[^)]+(\))/m, `$1${next}$2`)
+        .replace(/^(# ArchWeft · 织构 \(v)[^)]+(\))/m, `$1${next}$2`)
         .replace(/(Arch\.Workbench_)\d+\.\d+\.\d+(?:-[0-9A-Za-z.-]+)?(_x64-setup\.exe)/g, `$1${next}$2`)
         .replace(/(Arch\.Workbench_)\d+\.\d+\.\d+(?:-[0-9A-Za-z.-]+)?(_x64_en-US\.msi)/g, `$1${next}$2`),
   },

@@ -700,7 +700,7 @@ export function ProjectsHome() {
           }`}
         >
           <span className="h-1.5 w-1.5 shrink-0 rounded-full bg-emerald-400 shadow-[0_0_8px_rgba(52,211,153,0.8)]" />
-          <span className="leading-none">Arch Workbench Studio</span>
+          <span className="leading-none">ArchWeft Studio</span>
         </div>
 
         {/* 右侧：版本号 + MCP + 主题切换 */}
@@ -894,7 +894,7 @@ export function ProjectsHome() {
                 >
                   <img
                     src={isDark ? '/icon.png' : '/icon-light.png'}
-                    alt="Arch Workbench"
+                    alt="ArchWeft"
                     className={
                       isDark
                         ? 'h-full w-full rounded-xl object-cover'
@@ -911,13 +911,13 @@ export function ProjectsHome() {
                         : 'from-sky-600 via-cyan-600 to-indigo-600'
                     }`}
                   >
-                    Arch Workbench
+                    ArchWeft
                   </span>
                   {locale === 'zh' ? (
                     <>
                       <span className="text-lg font-normal opacity-35">·</span>
                       <span className={isDark ? 'text-slate-100' : 'text-slate-800'}>
-                        研构
+                        织构
                       </span>
                     </>
                   ) : null}
@@ -929,10 +929,13 @@ export function ProjectsHome() {
                   isDark ? 'text-sky-400/90' : 'text-sky-600'
                 }`}
               >
-                Structure first, clarity follows.
+                Architecture truth, woven into Git.
               </p>
               <p className={`mt-1.5 text-[12.5px] tracking-wide ${mutedText}`}>
-                {tr('研思成构，让复杂系统清晰可见。', 'Design with structure, see complex systems clearly.')}
+                {tr(
+                  '经纬成构，让系统架构与代码共生。',
+                  'Structure as warp, views as weft — local-first architecture woven into Git.',
+                )}
               </p>
             </div>
 

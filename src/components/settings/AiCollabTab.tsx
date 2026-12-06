@@ -51,8 +51,8 @@ function buildGuideSnippet(
   if (target === '.archignore') {
     return [
       options.isEn
-        ? '# Arch Workbench repo asset scan exclusions (one directory prefix or glob per line)'
-        : '# Arch Workbench 仓库资产扫描排除规则（每行一个目录前缀或 glob）',
+        ? '# ArchWeft repo asset scan exclusions (one directory prefix or glob per line)'
+        : '# ArchWeft 仓库资产扫描排除规则（每行一个目录前缀或 glob）',
       'dist/',
       'build/',
       'coverage/',
@@ -80,7 +80,7 @@ function buildGuideSnippet(
   const coreGuide = options.isEn
     ? [
         '<!-- arch-workbench:ai-guide:start -->',
-        `## Arch Workbench Architecture Collaboration Guide (${options.workspaceName})`,
+        `## ArchWeft Architecture Collaboration Guide (${options.workspaceName})`,
         '',
         'This repository uses `.arch/` as the single source of truth (SSOT) for system architecture and multi-model data contracts, with strict physical isolation between `model/*.yaml` and `views/*.view.yaml`.',
         '',
@@ -96,7 +96,7 @@ function buildGuideSnippet(
       ].join('\n')
     : [
         '<!-- arch-workbench:ai-guide:start -->',
-        `## Arch Workbench 架构协作规范（${options.workspaceName}）`,
+        `## ArchWeft 架构协作规范（${options.workspaceName}）`,
         '',
         '本仓库使用 `.arch/` 作为系统架构与多模型数据契约的单一事实来源（SSOT），`model/*.yaml` 与 `views/*.view.yaml` 物理隔离。',
         '',
@@ -114,7 +114,7 @@ function buildGuideSnippet(
   if (target === '.cursor/rules/arch-workbench.mdc') {
     return [
       '---',
-      'description: Arch Workbench architecture context and MCP workflow rules',
+      'description: ArchWeft architecture context and MCP workflow rules',
       'globs: ["**/*"]',
       'alwaysApply: true',
       '---',

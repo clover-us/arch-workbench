@@ -57,26 +57,26 @@ export function AboutTab({
         >
           <img
             src={isDark ? '/icon.png' : '/icon-light.png'}
-            alt="Arch Workbench"
+            alt="ArchWeft"
             className={isDark ? 'h-full w-full rounded-xl object-cover' : 'h-full w-full object-cover'}
           />
         </div>
         <div className="min-w-0 flex-1">
           <div className="flex items-center gap-2">
             <span className="text-base font-bold tracking-tight">
-              {tr('Arch Workbench · 研构', 'Arch Workbench')}
+              {tr('ArchWeft · 织构', 'ArchWeft')}
             </span>
             <span className="rounded-md bg-violet-500/15 px-2 py-0.5 font-mono text-[10.5px] font-semibold text-violet-400">
               v{APP_VERSION}
             </span>
           </div>
           <p className={`mt-1 font-mono text-[11px] italic ${isDark ? 'text-sky-400/90' : 'text-sky-600'}`}>
-            Structure first, clarity follows.
+            Architecture truth, woven into Git.
           </p>
           <p className={`mt-1 text-[11.5px] ${mutedText}`}>
             {tr(
-              '研思成构，让复杂系统清晰可见。',
-              'Local-first Architecture-as-Code workbench for engineers and AI agents.',
+              '经纬成构，让系统架构与代码共生。',
+              'Structure as warp, views as weft — local-first architecture woven into Git.',
             )}
           </p>
         </div>

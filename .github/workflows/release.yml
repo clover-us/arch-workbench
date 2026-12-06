@@ -83,10 +83,10 @@ jobs:
             COMMITS="- 例行版本发布与稳定性维护"
           fi
           {
-            echo "## Arch Workbench · 研构 ${RELEASE_TAG}"
+            echo "## ArchWeft · 织构 ${RELEASE_TAG}"
             echo ""
-            echo "> *Structure first, clarity follows.*"
-            echo "> 研思成构，让复杂系统清晰可见。"
+            echo "> *Structure as warp, views as weft — local-first architecture woven into Git.*"
+            echo "> 经纬成构，让系统架构与代码共生。"
             echo ""
             echo "### 本次更新"
             printf '%s\n' "$COMMITS"
@@ -98,7 +98,7 @@ jobs:
           if ! gh release view "$RELEASE_TAG" --repo "$GITHUB_REPO" >/dev/null 2>&1; then
             gh release create "$RELEASE_TAG" \
               --draft \
-              --title "Arch Workbench · 研构 $RELEASE_TAG" \
+              --title "ArchWeft · 织构 $RELEASE_TAG" \
               --notes-file release-notes.md \
               --repo "$GITHUB_REPO"
           else
@@ -185,12 +185,12 @@ jobs:
         with:
           projectPath: src-tauri
           tagName: ${{ needs.verify-and-build-mcp.outputs.release_tag }}
-          releaseName: 'Arch Workbench · 研构 ${{ needs.verify-and-build-mcp.outputs.release_tag }}'
+          releaseName: 'ArchWeft · 织构 ${{ needs.verify-and-build-mcp.outputs.release_tag }}'
           releaseBody: |
-            ## Arch Workbench · 研构 ${{ needs.verify-and-build-mcp.outputs.release_tag }}
+            ## ArchWeft · 织构 ${{ needs.verify-and-build-mcp.outputs.release_tag }}
 
-            > *Structure first, clarity follows.*
-            > 研思成构，让复杂系统清晰可见。
+            > *Structure as warp, views as weft — local-first architecture woven into Git.*
+            > 经纬成构，让系统架构与代码共生。
 
             下载对应平台的桌面端安装包，或下载零依赖单文件 `arch-mcp-server.mjs` 将本地 `.arch/` 工作区接入 Claude Code / Cursor / Antigravity。
           releaseDraft: true

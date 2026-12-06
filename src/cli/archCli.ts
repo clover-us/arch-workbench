@@ -140,7 +140,7 @@ function getBoolFlag(flags: Record<string, string | boolean>, ...names: string[]
 function printHelp(): void {
   process.stdout.write(
     [
-      `Arch Workbench CLI (arch) v${CLI_VERSION}`,
+      `ArchWeft CLI (arch) v${CLI_VERSION}`,
       '',
       'Usage:',
       '  arch <command> [dir] [options]',

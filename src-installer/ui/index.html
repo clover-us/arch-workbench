@@ -3,7 +3,7 @@
   <head>
     <meta charset="UTF-8" />
     <meta name="viewport" content="width=device-width, initial-scale=1.0" />
-    <title>Arch Workbench · 研构 安装程序</title>
+    <title>ArchWeft · 织构 安装程序</title>
     <style>
       :root {
         color-scheme: dark;
@@ -555,7 +555,7 @@
       <header class="titlebar" id="titlebar">
         <div class="titlebar-left">
           <span class="status-dot"></span>
-          <span id="titlebar-label">Arch Workbench 安装向导 · v0.20.0</span>
+          <span id="titlebar-label">ArchWeft 安装向导 · v0.20.0</span>
         </div>
         <div class="win-controls">
           <button class="win-btn" id="btn-min" title="最小化" aria-label="最小化">
@@ -575,14 +575,14 @@
         <!-- 品牌 Hero -->
         <section class="hero">
           <div class="icon-wrap">
-            <img src="./icon.png" alt="Arch Workbench" />
+            <img src="./icon.png" alt="ArchWeft" />
           </div>
           <div class="brand-row">
-            <span class="brand-en">Arch Workbench</span>
+            <span class="brand-en">ArchWeft</span>
             <span class="brand-sep">·</span>
-            <span class="brand-zh">研构</span>
+            <span class="brand-zh">织构</span>
           </div>
-          <p class="tagline" id="hero-tagline">研思成构，让复杂系统清晰可见。</p>
+          <p class="tagline" id="hero-tagline">经纬成构，让系统架构与代码共生。</p>
         </section>
 
         <!-- 错误提示 -->
@@ -657,7 +657,7 @@
           <div class="done-footer">
             <label class="check-item" style="font-size: 12px; color: #cbd5e1">
               <input type="checkbox" id="chk-done-launch" checked />
-              <span>立即运行 Arch Workbench</span>
+              <span>立即运行 ArchWeft</span>
             </label>
             <button class="primary-btn" id="btn-finish">完成</button>
           </div>
@@ -689,7 +689,7 @@
             </div>
           </div>
           <div class="done-footer">
-            <div class="done-sub">Arch Workbench 已从当前计算机安全移除</div>
+            <div class="done-sub">ArchWeft 已从当前计算机安全移除</div>
             <button class="secondary-btn" id="btn-uninstall-close">关闭</button>
           </div>
         </section>
@@ -856,7 +856,7 @@
         try {
           await invoke('installer_run_uninstall', { installDir: uninstallTargetDir });
           setProgress(100, '卸载完成');
-          els.heroTagline.textContent = '感谢使用 Arch Workbench，期待下次再会。';
+          els.heroTagline.textContent = '感谢使用 ArchWeft，期待下次再会。';
           setTimeout(() => showView(els.viewUninstallDone), 220);
         } catch (err) {
           showView(els.viewUninstallReady);
@@ -881,11 +881,11 @@
 
           if (info.mode === 'uninstall') {
             uninstallTargetDir = info.existingInstallDir || info.defaultInstallDir;
-            els.titlebarLabel.textContent = `Arch Workbench 卸载向导 · v${info.version}`;
-            els.heroTagline.textContent = '确认要从当前计算机卸载 Arch Workbench 吗？';
+            els.titlebarLabel.textContent = `ArchWeft 卸载向导 · v${info.version}`;
+            els.heroTagline.textContent = '确认要从当前计算机卸载 ArchWeft 吗？';
             showView(els.viewUninstallReady);
           } else {
-            els.titlebarLabel.textContent = `Arch Workbench 安装向导 · v${info.version}`;
+            els.titlebarLabel.textContent = `ArchWeft 安装向导 · v${info.version}`;
             if (info.existingInstallDir) {
               els.btnInstallNow.textContent = `立即升级至 v${info.version}`;
             }

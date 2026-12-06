@@ -740,7 +740,7 @@ export class MultiProjectMcpWorkspaceHost implements McpWorkspaceHost {
     }
     if (visible.length === 0) {
       throw new Error(
-        '当前处于多项目 MCP Hub 模式，但暂无已授权的本地项目。请在 Arch Workbench「设置 → MCP Server → 权限管理」中添加或开启可见项目，或使用 --workspace 指定目录。',
+        '当前处于多项目 MCP Hub 模式，但暂无已授权的本地项目。请在 ArchWeft「设置 → MCP Server → 权限管理」中添加或开启可见项目，或使用 --workspace 指定目录。',
       );
     }
     const names = visible.map((p) => `${p.id} (${p.name})`).join(', ');

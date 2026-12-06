@@ -77,7 +77,7 @@ export default function App() {
   // 同步浏览器窗口标题与 <html lang>
   useEffect(() => {
     if (typeof document !== 'undefined') {
-      document.title = locale === 'en' ? 'Arch Workbench' : 'Arch Workbench · 研构';
+      document.title = locale === 'en' ? 'ArchWeft' : 'ArchWeft · 织构';
       document.documentElement.lang = locale === 'en' ? 'en' : 'zh-CN';
     }
   }, [locale]);

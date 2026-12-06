@@ -222,16 +222,18 @@ impl FsEngine {
         None
     }
 
-    /// 返回推荐的全局默认工作空间根目录（Windows: %USERPROFILE%\Documents\ArchWorkbench，macOS/Linux: ~/Documents/ArchWorkbench）
+    /// 返回推荐的全局默认工作空间根目录（优先沿用已存在的 ArchWorkbench，新用户默认 Documents/ArchWeft）
     pub fn recommended_workspace_root() -> Option<String> {
         let home = std::env::var_os("USERPROFILE")
             .or_else(|| std::env::var_os("HOME"))
             .map(PathBuf::from)?;
         let docs = home.join("Documents");
-        let root = if docs.is_dir() {
-            docs.join("ArchWorkbench")
+        let base = if docs.is_dir() { docs } else { home };
+        let legacy = base.join("ArchWorkbench");
+        let root = if legacy.is_dir() {
+            legacy
         } else {
-            home.join("ArchWorkbench")
+            base.join("ArchWeft")
         };
         Some(strip_verbatim_prefix(&root).to_string_lossy().to_string())
     }

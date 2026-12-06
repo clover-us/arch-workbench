@@ -201,7 +201,7 @@ export function WorkspaceStorageTab({
               ? effectiveRoot
               : isDesktop
                 ? tr('正在解析系统默认目录…', 'Resolving default folder…')
-                : tr('~/Documents/ArchWorkbench（桌面端生效）', '~/Documents/ArchWorkbench (Desktop only)')}
+                : tr('~/Documents/ArchWeft（桌面端生效）', '~/Documents/ArchWeft (Desktop only)')}
           </span>
         </div>
 

@@ -1,4 +1,4 @@
-# Arch Workbench CI / PR Gate Example
+# ArchWeft CI / PR Gate Example
 # 将本文件复制到你的代码仓库 `.github/workflows/arch-pr-gate.yml` 即可启用：
 # 1. 硬阻断任何 `.arch/` 契约错误（Hard Error）
 # 2. 自动计算本次 PR 的架构语义 Diff（实体/字段/关系/链路变更）并写入 Job Summary
@@ -31,7 +31,7 @@ jobs:
         with:
           node-version: 22
 
-      - name: Download standalone Arch Workbench CLI
+      - name: Download standalone ArchWeft CLI
         run: |
           curl -fsSL -o arch-cli.mjs \
             https://github.com/clover-us/arch-workbench/releases/latest/download/arch-cli.mjs

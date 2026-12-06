@@ -71,7 +71,7 @@ const mcpDir = writePackage({
   pkgJson: {
     name: 'arch-workbench-mcp',
     description:
-      'Local-first Model Context Protocol (MCP) server for Arch Workbench — expose deterministic .arch/ system topology, ER schemas, blast radius & fitness rules to Claude Code, Cursor, Antigravity & Windsurf.',
+      'Local-first Model Context Protocol (MCP) server for ArchWeft — expose deterministic .arch/ system topology, ER schemas, blast radius & fitness rules to Claude Code, Cursor, Antigravity & Windsurf.',
     ...commonMeta,
     bin: {
       'arch-workbench-mcp': './arch-mcp-server.mjs',
@@ -91,7 +91,7 @@ const mcpDir = writePackage({
   readme: `
 # arch-workbench-mcp
 
-Zero-dependency local MCP Server for **Arch Workbench** (stdio & Streamable HTTP, 31 tools + 4 built-in prompts + \`arch://\` resources).
+Zero-dependency local MCP Server for **ArchWeft** (stdio & Streamable HTTP, 31 tools + 4 built-in prompts + \`arch://\` resources).
 
 ## Quick Start
 
@@ -133,7 +133,7 @@ const cliDir = writePackage({
   pkgJson: {
     name: 'arch-workbench-cli',
     description:
-      'Architecture-as-Code CLI for Arch Workbench — scan K8s/Compose/OpenAPI/Protobuf/SQL, validate fitness rules in CI, compute semantic diffs, blast radius & headless SVG/RFC exports.',
+      'Architecture-as-Code CLI for ArchWeft — scan K8s/Compose/OpenAPI/Protobuf/SQL, validate fitness rules in CI, compute semantic diffs, blast radius & headless SVG/RFC exports.',
     ...commonMeta,
     bin: {
       arch: './arch-cli.mjs',
@@ -153,7 +153,7 @@ const cliDir = writePackage({
   readme: `
 # arch-workbench-cli
 
-Zero-dependency Architecture-as-Code CLI for **Arch Workbench**.
+Zero-dependency Architecture-as-Code CLI for **ArchWeft**.
 
 ## Quick Start
 

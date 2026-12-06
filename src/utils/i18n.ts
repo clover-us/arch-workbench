@@ -18,7 +18,7 @@ const ZH_MESSAGES = {
   'home.aboutAndUpdates': '关于与检查更新',
 
   // SettingsModal
-  'settings.brandTitle': '研构 · 设置',
+  'settings.brandTitle': '织构 · 设置',
   'settings.resetDefaults': '恢复默认设置',
   'settings.resetDone': '已恢复默认',
   'settings.tab.appearance': '外观与主题',

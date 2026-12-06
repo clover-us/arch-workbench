@@ -286,7 +286,7 @@ fn validate_safe_uninstall_dir(candidate: &Path) -> Result<PathBuf, String> {
         || canon.join(CLI_DIR_NAME).join(CLI_SCRIPT_NAME).exists();
     if !has_marker {
         return Err(format!(
-            "安全阻断：目录 {} 中未检测到 Arch Workbench 安装文件，已取消卸载",
+            "安全阻断：目录 {} 中未检测到 ArchWeft 安装文件，已取消卸载",
             canon.display()
         ));
     }
@@ -306,7 +306,7 @@ fn create_windows_shortcut(lnk_path: &Path, target_exe: &Path, work_dir: &Path) 
          $s.TargetPath = '{target}'; \
          $s.WorkingDirectory = '{cwd}'; \
          $s.IconLocation = '{target},0'; \
-         $s.Description = 'Arch Workbench - Local-First Architecture & ER IDE'; \
+         $s.Description = 'ArchWeft - Structure as warp, views as weft'; \
          $s.Save()"
     );
     run_powershell_hidden(&script)
@@ -388,9 +388,9 @@ fn register_windows_uninstall(
     let script = format!(
         "$key = 'HKCU:\\Software\\Microsoft\\Windows\\CurrentVersion\\Uninstall\\Arch Workbench'; \
          New-Item -Path $key -Force | Out-Null; \
-         Set-ItemProperty -Path $key -Name 'DisplayName' -Value 'Arch Workbench · 研构'; \
+         Set-ItemProperty -Path $key -Name 'DisplayName' -Value 'ArchWeft · 织构'; \
          Set-ItemProperty -Path $key -Name 'DisplayVersion' -Value '{ver_esc}'; \
-         Set-ItemProperty -Path $key -Name 'Publisher' -Value 'Arch Workbench'; \
+         Set-ItemProperty -Path $key -Name 'Publisher' -Value 'ArchWeft'; \
          Set-ItemProperty -Path $key -Name 'DisplayIcon' -Value '\"{exe_esc}\",0'; \
          Set-ItemProperty -Path $key -Name 'InstallLocation' -Value '{dir_esc}'; \
          Set-ItemProperty -Path $key -Name 'UninstallString' -Value '\"{uninst_esc}\" --uninstall'; \
@@ -486,7 +486,7 @@ fn installer_get_bootstrap() -> InstallerBootstrap {
 #[tauri::command]
 async fn installer_pick_directory(current: Option<String>) -> Option<String> {
     tauri::async_runtime::spawn_blocking(move || {
-        let mut dialog = rfd::FileDialog::new().set_title("选择 Arch Workbench 安装目录");
+        let mut dialog = rfd::FileDialog::new().set_title("选择 ArchWeft 安装目录");
         if let Some(dir) = current {
             let p = PathBuf::from(&dir);
             if p.exists() {
@@ -555,11 +555,11 @@ async fn installer_run_install(
         let _ = fs::remove_file(&probe_file);
 
         // 确认目标目录可写后再关闭旧进程，避免权限失败还误杀正在运行的实例
-        emit_progress(&app_clone, 16, "正在关闭运行中的 Arch Workbench…");
+        emit_progress(&app_clone, 16, "正在关闭运行中的 ArchWeft…");
         terminate_running_app();
 
         // 解压核心主程序到目标目录（采用带 PID 临时文件 + 备份原子替换）
-        emit_progress(&app_clone, 28, "正在解压 Arch Workbench 核心程序…");
+        emit_progress(&app_clone, 28, "正在解压 ArchWeft 核心程序…");
         let target_exe = install_dir.join(APP_EXE_NAME);
         let tmp_exe = install_dir.join(format!("Arch Workbench.exe.{pid}.tmp"));
 
@@ -588,7 +588,7 @@ async fn installer_run_install(
             let pct = 28 + (((written.min(raw_total) * 44) / raw_total) as u8);
             if pct > last_pct {
                 last_pct = pct;
-                emit_progress(&app_clone, pct, "正在解压 Arch Workbench 核心程序…");
+                emit_progress(&app_clone, pct, "正在解压 ArchWeft 核心程序…");
             }
         }
         out_file.sync_all().map_err(|e| format!("同步磁盘失败: {e}"))?;
@@ -715,7 +715,7 @@ async fn installer_run_uninstall(
     let res = tauri::async_runtime::spawn_blocking(move || {
         let dir = validate_safe_uninstall_dir(&trusted_dir)?;
 
-        emit_progress(&app_clone, 25, "正在关闭运行中的 Arch Workbench…");
+        emit_progress(&app_clone, 25, "正在关闭运行中的 ArchWeft…");
         terminate_running_app();
 
         emit_progress(&app_clone, 55, "正在清理桌面与开始菜单快捷方式…");

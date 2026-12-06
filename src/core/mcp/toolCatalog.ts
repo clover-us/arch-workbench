@@ -623,7 +623,7 @@ export function renderBuiltinPrompt(
               type: 'text',
               text: [
                 `我准备修改架构实体 \`${entityId}\`${goal ? `，目标是：${goal}` : ''}。`,
-                '在编辑任何业务代码之前，请严格按以下步骤使用 Arch Workbench MCP 工具完成审查：',
+                '在编辑任何业务代码之前，请严格按以下步骤使用 ArchWeft MCP 工具完成审查：',
                 `1. 调用 \`arch_pre_change_brief\`（entityId="${entityId}"）拉取实体定义、API/列契约、影响面、关联 ADR 与架构治理规则。`,
                 '2. 明确指出所有受影响的 P0/P1 业务链路、敏感（PII）字段及上游调用方。',
                 '3. 若存在违反 `.arch/rules.yaml` 的风险，先给出合规替代方案，确认无误后再动代码。',

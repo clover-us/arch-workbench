@@ -1,15 +1,15 @@
-# Arch Workbench · 研构 (v0.20.0)
+# ArchWeft · 织构 (v0.20.0)
 
 [![CI](https://github.com/clover-us/arch-workbench/actions/workflows/ci.yml/badge.svg)](https://github.com/clover-us/arch-workbench/actions/workflows/ci.yml)
 [![Release](https://github.com/clover-us/arch-workbench/actions/workflows/release.yml/badge.svg)](https://github.com/clover-us/arch-workbench/actions/workflows/release.yml)
 [![GitHub Release](https://img.shields.io/github/v/release/clover-us/arch-workbench)](https://github.com/clover-us/arch-workbench/releases)
 [![License](https://img.shields.io/badge/License-Apache_2.0-blue.svg)](LICENSE)
 
-> *Structure first, clarity follows.*  
-> **Arch Workbench** keeps your system architecture in your repo as deterministic YAML (`.arch/`), so your team and your AI coding agents work from the same map.  
-> 研思成构，让复杂系统清晰可见 —— 把系统架构变成仓库里的确定性 YAML，让人和 AI 编程代理共用同一张不会过期的地图。
+> *Structure as warp, views as weft — local-first architecture woven into Git.*  
+> **ArchWeft** keeps your system architecture in your repo as deterministic YAML (`.arch/`), so your team and your AI coding agents work from the same map.  
+> 经纬成构，让系统架构与代码共生 —— 把系统架构变成仓库里的确定性 YAML，让人和 AI 编程代理共用同一张不会过期的地图。
 
-**Arch Workbench（研构）** 是一款面向开发者的 **Local-First、Model/View 物理隔离、Git 友好、AI 原生** 多层级系统架构与 ER 建模工作台（提供 **2.76 MB** 纯 Rust + Tauri 2.0 桌面安装包与 Web 端，内置本地 **MCP Server**）。
+**ArchWeft（织构）** 是一款面向开发者的 **Local-First、Model/View 物理隔离、Git 友好、AI 原生** 多层级系统架构与 ER 建模工作台（提供 **2.76 MB** 纯 Rust + Tauri 2.0 桌面安装包与 Web 端，内置本地 **MCP Server**）。
 
 ---
 

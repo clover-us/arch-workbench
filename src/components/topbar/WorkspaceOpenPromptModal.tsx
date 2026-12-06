@@ -78,8 +78,8 @@ export function WorkspaceOpenPromptModal() {
               <p className={`mt-0.5 text-[11px] leading-tight ${mutedText}`}>
                 {isMissing
                   ? tr(
-                      '为防止误操作，研构不会静默写入空白模板覆盖你的目录',
-                      'To prevent accidental changes, Arch Workbench will not silently write files to your directory',
+                      '为防止误操作，织构不会静默写入空白模板覆盖你的目录',
+                      'To prevent accidental changes, ArchWeft will not silently write files to your directory',
                     )
                   : tr(
                       '原目录文件未做任何改写，请检查目录权限或 YAML 语法',

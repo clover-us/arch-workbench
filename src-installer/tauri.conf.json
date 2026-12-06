@@ -11,7 +11,7 @@
     "windows": [
       {
         "label": "main",
-        "title": "Arch Workbench · 研构 安装程序",
+        "title": "ArchWeft · 织构 安装程序",
         "width": 560,
         "height": 400,
         "resizable": false,
