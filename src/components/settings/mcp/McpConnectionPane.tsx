@@ -612,7 +612,7 @@ export function McpConnectionPane({
                     type="text"
                     value={githubTag}
                     onChange={(e) => setGithubTag(e.target.value)}
-                    placeholder="例如 v0.18.2 或留空"
+                    placeholder="例如 v0.19.0 或留空"
                     className={`w-full ${inputClass}`}
                   />
                 </div>
