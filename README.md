@@ -1,4 +1,4 @@
-# Arch Workbench · 研构 (v0.19.1)
+# Arch Workbench · 研构 (v0.20.0)
 
 [![CI](https://github.com/clover-us/arch-workbench/actions/workflows/ci.yml/badge.svg)](https://github.com/clover-us/arch-workbench/actions/workflows/ci.yml)
 [![Release](https://github.com/clover-us/arch-workbench/actions/workflows/release.yml/badge.svg)](https://github.com/clover-us/arch-workbench/actions/workflows/release.yml)
@@ -35,7 +35,7 @@
 
 ### 4. 真实工程资产摄取、候选模型 Staging 与持续漂移闭环
 - **PostgreSQL DDL 双向同步：** 正向增量解析 `CREATE TABLE` / 外键 / 索引（复用已有表 `Entity.id` 与视图坐标），反向按外键拓扑排序导出标准 SQL。
-- **Kubernetes / Docker Compose / OpenAPI 3.x / Protobuf 整仓摄取：** 通过 `.arch/sources.yaml` 或启发式整仓扫描自动发现服务、工作负载、依赖边与接口载荷字段（含 Protobuf `message` 字段级漂移检测）。
+- **Kubernetes / Docker Compose / Prisma Schema / Mermaid / OpenAPI 3.x / Protobuf / 多语言应用清单整仓摄取：** 支持 `.prisma`（复用已有表 `Entity.id` 与视图坐标）、Mermaid 存量图一键迁移（`flowchart` / `erDiagram` / `sequenceDiagram`）、Node/Go/Java/Python 包清单静默降噪扫描（`package.json` / `go.mod` / `pom.xml` / `pyproject.toml` / `requirements.txt`），以及 `.arch/sources.yaml` 整仓发现与 Protobuf 字段级漂移检测。
 - **候选模型与置信度审核层（`.arch/staging/candidates.yaml`）：** 自动推断结果携带置信度（`high` / `medium` / `low`）与证据来源，绝不直接写脏正式模型，经画布抽屉、CLI 或 MCP 审阅确认后再无损合入。
 - **Schema v0.3 表达力：** 支持 Flow 步骤精确调用点 `memberId` / 循环与条件分支、Member 请求/响应契约字段、一等公民 ADR（`.arch/model/adrs.yaml`）与环境/部署叠加层（`.arch/model/overlays/<env>.yaml`）。
 - **100+ 节点大图可读性：** 正交通道级边捆绑、一键 Domain 域级摘要折叠、以及按需唤出的迷你概览导航（`M`）。
@@ -45,7 +45,7 @@
 - **独立 MCP Server 控制中心（`dist-mcp/arch-mcp-server.mjs` / `npx arch-workbench-mcp`）：**
   - 设置中心将「AI 协作」与「MCP Server」解耦：支持**离线内置 / GitHub Release（自动 SHA-256 校验）/ npm 远程包**三种自定义安装与卸载；支持**本地 stdio（多项目 Hub / 单仓库）+ 本机 `127.0.0.1` Streamable HTTP（Bearer Token）**双接入，内置 5 大 AI 客户端一键配置写入与调用审计日志。
   - 暴露 **31 个工具**（7 大分类 / 14 工具集精细开关，含 `arch_list_projects`、`arch_list_views`、`arch_get_semantic_diff`、`arch_export_diagram`、`arch_delete_entity`/`arch_delete_relation`、`arch_heal_workspace`）、**4 个内置 MCP Prompts** 与 **`arch://` 静态 + 动态资源**，支持全局三态默认权限（`只读` / `安全读写` / `完全访问`）与按项目细粒度可见性/权限覆写。
-- **桌面端一键整仓扫描 + 3 步 Onboarding + 中英双语：** 空白画布自动呈现 3 步快速引导，桌面端支持一键直扫本地仓库 K8s/Compose/OpenAPI/Protobuf/SQL 生成 Staging 候选并自动排版；内置简体中文 / English 实时切换与规则/环境叠加层可视化编辑器。
+- **桌面端一键整仓扫描 + 3 步 Onboarding + 全站中英双语：** 空白画布自动呈现 3 步快速引导，桌面端支持一键直扫本地仓库 K8s/Compose/Prisma/OpenAPI/Protobuf/SQL/应用清单生成 Staging 候选并自动排版；全站 UI / 检查器 / 时序图 / 命令面板 / Store 提示 100% 适配简体中文 / English 实时切换（内置 AST 零漏翻回归门禁）。
 
 ---
 
@@ -53,8 +53,8 @@
 
 ### 安装桌面端（Windows）
 直接前往 [GitHub Releases](https://github.com/clover-us/arch-workbench/releases) 下载：
-- `Arch.Workbench_0.19.1_x64-setup.exe`（无边框深黑曜石极光现代安装程序，内置 `mcp/arch-mcp-server.mjs` 与 `cli/arch-cli.mjs`）
-- `Arch.Workbench_0.19.1_x64_en-US.msi`（Windows Installer）
+- `Arch.Workbench_0.20.0_x64-setup.exe`（无边框深黑曜石极光现代安装程序，内置 `mcp/arch-mcp-server.mjs` 与 `cli/arch-cli.mjs`）
+- `Arch.Workbench_0.20.0_x64_en-US.msi`（Windows Installer）
 - `arch-cli.mjs` / `arch-mcp-server.mjs`（零依赖单文件 CLI 与 MCP Server）
 
 ### 一行命令体验 MCP & CLI（npm / npx）
