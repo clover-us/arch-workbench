@@ -249,13 +249,27 @@ jobs:
   publish-npm-packages:
     name: Publish npm Packages (arch-workbench-mcp & arch-workbench-cli)
     needs: [verify-and-build-mcp, attach-mcp-release-asset]
-    if: ${{ secrets.NPM_TOKEN != '' }}
     runs-on: ubuntu-latest
     steps:
+      - name: Check NPM_TOKEN availability
+        id: check-token
+        shell: bash
+        env:
+          NPM_TOKEN: ${{ secrets.NPM_TOKEN }}
+        run: |
+          if [ -n "$NPM_TOKEN" ]; then
+            echo "enabled=true" >> "$GITHUB_OUTPUT"
+          else
+            echo "enabled=false" >> "$GITHUB_OUTPUT"
+            echo "NPM_TOKEN secret is not configured; skipping npm publish."
+          fi
+
       - name: Checkout repository
+        if: steps.check-token.outputs.enabled == 'true'
         uses: actions/checkout@v4
 
       - name: Setup Node.js 22
+        if: steps.check-token.outputs.enabled == 'true'
         uses: actions/setup-node@v4
         with:
           node-version: 22
@@ -263,6 +277,7 @@ jobs:
           cache: npm
 
       - name: Build & assemble zero-dependency npm packages
+        if: steps.check-token.outputs.enabled == 'true'
         run: |
           npm ci
           npm run build:mcp
@@ -270,6 +285,7 @@ jobs:
           npm run build:npm
 
       - name: Publish arch-workbench-mcp & arch-workbench-cli to npm
+        if: steps.check-token.outputs.enabled == 'true'
         env:
           NODE_AUTH_TOKEN: ${{ secrets.NPM_TOKEN }}
         run: |
