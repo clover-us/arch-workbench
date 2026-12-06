@@ -46,20 +46,27 @@ const ALL_RELATION_KINDS: readonly RelationKind[] = [
   'depends',
 ];
 
-const RULE_KIND_LABELS: Record<ArchitectureRuleKind, string> = {
-  forbid_relation: '禁止关系 (forbid_relation)',
-  require_fields: '必填字段 (require_fields)',
-  forbid_cycle: '禁止依赖环 (forbid_cycle)',
-  max_degree: '最大度数上限 (max_degree)',
-  require_relation_policy: '通信契约策略 (require_relation_policy)',
-};
-
-const RULE_KIND_LABELS_EN: Record<ArchitectureRuleKind, string> = {
-  forbid_relation: 'Forbid Relation (forbid_relation)',
-  require_fields: 'Require Fields (require_fields)',
-  forbid_cycle: 'Forbid Cycle (forbid_cycle)',
-  max_degree: 'Max Degree (max_degree)',
-  require_relation_policy: 'Relation Policy (require_relation_policy)',
+const RULE_KIND_LABELS: Record<ArchitectureRuleKind, { zh: string; en: string }> = {
+  forbid_relation: {
+    zh: '禁止关系 (forbid_relation)',
+    en: 'Forbid Relation (forbid_relation)',
+  },
+  require_fields: {
+    zh: '必填字段 (require_fields)',
+    en: 'Require Fields (require_fields)',
+  },
+  forbid_cycle: {
+    zh: '禁止依赖环 (forbid_cycle)',
+    en: 'Forbid Cycle (forbid_cycle)',
+  },
+  max_degree: {
+    zh: '最大度数上限 (max_degree)',
+    en: 'Max Degree (max_degree)',
+  },
+  require_relation_policy: {
+    zh: '通信契约策略 (require_relation_policy)',
+    en: 'Relation Policy (require_relation_policy)',
+  },
 };
 
 function parseCsvList(raw: string): string[] {
@@ -359,7 +366,7 @@ export function RuleEditorModal({
               >
                 {(Object.keys(RULE_KIND_LABELS) as ArchitectureRuleKind[]).map((k) => (
                   <option key={k} value={k}>
-                    {tr(RULE_KIND_LABELS[k], RULE_KIND_LABELS_EN[k])}
+                    {tr(RULE_KIND_LABELS[k].zh, RULE_KIND_LABELS[k].en)}
                   </option>
                 ))}
               </select>

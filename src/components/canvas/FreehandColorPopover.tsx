@@ -1,5 +1,6 @@
 import { useEffect, useRef, useState } from 'react';
 import type { ThemeMode } from '../../store/useWorkspaceStore';
+import { useI18n } from '../../utils/i18n';
 
 interface HsvColor {
   h: number; // 0..360
@@ -102,6 +103,7 @@ export function FreehandColorPopover({
   onClose,
   theme,
 }: FreehandColorPopoverProps) {
+  const { tr } = useI18n();
   const isDark = theme === 'dark';
   const [hsv, setHsv] = useState<HsvColor>(() => hexToHsv(color));
   const [hexDraft, setHexDraft] = useState<string>(color.toUpperCase());
@@ -349,7 +351,7 @@ export function FreehandColorPopover({
                 ? 'border-white/[0.1] bg-[#0B0F17] text-slate-100 focus:border-sky-400/60'
                 : 'border-slate-200 bg-slate-50 text-slate-900 focus:border-indigo-400'
           }`}
-          aria-label="自定义 Hex 颜色值"
+          aria-label={tr('自定义 Hex 颜色值', 'Custom Hex color value')}
         />
       </div>
 

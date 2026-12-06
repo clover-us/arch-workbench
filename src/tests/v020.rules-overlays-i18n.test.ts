@@ -1,6 +1,10 @@
+import fs from 'node:fs';
+import path from 'node:path';
+import ts from 'typescript';
 import { describe, expect, it } from 'vitest';
 import { useWorkspaceStore } from '../store/useWorkspaceStore';
 import { translate, type I18nKey } from '../utils/i18n';
+import { getActiveLocale, trNow } from '../utils/localeRuntime';
 import { joinWorkspacePreviewPath, sanitizeProjectFolderName } from '../utils/workspacePaths';
 
 describe('v0.20 · 中英双语 i18n、规则可视化 CRUD 与环境叠加层 CRUD', () => {
@@ -106,5 +110,107 @@ describe('v0.20 · 中英双语 i18n、规则可视化 CRUD 与环境叠加层 C
     expect(useWorkspaceStore.getState().appPreferences.defaultWorkspaceRoot).toBe('D:\\ArchSpace');
     store.updateAppPreferences({ defaultWorkspaceRoot: '' });
     expect(useWorkspaceStore.getState().appPreferences.defaultWorkspaceRoot).toBe('');
+  });
+
+  it('全量 UI / Store / Utils 源码 AST 零漏翻门禁：除语言自称外不允许出现未包裹双语的裸中文字符串', () => {
+    const store = useWorkspaceStore.getState();
+    store.updateAppPreferences({ locale: 'en' });
+    expect(getActiveLocale()).toBe('en');
+    expect(trNow('中文', 'English')).toBe('English');
+    store.updateAppPreferences({ locale: 'zh' });
+    expect(getActiveLocale()).toBe('zh');
+    expect(trNow('中文', 'English')).toBe('中文');
+
+    const rootDir = path.resolve(process.cwd(), 'src');
+    const walk = (dir: string, out: string[] = []): string[] => {
+      for (const entry of fs.readdirSync(dir, { withFileTypes: true })) {
+        const full = path.join(dir, entry.name);
+        if (entry.isDirectory()) walk(full, out);
+        else if (/\.(tsx?|jsx?)$/.test(entry.name)) out.push(full);
+      }
+      return out;
+    };
+
+    const targetFiles = [
+      path.join(rootDir, 'App.tsx'),
+      ...walk(path.join(rootDir, 'components')),
+      ...walk(path.join(rootDir, 'store')),
+      ...walk(path.join(rootDir, 'utils')),
+    ].filter(
+      (f) => fs.existsSync(f) && !f.endsWith('i18n.ts') && !f.endsWith('localeRuntime.ts'),
+    );
+
+    const isAllowedChineseNode = (node: ts.Node): boolean => {
+      let cur: ts.Node | undefined = node.parent;
+      while (cur) {
+        if (ts.isCallExpression(cur)) {
+          const expr = cur.expression;
+          const name = ts.isIdentifier(expr)
+            ? expr.text
+            : ts.isPropertyAccessExpression(expr)
+              ? expr.name.text
+              : '';
+          if ((name === 'tr' || name === 'trNow' || name === 'tBi') && cur.arguments.length >= 2) {
+            const arg0 = cur.arguments[0];
+            if (arg0 && node.pos >= arg0.pos && node.end <= arg0.end) return true;
+          }
+          if ((name === 'trLocale' || name === 'pickLocaleText') && cur.arguments.length >= 3) {
+            const arg1 = cur.arguments[1];
+            if (arg1 && node.pos >= arg1.pos && node.end <= arg1.end) return true;
+          }
+        }
+        if (ts.isPropertyAssignment(cur) && ts.isIdentifier(cur.name)) {
+          if (cur.name.text === 'zh' && ts.isObjectLiteralExpression(cur.parent)) {
+            const hasEn = cur.parent.properties.some(
+              (p) =>
+                ts.isPropertyAssignment(p) &&
+                ts.isIdentifier(p.name) &&
+                p.name.text === 'en',
+            );
+            if (hasEn) return true;
+          }
+          if (cur.name.text === 'keywords') return true;
+        }
+        if (ts.isConditionalExpression(cur)) {
+          const condText = cur.condition.getText();
+          if (/locale|isEn|language/.test(condText)) return true;
+        }
+        cur = cur.parent;
+      }
+      return false;
+    };
+
+    const violations: string[] = [];
+    for (const file of targetFiles) {
+      const content = fs.readFileSync(file, 'utf8');
+      const sf = ts.createSourceFile(
+        file,
+        content,
+        ts.ScriptTarget.Latest,
+        true,
+        file.endsWith('.tsx') ? ts.ScriptKind.TSX : ts.ScriptKind.TS,
+      );
+      const visit = (node: ts.Node): void => {
+        if (
+          ts.isStringLiteral(node) ||
+          ts.isNoSubstitutionTemplateLiteral(node) ||
+          ts.isTemplateHead(node) ||
+          ts.isTemplateMiddle(node) ||
+          ts.isTemplateTail(node) ||
+          ts.isJsxText(node)
+        ) {
+          const text = node.text.trim();
+          if (/[\u4e00-\u9fff]/.test(text) && text !== '简体中文' && !isAllowedChineseNode(node)) {
+            const { line } = sf.getLineAndCharacterOfPosition(node.getStart(sf));
+            const rel = path.relative(process.cwd(), file).replace(/\\/g, '/');
+            violations.push(`${rel}:${line + 1} -> ${text.slice(0, 60)}`);
+          }
+        }
+        ts.forEachChild(node, visit);
+      };
+      visit(sf);
+    }
+
+    expect(violations).toEqual([]);
   });
 });

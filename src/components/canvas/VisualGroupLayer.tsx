@@ -1,6 +1,7 @@
 import React, { useEffect, useRef, useState } from 'react';
 import type { GroupTone, VisualGroup } from '../../core/schema/types';
 import type { StyleMode, ThemeMode } from '../../store/useWorkspaceStore';
+import { useI18n } from '../../utils/i18n';
 
 const SKETCH_FONT_STACK =
   "'Segoe Print', 'Bradley Hand', 'Comic Sans MS', 'KaiTi', 'STKaiti', cursive, sans-serif";
@@ -147,6 +148,7 @@ export const VisualGroupLayer = React.memo(function VisualGroupLayer({
   onCommitRenameGroup,
   onCancelRenameGroup,
 }: VisualGroupLayerProps) {
+  const { tr } = useI18n();
   const [hoveredGroupId, setHoveredGroupId] = useState<string | null>(null);
   const [draftTitle, setDraftTitle] = useState('');
   const inputRef = useRef<HTMLInputElement | null>(null);
@@ -386,8 +388,8 @@ export const VisualGroupLayer = React.memo(function VisualGroupLayer({
                   </text>
                   <title>
                     {groupL2BadgeMap?.[group.id]?.hasL2View
-                      ? `进入「${group.title}」L2 域架构视图`
-                      : `创建并进入「${group.title}」L2 域架构视图`}
+                      ? tr(`进入「${group.title}」L2 域架构视图`, `Open "${group.title}" L2 Domain View`)
+                      : tr(`创建并进入「${group.title}」L2 域架构视图`, `Create & open "${group.title}" L2 Domain View`)}
                   </title>
                 </g>
               )}

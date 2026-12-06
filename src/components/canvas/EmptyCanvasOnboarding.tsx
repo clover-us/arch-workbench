@@ -32,7 +32,7 @@ export function EmptyCanvasOnboarding({ visible }: EmptyCanvasOnboardingProps) {
   const createEntityAtPosition = useWorkspaceStore((s) => s.createEntityAtPosition);
   const scanMountedLocalRepoToStaging = useWorkspaceStore((s) => s.scanMountedLocalRepoToStaging);
   const showExportToast = useWorkspaceStore((s) => s.showExportToast);
-  const { t } = useI18n();
+  const { t, tr } = useI18n();
 
   const [dismissedViewId, setDismissedViewId] = useState<string | null>(null);
   const [scanning, setScanning] = useState(false);
@@ -51,7 +51,10 @@ export function EmptyCanvasOnboarding({ visible }: EmptyCanvasOnboardingProps) {
       const res = await scanMountedLocalRepoToStaging();
       showExportToast({
         type: 'ok',
-        message: `整仓扫描完成：命中 ${res.scannedAssetCount} 份工程资产，产出 ${res.summary.pendingCount} 条待审候选`,
+        message: tr(
+          `整仓扫描完成：命中 ${res.scannedAssetCount} 份工程资产，产出 ${res.summary.pendingCount} 条待审候选`,
+          `Repo scan complete: ${res.scannedAssetCount} assets found, ${res.summary.pendingCount} candidates staged`,
+        ),
       });
     } catch (err) {
       showExportToast({

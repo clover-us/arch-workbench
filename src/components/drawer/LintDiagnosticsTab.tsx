@@ -22,6 +22,52 @@ import { getCachedViewCanvasLint } from '../../utils/canvasLintCache';
 import { useI18n } from '../../utils/i18n';
 import { RuleEditorModal } from './RuleEditorModal';
 
+const PRESET_RULE_NAME_EN: Record<string, string> = {
+  rule_no_external_to_db: 'Forbid direct external/gateway access to databases',
+  rule_p0_require_owner_sla: 'P0 services must declare owner and sla',
+  rule_no_sync_cycle: 'Forbid synchronous dependency cycles in service layer',
+  rule_cache_key_require_ttl: 'Cache keys must declare an expiration policy (ttl)',
+};
+
+function formatContractDiagnosticMessage(
+  diag: { code: string; message: string; targetId?: string; cyclePath?: string[] },
+  isEn: boolean,
+): string {
+  if (!isEn) return diag.message;
+  if (diag.code === 'E_PARENT_CYCLE') {
+    return `Detected parentId hierarchy cycle: ${(diag.cyclePath ?? []).join(' -> ')}`;
+  }
+  if (diag.code === 'W_PARTITION_MISMATCH') {
+    const id = diag.targetId ?? '';
+    return `Entity "${id}" is stored in the wrong partition file and should be moved between entities.yaml and schemas.yaml.`;
+  }
+  if (diag.code === 'W_DANGLING_VIEW_NODE') {
+    const id = diag.targetId ?? '';
+    return `View references non-existent entity node "${id}".`;
+  }
+  if (diag.code === 'W_DANGLING_RELATION_ENDPOINT') {
+    const id = diag.targetId ?? '';
+    return `Relation "${id}" references a missing source or target entity.`;
+  }
+  if (diag.code === 'W_DANGLING_PARENT_ID') {
+    const id = diag.targetId ?? '';
+    return `Entity "${id}" references a missing parentId.`;
+  }
+  return diag.message;
+}
+
+function formatPersistErrorText(raw: string, isEn: boolean): string {
+  if (!isEn) return raw;
+  const cycleMatch = /检测到 parentId 层级成环：(.+)$/.exec(raw);
+  if (cycleMatch !== null && cycleMatch[1] !== undefined) {
+    return `Write blocked (Hard Error): parentId hierarchy cycle detected (${cycleMatch[1]}).`;
+  }
+  if (/写盘被阻断/.test(raw)) {
+    return raw.replace(/^写盘被阻断（存在 (\d+) 项 Hard Error）：/, 'Write blocked ($1 Hard Error): ');
+  }
+  return raw;
+}
+
 type LintFilterTab = 'all' | 'contract' | 'rules' | 'canvas';
 
 export function LintDiagnosticsTab() {
@@ -44,7 +90,7 @@ export function LintDiagnosticsTab() {
   const recoverCycleHardErrorTest = useWorkspaceStore((s) => s.recoverCycleHardErrorTest);
   const runDeterministicSanitizeTest = useWorkspaceStore((s) => s.runDeterministicSanitizeTest);
   const openDrawer = useWorkspaceStore((s) => s.openDrawer);
-  const { tr } = useI18n();
+  const { tr, isEn } = useI18n();
 
   const [actionBanner, setActionBanner] = useState<string | null>(null);
   const [filterTab, setFilterTab] = useState<LintFilterTab>('all');
@@ -81,10 +127,23 @@ export function LintDiagnosticsTab() {
     if (res.fixedCount === 0) {
       setActionBanner(tr('当前无可自愈的 Soft Warning。', 'No healable soft warnings found.'));
     } else {
+      const displaySummary = isEn
+        ? res.fixedSummary.map((item) => {
+            const viewNodeMatch = /^移除视图\s+(\S+)\s+中的悬空节点引用\s+(\S+)$/.exec(item);
+            if (viewNodeMatch !== null) {
+              return `Removed dangling node "${viewNodeMatch[2]}" from view "${viewNodeMatch[1]}"`;
+            }
+            const partMatch = /^将实体\s+(\S+)（kind:\s*([^）]+)）从\s+(\S+)\s+归位至\s+(\S+)$/.exec(item);
+            if (partMatch !== null) {
+              return `Moved entity "${partMatch[1]}" (kind: ${partMatch[2]}) from ${partMatch[3]} to ${partMatch[4]}`;
+            }
+            return item;
+          })
+        : res.fixedSummary;
       setActionBanner(
         tr(
           `已完成一键自愈（修复 ${res.fixedCount} 项）：${res.fixedSummary.join('；')}`,
-          `Self-heal completed (${res.fixedCount} fixed): ${res.fixedSummary.join('; ')}`,
+          `Self-heal completed (${res.fixedCount} fixed): ${displaySummary.join('; ')}`,
         ),
       );
     }
@@ -312,7 +371,10 @@ export function LintDiagnosticsTab() {
 
       {lastPersistError !== null && (
         <div className="border-b border-rose-500/30 bg-rose-500/10 px-3 py-1.5 font-mono text-[11px] text-rose-400">
-          {tr(`写盘硬阻断：${lastPersistError}`, `Persist blocked: ${lastPersistError}`)}
+          {tr(
+            `写盘硬阻断：${lastPersistError}`,
+            `Persist blocked: ${formatPersistErrorText(lastPersistError, true)}`,
+          )}
         </div>
       )}
 
@@ -355,7 +417,9 @@ export function LintDiagnosticsTab() {
                     className="accent-violet-500"
                     title={enabled ? tr('点击停用规则', 'Click to disable rule') : tr('点击启用规则', 'Click to enable rule')}
                   />
-                  <span className="font-medium">{rule.name}</span>
+                  <span className="font-medium">
+                    {isEn ? (PRESET_RULE_NAME_EN[rule.id] ?? rule.name) : rule.name}
+                  </span>
                   <span
                     className={`rounded px-1 py-0.5 text-[9px] uppercase ${
                       rule.severity === 'error'
@@ -455,7 +519,9 @@ export function LintDiagnosticsTab() {
                       </button>
                     )}
                   </div>
-                  <div className="mt-1 text-[11px] opacity-90">{err.message}</div>
+                  <div className="mt-1 text-[11px] opacity-90">
+                    {formatContractDiagnosticMessage(err, isEn)}
+                  </div>
                   {err.cyclePath !== undefined && (
                     <div className="mt-1 text-[10.5px] text-rose-300">
                       {tr(`环路路径：${err.cyclePath.join(' → ')}`, `Cycle path: ${err.cyclePath.join(' → ')}`)}
@@ -489,7 +555,9 @@ export function LintDiagnosticsTab() {
                       </button>
                     )}
                   </div>
-                  <div className="mt-1 text-[11px] opacity-90">{warn.message}</div>
+                  <div className="mt-1 text-[11px] opacity-90">
+                    {formatContractDiagnosticMessage(warn, isEn)}
+                  </div>
                 </div>
               ))}
 
@@ -530,7 +598,9 @@ export function LintDiagnosticsTab() {
                           }`}
                         >
                           <ShieldAlert className="h-3.5 w-3.5 shrink-0" />
-                          <span className="font-semibold">{rv.ruleName}</span>
+                          <span className="font-semibold">
+                            {isEn ? (PRESET_RULE_NAME_EN[rv.ruleId] ?? rv.ruleName) : rv.ruleName}
+                          </span>
                           <span className="rounded bg-slate-500/20 px-1 py-0.5 text-[9.5px] uppercase">
                             {rv.severity}
                           </span>

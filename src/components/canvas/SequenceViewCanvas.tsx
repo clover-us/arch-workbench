@@ -45,6 +45,8 @@ import type {
 import { shouldSilenceGlobalShortcut } from '../../store/commandSearch';
 import { useWorkspaceStore } from '../../store/useWorkspaceStore';
 import { getZoomFactorForSensitivity } from '../../utils/appPreferences';
+import { useI18n } from '../../utils/i18n';
+import { trNow } from '../../utils/localeRuntime';
 import {
   computeVisibleCanvasRect,
   computeWheelViewportUpdate,
@@ -60,6 +62,13 @@ interface SequenceViewCanvasProps {
 
 const MIN_ZOOM = 0.25;
 const MAX_ZOOM = 2.5;
+
+const SEQ_DISPLAY_MODE_EN: Record<ViewDisplayMode, { label: string; description: string }> = {
+  compact: { label: 'Compact Flow', description: 'Participants & core actions' },
+  standard: { label: 'Standard Flow', description: 'Actions, protocols & frames' },
+  detail: { label: 'Full Contract', description: 'Paths, conditions & notes' },
+  auto: { label: 'Auto (by Zoom)', description: 'Adapts to zoom level' },
+};
 
 /** 判断是否属于数据层/服务内部子实体（默认不混入顶层系统时序参与者列表，按需展开） */
 function isSequenceSubEntityKind(kind: EntityKind): boolean {
@@ -208,6 +217,7 @@ export function SequenceViewCanvas({
   onFitViewRef,
   isTransientPreview = false,
 }: SequenceViewCanvasProps) {
+  const { tr } = useI18n();
   const workspace = useWorkspaceStore((s) => s.workspace);
   const activeViewId = useWorkspaceStore((s) => s.activeViewId);
   const activeFlowId = useWorkspaceStore((s) => s.activeFlowId);
@@ -1276,7 +1286,7 @@ export function SequenceViewCanvas({
                   // 独立时序视图：仅脏标 views/*.view.yaml（严守 Model/View 物理隔离）
                   updateActiveView(
                     (prev) => ({ ...prev, lifelineOrder: nextOrder }),
-                    '调整时序图生命线列顺序',
+                    trNow('调整时序图生命线列顺序', 'Reorder sequence lifelines'),
                   );
                 } else {
                   // 瞬态预览态：纯内存态调整，0 脏盘
@@ -1507,7 +1517,7 @@ export function SequenceViewCanvas({
   const handleSaveAsSequenceView = (): void => {
     if (resolvedFlow === undefined) return;
     const newViewId = createView({
-      name: `${resolvedFlow.name} · 时序图`,
+      name: tr(`${resolvedFlow.name} · 时序图`, `${resolvedFlow.name} · Sequence`),
       kind: 'flow',
       defaultFlowId: resolvedFlow.id,
     });
@@ -1515,7 +1525,7 @@ export function SequenceViewCanvas({
     if (newViewId !== '' && customOrder !== undefined && customOrder.length > 0) {
       updateActiveView(
         (prev) => ({ ...prev, lifelineOrder: [...customOrder] }),
-        `保存时序生命线列顺序`,
+        tr('保存时序生命线列顺序', 'Save sequence lifeline order'),
       );
     }
     setSequencePreviewMode(false);
@@ -1866,8 +1876,14 @@ export function SequenceViewCanvas({
                     >
                       <title>
                         {hasManualOffset
-                          ? '在所属步骤范围内微调框体 · 拖四角调整边距 · 双击还原自动布局'
-                          : '在所属步骤范围内微调框体 · 拖四角调整边距（锁定不脱离步骤）'}
+                          ? tr(
+                              '在所属步骤范围内微调框体 · 拖四角调整边距 · 双击还原自动布局',
+                              'Fine-tune frame within its steps · Drag corners to resize · Double-click to reset',
+                            )
+                          : tr(
+                              '在所属步骤范围内微调框体 · 拖四角调整边距（锁定不脱离步骤）',
+                              'Fine-tune frame within its steps · Drag corners to resize (locked to steps)',
+                            )}
                       </title>
                       <rect
                         x={fx}
@@ -1915,7 +1931,7 @@ export function SequenceViewCanvas({
                           opacity={0.75}
                           className="font-mono select-none"
                         >
-                          双击还原
+                          {tr('双击还原', 'Dbl-click reset')}
                         </text>
                       )}
                     </g>
@@ -2043,7 +2059,12 @@ export function SequenceViewCanvas({
                       }}
                       onPointerDown={(e) => startLifelineConnectDrag(e, lf.entityId, lf.centerX)}
                     >
-                      <title>{`从「${lf.name}」任意位置按住拖拽至目标生命线（或回拖自身）绘制调用消息`}</title>
+                      <title>
+                        {tr(
+                          `从「${lf.name}」任意位置按住拖拽至目标生命线（或回拖自身）绘制调用消息`,
+                          `Drag from "${lf.name}" to a target lifeline (or back to itself) to add a call message`,
+                        )}
+                      </title>
                     </rect>
 
                     {/* 跟随鼠标沿生命线滑行的蓝色拖线锚点 */}
@@ -2076,7 +2097,12 @@ export function SequenceViewCanvas({
                         selectEntity(lf.entityId, { openInspector: true });
                       }}
                     >
-                      <title>{`单击选中「${lf.name}」；双击打开右侧详情；左右拖拽可调整生命线列顺序`}</title>
+                      <title>
+                        {tr(
+                          `单击选中「${lf.name}」；双击打开右侧详情；左右拖拽可调整生命线列顺序`,
+                          `Click to select "${lf.name}"; double-click to inspect; drag horizontally to reorder`,
+                        )}
+                      </title>
                       {isSketch && (
                         <rect
                           x={lf.headerRect.x + 4}
@@ -2268,8 +2294,8 @@ export function SequenceViewCanvas({
                 const mainTextW = estimateLabelWidth(mainText, 11.5);
                 const hasSubFlow = msg.subFlowId !== undefined;
                 const subChipText = msg.isExpandedSubFlow
-                  ? '⊖ 收起'
-                  : `⊕ 子时序(${msg.subFlowStepCount ?? 0})`;
+                  ? tr('⊖ 收起', '⊖ Collapse')
+                  : tr(`⊕ 子时序(${msg.subFlowStepCount ?? 0})`, `⊕ Sub-flow(${msg.subFlowStepCount ?? 0})`);
                 const subChipW = hasSubFlow ? estimateLabelWidth(subChipText, 9.5) + 14 : 0;
                 const drillBtnW = hasSubFlow ? 20 : 0;
                 const extraSubW = hasSubFlow ? 8 + subChipW + 4 + drillBtnW : 0;
@@ -2511,7 +2537,12 @@ export function SequenceViewCanvas({
                             }
                           }}
                         >
-                          <title>{`独立进入子时序：${msg.subFlowName ?? msg.subFlowId}`}</title>
+                          <title>
+                            {tr(
+                              `独立进入子时序：${msg.subFlowName ?? msg.subFlowId}`,
+                              `Open sub-sequence: ${msg.subFlowName ?? msg.subFlowId}`,
+                            )}
+                          </title>
                           <rect
                             x={drillBtnX}
                             y={msg.y - 23}
@@ -2592,7 +2623,10 @@ export function SequenceViewCanvas({
               const xStart = layout.lifelines[0]!.centerX - 36;
               const xEnd = layout.lifelines[layout.lifelines.length - 1]!.centerX + 36;
               const labelX = Math.round((xStart + xEnd) / 2);
-              const tip = `移动「${reorderGhost.sourceLabel}」至此位置`;
+              const tip = tr(
+                `移动「${reorderGhost.sourceLabel}」至此位置`,
+                `Move "${reorderGhost.sourceLabel}" here`,
+              );
               const tipW = estimateLabelWidth(tip, 10) + 20;
               return (
                 <g pointerEvents="none" data-testid="sequence-reorder-ghost">
@@ -2648,9 +2682,9 @@ export function SequenceViewCanvas({
                 workspace.model.entities[connectGhost.sourceEntityId]?.name ??
                 connectGhost.sourceEntityId;
               const tgtName =
-                targetLf !== undefined ? targetLf.name : '拖向目标生命线…';
+                targetLf !== undefined ? targetLf.name : tr('拖向目标生命线…', 'Drag to target lifeline…');
               const previewText = isSelfPreview
-                ? `${srcName} ↺ 自调用`
+                ? tr(`${srcName} ↺ 自调用`, `${srcName} ↺ Self-call`)
                 : `${srcName} → ${tgtName}`;
               const previewW = estimateLabelWidth(previewText, 10.5) + 18;
               const labelCx = isSelfPreview
@@ -2743,7 +2777,10 @@ export function SequenceViewCanvas({
               else delete next.target.memberId;
               return next;
             },
-            `完善调用消息 ${nextLabel || postDropEdit.relationId}`,
+            tr(
+              `完善调用消息 ${nextLabel || postDropEdit.relationId}`,
+              `Update call message ${nextLabel || postDropEdit.relationId}`,
+            ),
           );
           updateFlowStep(postDropEdit.flowId, postDropEdit.stepIndex, (prev) => {
             const next = { ...prev };
@@ -2767,7 +2804,7 @@ export function SequenceViewCanvas({
           >
             <div className="mb-2 flex items-center justify-between">
               <span className="font-mono text-[10.5px] font-semibold text-sky-400">
-                完善消息 · → {tgtEnt?.name ?? postDropEdit.targetEntityId}
+                {tr('完善消息', 'Edit Message')} · → {tgtEnt?.name ?? postDropEdit.targetEntityId}
               </span>
               <button
                 type="button"
@@ -2791,7 +2828,7 @@ export function SequenceViewCanvas({
                     if (e.key === 'Enter') commitPostDrop();
                     else if (e.key === 'Escape') setPostDropEdit(null);
                   }}
-                  placeholder="调用文案…"
+                  placeholder={tr('调用文案…', 'Message label…')}
                   className={`col-span-2 rounded-lg border px-2 py-1 text-xs outline-none ${
                     isDark
                       ? 'border-slate-700 bg-[#0B0F17] text-slate-100'
@@ -2820,7 +2857,10 @@ export function SequenceViewCanvas({
               {callableMembers.length > 0 && (
                 <div>
                   <div className="mb-1 font-mono text-[9.5px] opacity-65">
-                    顺手绑定目标接口（自动激活 REF 子时序关联）：
+                    {tr(
+                      '顺手绑定目标接口（自动激活 REF 子时序关联）：',
+                      'Bind target endpoint (auto-links REF sub-sequence):',
+                    )}
                   </div>
                   <div className="flex flex-wrap gap-1">
                     {callableMembers.map((m) => {
@@ -2833,7 +2873,7 @@ export function SequenceViewCanvas({
                           onClick={() =>
                             commitPostDrop(
                               m.id,
-                              postDropEdit.label === '' || postDropEdit.label === '调用'
+                              postDropEdit.label === '' || postDropEdit.label === tr('调用', 'Call')
                                 ? m.name
                                 : postDropEdit.label,
                             )
@@ -2860,7 +2900,7 @@ export function SequenceViewCanvas({
                   onClick={() => setPostDropEdit(null)}
                   className="rounded-lg px-2 py-1 text-[10.5px] opacity-70 hover:opacity-100"
                 >
-                  跳过 (Esc)
+                  {tr('跳过 (Esc)', 'Skip (Esc)')}
                 </button>
                 <button
                   type="button"
@@ -2868,7 +2908,7 @@ export function SequenceViewCanvas({
                   onClick={() => commitPostDrop()}
                   className="rounded-lg bg-sky-500 px-2.5 py-1 font-mono text-[10.5px] font-semibold text-slate-950 hover:bg-sky-400"
                 >
-                  确定 (Enter)
+                  {tr('确定 (Enter)', 'Confirm (Enter)')}
                 </button>
               </div>
             </div>
@@ -2910,7 +2950,7 @@ export function SequenceViewCanvas({
                   updateRelation(
                     editingMsg.relationId,
                     (prev) => ({ ...prev, label: nextVal }),
-                    `修改调用文案 ${nextVal}`,
+                    tr(`修改调用文案 ${nextVal}`, `Rename message ${nextVal}`),
                   );
                 }
                 setEditingMsg(null);
@@ -2929,7 +2969,7 @@ export function SequenceViewCanvas({
                 updateRelation(
                   editingMsg.relationId,
                   (prev) => ({ ...prev, label: nextVal }),
-                  `修改调用文案 ${nextVal}`,
+                  tr(`修改调用文案 ${nextVal}`, `Rename message ${nextVal}`),
                 );
               }
               setEditingMsg(null);
@@ -2957,7 +2997,7 @@ export function SequenceViewCanvas({
           <div className="mb-2 flex items-center justify-between">
             <span className="inline-flex items-center gap-1.5 font-mono text-[10.5px] font-semibold text-sky-400">
               <UserPlus className="h-3.5 w-3.5" />
-              <span>添加参与者生命线</span>
+              <span>{tr('添加参与者生命线', 'Add Participant Lifeline')}</span>
             </span>
             <button
               type="button"
@@ -2994,7 +3034,7 @@ export function SequenceViewCanvas({
                   }
                 }
               }}
-              placeholder="搜索已有实体，或输入新名称…"
+              placeholder={tr('搜索已有实体，或输入新名称…', 'Search existing entities or type a new name…')}
               className={`w-full rounded-lg border py-1.5 pl-8 pr-2 text-[11px] outline-none ${
                 isDark
                   ? 'border-slate-700 bg-[#0B0F17] text-slate-100'
@@ -3005,8 +3045,10 @@ export function SequenceViewCanvas({
           {totalSubParticipantCount > 0 && (
             <div className="mb-1.5 flex items-center justify-between gap-2 px-0.5 text-[10px]">
               <span className={isDark ? 'text-slate-400' : 'text-slate-500'}>
-                {includeSubParticipants ? '系统实体与子实体' : '系统级参与者'} (
-                {availableParticipants.length})
+                {includeSubParticipants
+                  ? tr('系统实体与子实体', 'System & Sub-Entities')
+                  : tr('系统级参与者', 'System Participants')}{' '}
+                ({availableParticipants.length})
               </span>
               <button
                 type="button"
@@ -3019,11 +3061,14 @@ export function SequenceViewCanvas({
                       ? 'border-slate-700/80 text-slate-400 hover:border-slate-600 hover:text-slate-200'
                       : 'border-slate-300 text-slate-500 hover:border-slate-400 hover:text-slate-800'
                 }`}
-                title="切换是否显示数据表、缓存键、事件契约与 L3 内部模块等子实体"
+                title={tr(
+                  '切换是否显示数据表、缓存键、事件契约与 L3 内部模块等子实体',
+                  'Toggle visibility of sub-entities (tables, cache keys, event schemas, L3 components)',
+                )}
               >
                 {includeSubParticipants
-                  ? '隐藏子实体'
-                  : `显示子实体 (${totalSubParticipantCount})`}
+                  ? tr('隐藏子实体', 'Hide Sub-Entities')
+                  : tr(`显示子实体 (${totalSubParticipantCount})`, `Show Sub-Entities (${totalSubParticipantCount})`)}
               </button>
             </div>
           )}
@@ -3033,8 +3078,14 @@ export function SequenceViewCanvas({
               <div className="space-y-1.5 py-2.5 text-center text-[11px] opacity-75">
                 <div>
                   {participantQuery.trim() !== ''
-                    ? `未在系统参与者中找到「${participantQuery.trim()}」`
-                    : '已有系统参与者均已在画布中，可在下方直接新建'}
+                    ? tr(
+                        `未在系统参与者中找到「${participantQuery.trim()}」`,
+                        `No system participant matching "${participantQuery.trim()}"`,
+                      )
+                    : tr(
+                        '已有系统参与者均已在画布中，可在下方直接新建',
+                        'All system participants are on canvas. Create a new one below.',
+                      )}
                 </div>
                 {!includeSubParticipants && hiddenSubParticipantCount > 0 && (
                   <button
@@ -3042,7 +3093,10 @@ export function SequenceViewCanvas({
                     onClick={() => setIncludeSubParticipants(true)}
                     className="rounded-md border border-sky-500/40 bg-sky-500/15 px-2 py-0.5 text-[10.5px] text-sky-400 hover:bg-sky-500/25"
                   >
-                    在子实体中找到 {hiddenSubParticipantCount} 项，点击显示
+                    {tr(
+                      `在子实体中找到 ${hiddenSubParticipantCount} 项，点击显示`,
+                      `${hiddenSubParticipantCount} found in sub-entities — click to show`,
+                    )}
                   </button>
                 )}
               </div>
@@ -3090,7 +3144,7 @@ export function SequenceViewCanvas({
                             ? 'bg-purple-500/20 text-purple-300'
                             : 'bg-purple-100 text-purple-700'
                         }`}
-                        title={`所属业务域：${domainName}`}
+                        title={tr(`所属业务域：${domainName}`, `Domain: ${domainName}`)}
                       >
                         {domainName}
                       </span>
@@ -3112,18 +3166,18 @@ export function SequenceViewCanvas({
             }`}
           >
             <div className="mb-1.5 flex items-center justify-between text-[10px] font-medium opacity-70">
-              <span>新建参与者并加入画布</span>
-              <span className="font-mono text-[9.5px] opacity-80">同步写入模型</span>
+              <span>{tr('新建参与者并加入画布', 'Create & Add Participant')}</span>
+              <span className="font-mono text-[9.5px] opacity-80">{tr('同步写入模型', 'Syncs to model')}</span>
             </div>
             <div className="mb-2 grid grid-cols-3 gap-1">
               {(
                 [
-                  { kind: 'service', label: '服务' },
-                  { kind: 'gateway', label: '网关' },
-                  { kind: 'database', label: '数据库' },
-                  { kind: 'cache', label: '缓存' },
-                  { kind: 'queue', label: '队列' },
-                  { kind: 'external', label: '外部' },
+                  { kind: 'service', label: tr('服务', 'Service') },
+                  { kind: 'gateway', label: tr('网关', 'Gateway') },
+                  { kind: 'database', label: tr('数据库', 'Database') },
+                  { kind: 'cache', label: tr('缓存', 'Cache') },
+                  { kind: 'queue', label: tr('队列', 'Queue') },
+                  { kind: 'external', label: tr('外部', 'External') },
                 ] as const
               ).map((opt) => {
                 const active = newParticipantKind === opt.kind;
@@ -3160,10 +3214,10 @@ export function SequenceViewCanvas({
                     : 'border-slate-300 bg-slate-50 text-slate-800'
                 }`}
               >
-                <option value="">所属域：公共 / 域外</option>
+                <option value="">{tr('所属域：公共 / 域外', 'Domain: Shared / External')}</option>
                 {domainEntities.map((dom) => (
                   <option key={dom.id} value={dom.id}>
-                    所属域：{dom.name}
+                    {tr(`所属域：${dom.name}`, `Domain: ${dom.name}`)}
                   </option>
                 ))}
               </select>
@@ -3183,7 +3237,7 @@ export function SequenceViewCanvas({
                 placeholder={
                   participantQuery.trim() !== ''
                     ? participantQuery.trim()
-                    : '输入名称（可留空自动命名）…'
+                    : tr('输入名称（可留空自动命名）…', 'Name (optional, auto-named if blank)…')
                 }
                 className={`min-w-0 flex-1 rounded-lg border px-2.5 py-1 text-[11px] outline-none ${
                   isDark
@@ -3198,7 +3252,7 @@ export function SequenceViewCanvas({
                 className="inline-flex shrink-0 items-center gap-1 rounded-lg bg-sky-500 px-2.5 py-1 text-[11px] font-semibold text-slate-950 transition hover:bg-sky-400"
               >
                 <Plus className="h-3.5 w-3.5" />
-                <span>新建</span>
+                <span>{tr('新建', 'Create')}</span>
               </button>
             </div>
           </div>
@@ -3218,8 +3272,8 @@ export function SequenceViewCanvas({
           <div className="mb-3 flex items-center justify-between">
             <span className="font-mono text-[11px] font-semibold text-sky-400">
               {quickStepDraft.insertAfterStepIndex !== undefined
-                ? '插入消息步骤'
-                : '追加消息步骤'}
+                ? tr('插入消息步骤', 'Insert Message Step')
+                : tr('追加消息步骤', 'Append Message Step')}
             </span>
             <button
               type="button"
@@ -3232,7 +3286,7 @@ export function SequenceViewCanvas({
           <div className="space-y-2.5">
             <div className="grid grid-cols-2 gap-2">
               <label className="space-y-1">
-                <span className="block font-mono text-[10px] opacity-70">发起方 (From)</span>
+                <span className="block font-mono text-[10px] opacity-70">{tr('发起方 (From)', 'From')}</span>
                 <select
                   data-testid="seq-quick-from-select"
                   value={quickStepDraft.fromEntityId}
@@ -3255,7 +3309,7 @@ export function SequenceViewCanvas({
                 </select>
               </label>
               <label className="space-y-1">
-                <span className="block font-mono text-[10px] opacity-70">接收方 (To)</span>
+                <span className="block font-mono text-[10px] opacity-70">{tr('接收方 (To)', 'To')}</span>
                 <select
                   data-testid="seq-quick-to-select"
                   value={quickStepDraft.toEntityId}
@@ -3280,7 +3334,10 @@ export function SequenceViewCanvas({
             </div>
             <label className="block space-y-1">
               <span className="block font-mono text-[10px] opacity-70">
-                消息文案（留空则自动复用已有关系或默认文案）
+                {tr(
+                  '消息文案（留空则自动复用已有关系或默认文案）',
+                  'Message label (leave blank to reuse existing relation or default)',
+                )}
               </span>
               <input
                 data-testid="seq-quick-label-input"
@@ -3317,7 +3374,7 @@ export function SequenceViewCanvas({
                     setQuickStepDraft(null);
                   }
                 }}
-                placeholder="例如：校验库存余量"
+                placeholder={tr('例如：校验库存余量', 'e.g. Check stock availability')}
                 className={`w-full rounded-lg border px-2.5 py-1.5 text-xs outline-none ${
                   isDark
                     ? 'border-slate-700 bg-[#0B0F17] text-slate-100'
@@ -3336,7 +3393,7 @@ export function SequenceViewCanvas({
                 }
                 className="h-3.5 w-3.5 accent-sky-500"
               />
-              <span>与上一步并发执行（自动生成 PAR 并发框）</span>
+              <span>{tr('与上一步并发执行（自动生成 PAR 并发框）', 'Run in parallel with previous step (PAR frame)')}</span>
             </label>
             <div className="flex items-center justify-end gap-2 pt-1">
               <button
@@ -3344,7 +3401,7 @@ export function SequenceViewCanvas({
                 onClick={() => setQuickStepDraft(null)}
                 className="rounded-lg border border-slate-600/40 px-3 py-1.5 text-[11px] hover:bg-slate-500/15"
               >
-                取消
+                {tr('取消', 'Cancel')}
               </button>
               <button
                 type="button"
@@ -3373,7 +3430,7 @@ export function SequenceViewCanvas({
                 }}
                 className="rounded-lg bg-sky-500 px-3.5 py-1.5 font-mono text-[11px] font-semibold text-slate-950 hover:bg-sky-400"
               >
-                添加消息
+                {tr('添加消息', 'Add Message')}
               </button>
             </div>
           </div>
@@ -3394,8 +3451,8 @@ export function SequenceViewCanvas({
           <div className="mb-3 flex items-center justify-between">
             <span className="font-mono text-[11px] font-semibold text-sky-400">
               {fragmentEditor.mode === 'alt'
-                ? '条件分支框 (ALT)'
-                : '循环 / 重试框 (LOOP)'}
+                ? tr('条件分支框 (ALT)', 'Conditional Branch (ALT)')
+                : tr('循环 / 重试框 (LOOP)', 'Loop / Retry (LOOP)')}
             </span>
             <button
               type="button"
@@ -3410,7 +3467,10 @@ export function SequenceViewCanvas({
             <div className="space-y-2.5">
               <label className="block space-y-1">
                 <span className="block font-mono text-[10px] opacity-70">
-                  触发条件（留空点击保存将移除 ALT 框）
+                  {tr(
+                    '触发条件（留空点击保存将移除 ALT 框）',
+                    'Guard condition (leave blank to remove ALT frame)',
+                  )}
                 </span>
                 <input
                   data-testid="seq-alt-condition-input"
@@ -3444,7 +3504,7 @@ export function SequenceViewCanvas({
                       setFragmentEditor(null);
                     }
                   }}
-                  placeholder="例如：库存充足 / 金额 > 1000"
+                  placeholder={tr('例如：库存充足 / 金额 > 1000', 'e.g. stock > 0 / amount > 1000')}
                   className={`w-full rounded-lg border px-2.5 py-1.5 text-xs outline-none ${
                     isDark
                       ? 'border-slate-700 bg-[#0B0F17] text-slate-100'
@@ -3467,7 +3527,7 @@ export function SequenceViewCanvas({
                     }}
                     className="rounded-lg px-2 py-1 text-[11px] text-rose-400 hover:bg-rose-500/15"
                   >
-                    移除 ALT
+                    {tr('移除 ALT', 'Remove ALT')}
                   </button>
                 ) : (
                   <span />
@@ -3478,7 +3538,7 @@ export function SequenceViewCanvas({
                     onClick={() => setFragmentEditor(null)}
                     className="rounded-lg border border-slate-600/40 px-2.5 py-1 text-[11px] hover:bg-slate-500/15"
                   >
-                    取消
+                    {tr('取消', 'Cancel')}
                   </button>
                   <button
                     type="button"
@@ -3500,7 +3560,7 @@ export function SequenceViewCanvas({
                     }}
                     className="rounded-lg bg-sky-500 px-3 py-1 text-[11px] font-semibold text-slate-950 hover:bg-sky-400"
                   >
-                    应用
+                    {tr('应用', 'Apply')}
                   </button>
                 </div>
               </div>
@@ -3509,7 +3569,7 @@ export function SequenceViewCanvas({
             <div className="space-y-2.5">
               <div className="grid grid-cols-2 gap-2">
                 <label className="space-y-1">
-                  <span className="block font-mono text-[10px] opacity-70">循环类型</span>
+                  <span className="block font-mono text-[10px] opacity-70">{tr('循环类型', 'Loop Kind')}</span>
                   <select
                     data-testid="seq-loop-kind-select"
                     value={fragmentEditor.kind}
@@ -3527,13 +3587,13 @@ export function SequenceViewCanvas({
                         : 'border-slate-300 bg-slate-50 text-slate-900'
                     }`}
                   >
-                    <option value="retry">retry (重试)</option>
-                    <option value="for_each">for_each (遍历)</option>
-                    <option value="while">while (条件循环)</option>
+                    <option value="retry">{tr('retry (重试)', 'retry')}</option>
+                    <option value="for_each">{tr('for_each (遍历)', 'for_each')}</option>
+                    <option value="while">{tr('while (条件循环)', 'while')}</option>
                   </select>
                 </label>
                 <label className="space-y-1">
-                  <span className="block font-mono text-[10px] opacity-70">最大次数 (可选)</span>
+                  <span className="block font-mono text-[10px] opacity-70">{tr('最大次数 (可选)', 'Max Attempts (opt)')}</span>
                   <input
                     data-testid="seq-loop-attempts-input"
                     type="number"
@@ -3557,7 +3617,9 @@ export function SequenceViewCanvas({
                 </label>
               </div>
               <label className="block space-y-1">
-                <span className="block font-mono text-[10px] opacity-70">循环条件 / 说明（可选）</span>
+                <span className="block font-mono text-[10px] opacity-70">
+                  {tr('循环条件 / 说明（可选）', 'Condition / Description (optional)')}
+                </span>
                 <input
                   data-testid="seq-loop-condition-input"
                   type="text"
@@ -3591,10 +3653,10 @@ export function SequenceViewCanvas({
                   }}
                   placeholder={
                     fragmentEditor.kind === 'for_each'
-                      ? '例如：item in orderItems'
+                      ? tr('例如：item in orderItems', 'e.g. item in orderItems')
                       : fragmentEditor.kind === 'while'
-                        ? '例如：status == PENDING'
-                        : '例如：超时或 5xx 重试'
+                        ? tr('例如：status == PENDING', 'e.g. status == PENDING')
+                        : tr('例如：超时或 5xx 重试', 'e.g. retry on timeout or 5xx')
                   }
                   className={`w-full rounded-lg border px-2.5 py-1.5 text-xs outline-none ${
                     isDark
@@ -3618,7 +3680,7 @@ export function SequenceViewCanvas({
                     }}
                     className="rounded-lg px-2 py-1 text-[11px] text-rose-400 hover:bg-rose-500/15"
                   >
-                    移除 LOOP
+                    {tr('移除 LOOP', 'Remove LOOP')}
                   </button>
                 ) : (
                   <span />
@@ -3629,7 +3691,7 @@ export function SequenceViewCanvas({
                     onClick={() => setFragmentEditor(null)}
                     className="rounded-lg border border-slate-600/40 px-2.5 py-1 text-[11px] hover:bg-slate-500/15"
                   >
-                    取消
+                    {tr('取消', 'Cancel')}
                   </button>
                   <button
                     type="button"
@@ -3650,7 +3712,7 @@ export function SequenceViewCanvas({
                     }}
                     className="rounded-lg bg-sky-500 px-3 py-1 text-[11px] font-semibold text-slate-950 hover:bg-sky-400"
                   >
-                    应用
+                    {tr('应用', 'Apply')}
                   </button>
                 </div>
               </div>
@@ -3702,7 +3764,7 @@ export function SequenceViewCanvas({
               return (
                 <>
                   <div className="px-2.5 py-1 font-mono text-[9.5px] uppercase tracking-wider opacity-55">
-                    步骤 #{contextMenu.order} · 右键操作
+                    {tr(`步骤 #${contextMenu.order} · 右键操作`, `Step #${contextMenu.order} · Actions`)}
                   </div>
                   <button
                     type="button"
@@ -3725,7 +3787,7 @@ export function SequenceViewCanvas({
                     }}
                   >
                     <Pencil className="h-3.5 w-3.5 text-sky-400" />
-                    <span>编辑消息文案</span>
+                    <span>{tr('编辑消息文案', 'Edit Message Label')}</span>
                   </button>
                   <button
                     type="button"
@@ -3746,7 +3808,7 @@ export function SequenceViewCanvas({
                     }}
                   >
                     <Plus className="h-3.5 w-3.5 text-sky-400" />
-                    <span>在此步骤后插入消息…</span>
+                    <span>{tr('在此步骤后插入消息…', 'Insert Message After…')}</span>
                   </button>
                   {prevStep !== undefined && (
                     <button
@@ -3776,7 +3838,7 @@ export function SequenceViewCanvas({
                             commandId: `cmd_flow_unpar_${Date.now()}`,
                             timestamp: Date.now(),
                             track: 'model',
-                            label: `取消步骤 #${contextMenu.order} 并发`,
+                            label: tr(`取消步骤 #${contextMenu.order} 并发`, `Unmark step #${contextMenu.order} parallel`),
                             doOps: [{ target: 'flow', action: 'upsert', id: resolvedFlow.id, value: nextFlow }],
                             undoOps: [
                               {
@@ -3798,14 +3860,16 @@ export function SequenceViewCanvas({
                     >
                       <GitFork className="h-3.5 w-3.5 text-violet-400" />
                       <span>
-                        {isParallelWithPrev ? '取消并发（独立序号）' : '与上一步并发 (PAR)'}
+                        {isParallelWithPrev
+                          ? tr('取消并发（独立序号）', 'Unmark Parallel (Own Step #)')
+                          : tr('与上一步并发 (PAR)', 'Parallel with Previous (PAR)')}
                       </span>
                     </button>
                   )}
 
                   <div className={dividerCls} />
                   <div className="px-2.5 py-0.5 font-mono text-[9.5px] uppercase tracking-wider opacity-50">
-                    控制流片段 (Fragment)
+                    {tr('控制流片段 (Fragment)', 'Control Fragment')}
                   </div>
 
                   <button
@@ -3828,11 +3892,15 @@ export function SequenceViewCanvas({
                   >
                     <span className="flex items-center gap-2">
                       <ShieldAlert className="h-3.5 w-3.5 text-rose-400" />
-                      <span>{isFallback ? '取消降级分支 (FALLBACK)' : '设为降级分支 (FALLBACK)'}</span>
+                      <span>
+                        {isFallback
+                          ? tr('取消降级分支 (FALLBACK)', 'Unmark Fallback (FALLBACK)')
+                          : tr('设为降级分支 (FALLBACK)', 'Mark as Fallback (FALLBACK)')}
+                      </span>
                     </span>
                     {isFallback && (
                       <span className="rounded bg-rose-500/20 px-1 py-0.5 font-mono text-[9px] text-rose-400">
-                        已开
+                        {tr('已开', 'ON')}
                       </span>
                     )}
                   </button>
@@ -3854,11 +3922,15 @@ export function SequenceViewCanvas({
                   >
                     <span className="flex items-center gap-2">
                       <GitBranch className="h-3.5 w-3.5 text-sky-400" />
-                      <span>{hasAlt ? '编辑条件分支 (ALT)…' : '设为条件分支 (ALT)…'}</span>
+                      <span>
+                        {hasAlt
+                          ? tr('编辑条件分支 (ALT)…', 'Edit Condition (ALT)…')
+                          : tr('设为条件分支 (ALT)…', 'Set Condition (ALT)…')}
+                      </span>
                     </span>
                     {hasAlt && (
                       <span className="rounded bg-sky-500/20 px-1 py-0.5 font-mono text-[9px] text-sky-400">
-                        已开
+                        {tr('已开', 'ON')}
                       </span>
                     )}
                   </button>
@@ -3885,11 +3957,15 @@ export function SequenceViewCanvas({
                   >
                     <span className="flex items-center gap-2">
                       <Repeat className="h-3.5 w-3.5 text-amber-400" />
-                      <span>{hasLoop ? '编辑循环重试 (LOOP)…' : '设为循环重试 (LOOP)…'}</span>
+                      <span>
+                        {hasLoop
+                          ? tr('编辑循环重试 (LOOP)…', 'Edit Loop / Retry (LOOP)…')
+                          : tr('设为循环重试 (LOOP)…', 'Set Loop / Retry (LOOP)…')}
+                      </span>
                     </span>
                     {hasLoop && (
                       <span className="rounded bg-amber-500/20 px-1 py-0.5 font-mono text-[9px] text-amber-400">
-                        已开
+                        {tr('已开', 'ON')}
                       </span>
                     )}
                   </button>
@@ -3909,7 +3985,7 @@ export function SequenceViewCanvas({
                     }}
                   >
                     <ArrowUp className="h-3.5 w-3.5 opacity-70" />
-                    <span>上移一步</span>
+                    <span>{tr('上移一步', 'Move Up')}</span>
                   </button>
                   <button
                     type="button"
@@ -3925,7 +4001,7 @@ export function SequenceViewCanvas({
                     }}
                   >
                     <ArrowDown className="h-3.5 w-3.5 opacity-70" />
-                    <span>下移一步</span>
+                    <span>{tr('下移一步', 'Move Down')}</span>
                   </button>
                   <div className={dividerCls} />
                   <button
@@ -3938,7 +4014,7 @@ export function SequenceViewCanvas({
                     }}
                   >
                     <Trash2 className="h-3.5 w-3.5" />
-                    <span>删除此步骤</span>
+                    <span>{tr('删除此步骤', 'Delete Step')}</span>
                   </button>
                 </>
               );
@@ -3958,7 +4034,7 @@ export function SequenceViewCanvas({
               return (
                 <>
                   <div className="truncate px-2.5 py-1 font-mono text-[9.5px] uppercase tracking-wider opacity-55">
-                    生命线 · {contextMenu.entityName}
+                    {tr('生命线', 'Lifeline')} · {contextMenu.entityName}
                   </div>
                   {resolvedFlow !== undefined && (
                     <>
@@ -3976,7 +4052,7 @@ export function SequenceViewCanvas({
                         }}
                       >
                         <Plus className="h-3.5 w-3.5 text-sky-400" />
-                        <span>从此生命线发起消息…</span>
+                        <span>{tr('从此生命线发起消息…', 'Send Message from Here…')}</span>
                       </button>
                       <button
                         type="button"
@@ -3992,7 +4068,7 @@ export function SequenceViewCanvas({
                         }}
                       >
                         <Plus className="h-3.5 w-3.5 text-emerald-400" />
-                        <span>向此生命线发送消息…</span>
+                        <span>{tr('向此生命线发送消息…', 'Send Message to Here…')}</span>
                       </button>
                     </>
                   )}
@@ -4005,7 +4081,7 @@ export function SequenceViewCanvas({
                     }}
                   >
                     <Pencil className="h-3.5 w-3.5 opacity-70" />
-                    <span>查看实体属性检查器</span>
+                    <span>{tr('查看实体属性检查器', 'Inspect Entity Properties')}</span>
                   </button>
                   {isStagedOnly && (
                     <>
@@ -4021,7 +4097,7 @@ export function SequenceViewCanvas({
                         }}
                       >
                         <Trash2 className="h-3.5 w-3.5" />
-                        <span>移除暂存生命线</span>
+                        <span>{tr('移除暂存生命线', 'Remove Staged Lifeline')}</span>
                       </button>
                     </>
                   )}
@@ -4032,7 +4108,7 @@ export function SequenceViewCanvas({
             {contextMenu.kind === 'canvas' && (
               <>
                 <div className="px-2.5 py-1 font-mono text-[9.5px] uppercase tracking-wider opacity-55">
-                  时序图画布
+                  {tr('时序图画布', 'Sequence Canvas')}
                 </div>
                 {resolvedFlow !== undefined && layout !== null && layout.lifelines.length > 0 && (
                   <button
@@ -4052,7 +4128,7 @@ export function SequenceViewCanvas({
                     }}
                   >
                     <Plus className="h-3.5 w-3.5 text-sky-400" />
-                    <span>新增消息步骤…</span>
+                    <span>{tr('新增消息步骤…', 'Add Message Step…')}</span>
                   </button>
                 )}
                 <button
@@ -4065,7 +4141,7 @@ export function SequenceViewCanvas({
                   }}
                 >
                   <UserPlus className="h-3.5 w-3.5 text-sky-400" />
-                  <span>添加参与者生命线…</span>
+                  <span>{tr('添加参与者生命线…', 'Add Participant Lifeline…')}</span>
                 </button>
                 {resolvedFlow !== undefined && (
                   <button
@@ -4078,17 +4154,17 @@ export function SequenceViewCanvas({
                     }}
                   >
                     <Pencil className="h-3.5 w-3.5 opacity-70" />
-                    <span>打开步骤编排面板</span>
+                    <span>{tr('打开步骤编排面板', 'Open Step Orchestrator')}</span>
                   </button>
                 )}
                 <div className={dividerCls} />
                 <div className="flex items-center justify-between px-2.5 py-1 font-mono text-[9.5px] uppercase tracking-wider opacity-55">
                   <span className="inline-flex items-center gap-1">
                     <Sliders className="h-3 w-3 text-sky-400" />
-                    <span>视图显示模式</span>
+                    <span>{tr('视图显示模式', 'Display Mode')}</span>
                   </span>
                   {!isTransientPreview && activeView?.kind === 'flow' && (
-                    <span className="text-[9px] normal-case opacity-75">随视图保存</span>
+                    <span className="text-[9px] normal-case opacity-75">{tr('随视图保存', 'Saved per view')}</span>
                   )}
                 </div>
                 <div className="space-y-0.5 pb-0.5">
@@ -4115,8 +4191,12 @@ export function SequenceViewCanvas({
                         }`}
                       >
                         <span className="flex min-w-0 items-center gap-1.5">
-                          <span className="truncate font-medium">{opt.label}</span>
-                          <span className="truncate text-[9.5px] opacity-55">{opt.description}</span>
+                          <span className="truncate font-medium">
+                            {tr(opt.label, SEQ_DISPLAY_MODE_EN[opt.mode].label)}
+                          </span>
+                          <span className="truncate text-[9.5px] opacity-55">
+                            {tr(opt.description, SEQ_DISPLAY_MODE_EN[opt.mode].description)}
+                          </span>
                         </span>
                         {isActive && <Check className="h-3.5 w-3.5 shrink-0 text-sky-400" />}
                       </button>
@@ -4137,7 +4217,7 @@ export function SequenceViewCanvas({
                     className={`h-3.5 w-3.5 ${showDomainLanes ? 'text-violet-400' : 'opacity-70'}`}
                   />
                   <span className="flex-1">
-                    {showDomainLanes ? '隐藏业务域泳道' : '显示业务域泳道'}
+                    {showDomainLanes ? tr('隐藏业务域泳道', 'Hide Domain Lanes') : tr('显示业务域泳道', 'Show Domain Lanes')}
                   </span>
                   {showDomainLanes && <Check className="h-3.5 w-3.5 text-violet-400" />}
                 </button>
@@ -4150,7 +4230,7 @@ export function SequenceViewCanvas({
                   }}
                 >
                   <Maximize2 className="h-3.5 w-3.5 opacity-70" />
-                  <span>自适应居中视野</span>
+                  <span>{tr('自适应居中视野', 'Fit to View')}</span>
                 </button>
                 {(isTransientPreview || lastArchViewIdBeforeSequence !== null) && (
                   <button
@@ -4162,7 +4242,7 @@ export function SequenceViewCanvas({
                     }}
                   >
                     <ArrowLeft className="h-3.5 w-3.5 opacity-70" />
-                    <span>返回架构图</span>
+                    <span>{tr('返回架构图', 'Back to Architecture')}</span>
                   </button>
                 )}
               </>
@@ -4194,7 +4274,10 @@ export function SequenceViewCanvas({
                   setActiveFlow(fid);
                 }}
                 className="max-w-[140px] truncate text-teal-400 hover:underline"
-                title={`返回上级时序：${workspace.model.flows[fid]?.name ?? fid}`}
+                title={tr(
+                  `返回上级时序：${workspace.model.flows[fid]?.name ?? fid}`,
+                  `Back to parent sequence: ${workspace.model.flows[fid]?.name ?? fid}`,
+                )}
               >
                 {workspace.model.flows[fid]?.name ?? fid}
               </button>
@@ -4230,13 +4313,22 @@ export function SequenceViewCanvas({
           </div>
           <div className="mt-1.5 text-sm font-semibold">
             {resolvedFlow === undefined
-              ? '当前模型尚无业务链路'
-              : `链路「${resolvedFlow.name}」尚无调用步骤`}
+              ? tr('当前模型尚无业务链路', 'No business flows in model yet')
+              : tr(
+                  `链路「${resolvedFlow.name}」尚无调用步骤`,
+                  `Flow "${resolvedFlow.name}" has no steps yet`,
+                )}
           </div>
           <div className="mt-1 text-xs opacity-70">
             {resolvedFlow === undefined
-              ? '先创建一条业务链路，再点击顶部「参与者」与「+ 消息」即可直接起草时序图。'
-              : '点击「添加参与者」可直接挑选或新建服务/DB/MQ 生命线，再拖线或点「+ 消息」编排步骤。'}
+              ? tr(
+                  '先创建一条业务链路，再点击顶部「参与者」与「+ 消息」即可直接起草时序图。',
+                  'Create a business flow first, then use "Participants" and "+ Message" to draft your sequence.',
+                )
+              : tr(
+                  '点击「添加参与者」可直接挑选或新建服务/DB/MQ 生命线，再拖线或点「+ 消息」编排步骤。',
+                  'Click "Add Participant" to pick or create lifelines, then drag between them or click "+ Message".',
+                )}
           </div>
           <div className="mt-4 flex flex-wrap items-center justify-center gap-2">
             {resolvedFlow === undefined ? (
@@ -4244,12 +4336,12 @@ export function SequenceViewCanvas({
                 type="button"
                 data-testid="seq-empty-create-flow-btn"
                 onClick={() => {
-                  const newFlowId = createFlow({ name: '新业务时序' });
+                  const newFlowId = createFlow({ name: tr('新业务时序', 'New Business Flow') });
                   setActiveFlow(newFlowId);
                   if (!isTransientPreview && activeView?.kind === 'flow') {
                     updateActiveView(
                       (prev) => ({ ...prev, defaultFlowId: newFlowId }),
-                      '绑定新建业务链路',
+                      tr('绑定新建业务链路', 'Bind newly created flow'),
                     );
                   }
                   setParticipantPickerOpen(true);
@@ -4257,7 +4349,7 @@ export function SequenceViewCanvas({
                 className="inline-flex items-center gap-1.5 rounded-lg bg-sky-500 px-3 py-1.5 font-mono text-xs font-semibold text-slate-950 hover:bg-sky-400"
               >
                 <Plus className="h-3.5 w-3.5" />
-                <span>新建业务链路并起草</span>
+                <span>{tr('新建业务链路并起草', 'Create Flow & Start Drafting')}</span>
               </button>
             ) : (
               <>
@@ -4268,7 +4360,7 @@ export function SequenceViewCanvas({
                   className="inline-flex items-center gap-1.5 rounded-lg bg-sky-500 px-3 py-1.5 font-mono text-xs font-semibold text-slate-950 hover:bg-sky-400"
                 >
                   <UserPlus className="h-3.5 w-3.5" />
-                  <span>添加参与者直接起草</span>
+                  <span>{tr('添加参与者直接起草', 'Add Participant to Draft')}</span>
                 </button>
                 <button
                   type="button"
@@ -4279,7 +4371,7 @@ export function SequenceViewCanvas({
                   className="inline-flex items-center gap-1.5 rounded-lg border border-sky-500/40 bg-sky-500/15 px-3 py-1.5 font-mono text-xs text-sky-400 hover:bg-sky-500/25"
                 >
                   <Pencil className="h-3.5 w-3.5" />
-                  <span>打开步骤编排</span>
+                  <span>{tr('打开步骤编排', 'Open Orchestrator')}</span>
                 </button>
               </>
             )}
@@ -4290,7 +4382,11 @@ export function SequenceViewCanvas({
                 className="inline-flex items-center gap-1.5 rounded-lg border border-slate-600/50 px-3 py-1.5 font-mono text-xs hover:bg-slate-500/15"
               >
                 <ArrowLeft className="h-3.5 w-3.5" />
-                <span>{activeView?.kind === 'er' ? '返回数据视图' : '返回架构图录制'}</span>
+                <span>
+                  {activeView?.kind === 'er'
+                    ? tr('返回数据视图', 'Back to Data View')
+                    : tr('返回架构图录制', 'Back to Architecture')}
+                </span>
               </button>
             )}
           </div>

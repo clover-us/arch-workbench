@@ -59,6 +59,8 @@ import {
   type EntityCreationPreset,
 } from '../../store/useWorkspaceStore';
 import { useI18n } from '../../utils/i18n';
+import type { AppLocale } from '../../utils/appPreferences';
+import { getActiveLocale, trLocale } from '../../utils/localeRuntime';
 import {
   CACHE_KEY_PRESETS,
   ER_TABLE_PRESETS,
@@ -158,20 +160,66 @@ function renderContextualPresetMenuIcon(presetId: string): React.ReactNode {
   }
 }
 
-export function buildContextualSpawnOptions(ctxKind: ViewContextKind): ContextualSpawnOption[] {
+const PRESET_TITLE_EN: Record<string, string> = {
+  preset_handler: 'API Handler',
+  preset_domain: 'Domain Service',
+  preset_worker: 'Async Worker',
+  preset_repo: 'Repository',
+  preset_er_entity: 'Entity Table',
+  preset_er_junction: 'Junction Table (M:N)',
+  preset_er_log: 'Audit / Log Table',
+  preset_cache_string: 'String Cache Key',
+  preset_cache_hash: 'Hash Object Key',
+  preset_cache_zset: 'ZSet Ranking / Delay Key',
+  preset_cache_lock: 'Distributed Lock Key',
+  preset_event_domain: 'Domain Event',
+  preset_event_command: 'Async Command',
+  preset_event_dlq: 'Dead Letter Schema (DLQ)',
+};
+
+const DISPLAY_MODE_EN: Record<
+  'er' | 'flow' | 'architecture',
+  Record<ViewDisplayMode, { label: string; description: string }>
+> = {
+  er: {
+    compact: { label: 'Table Names', description: 'High-level topology' },
+    standard: { label: 'Key Columns', description: 'Related columns only' },
+    detail: { label: 'All Columns', description: 'Show all columns' },
+    auto: { label: 'Auto (by Zoom)', description: 'Adapts to zoom level' },
+  },
+  flow: {
+    compact: { label: 'Compact Flow', description: 'Participants & core actions' },
+    standard: { label: 'Standard Flow', description: 'Actions, protocols & frames' },
+    detail: { label: 'Full Contract', description: 'Paths, conditions & notes' },
+    auto: { label: 'Auto (by Zoom)', description: 'Adapts to zoom level' },
+  },
+  architecture: {
+    compact: { label: 'Compact', description: 'Icons & names only' },
+    standard: { label: 'Standard', description: 'Names, tech stack & badges' },
+    detail: { label: 'Detailed Spec', description: 'Specs, members & protocols' },
+    auto: { label: 'Auto (by Zoom)', description: 'Adapts to zoom level' },
+  },
+};
+
+export function buildContextualSpawnOptions(
+  ctxKind: ViewContextKind,
+  locale: AppLocale = getActiveLocale(),
+): ContextualSpawnOption[] {
+  const presetLabel = (p: ContextualPresetItem): string =>
+    trLocale(locale, p.title, PRESET_TITLE_EN[p.id] ?? p.title);
   if (ctxKind === 'service_l3') {
     return [
       ...SERVICE_COMPONENT_PRESETS.map((p) => ({
         key: p.id,
         kind: p.kind,
-        label: p.title,
+        label: presetLabel(p),
         icon: renderContextualPresetMenuIcon(p.id),
         preset: toCreationPreset(p),
       })),
       {
         key: 'generic_component',
         kind: 'component',
-        label: '内部核心组件 (Component)',
+        label: trLocale(locale, '内部核心组件 (Component)', 'Internal Component'),
         icon: <Boxes className="h-3.5 w-3.5 text-violet-400" />,
       },
     ];
@@ -180,7 +228,7 @@ export function buildContextualSpawnOptions(ctxKind: ViewContextKind): Contextua
     return ER_TABLE_PRESETS.map((p) => ({
       key: p.id,
       kind: p.kind,
-      label: p.title,
+      label: presetLabel(p),
       icon: renderContextualPresetMenuIcon(p.id),
       preset: toCreationPreset(p),
     }));
@@ -189,7 +237,7 @@ export function buildContextualSpawnOptions(ctxKind: ViewContextKind): Contextua
     return CACHE_KEY_PRESETS.map((p) => ({
       key: p.id,
       kind: p.kind,
-      label: p.title,
+      label: presetLabel(p),
       icon: renderContextualPresetMenuIcon(p.id),
       preset: toCreationPreset(p),
     }));
@@ -198,31 +246,31 @@ export function buildContextualSpawnOptions(ctxKind: ViewContextKind): Contextua
     return EVENT_SCHEMA_PRESETS.map((p) => ({
       key: p.id,
       kind: p.kind,
-      label: p.title,
+      label: presetLabel(p),
       icon: renderContextualPresetMenuIcon(p.id),
       preset: toCreationPreset(p),
     }));
   }
   if (ctxKind === 'data_lineage') {
     return [
-      { key: 'table', kind: 'table', label: '关系表 (Table)', icon: <Table2 className="h-3.5 w-3.5 text-amber-400" /> },
-      { key: 'cache_key', kind: 'cache_key', label: '缓存键 (Cache Key)', icon: <KeyRound className="h-3.5 w-3.5 text-rose-400" /> },
-      { key: 'event_schema', kind: 'event_schema', label: '事件契约 (Event Schema)', icon: <Send className="h-3.5 w-3.5 text-emerald-400" /> },
+      { key: 'table', kind: 'table', label: trLocale(locale, '关系表 (Table)', 'Table'), icon: <Table2 className="h-3.5 w-3.5 text-amber-400" /> },
+      { key: 'cache_key', kind: 'cache_key', label: trLocale(locale, '缓存键 (Cache Key)', 'Cache Key'), icon: <KeyRound className="h-3.5 w-3.5 text-rose-400" /> },
+      { key: 'event_schema', kind: 'event_schema', label: trLocale(locale, '事件契约 (Event Schema)', 'Event Schema'), icon: <Send className="h-3.5 w-3.5 text-emerald-400" /> },
     ];
   }
   const archOptions: ContextualSpawnOption[] = [
-    { key: 'service', kind: 'service', label: '服务 (Service)', icon: <Server className="h-3.5 w-3.5 text-indigo-400" /> },
-    { key: 'database', kind: 'database', label: '数据库 (Database)', icon: <Database className="h-3.5 w-3.5 text-amber-400" /> },
-    { key: 'queue', kind: 'queue', label: '消息队列 (Queue)', icon: <Radio className="h-3.5 w-3.5 text-emerald-400" /> },
-    { key: 'cache', kind: 'cache', label: '缓存 (Cache)', icon: <HardDrive className="h-3.5 w-3.5 text-rose-400" /> },
-    { key: 'gateway', kind: 'gateway', label: '网关 (Gateway)', icon: <Shield className="h-3.5 w-3.5 text-cyan-400" /> },
-    { key: 'external', kind: 'external', label: '外部依赖 (External)', icon: <Globe className="h-3.5 w-3.5 text-slate-400" /> },
+    { key: 'service', kind: 'service', label: trLocale(locale, '服务 (Service)', 'Service'), icon: <Server className="h-3.5 w-3.5 text-indigo-400" /> },
+    { key: 'database', kind: 'database', label: trLocale(locale, '数据库 (Database)', 'Database'), icon: <Database className="h-3.5 w-3.5 text-amber-400" /> },
+    { key: 'queue', kind: 'queue', label: trLocale(locale, '消息队列 (Queue)', 'Message Queue'), icon: <Radio className="h-3.5 w-3.5 text-emerald-400" /> },
+    { key: 'cache', kind: 'cache', label: trLocale(locale, '缓存 (Cache)', 'Cache'), icon: <HardDrive className="h-3.5 w-3.5 text-rose-400" /> },
+    { key: 'gateway', kind: 'gateway', label: trLocale(locale, '网关 (Gateway)', 'Gateway'), icon: <Shield className="h-3.5 w-3.5 text-cyan-400" /> },
+    { key: 'external', kind: 'external', label: trLocale(locale, '外部依赖 (External)', 'External System'), icon: <Globe className="h-3.5 w-3.5 text-slate-400" /> },
   ];
   if (ctxKind === 'system_arch') {
     archOptions.push({
       key: 'domain',
       kind: 'domain',
-      label: '业务域边界 (Domain)',
+      label: trLocale(locale, '业务域边界 (Domain)', 'Business Domain'),
       icon: <Boxes className="h-3.5 w-3.5 text-violet-400" />,
     });
   }
@@ -315,7 +363,7 @@ export function CanvasContextMenus({
   const selectEdge = useWorkspaceStore((s) => s.selectEdge);
   const toggleEdgeHidden = useWorkspaceStore((s) => s.toggleEdgeHidden);
   const deleteRelationsFromModel = useWorkspaceStore((s) => s.deleteRelationsFromModel);
-  const { tr } = useI18n();
+  const { tr, locale } = useI18n();
 
   // 永久删除实体需二次确认；菜单关闭/切换到其他实体时清除确认态
   const [confirmPermanentEntityId, setConfirmPermanentEntityId] = useState<string | null>(null);
@@ -338,7 +386,7 @@ export function CanvasContextMenus({
       {/* 按 N 键或从卡片端口拖至空白处松手时弹出的极速新建节点菜单 */}
       {quickSpawnMenu !== null && (() => {
         const ctxKind = resolveViewContextKind(workspace.model, activeView);
-        const spawnOptions = buildContextualSpawnOptions(ctxKind);
+        const spawnOptions = buildContextualSpawnOptions(ctxKind, locale);
         const menuW = 228;
         const menuH = Math.min(vh - 48, 56 + spawnOptions.length * 32);
         const left = Math.max(56, Math.min(quickSpawnMenu.clientX, vw - menuW - 12));
@@ -407,12 +455,12 @@ export function CanvasContextMenus({
         const left = Math.max(56, Math.min(groupContextMenu.clientX, vw - 220));
         const top = Math.max(64, Math.min(groupContextMenu.clientY, vh - 190));
         const tones: Array<{ id: GroupTone; swatch: string; label: string }> = [
-          { id: 'neutral', swatch: '#94A3B8', label: '中性灰' },
-          { id: 'blue', swatch: '#38BDF8', label: '天青' },
-          { id: 'emerald', swatch: '#10B981', label: '翠绿' },
-          { id: 'amber', swatch: '#F59E0B', label: '琥珀' },
-          { id: 'rose', swatch: '#F43F5E', label: '玫瑰' },
-          { id: 'violet', swatch: '#8B5CF6', label: '紫罗兰' },
+          { id: 'neutral', swatch: '#94A3B8', label: tr('中性灰', 'Neutral') },
+          { id: 'blue', swatch: '#38BDF8', label: tr('天青', 'Sky Blue') },
+          { id: 'emerald', swatch: '#10B981', label: tr('翠绿', 'Emerald') },
+          { id: 'amber', swatch: '#F59E0B', label: tr('琥珀', 'Amber') },
+          { id: 'rose', swatch: '#F43F5E', label: tr('玫瑰', 'Rose') },
+          { id: 'violet', swatch: '#8B5CF6', label: tr('紫罗兰', 'Violet') },
         ];
         return (
           <div
@@ -458,7 +506,7 @@ export function CanvasContextMenus({
                       updateVisualGroup(
                         grp.id,
                         (prev) => ({ ...prev, tone: t.id }),
-                        `切换分组配色 ${t.label}`,
+                        tr(`切换分组配色 ${t.label}`, `Set group color ${t.label}`),
                       );
                       setGroupContextMenu(null);
                     }}
@@ -490,8 +538,10 @@ export function CanvasContextMenus({
       {/* 画布空白处右键上下文菜单 */}
       {canvasContextMenu !== null && (() => {
         const ctxKind = resolveViewContextKind(workspace.model, activeView);
-        const createOptions = buildContextualSpawnOptions(ctxKind);
+        const createOptions = buildContextualSpawnOptions(ctxKind, locale);
         const displayModeOptions = getViewDisplayModeOptions(activeView.kind);
+        const displayModeEnGroup =
+          activeView.kind === 'er' ? 'er' : activeView.kind === 'flow' ? 'flow' : 'architecture';
         const currentDisplayMode: ViewDisplayMode = activeView.displayMode ?? 'standard';
         const menuW = 256;
         const menuH = Math.min(vh - 40, 440 + createOptions.length * 32);
@@ -570,8 +620,12 @@ export function CanvasContextMenus({
                     }`}
                   >
                     <span className="flex min-w-0 items-center gap-1.5">
-                      <span className="truncate font-medium">{opt.label}</span>
-                      <span className="truncate text-[9.5px] opacity-55">{opt.description}</span>
+                      <span className="truncate font-medium">
+                        {tr(opt.label, DISPLAY_MODE_EN[displayModeEnGroup][opt.mode].label)}
+                      </span>
+                      <span className="truncate text-[9.5px] opacity-55">
+                        {tr(opt.description, DISPLAY_MODE_EN[displayModeEnGroup][opt.mode].description)}
+                      </span>
                     </span>
                     {isActive && <Check className="h-3.5 w-3.5 shrink-0 text-sky-400" />}
                   </button>
@@ -962,7 +1016,12 @@ export function CanvasContextMenus({
                     <span className="inline-flex items-center gap-1">
                       <LayoutGrid className="h-3 w-3 text-purple-400" />
                       <span>
-                        归入业务域{batchTargetIds.length > 1 ? ` (${batchTargetIds.length}项)` : ''} · 同步 L2
+                        {batchTargetIds.length > 1
+                          ? tr(
+                              `归入业务域 (${batchTargetIds.length}项) · 同步 L2`,
+                              `Assign Domain (${batchTargetIds.length}) · Sync L2`,
+                            )
+                          : tr('归入业务域 · 同步 L2', 'Assign Domain · Sync L2')}
                       </span>
                     </span>
                     {currentDomainId !== null && (
@@ -975,7 +1034,7 @@ export function CanvasContextMenus({
                         }}
                         className="rounded px-1 py-0.5 text-[9.5px] text-amber-400 transition hover:bg-amber-500/15"
                       >
-                        移出
+                        {tr('移出', 'Remove')}
                       </button>
                     )}
                   </div>
@@ -1000,7 +1059,14 @@ export function CanvasContextMenus({
                                 ? 'border-slate-700/80 bg-slate-800/60 text-slate-300 hover:border-purple-400/50 hover:bg-purple-500/15 hover:text-purple-200'
                                 : 'border-slate-200 bg-slate-50 text-slate-700 hover:border-purple-400 hover:bg-purple-50 hover:text-purple-700'
                           }`}
-                          title={isCurrent ? `当前已归属于「${dom.name}」` : `归入业务域「${dom.name}」并同步到 L2 视图`}
+                          title={
+                            isCurrent
+                              ? tr(`当前已归属于「${dom.name}」`, `Currently in "${dom.name}"`)
+                              : tr(
+                                  `归入业务域「${dom.name}」并同步到 L2 视图`,
+                                  `Assign to "${dom.name}" and sync to L2 view`,
+                                )
+                          }
                         >
                           {isCurrent && <Check className="h-2.5 w-2.5 shrink-0" />}
                           <span className="truncate">{dom.name}</span>

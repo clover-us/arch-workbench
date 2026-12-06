@@ -1,6 +1,7 @@
 import { useCallback } from 'react';
 import { useWorkspaceStore } from '../store/useWorkspaceStore';
 import type { AppLocale } from './appPreferences';
+import { setActiveLocale } from './localeRuntime';
 
 const ZH_MESSAGES = {
   // ProjectsHome
@@ -95,7 +96,7 @@ const EN_MESSAGES: Record<I18nKey, string> = {
   'home.aboutAndUpdates': 'About & Updates',
 
   // SettingsModal
-  'settings.brandTitle': 'Arch Workbench · Settings',
+  'settings.brandTitle': 'Settings',
   'settings.resetDefaults': 'Reset Defaults',
   'settings.resetDone': 'Defaults Restored',
   'settings.tab.appearance': 'Appearance',
@@ -181,6 +182,7 @@ export function useI18n(): {
   );
   const setLocale = useCallback(
     (next: AppLocale): void => {
+      setActiveLocale(next);
       updateAppPreferences({ locale: next });
       if (typeof document !== 'undefined') {
         document.documentElement.lang = next === 'en' ? 'en' : 'zh-CN';

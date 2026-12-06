@@ -296,9 +296,28 @@ export function HomeCreateProjectModal({
                       }`}
                     >
                       <div className="min-w-0 pr-3">
-                        <div className="font-medium">{tpl.name}</div>
+                        <div className="font-medium">
+                          {tpl.id === 'commerce_microservices'
+                            ? tr(tpl.name, 'Commerce Microservices + ER Model')
+                            : tpl.id === 'saas_multi_tenant'
+                              ? tr(tpl.name, 'Multi-Tenant SaaS Platform Architecture')
+                              : tr(tpl.name, 'Blank Architecture Canvas')}
+                        </div>
                         <div className={`mt-0.5 truncate text-[11px] ${mutedText}`}>
-                          {tpl.previewStats} · {tpl.description}
+                          {tpl.id === 'commerce_microservices'
+                            ? tr(
+                                `${tpl.previewStats} · ${tpl.description}`,
+                                '9 entities · 2 views · 3 flows · API Gateway, Order/Inventory/Payment services, Kafka, PostgreSQL ER & core flows.',
+                              )
+                            : tpl.id === 'saas_multi_tenant'
+                              ? tr(
+                                  `${tpl.previewStats} · ${tpl.description}`,
+                                  '9 entities · 2 views · 1 flow · Edge Gateway, Auth, Tenant Hub, Billing, Redis & multi-tenant ER schema.',
+                                )
+                              : tr(
+                                  `${tpl.previewStats} · ${tpl.description}`,
+                                  '1 entity · 1 view · Minimal starter canvas with one service node; press Tab to branch downstream.',
+                                )}
                         </div>
                       </div>
                       <span className="shrink-0 font-mono text-[10px] opacity-75">

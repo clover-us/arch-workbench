@@ -5,22 +5,8 @@ import { ENTITY_ACCENT_COLORS } from '../../../core/schema/constants';
 import type { Entity, EntityKind } from '../../../core/schema/types';
 import { useWorkspaceStore } from '../../../store/useWorkspaceStore';
 import { useI18n } from '../../../utils/i18n';
-import { ENTITY_KIND_LABELS } from '../palettePresets';
+import { getEntityKindLabels } from '../palettePresets';
 import { DND_EXISTING_ENTITY_MIME, type LeftNavPaneProps } from './navIcons';
-
-const ENTITY_KIND_LABELS_EN: Record<EntityKind, string> = {
-  domain: 'Domain',
-  gateway: 'Gateway',
-  service: 'Service',
-  component: 'Component',
-  database: 'Database',
-  cache: 'Cache',
-  queue: 'Queue',
-  table: 'Table',
-  cache_key: 'Cache Key',
-  event_schema: 'Event Schema',
-  external: 'External',
-};
 
 interface EntityTreeRow {
   entity: Entity;
@@ -78,7 +64,8 @@ export function EntitiesTabPane({
   const focusEntityInWorkspace = useWorkspaceStore((s) => s.focusEntityInWorkspace);
   const addEntityToActiveView = useWorkspaceStore((s) => s.addEntityToActiveView);
   const removeEntityFromActiveView = useWorkspaceStore((s) => s.removeEntityFromActiveView);
-  const { tr } = useI18n();
+  const { tr, locale } = useI18n();
+  const entityKindLabels = useMemo(() => getEntityKindLabels(locale), [locale]);
 
   const [entityDisplayMode, setEntityDisplayMode] = useState<'kind' | 'tree'>('kind');
 
@@ -153,7 +140,7 @@ export function EntitiesTabPane({
                   className="h-2 w-2 rounded-full"
                   style={{ backgroundColor: ENTITY_ACCENT_COLORS[kind] }}
                 />
-                <span>{tr(ENTITY_KIND_LABELS[kind], ENTITY_KIND_LABELS_EN[kind])}</span>
+                <span>{entityKindLabels[kind]}</span>
                 <span className="opacity-60">({ents.length})</span>
               </div>
               <div className="space-y-0.5">

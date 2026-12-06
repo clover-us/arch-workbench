@@ -111,7 +111,7 @@ export function ArchCanvasRecentRelationPicker({
                       }
                       return next;
                     },
-                    `设置连线协议 ${preset.label}`,
+                    tr(`设置连线协议 ${preset.label}`, `Set relation protocol ${preset.label}`),
                   );
                 }}
                 className={`rounded-lg border px-2 py-1 font-mono text-[10.5px] font-medium transition ${
@@ -179,7 +179,7 @@ export function ArchCanvasRecentRelationPicker({
                         target: { ...prev.target, memberId: m.id },
                         label: m.name,
                       }),
-                      `绑定调用接口 ${m.name}`,
+                      tr(`绑定调用接口 ${m.name}`, `Bind target endpoint ${m.name}`),
                     );
                     onClose();
                   }}

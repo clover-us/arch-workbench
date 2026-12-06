@@ -35,28 +35,22 @@ interface McpPermissionsPaneProps {
   renderToggle: (checked: boolean, onToggle: () => void, label: string) => JSX.Element;
 }
 
-const GLOBAL_PERMISSION_DESCRIPTIONS_ZH: Record<
+const GLOBAL_PERMISSION_DESCRIPTIONS: Record<
   Exclude<McpPermissionLevel, 'deny'>,
-  string
+  { zh: string; en: string }
 > = {
-  read_only:
-    '仅允许查询拓扑、数据模型、影响面、语义 Diff 与导出文档，严禁任何对 .arch/ 文件的修改、Staging 写入或删除。',
-  safe_write:
-    '允许常规增量建模（upsert 实体/关系/链路/ADR）、视图排版、仓库扫描与规则维护（均受 Hard Error 门禁与原子回滚保护）；阻止删除实体/关系与工作区自愈等高危操作。',
-  full_access:
-    '开放全部已开启的读、写与高危能力（含受控删除与一键自愈）；仍严格执行 Hard Error 门禁、符号链接防逃逸与 Model/View 隔离。',
-};
-
-const GLOBAL_PERMISSION_DESCRIPTIONS_EN: Record<
-  Exclude<McpPermissionLevel, 'deny'>,
-  string
-> = {
-  read_only:
-    'Allows querying topology, data models, blast radius, semantic diff, and exporting docs only. Blocks all edits, staging writes, and deletions in .arch/.',
-  safe_write:
-    'Allows incremental modeling (upserting entities, relations, flows, ADRs), layout, repo scans, and rule edits (protected by Hard Error gates & atomic rollback); blocks high-risk delete and heal operations.',
-  full_access:
-    'Enables all active read, write, and high-risk tools (including controlled delete and workspace heal); still enforces Hard Error gates, symlink confinement, and Model/View isolation.',
+  read_only: {
+    zh: '仅允许查询拓扑、数据模型、影响面、语义 Diff 与导出文档，严禁任何对 .arch/ 文件的修改、Staging 写入或删除。',
+    en: 'Allows querying topology, data models, blast radius, semantic diff, and exporting docs only. Blocks all edits, staging writes, and deletions in .arch/.',
+  },
+  safe_write: {
+    zh: '允许常规增量建模（upsert 实体/关系/链路/ADR）、视图排版、仓库扫描与规则维护（均受 Hard Error 门禁与原子回滚保护）；阻止删除实体/关系与工作区自愈等高危操作。',
+    en: 'Allows incremental modeling (upserting entities, relations, flows, ADRs), layout, repo scans, and rule edits (protected by Hard Error gates & atomic rollback); blocks high-risk delete and heal operations.',
+  },
+  full_access: {
+    zh: '开放全部已开启的读、写与高危能力（含受控删除与一键自愈）；仍严格执行 Hard Error 门禁、符号链接防逃逸与 Model/View 隔离。',
+    en: 'Enables all active read, write, and high-risk tools (including controlled delete and workspace heal); still enforces Hard Error gates, symlink confinement, and Model/View isolation.',
+  },
 };
 
 const PERMISSION_LABEL_EN: Record<McpPermissionLevel, string> = {
@@ -79,7 +73,7 @@ export function McpPermissionsPane({
   onUpdatePolicy,
   renderToggle,
 }: McpPermissionsPaneProps) {
-  const { tr } = useI18n();
+  const { tr, locale } = useI18n();
   const isDesktop = isTauriDesktopRuntime();
 
   const [showLegend, setShowLegend] = useState(false);
@@ -93,9 +87,9 @@ export function McpPermissionsPane({
   const allRules = useMemo(
     () =>
       Object.values(policy.projects).sort((a, b) =>
-        a.name.localeCompare(b.name, 'zh-Hans-CN'),
+        a.name.localeCompare(b.name, locale === 'en' ? 'en' : 'zh-Hans-CN'),
       ),
-    [policy.projects],
+    [locale, policy.projects],
   );
 
   const visibleCount = allRules.filter((r) => r.visible).length;
@@ -239,8 +233,8 @@ export function McpPermissionsPane({
 
         <p className={`text-[11px] leading-relaxed ${mutedText}`}>
           {tr(
-            GLOBAL_PERMISSION_DESCRIPTIONS_ZH[effectiveGlobalLevel],
-            GLOBAL_PERMISSION_DESCRIPTIONS_EN[effectiveGlobalLevel],
+            GLOBAL_PERMISSION_DESCRIPTIONS[effectiveGlobalLevel].zh,
+            GLOBAL_PERMISSION_DESCRIPTIONS[effectiveGlobalLevel].en,
           )}
         </p>
 

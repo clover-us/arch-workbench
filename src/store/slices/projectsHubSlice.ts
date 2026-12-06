@@ -20,9 +20,13 @@ import {
   type ProjectEntry,
 } from '../../utils/projectRegistry';
 import { isTauriDesktopRuntime, TauriNativeFsTransport } from '../../utils/tauriBridge';
+import { trNow } from '../../utils/localeRuntime';
 import type { CommandDispatcher } from '../commandBus';
 import type { WorkspaceStoreState } from '../workspaceStoreTypes';
-import { DEFAULT_VERSION_HISTORY_STATE, DEFAULT_VISUAL_DIFF_STATE } from './versioningSlice';
+import {
+  createDefaultVisualDiffState,
+  DEFAULT_VERSION_HISTORY_STATE,
+} from './versioningSlice';
 
 export type ProjectsHubActions = Pick<
   WorkspaceStoreState,
@@ -100,7 +104,7 @@ export function createProjectsHubActions(
         appRoute: 'home',
         projects: nextProjects,
         commandPaletteOpen: false,
-        visualDiff: { ...DEFAULT_VISUAL_DIFF_STATE },
+        visualDiff: createDefaultVisualDiffState(),
         versionHistory: { ...DEFAULT_VERSION_HISTORY_STATE },
       });
     },
@@ -123,36 +127,55 @@ export function createProjectsHubActions(
       const state = get();
       const target = state.projects.find((p) => p.id === projectId);
       if (target === undefined) {
-        return { ok: false, message: '未找到对应项目记录' };
+        return { ok: false, message: trNow('未找到对应项目记录', 'Project record not found') };
       }
 
       if (target.kind === 'local') {
         if (target.rootDir === undefined) {
-          return { ok: false, message: '该项目缺少本地目录路径' };
+          return {
+            ok: false,
+            message: trNow('该项目缺少本地目录路径', 'Project is missing a local directory path'),
+          };
         }
         if (!isTauriDesktopRuntime()) {
           return {
             ok: false,
-            message: '浏览器模式无法直接访问本地磁盘路径，请在桌面端打开本地仓库项目。',
+            message: trNow(
+              '浏览器模式无法直接访问本地磁盘路径，请在桌面端打开本地仓库项目。',
+              'Browser mode cannot access local disk paths directly. Please open local repository projects in the desktop app.',
+            ),
           };
         }
         try {
           const transport = new TauriNativeFsTransport();
           const mounted = await get().mountNativeWorkspace(target.rootDir, transport);
           if (!mounted || isStaleOpen()) {
-            return { ok: false, message: '该打开请求已被更新的打开操作取代' };
+            return {
+              ok: false,
+              message: trNow(
+                '该打开请求已被更新的打开操作取代',
+                'This open request was superseded by a newer one',
+              ),
+            };
           }
           try {
             localStorage.setItem('arch_workbench_last_dir', target.rootDir);
           } catch {
             // ignore
           }
-          set({ appRoute: 'workspace' });
-          return { ok: true, message: `已打开本地项目：${target.name}` };
+          set({ appRoute: 'workspace', drawerOpen: false });
+          return {
+            ok: true,
+            message: trNow(`已打开本地项目：${target.name}`, `Opened local project: ${target.name}`),
+          };
         } catch (err) {
+          const errMsg = err instanceof Error ? err.message : String(err);
           return {
             ok: false,
-            message: `打开本地目录失败（目录可能已移动或删除）：${err instanceof Error ? err.message : String(err)}`,
+            message: trNow(
+              `打开本地目录失败（目录可能已移动或删除）：${errMsg}`,
+              `Failed to open local directory (it may have been moved or deleted): ${errMsg}`,
+            ),
           };
         }
       }
@@ -163,7 +186,13 @@ export function createProjectsHubActions(
         await get().flushPersistNow();
       }
       if (isStaleOpen()) {
-        return { ok: false, message: '该打开请求已被更新的打开操作取代' };
+        return {
+          ok: false,
+          message: trNow(
+            '该打开请求已被更新的打开操作取代',
+            'This open request was superseded by a newer one',
+          ),
+        };
       }
       cancelPendingExternalReload();
       state.nativeFs?.dispose();
@@ -186,7 +215,13 @@ export function createProjectsHubActions(
       const nextVfs = new VirtualFsAdapter(ws);
       const statuses = await nextVfs.getFileStatuses();
       if (isStaleOpen()) {
-        return { ok: false, message: '该打开请求已被更新的打开操作取代' };
+        return {
+          ok: false,
+          message: trNow(
+            '该打开请求已被更新的打开操作取代',
+            'This open request was superseded by a newer one',
+          ),
+        };
       }
       const report = validateWorkspace(ws, buildValidateOptions(rawSource));
       const defaultViewId =
@@ -208,6 +243,7 @@ export function createProjectsHubActions(
 
       set({
         appRoute: 'workspace',
+        drawerOpen: false,
         storageMode: 'virtual',
         nativeRootDir: null,
         nativeFs: null,
@@ -228,7 +264,7 @@ export function createProjectsHubActions(
         activeFlowStepOrder: null,
         egoFocus: null,
         impactFocus: null,
-        visualDiff: { ...DEFAULT_VISUAL_DIFF_STATE },
+        visualDiff: createDefaultVisualDiffState(),
         versionHistory: { ...DEFAULT_VERSION_HISTORY_STATE },
         driftReport: null,
         stagingDoc: null,
@@ -237,7 +273,10 @@ export function createProjectsHubActions(
           [defaultViewId]: getDefaultViewport(defaultViewId),
         },
       });
-      return { ok: true, message: `已打开沙盒项目：${target.name}` };
+      return {
+        ok: true,
+        message: trNow(`已打开沙盒项目：${target.name}`, `Opened sandbox project: ${target.name}`),
+      };
     },
 
     createSandboxProject: async (input) => {
@@ -302,7 +341,10 @@ export function createProjectsHubActions(
           ok: false,
           discovered: 0,
           added: 0,
-          message: '当前为浏览器沙盒模式，请在桌面端扫描本地默认工作空间目录。',
+          message: trNow(
+            '当前为浏览器沙盒模式，请在桌面端扫描本地默认工作空间目录。',
+            'Running in browser sandbox mode. Use the desktop app to scan the local workspace directory.',
+          ),
         };
       }
       const effectiveRoot = (rootDir ?? '').trim() || (await get().resolveDefaultWorkspaceRoot()) || '';
@@ -311,7 +353,10 @@ export function createProjectsHubActions(
           ok: false,
           discovered: 0,
           added: 0,
-          message: '尚未配置默认工作空间根目录，请先在设置中选择目录。',
+          message: trNow(
+            '尚未配置默认工作空间根目录，请先在设置中选择目录。',
+            'Default workspace root directory is not configured. Please choose one in Settings.',
+          ),
         };
       }
       try {
@@ -361,17 +406,27 @@ export function createProjectsHubActions(
           added,
           message:
             found.length === 0
-              ? `工作空间目录中暂未发现 .arch/ 项目：${effectiveRoot}`
+              ? trNow(
+                  `工作空间目录中暂未发现 .arch/ 项目：${effectiveRoot}`,
+                  `No .arch/ projects found in workspace directory: ${effectiveRoot}`,
+                )
               : added > 0
-                ? `已从默认工作空间发现 ${found.length} 个项目，新登记 ${added} 个。`
-                : `工作空间内 ${found.length} 个项目均已在列表中。`,
+                ? trNow(
+                    `已从默认工作空间发现 ${found.length} 个项目，新登记 ${added} 个。`,
+                    `Discovered ${found.length} projects in workspace; registered ${added} new.`,
+                  )
+                : trNow(
+                    `工作空间内 ${found.length} 个项目均已在列表中。`,
+                    `All ${found.length} workspace projects are already listed.`,
+                  ),
         };
       } catch (err) {
+        const errMsg = err instanceof Error ? err.message : String(err);
         return {
           ok: false,
           discovered: 0,
           added: 0,
-          message: `扫描工作空间失败：${err instanceof Error ? err.message : String(err)}`,
+          message: trNow(`扫描工作空间失败：${errMsg}`, `Failed to scan workspace: ${errMsg}`),
         };
       }
     },
@@ -380,7 +435,10 @@ export function createProjectsHubActions(
       if (!isTauriDesktopRuntime()) {
         return {
           ok: false,
-          message: '当前为浏览器模式，无法直接在本地磁盘创建目录项目；请改选「沙盒项目」或在桌面端操作。',
+          message: trNow(
+            '当前为浏览器模式，无法直接在本地磁盘创建目录项目；请改选「沙盒项目」或在桌面端操作。',
+            'Cannot create local disk projects in browser mode. Choose "Sandbox Project" or use the desktop app.',
+          ),
         };
       }
       const transport = new TauriNativeFsTransport();
@@ -395,7 +453,10 @@ export function createProjectsHubActions(
         if (wsRoot === '') {
           return {
             ok: false,
-            message: '尚未解析到默认工作空间根目录，请先在设置中指定或改用「手动选择目录」。',
+            message: trNow(
+              '尚未解析到默认工作空间根目录，请先在设置中指定或改用「手动选择目录」。',
+              'Default workspace root directory could not be resolved. Set it in Settings or choose a directory manually.',
+            ),
           };
         }
         try {
@@ -409,7 +470,10 @@ export function createProjectsHubActions(
       } else {
         pickedDir = await transport.pickDirectory();
         if (pickedDir === null) {
-          return { ok: false, message: '已取消选择目录' };
+          return {
+            ok: false,
+            message: trNow('已取消选择目录', 'Directory selection cancelled'),
+          };
         }
       }
 
@@ -453,8 +517,14 @@ export function createProjectsHubActions(
       return {
         ok: true,
         message: alreadyHasArch
-          ? `检测到目录已存在 .arch/，已直接无损挂载：${pickedDir}`
-          : `已在本地目录初始化项目：${pickedDir}`,
+          ? trNow(
+              `检测到目录已存在 .arch/，已直接无损挂载：${pickedDir}`,
+              `Detected existing .arch/ directory; mounted non-destructively: ${pickedDir}`,
+            )
+          : trNow(
+              `已在本地目录初始化项目：${pickedDir}`,
+              `Initialized project in local directory: ${pickedDir}`,
+            ),
       };
     },
 
@@ -470,7 +540,10 @@ export function createProjectsHubActions(
         if (!isTauriDesktopRuntime()) {
           return {
             ok: false,
-            message: '当前为浏览器模式，无法直接写入本地目录；请改选「工作台沙盒项目」。',
+            message: trNow(
+              '当前为浏览器模式，无法直接写入本地目录；请改选「工作台沙盒项目」。',
+              'Cannot write to local directories in browser mode. Please select "Sandbox Project" instead.',
+            ),
           };
         }
         const transport = new TauriNativeFsTransport();
@@ -484,7 +557,10 @@ export function createProjectsHubActions(
           if (wsRoot === '') {
             return {
               ok: false,
-              message: '尚未解析到默认工作空间根目录，请先在设置中指定或改用「手动选择目录」。',
+              message: trNow(
+                '尚未解析到默认工作空间根目录，请先在设置中指定或改用「手动选择目录」。',
+                'Default workspace root directory could not be resolved. Set it in Settings or choose a directory manually.',
+              ),
             };
           }
           try {
@@ -498,7 +574,10 @@ export function createProjectsHubActions(
         } else {
           pickedDir = await transport.pickDirectory();
           if (pickedDir === null) {
-            return { ok: false, message: '已取消选择目录' };
+            return {
+              ok: false,
+              message: trNow('已取消选择目录', 'Directory selection cancelled'),
+            };
           }
         }
 
@@ -512,7 +591,10 @@ export function createProjectsHubActions(
         if (alreadyHasArch) {
           return {
             ok: false,
-            message: `目录 "${pickedDir}" 已存在 .arch/ 工作区；为避免覆盖既有架构，请选择空白目录或先打开该项目后再增量导入。`,
+            message: trNow(
+              `目录 "${pickedDir}" 已存在 .arch/ 工作区；为避免覆盖既有架构，请选择空白目录或先打开该项目后再增量导入。`,
+              `Directory "${pickedDir}" already contains an .arch/ workspace. Choose an empty directory or open it first for incremental import.`,
+            ),
           };
         }
 
@@ -534,7 +616,13 @@ export function createProjectsHubActions(
           // ignore
         }
         set({ appRoute: 'workspace' });
-        return { ok: true, message: `已导入并落盘到本地目录：${pickedDir}` };
+        return {
+          ok: true,
+          message: trNow(
+            `已导入并落盘到本地目录：${pickedDir}`,
+            `Imported and saved to local directory: ${pickedDir}`,
+          ),
+        };
       }
 
       const now = Date.now();
@@ -561,7 +649,10 @@ export function createProjectsHubActions(
       set({ projects: nextProjects });
 
       await get().openProject(projectId);
-      return { ok: true, message: `已成功导入项目：${name}` };
+      return {
+        ok: true,
+        message: trNow(`已成功导入项目：${name}`, `Successfully imported project: ${name}`),
+      };
     },
 
     toggleProjectPinned: (projectId) => {

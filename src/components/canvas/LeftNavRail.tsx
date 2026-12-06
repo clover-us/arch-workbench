@@ -21,11 +21,11 @@ import { useWorkspaceStore, type LeftNavTab } from '../../store/useWorkspaceStor
 import { useI18n } from '../../utils/i18n';
 import { computeVisibleCanvasRect } from './canvasHelpers';
 import {
-  CACHE_KEY_PRESETS,
-  ER_TABLE_PRESETS,
-  EVENT_SCHEMA_PRESETS,
-  PALETTE_TEMPLATES,
-  SERVICE_COMPONENT_PRESETS,
+  getCacheKeyPresets,
+  getErTablePresets,
+  getEventSchemaPresets,
+  getPaletteTemplates,
+  getServiceComponentPresets,
 } from './palettePresets';
 import { VersionHistorySidebarPane } from './VersionHistorySidebarPane';
 import { AdrsTabPane } from './leftnav/AdrsTabPane';
@@ -69,7 +69,12 @@ export function LeftNavRail() {
     (s) => s.setSequenceParticipantPickerOpen,
   );
   const openAdrEditor = useWorkspaceStore((s) => s.openAdrEditor);
-  const { tr } = useI18n();
+  const { tr, locale } = useI18n();
+  const serviceComponentPresets = useMemo(() => getServiceComponentPresets(locale), [locale]);
+  const erTablePresets = useMemo(() => getErTablePresets(locale), [locale]);
+  const cacheKeyPresets = useMemo(() => getCacheKeyPresets(locale), [locale]);
+  const eventSchemaPresets = useMemo(() => getEventSchemaPresets(locale), [locale]);
+  const paletteTemplates = useMemo(() => getPaletteTemplates(locale), [locale]);
 
   const [queryByTab, setQueryByTab] = useState<Partial<Record<LeftNavTab, string>>>({});
   const query = queryByTab[leftNavTab] ?? '';
@@ -134,32 +139,32 @@ export function LeftNavRail() {
       ? tr('时序图组件', 'Sequence Components')
       : activeRuleProfile?.contextKind === 'service_l3'
         ? tr(
-            `服务内部模块 (${SERVICE_COMPONENT_PRESETS.length + 1})`,
-            `Service Modules (${SERVICE_COMPONENT_PRESETS.length + 1})`,
+            `服务内部模块 (${serviceComponentPresets.length + 1})`,
+            `Service Modules (${serviceComponentPresets.length + 1})`,
           )
         : activeRuleProfile?.contextKind === 'er_schema'
           ? tr(
-              `ER 关系表原语 (${ER_TABLE_PRESETS.length})`,
-              `ER Table Primitives (${ER_TABLE_PRESETS.length})`,
+              `ER 关系表原语 (${erTablePresets.length})`,
+              `ER Table Primitives (${erTablePresets.length})`,
             )
           : activeRuleProfile?.contextKind === 'cache_schema'
             ? tr(
-                `Cache 键空间原语 (${CACHE_KEY_PRESETS.length})`,
-                `Cache Key Primitives (${CACHE_KEY_PRESETS.length})`,
+                `Cache 键空间原语 (${cacheKeyPresets.length})`,
+                `Cache Key Primitives (${cacheKeyPresets.length})`,
               )
             : activeRuleProfile?.contextKind === 'event_schema'
               ? tr(
-                  `Event 契约原语 (${EVENT_SCHEMA_PRESETS.length})`,
-                  `Event Schema Primitives (${EVENT_SCHEMA_PRESETS.length})`,
+                  `Event 契约原语 (${eventSchemaPresets.length})`,
+                  `Event Schema Primitives (${eventSchemaPresets.length})`,
                 )
               : activeRuleProfile?.contextKind === 'data_lineage'
                 ? tr(
-                    `跨存储数据原语 (${ER_TABLE_PRESETS.length + CACHE_KEY_PRESETS.length + EVENT_SCHEMA_PRESETS.length})`,
-                    `Cross-Store Primitives (${ER_TABLE_PRESETS.length + CACHE_KEY_PRESETS.length + EVENT_SCHEMA_PRESETS.length})`,
+                    `跨存储数据原语 (${erTablePresets.length + cacheKeyPresets.length + eventSchemaPresets.length})`,
+                    `Cross-Store Primitives (${erTablePresets.length + cacheKeyPresets.length + eventSchemaPresets.length})`,
                   )
                 : tr(
-                    `系统架构实体 (${activeRuleProfile?.allowedEntityKinds.length ?? PALETTE_TEMPLATES.length})`,
-                    `Architecture Entities (${activeRuleProfile?.allowedEntityKinds.length ?? PALETTE_TEMPLATES.length})`,
+                    `系统架构实体 (${activeRuleProfile?.allowedEntityKinds.length ?? paletteTemplates.length})`,
+                    `Architecture Entities (${activeRuleProfile?.allowedEntityKinds.length ?? paletteTemplates.length})`,
                   );
 
   const panelBottomPx = drawerOpen ? drawerHeight + 28 : 28;

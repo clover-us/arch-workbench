@@ -19,6 +19,7 @@ import {
 } from '../core/engine/serializer';
 import { canPlaceEntityInView, evaluateRelationRule } from '../core/engine/viewRules';
 import { loadAppPreferences, resolveEffectiveTheme } from '../utils/appPreferences';
+import { setActiveLocale, trNow } from '../utils/localeRuntime';
 import {
   createDefaultDemoProjectEntry,
   extractWorkspaceMetrics,
@@ -78,9 +79,9 @@ import type {
   WorkspaceStoreState,
 } from './workspaceStoreTypes';
 import {
+  createDefaultVisualDiffState,
   createVersioningActions,
   DEFAULT_VERSION_HISTORY_STATE,
-  DEFAULT_VISUAL_DIFF_STATE,
 } from './slices/versioningSlice';
 
 export * from './workspaceStoreTypes';
@@ -107,6 +108,7 @@ function loadInitialProjects(): ProjectEntry[] {
 
 const initialProjects = loadInitialProjects();
 const initialAppPrefs = loadAppPreferences();
+setActiveLocale(initialAppPrefs.locale);
 
 let persistTimer: ReturnType<typeof setTimeout> | null = null;
 let persistInFlight: Promise<PersistResult> | null = null;
@@ -247,7 +249,7 @@ export const useWorkspaceStore = create<WorkspaceStoreState>((set, get) => {
     minimapOpen: false,
     egoFocus: null,
     impactFocus: null,
-    visualDiff: { ...DEFAULT_VISUAL_DIFF_STATE },
+    visualDiff: createDefaultVisualDiffState(),
     versionHistory: { ...DEFAULT_VERSION_HISTORY_STATE },
 
     drawerOpen: false,
@@ -474,7 +476,11 @@ export const useWorkspaceStore = create<WorkspaceStoreState>((set, get) => {
 
       const placement = canPlaceEntityInView(state.workspace.model, view, entity.kind, entity);
       if (!placement.allowed) {
-        set({ lastRuleNotice: placement.reason ?? '当前视图规则不允许放入该实体' });
+        set({
+          lastRuleNotice:
+            placement.reason ??
+            trNow('当前视图规则不允许放入该实体', 'Current view rules do not allow placing this entity'),
+        });
         return false;
       }
 
@@ -501,7 +507,7 @@ export const useWorkspaceStore = create<WorkspaceStoreState>((set, get) => {
         get().dispatchCommand(
           createViewMutationCommand(
             view.id,
-            `取消隐藏 ${entity.name}`,
+            trNow(`取消隐藏 ${entity.name}`, `Unhide ${entity.name}`),
             view,
             nextView,
           ),
@@ -577,7 +583,7 @@ export const useWorkspaceStore = create<WorkspaceStoreState>((set, get) => {
       get().dispatchCommand(
         createViewMutationCommand(
           view.id,
-          `显示 ${entity.name}`,
+          trNow(`显示 ${entity.name}`, `Show ${entity.name}`),
           view,
           nextView,
         ),
@@ -639,7 +645,7 @@ export const useWorkspaceStore = create<WorkspaceStoreState>((set, get) => {
       const entityName = state.workspace.model.entities[entityId]?.name ?? entityId;
       const envelope = createViewMutationCommand(
         view.id,
-        `移动节点 ${entityName}`,
+        trNow(`移动节点 ${entityName}`, `Move node ${entityName}`),
         view,
         nextView,
       );
@@ -693,7 +699,7 @@ export const useWorkspaceStore = create<WorkspaceStoreState>((set, get) => {
       };
       const envelope = createViewMutationCommand(
         view.id,
-        `批量移动 ${changedCount} 个节点`,
+        trNow(`批量移动 ${changedCount} 个节点`, `Move ${changedCount} nodes`),
         view,
         nextView,
       );
@@ -724,7 +730,9 @@ export const useWorkspaceStore = create<WorkspaceStoreState>((set, get) => {
         get().dispatchCommand(
           createViewMutationCommand(
             view.id,
-            !isLocked ? `锁定位置 ${entityName}` : `解锁位置 ${entityName}`,
+            !isLocked
+              ? trNow(`锁定位置 ${entityName}`, `Lock position ${entityName}`)
+              : trNow(`解锁位置 ${entityName}`, `Unlock position ${entityName}`),
             view,
             nextView,
           ),
@@ -751,7 +759,9 @@ export const useWorkspaceStore = create<WorkspaceStoreState>((set, get) => {
       get().dispatchCommand(
         createViewMutationCommand(
           view.id,
-          nextCollapsed ? `折叠卡片 ${entityName}` : `展开卡片 ${entityName}`,
+          nextCollapsed
+            ? trNow(`折叠卡片 ${entityName}`, `Collapse card ${entityName}`)
+            : trNow(`展开卡片 ${entityName}`, `Expand card ${entityName}`),
           view,
           nextView,
         ),
@@ -773,7 +783,7 @@ export const useWorkspaceStore = create<WorkspaceStoreState>((set, get) => {
       get().dispatchCommand(
         createViewMutationCommand(
           view.id,
-          `从视图隐藏 ${entityName}`,
+          trNow(`从视图隐藏 ${entityName}`, `Hide ${entityName} from view`),
           view,
           nextView,
         ),
@@ -799,10 +809,11 @@ export const useWorkspaceStore = create<WorkspaceStoreState>((set, get) => {
         }
         delete nextView.nodes[id];
       }
+      const singleName = state.workspace.model.entities[uniqueIds[0]!]?.name ?? uniqueIds[0]!;
       const label =
         uniqueIds.length === 1
-          ? `从视图移除 ${state.workspace.model.entities[uniqueIds[0]!]?.name ?? uniqueIds[0]!}`
-          : `从视图移除 ${uniqueIds.length} 个节点`;
+          ? trNow(`从视图移除 ${singleName}`, `Remove ${singleName} from view`)
+          : trNow(`从视图移除 ${uniqueIds.length} 个节点`, `Remove ${uniqueIds.length} nodes from view`);
 
       get().dispatchCommand(createViewMutationCommand(view.id, label, view, nextView));
       get().clearSelection();
@@ -983,7 +994,7 @@ export const useWorkspaceStore = create<WorkspaceStoreState>((set, get) => {
         timestamp: Date.now(),
         track: 'model',
         viewId: state.activeViewId,
-        label: `永久删除实体 ${prevEntity.name}`,
+        label: trNow(`永久删除实体 ${prevEntity.name}`, `Delete entity ${prevEntity.name}`),
         doOps,
         undoOps,
       });
@@ -1000,7 +1011,14 @@ export const useWorkspaceStore = create<WorkspaceStoreState>((set, get) => {
 
       const relRule = evaluateRelationRule(src, tgt);
       if (!relRule.allowed) {
-        set({ lastRuleNotice: relRule.reason ?? '当前实体间不允许建立该类型连线' });
+        set({
+          lastRuleNotice:
+            relRule.reason ??
+            trNow(
+              '当前实体间不允许建立该类型连线',
+              'This relation type is not allowed between these entities',
+            ),
+        });
         return null;
       }
 
@@ -1037,17 +1055,17 @@ export const useWorkspaceStore = create<WorkspaceStoreState>((set, get) => {
       const defaultLabel =
         isDataRw
           ? src.kind === 'cache_key' || tgt.kind === 'cache_key'
-            ? '缓存回源'
-            : '读写数据'
+            ? trNow('缓存回源', 'Cache Fallback')
+            : trNow('读写数据', 'Read/Write')
           : isAsync
             ? src.kind === 'table' && tgt.kind === 'event_schema'
-              ? '变更事件'
+              ? trNow('变更事件', 'Change Event')
               : src.kind === 'event_schema' && tgt.kind === 'cache_key'
-                ? '失效/预热'
+                ? trNow('失效/预热', 'Invalidate/Warm')
                 : src.kind === 'event_schema' && tgt.kind === 'event_schema'
-                  ? '事件路由'
-                  : '异步事件'
-            : '调用';
+                  ? trNow('事件路由', 'Event Route')
+                  : trNow('异步事件', 'Async Event')
+            : trNow('调用', 'Call');
 
       const newRelation: Relation = isFk
         ? {
@@ -1076,7 +1094,7 @@ export const useWorkspaceStore = create<WorkspaceStoreState>((set, get) => {
         commandId: nextCommandId('model'),
         timestamp: Date.now(),
         track: 'model',
-        label: `建立连线 ${src.name} -> ${tgt.name}`,
+        label: trNow(`建立连线 ${src.name} -> ${tgt.name}`, `Create relation ${src.name} -> ${tgt.name}`),
         doOps: [{ target: 'relation', action: 'upsert', id: newRelId, value: structuredClone(newRelation) }],
         undoOps: [{ target: 'relation', action: 'delete', id: newRelId }],
       });
@@ -1093,7 +1111,7 @@ export const useWorkspaceStore = create<WorkspaceStoreState>((set, get) => {
         timestamp: Date.now(),
         mergeKey: `rel:${relationId}`,
         track: 'model',
-        label: label ?? `更新关系 ${relationId}`,
+        label: label ?? trNow(`更新关系 ${relationId}`, `Update relation ${relationId}`),
         doOps: [{ target: 'relation', action: 'upsert', id: relationId, value: next }],
         undoOps: [{ target: 'relation', action: 'upsert', id: relationId, value: structuredClone(prev) }],
       });
@@ -1151,7 +1169,7 @@ export const useWorkspaceStore = create<WorkspaceStoreState>((set, get) => {
       let newView: ViewDocument = {
         schemaVersion: SUPPORTED_SCHEMA_VERSION,
         id: viewId,
-        name: input.name.trim() || `新视图 ${seq}`,
+        name: input.name.trim() || trNow(`新视图 ${seq}`, `New View ${seq}`),
         kind: input.kind,
         autoRollupEdges: input.kind !== 'er',
         consolidateEdges: input.kind !== 'er',
@@ -1185,7 +1203,7 @@ export const useWorkspaceStore = create<WorkspaceStoreState>((set, get) => {
         timestamp: Date.now(),
         track: 'view',
         viewId,
-        label: `新建视图 ${newView.name}`,
+        label: trNow(`新建视图 ${newView.name}`, `Create view ${newView.name}`),
         doOps: [{ target: 'view', action: 'upsert', id: viewId, value: structuredClone(newView) }],
         undoOps: [{ target: 'view', action: 'delete', id: viewId }],
       });
@@ -1243,7 +1261,10 @@ export const useWorkspaceStore = create<WorkspaceStoreState>((set, get) => {
       get().dispatchCommand(
         createViewMutationCommand(
           viewId,
-          `将 ${entity.name} 自动挂载至视图 ${view.name}`,
+          trNow(
+            `将 ${entity.name} 自动挂载至视图 ${view.name}`,
+            `Auto-place ${entity.name} into view ${view.name}`,
+          ),
           view,
           nextView,
         ),
@@ -1282,7 +1303,7 @@ export const useWorkspaceStore = create<WorkspaceStoreState>((set, get) => {
         timestamp: Date.now(),
         track: 'view',
         viewId: fallbackId,
-        label: `删除视图 ${prev.name}`,
+        label: trNow(`删除视图 ${prev.name}`, `Delete view ${prev.name}`),
         doOps,
         undoOps,
       });
@@ -1312,7 +1333,7 @@ export const useWorkspaceStore = create<WorkspaceStoreState>((set, get) => {
           get().updateEntity(
             rootEntity.id,
             (prev) => ({ ...prev, name: trimmed }),
-            `重命名 ${trimmed}`,
+            trNow(`重命名 ${trimmed}`, `Rename to ${trimmed}`),
           );
           return true;
         }
@@ -1321,7 +1342,12 @@ export const useWorkspaceStore = create<WorkspaceStoreState>((set, get) => {
       if (view.name === trimmed) return false;
       const nextView: ViewDocument = { ...structuredClone(view), name: trimmed };
       get().dispatchCommand(
-        createViewMutationCommand(view.id, `重命名视图 ${trimmed}`, view, nextView),
+        createViewMutationCommand(
+          view.id,
+          trNow(`重命名视图 ${trimmed}`, `Rename view to ${trimmed}`),
+          view,
+          nextView,
+        ),
       );
       return true;
     },
@@ -1339,7 +1365,7 @@ export const useWorkspaceStore = create<WorkspaceStoreState>((set, get) => {
         commandId: nextCommandId('model'),
         timestamp: Date.now(),
         track: 'model',
-        label: `反转连线方向 ${relationId}`,
+        label: trNow(`反转连线方向 ${relationId}`, `Reverse relation direction ${relationId}`),
         doOps: [{ target: 'relation', action: 'upsert', id: relationId, value: nextRel }],
         undoOps: [{ target: 'relation', action: 'upsert', id: relationId, value: structuredClone(prevRel) }],
       });
@@ -1395,7 +1421,7 @@ export const useWorkspaceStore = create<WorkspaceStoreState>((set, get) => {
         commandId: nextCommandId('model'),
         timestamp: Date.now(),
         track: 'model',
-        label: `删除 ${targetSet.size} 条关系连线`,
+        label: trNow(`删除 ${targetSet.size} 条关系连线`, `Delete ${targetSet.size} relations`),
         doOps,
         undoOps,
       });
@@ -1436,7 +1462,9 @@ export const useWorkspaceStore = create<WorkspaceStoreState>((set, get) => {
       get().dispatchCommand(
         createViewMutationCommand(
           view.id,
-          currentlyHidden ? `恢复边 ${edgeKey}` : `隐藏边 ${edgeKey}`,
+          currentlyHidden
+            ? trNow(`恢复边 ${edgeKey}`, `Restore edge ${edgeKey}`)
+            : trNow(`隐藏边 ${edgeKey}`, `Hide edge ${edgeKey}`),
           view,
           nextView,
         ),
@@ -1465,7 +1493,7 @@ export const useWorkspaceStore = create<WorkspaceStoreState>((set, get) => {
       get().dispatchCommand(
         createViewMutationCommand(
           view.id,
-          `手动调整边拐点 ${edgeId}`,
+          trNow(`手动调整边拐点 ${edgeId}`, `Adjust edge waypoints ${edgeId}`),
           view,
           nextView,
         ),
@@ -1492,7 +1520,7 @@ export const useWorkspaceStore = create<WorkspaceStoreState>((set, get) => {
       get().dispatchCommand(
         createViewMutationCommand(
           view.id,
-          `重置自动路由 ${edgeId}`,
+          trNow(`重置自动路由 ${edgeId}`, `Reset auto-route ${edgeId}`),
           view,
           nextView,
         ),
@@ -1525,7 +1553,7 @@ export const useWorkspaceStore = create<WorkspaceStoreState>((set, get) => {
       get().dispatchCommand(
         createViewMutationCommand(
           view.id,
-          '重置视图全部手动拐点',
+          trNow('重置视图全部手动拐点', 'Reset all manual edge waypoints'),
           view,
           nextView,
         ),
@@ -1548,7 +1576,7 @@ export const useWorkspaceStore = create<WorkspaceStoreState>((set, get) => {
         get().dispatchCommand(
           createViewMutationCommand(
             view.id,
-            `自动合理布局（${result.direction}）`,
+            trNow(`自动合理布局（${result.direction}）`, `Auto-layout (${result.direction})`),
             view,
             result.view,
           ),
@@ -1568,7 +1596,14 @@ export const useWorkspaceStore = create<WorkspaceStoreState>((set, get) => {
 
       const placement = canPlaceEntityInView(state.workspace.model, view, kind);
       if (!placement.allowed) {
-        set({ lastRuleNotice: placement.reason ?? '当前视图规则不允许新建该类型实体' });
+        set({
+          lastRuleNotice:
+            placement.reason ??
+            trNow(
+              '当前视图规则不允许新建该类型实体',
+              'Current view rules do not allow creating this entity type',
+            ),
+        });
         return null;
       }
       const autoParentId = placement.autoParentId;
@@ -1923,8 +1958,11 @@ export const useWorkspaceStore = create<WorkspaceStoreState>((set, get) => {
         viewId: view.id,
         label:
           syncedL2ViewName !== undefined
-            ? `新建 ${newEntity.name}（归入 ${syncedL2ViewName}）`
-            : `新建 ${newEntity.name}`,
+            ? trNow(
+                `新建 ${newEntity.name}（归入 ${syncedL2ViewName}）`,
+                `Create ${newEntity.name} (in ${syncedL2ViewName})`,
+              )
+            : trNow(`新建 ${newEntity.name}`, `Create ${newEntity.name}`),
         doOps,
         undoOps,
       });
@@ -1935,7 +1973,10 @@ export const useWorkspaceStore = create<WorkspaceStoreState>((set, get) => {
         selectedEdgeId: null,
         ...(syncedL2ViewName !== undefined
           ? {
-              lastRuleNotice: `已新建「${newEntity.name}」并自动归入业务域「${syncedL2ViewName}」（已同步至 L2 视图）`,
+              lastRuleNotice: trNow(
+                `已新建「${newEntity.name}」并自动归入业务域「${syncedL2ViewName}」（已同步至 L2 视图）`,
+                `Created "${newEntity.name}" and assigned to domain "${syncedL2ViewName}" (synced to L2 view)`,
+              ),
             }
           : {}),
       });
@@ -2055,7 +2096,7 @@ export const useWorkspaceStore = create<WorkspaceStoreState>((set, get) => {
             kind: 'component',
             name: finalName,
             ...(validParentId !== undefined ? { parentId: validParentId } : {}),
-            spec: { responsibility: '核心处理模块' },
+            spec: { responsibility: trNow('核心处理模块', 'Core Module') },
           } satisfies BaseEntity<'component'>;
           break;
         case 'table':
@@ -2105,7 +2146,7 @@ export const useWorkspaceStore = create<WorkspaceStoreState>((set, get) => {
         commandId: nextCommandId('model'),
         timestamp: Date.now(),
         track: 'model',
-        label: `新建模型实体 ${finalName}`,
+        label: trNow(`新建模型实体 ${finalName}`, `Create model entity ${finalName}`),
         doOps: [{ target: 'entity', action: 'upsert', id: newId, value: structuredClone(newEntity) }],
         undoOps: [{ target: 'entity', action: 'delete', id: newId }],
       });
@@ -2191,7 +2232,7 @@ export const useWorkspaceStore = create<WorkspaceStoreState>((set, get) => {
         timestamp: Date.now(),
         track: 'model',
         viewId: view.id,
-        label: `复制 ${createdIds.length} 个节点`,
+        label: trNow(`复制 ${createdIds.length} 个节点`, `Duplicate ${createdIds.length} nodes`),
         doOps,
         undoOps,
       });
@@ -2324,7 +2365,12 @@ export const useWorkspaceStore = create<WorkspaceStoreState>((set, get) => {
 
       // 严格仅派发 ViewCommand：绝不脏标 model/*.yaml
       get().dispatchCommand(
-        createViewMutationCommand(view.id, `对齐节点 (${mode})`, view, nextView),
+        createViewMutationCommand(
+          view.id,
+          trNow(`对齐节点 (${mode})`, `Align nodes (${mode})`),
+          view,
+          nextView,
+        ),
       );
       return moved;
     },
@@ -2348,7 +2394,7 @@ export const useWorkspaceStore = create<WorkspaceStoreState>((set, get) => {
       get().dispatchCommand(
         createViewMutationCommand(
           view.id,
-          label ?? `更新视觉分组 ${nextGroup.title}`,
+          label ?? trNow(`更新视觉分组 ${nextGroup.title}`, `Update visual group ${nextGroup.title}`),
           view,
           nextView,
         ),
@@ -2359,7 +2405,8 @@ export const useWorkspaceStore = create<WorkspaceStoreState>((set, get) => {
       // 纯视觉分组（非业务域）严格返回 undefined，保持 Model / View 物理隔离，绝不脏标 model/*.yaml
       const prevTitle = prevGroup.title.trim();
       const nextTitle = nextGroup.title.trim();
-      const isRenameOp = nextTitle !== prevTitle || (label !== undefined && label.includes('重命名'));
+      const renameLabelRe = /重命名|rename/i;
+      const isRenameOp = nextTitle !== prevTitle || (label !== undefined && renameLabelRe.test(label));
       if (nextTitle !== '' && isRenameOp) {
         const lod: LodLevel = view.kind === 'er' ? 'detail' : 'standard';
         const linkedDomainId = resolveVisualGroupLinkedDomainId(
@@ -2375,7 +2422,7 @@ export const useWorkspaceStore = create<WorkspaceStoreState>((set, get) => {
             get().updateEntity(
               linkedDomainId,
               (prev) => ({ ...prev, name: nextTitle }),
-              `同步重命名业务域 ${nextTitle}`,
+              trNow(`同步重命名业务域 ${nextTitle}`, `Sync rename domain ${nextTitle}`),
             );
           }
         }
@@ -2450,7 +2497,12 @@ export const useWorkspaceStore = create<WorkspaceStoreState>((set, get) => {
       }
 
       get().dispatchCommand(
-        createViewMutationCommand(view.id, `移动分组 ${prevGroup.title}`, view, nextView),
+        createViewMutationCommand(
+          view.id,
+          trNow(`移动分组 ${prevGroup.title}`, `Move group ${prevGroup.title}`),
+          view,
+          nextView,
+        ),
       );
     },
 
@@ -2468,7 +2520,12 @@ export const useWorkspaceStore = create<WorkspaceStoreState>((set, get) => {
         delete nextView.visualGroups;
       }
       get().dispatchCommand(
-        createViewMutationCommand(view.id, `删除分组 ${target.title}`, view, nextView),
+        createViewMutationCommand(
+          view.id,
+          trNow(`删除分组 ${target.title}`, `Delete group ${target.title}`),
+          view,
+          nextView,
+        ),
       );
     },
 
@@ -2550,7 +2607,10 @@ export const useWorkspaceStore = create<WorkspaceStoreState>((set, get) => {
           id: domainId,
           kind: 'domain',
           name: domainName,
-          summary: `由分组「${domainName}」提升创建的业务域`,
+          summary: trNow(
+            `由分组「${domainName}」提升创建的业务域`,
+            `Domain promoted from visual group "${domainName}"`,
+          ),
           spec: { boundaryType: 'business_domain', securityZone: 'internal' },
         };
         doOps.push({ target: 'entity', action: 'upsert', id: domainId, value: structuredClone(newDomain) });
@@ -2621,7 +2681,7 @@ export const useWorkspaceStore = create<WorkspaceStoreState>((set, get) => {
         timestamp: Date.now(),
         track: hasModelOps ? 'model' : 'view',
         viewId: newViewId,
-        label: `创建 L2 域架构视图 ${l2View.name}`,
+        label: trNow(`创建 L2 域架构视图 ${l2View.name}`, `Create L2 domain view ${l2View.name}`),
         doOps,
         undoOps,
       });
@@ -2708,7 +2768,10 @@ export const useWorkspaceStore = create<WorkspaceStoreState>((set, get) => {
             kind: 'service',
             name: `Draft Service ${seq}`,
             ...(sourceEntity.parentId !== undefined ? { parentId: sourceEntity.parentId } : {}),
-            summary: `由 ${sourceEntity.name} 通过 Tab 快速派生的下游服务`,
+            summary: trNow(
+              `由 ${sourceEntity.name} 通过 Tab 快速派生的下游服务`,
+              `Downstream service spawned via Tab from ${sourceEntity.name}`,
+            ),
             tech: ['Go 1.23', 'gRPC'],
             spec: { runtime: 'Go 1.23', deployKind: 'Stateless', tier: 'P1' },
           } satisfies BaseEntity<'service'>);
@@ -2732,7 +2795,7 @@ export const useWorkspaceStore = create<WorkspaceStoreState>((set, get) => {
             source: { entityId: sourceEntityId },
             target: { entityId: newEntityId },
             protocol: 'gRPC',
-            label: '调用下游',
+            label: trNow('调用下游', 'Call downstream'),
           };
 
       const nextNode: NodeProjection = { x: targetX, y: targetY, pinned: true };
@@ -2742,7 +2805,7 @@ export const useWorkspaceStore = create<WorkspaceStoreState>((set, get) => {
         timestamp: Date.now(),
         track: 'model',
         viewId: view.id,
-        label: `Tab 派生下游 ${newEntity.name}`,
+        label: trNow(`Tab 派生下游 ${newEntity.name}`, `Spawn downstream ${newEntity.name}`),
         doOps: [
           { target: 'entity', action: 'upsert', id: newEntityId, value: structuredClone(newEntity) },
           { target: 'relation', action: 'upsert', id: newRelId, value: structuredClone(newRelation) },
@@ -2809,7 +2872,10 @@ export const useWorkspaceStore = create<WorkspaceStoreState>((set, get) => {
       );
       if (existingDuplicate !== undefined) {
         set({
-          lastRuleNotice: `所选节点已存在分组框「${existingDuplicate.title}」，无需重复创建`,
+          lastRuleNotice: trNow(
+            `所选节点已存在分组框「${existingDuplicate.title}」，无需重复创建`,
+            `Selected nodes already have group frame "${existingDuplicate.title}"`,
+          ),
         });
         get().clearSelection();
         return false;
@@ -2840,7 +2906,7 @@ export const useWorkspaceStore = create<WorkspaceStoreState>((set, get) => {
         get().dispatchCommand(
           createViewMutationCommand(
             view.id,
-            `框选生成视觉分组 ${newGroup.title}`,
+            trNow(`框选生成视觉分组 ${newGroup.title}`, `Create visual group ${newGroup.title}`),
             view,
             nextView,
           ),
@@ -2868,7 +2934,10 @@ export const useWorkspaceStore = create<WorkspaceStoreState>((set, get) => {
         id: domainId,
         kind: 'domain',
         name: `Domain ${dSeq}`,
-        summary: `由 ${ids.length} 个选中实体聚合创建的业务域`,
+        summary: trNow(
+          `由 ${ids.length} 个选中实体聚合创建的业务域`,
+          `Domain created from ${ids.length} selected entities`,
+        ),
         spec: { boundaryType: 'business_domain', securityZone: 'internal' },
       };
 
@@ -2937,7 +3006,10 @@ export const useWorkspaceStore = create<WorkspaceStoreState>((set, get) => {
         timestamp: Date.now(),
         track: 'model',
         viewId: view.id,
-        label: `创建语义 Domain ${newDomain.name} 及 L2 视图`,
+        label: trNow(
+          `创建语义 Domain ${newDomain.name} 及 L2 视图`,
+          `Create semantic Domain ${newDomain.name} & L2 view`,
+        ),
         doOps,
         undoOps,
       });
@@ -3031,11 +3103,17 @@ export const useWorkspaceStore = create<WorkspaceStoreState>((set, get) => {
           ? (state.workspace.model.entities[targetDomainId]?.name ?? targetDomainId)
           : null;
       const firstEntName = state.workspace.model.entities[uniqueIds[0]!]?.name ?? uniqueIds[0]!;
-      const subject = uniqueIds.length === 1 ? `「${firstEntName}」` : `${uniqueIds.length} 个实体`;
+      const subject =
+        uniqueIds.length === 1
+          ? trNow(`「${firstEntName}」`, `"${firstEntName}"`)
+          : trNow(`${uniqueIds.length} 个实体`, `${uniqueIds.length} entities`);
       const label =
         targetDomName !== null
-          ? `将 ${subject} 归入业务域「${targetDomName}」`
-          : `将 ${subject} 移出业务域`;
+          ? trNow(
+              `将 ${subject} 归入业务域「${targetDomName}」`,
+              `Assign ${subject} to domain "${targetDomName}"`,
+            )
+          : trNow(`将 ${subject} 移出业务域`, `Remove ${subject} from domain`);
 
       get().dispatchCommand({
         commandId: nextCommandId('model'),
@@ -3051,9 +3129,18 @@ export const useWorkspaceStore = create<WorkspaceStoreState>((set, get) => {
         lastRuleNotice:
           targetDomName !== null
             ? targetL2View !== undefined
-              ? `已将 ${subject} 归入业务域「${targetDomName}」并同步至 L2 视图`
-              : `已将 ${subject} 归入业务域「${targetDomName}」`
-            : `已将 ${subject} 移出当前业务域`,
+              ? trNow(
+                  `已将 ${subject} 归入业务域「${targetDomName}」并同步至 L2 视图`,
+                  `Assigned ${subject} to domain "${targetDomName}" and synced to L2 view`,
+                )
+              : trNow(
+                  `已将 ${subject} 归入业务域「${targetDomName}」`,
+                  `Assigned ${subject} to domain "${targetDomName}"`,
+                )
+            : trNow(
+                `已将 ${subject} 移出当前业务域`,
+                `Removed ${subject} from current domain`,
+              ),
       });
       return uniqueIds.length;
     },
@@ -3080,7 +3167,7 @@ export const useWorkspaceStore = create<WorkspaceStoreState>((set, get) => {
       const next = updater(structuredClone(prev));
       const envelope = createEntityMutationCommand(
         entityId,
-        label ?? `更新实体 ${prev.name}`,
+        label ?? trNow(`更新实体 ${prev.name}`, `Update entity ${prev.name}`),
         prev,
         next,
       );
@@ -3145,7 +3232,10 @@ export const useWorkspaceStore = create<WorkspaceStoreState>((set, get) => {
       });
       const envelope = createViewMutationCommand(
         prev.id,
-        `切换视图显示模式为「${meta.label}」`,
+        trNow(
+          `切换视图显示模式为「${meta.label}」`,
+          `Switch view display mode to "${meta.label}"`,
+        ),
         prev,
         switched.view,
       );
@@ -3167,10 +3257,10 @@ export const useWorkspaceStore = create<WorkspaceStoreState>((set, get) => {
       if (currentOverride === override) return;
       const label =
         override === 'detail'
-          ? '单卡片展开为完整模式'
+          ? trNow('单卡片展开为完整模式', 'Expand card to Detail mode')
           : override === 'compact'
-            ? '单卡片收起为精简模式'
-            : '单卡片恢复跟随视图模式';
+            ? trNow('单卡片收起为精简模式', 'Collapse card to Compact mode')
+            : trNow('单卡片恢复跟随视图模式', 'Reset card to follow view mode');
       get().updateActiveView((draft) => {
         const node = draft.nodes[entityId];
         if (node === undefined) return draft;
@@ -3758,10 +3848,19 @@ export const useWorkspaceStore = create<WorkspaceStoreState>((set, get) => {
             const notifyMode = cur.appPreferences.aiExternalReloadNotify;
             const reloadMsg =
               changedList.length === 1 && changedList[0] !== undefined
-                ? `外部同步：已热重载 ${changedList[0]}`
+                ? trNow(
+                    `外部同步：已热重载 ${changedList[0]}`,
+                    `External sync: hot-reloaded ${changedList[0]}`,
+                  )
                 : changedList.length > 1
-                  ? `外部同步：已热重载 ${changedList[0]} 等 ${changedList.length} 个文件`
-                  : '外部同步：已热重载工作区变更';
+                  ? trNow(
+                      `外部同步：已热重载 ${changedList[0]} 等 ${changedList.length} 个文件`,
+                      `External sync: hot-reloaded ${changedList[0]} and ${changedList.length - 1} more files`,
+                    )
+                  : trNow(
+                      '外部同步：已热重载工作区变更',
+                      'External sync: hot-reloaded workspace changes',
+                    );
 
             set({
               workspace: parsed.workspace,
@@ -3859,7 +3958,7 @@ export const useWorkspaceStore = create<WorkspaceStoreState>((set, get) => {
         activeFlowStepOrder: null,
         egoFocus: null,
         impactFocus: null,
-        visualDiff: { ...DEFAULT_VISUAL_DIFF_STATE },
+        visualDiff: createDefaultVisualDiffState(),
         versionHistory: { ...DEFAULT_VERSION_HISTORY_STATE },
         driftReport: null,
         stagingDoc: initialStaging,
@@ -3872,13 +3971,16 @@ export const useWorkspaceStore = create<WorkspaceStoreState>((set, get) => {
       if (!isTauriDesktopRuntime()) {
         return {
           ok: false,
-          message: '当前为浏览器虚拟工作区模式；请使用桌面端打开本地 .arch/ 仓库目录。',
+          message: trNow(
+            '当前为浏览器虚拟工作区模式；请使用桌面端打开本地 .arch/ 仓库目录。',
+            'Running in browser virtual workspace mode; use the desktop app to open local .arch/ repositories.',
+          ),
         };
       }
       const transport = new TauriNativeFsTransport();
       const pickedDir = await transport.pickDirectory();
       if (pickedDir === null) {
-        return { ok: false, message: '已取消选择目录' };
+        return { ok: false, message: trNow('已取消选择目录', 'Directory selection cancelled') };
       }
 
       try {
@@ -3909,8 +4011,14 @@ export const useWorkspaceStore = create<WorkspaceStoreState>((set, get) => {
             ok: false,
             message:
               discoveredWorkspaces.length > 0
-                ? `根目录无 .arch/，在子目录中发现了 ${discoveredWorkspaces.length} 个工作区，请选择目标子工作区`
-                : `未在所选目录找到 .arch/ 工作区：${pickedDir}`,
+                ? trNow(
+                    `根目录无 .arch/，在子目录中发现了 ${discoveredWorkspaces.length} 个工作区，请选择目标子工作区`,
+                    `No .arch/ in root; found ${discoveredWorkspaces.length} workspaces in subdirectories. Please select one.`,
+                  )
+                : trNow(
+                    `未在所选目录找到 .arch/ 工作区：${pickedDir}`,
+                    `No .arch/ workspace found in selected directory: ${pickedDir}`,
+                  ),
           };
         }
         set({
@@ -3920,7 +4028,13 @@ export const useWorkspaceStore = create<WorkspaceStoreState>((set, get) => {
             detail,
           },
         });
-        return { ok: false, message: `打开本地工作区失败：${detail}` };
+        return {
+          ok: false,
+          message: trNow(
+            `打开本地工作区失败：${detail}`,
+            `Failed to open local workspace: ${detail}`,
+          ),
+        };
       }
 
       try {
@@ -3929,12 +4043,21 @@ export const useWorkspaceStore = create<WorkspaceStoreState>((set, get) => {
         // ignore storage quota errors
       }
       set({ appRoute: 'workspace', workspaceOpenPrompt: null });
-      return { ok: true, message: `已挂载本地工作区：${pickedDir}` };
+      return {
+        ok: true,
+        message: trNow(`已挂载本地工作区：${pickedDir}`, `Mounted local workspace: ${pickedDir}`),
+      };
     },
 
     openDiscoveredWorkspace: async (repoRoot) => {
       if (!isTauriDesktopRuntime()) {
-        return { ok: false, message: '仅桌面端支持打开本地工作区' };
+        return {
+          ok: false,
+          message: trNow(
+            '仅桌面端支持打开本地工作区',
+            'Opening local workspaces is only supported in the desktop app',
+          ),
+        };
       }
       const transport = new TauriNativeFsTransport();
       try {
@@ -3948,7 +4071,13 @@ export const useWorkspaceStore = create<WorkspaceStoreState>((set, get) => {
             detail,
           },
         });
-        return { ok: false, message: `打开子工作区失败：${detail}` };
+        return {
+          ok: false,
+          message: trNow(
+            `打开子工作区失败：${detail}`,
+            `Failed to open sub-workspace: ${detail}`,
+          ),
+        };
       }
       try {
         localStorage.setItem('arch_workbench_last_dir', repoRoot);
@@ -3956,7 +4085,10 @@ export const useWorkspaceStore = create<WorkspaceStoreState>((set, get) => {
         // ignore storage quota errors
       }
       set({ appRoute: 'workspace', workspaceOpenPrompt: null });
-      return { ok: true, message: `已挂载子工作区：${repoRoot}` };
+      return {
+        ok: true,
+        message: trNow(`已挂载子工作区：${repoRoot}`, `Mounted sub-workspace: ${repoRoot}`),
+      };
     },
 
     dismissWorkspaceOpenPrompt: () => {
@@ -3966,11 +4098,20 @@ export const useWorkspaceStore = create<WorkspaceStoreState>((set, get) => {
     confirmInitPendingWorkspace: async () => {
       const prompt = get().workspaceOpenPrompt;
       if (prompt === null || prompt.kind !== 'missing_arch') {
-        return { ok: false, message: '当前没有待初始化的目录' };
+        return {
+          ok: false,
+          message: trNow('当前没有待初始化的目录', 'No directory pending initialization'),
+        };
       }
       if (!isTauriDesktopRuntime()) {
         set({ workspaceOpenPrompt: null });
-        return { ok: false, message: '仅桌面端支持初始化本地 .arch/ 工作区' };
+        return {
+          ok: false,
+          message: trNow(
+            '仅桌面端支持初始化本地 .arch/ 工作区',
+            'Initializing local .arch/ workspaces is only supported in the desktop app',
+          ),
+        };
       }
       const targetDir = prompt.rootDir;
       try {
@@ -3983,7 +4124,13 @@ export const useWorkspaceStore = create<WorkspaceStoreState>((set, get) => {
           // ignore storage quota errors
         }
         set({ appRoute: 'workspace', workspaceOpenPrompt: null });
-        return { ok: true, message: `已初始化并挂载工作区：${targetDir}` };
+        return {
+          ok: true,
+          message: trNow(
+            `已初始化并挂载工作区：${targetDir}`,
+            `Initialized and mounted workspace: ${targetDir}`,
+          ),
+        };
       } catch (err) {
         const detail = err instanceof Error ? err.message : String(err);
         set({
@@ -3993,7 +4140,13 @@ export const useWorkspaceStore = create<WorkspaceStoreState>((set, get) => {
             detail,
           },
         });
-        return { ok: false, message: `初始化工作区失败：${detail}` };
+        return {
+          ok: false,
+          message: trNow(
+            `初始化工作区失败：${detail}`,
+            `Failed to initialize workspace: ${detail}`,
+          ),
+        };
       }
     },
 

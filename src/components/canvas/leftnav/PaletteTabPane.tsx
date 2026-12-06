@@ -9,11 +9,11 @@ import {
   type EntityCreationPreset,
 } from '../../../store/useWorkspaceStore';
 import {
-  CACHE_KEY_PRESETS,
-  ER_TABLE_PRESETS,
-  EVENT_SCHEMA_PRESETS,
-  PALETTE_TEMPLATES,
-  SERVICE_COMPONENT_PRESETS,
+  getCacheKeyPresets,
+  getErTablePresets,
+  getEventSchemaPresets,
+  getPaletteTemplates,
+  getServiceComponentPresets,
   type ContextualPresetItem,
   type PaletteTemplateItem,
 } from '../palettePresets';
@@ -24,78 +24,6 @@ import {
   renderPresetIcon,
   type LeftNavPaneProps,
 } from './navIcons';
-
-const PRESET_TITLES_EN: Record<string, string> = {
-  preset_handler: 'API Handler',
-  preset_domain: 'Domain Service',
-  preset_worker: 'Async Worker',
-  preset_repo: 'Repository',
-  preset_er_entity: 'Entity Table',
-  preset_er_junction: 'Junction Table (M:N)',
-  preset_er_log: 'Audit / Event Log Table',
-  preset_cache_string: 'String Cache Key',
-  preset_cache_hash: 'Hash Object Key',
-  preset_cache_zset: 'Sorted Set (ZSet) Key',
-  preset_cache_lock: 'Distributed Lock Key',
-  preset_event_domain: 'Domain Event',
-  preset_event_command: 'Async Command',
-  preset_event_dlq: 'Dead-Letter (DLQ) Schema',
-};
-
-const PRESET_RESPONSIBILITY_EN: Record<string, string> = {
-  preset_handler: 'HTTP / gRPC ingress validation & routing',
-  preset_domain: 'Core business rules & orchestration',
-  preset_worker: 'Message consumption & background jobs',
-  preset_repo: 'Persistence queries & transaction boundary',
-};
-
-const TEMPLATE_EN: Partial<Record<EntityKind, { title: string; description: string }>> = {
-  service: {
-    title: 'Service',
-    description:
-      'Independent business service (microservice / worker); declare endpoints and drill down into L3 internal modules.',
-  },
-  gateway: {
-    title: 'API Gateway',
-    description:
-      'Unified ingress entry point handling routing, authentication (JWT / mTLS), and rate limiting.',
-  },
-  database: {
-    title: 'PostgreSQL Database',
-    description:
-      'Relational persistence container; double-click or open its Data View for ER modeling and bidirectional SQL DDL sync.',
-  },
-  component: {
-    title: 'Internal Component',
-    description:
-      'Service-internal code module (Handler / Domain / Worker / Repository) for L3 responsibility decomposition.',
-  },
-  cache: {
-    title: 'Redis Cache',
-    description:
-      'Low-latency in-memory cache and distributed lock store; open Cache Key-Space view to model key patterns, types, and TTL.',
-  },
-  queue: {
-    title: 'Message Queue (MQ)',
-    description:
-      'Async decoupling, load leveling, and event bus; open Event view to model topic schemas, partition keys, and DLQ.',
-  },
-  table: {
-    title: 'ER Table',
-    description:
-      'Relational table schema entity for modeling column types, PK/FK constraints, and inter-table relationships.',
-  },
-  domain: {
-    title: 'Domain Boundary',
-    description:
-      'Bounded context, VPC, or K8s namespace; supports L2 domain drill-down and automatic sequence swimlanes.',
-  },
-  external: {
-    title: 'External Dependency',
-    description:
-      'Third-party payment, SMS, or SaaS system for explicit cross-org boundaries, SLA risks, and fallback policies.',
-  },
-};
 
 export function PaletteTabPane({
   query,
@@ -112,7 +40,13 @@ export function PaletteTabPane({
   const setSequenceParticipantPickerOpen = useWorkspaceStore(
     (s) => s.setSequenceParticipantPickerOpen,
   );
-  const { tr } = useI18n();
+  const { tr, locale } = useI18n();
+
+  const serviceComponentPresets = useMemo(() => getServiceComponentPresets(locale), [locale]);
+  const erTablePresets = useMemo(() => getErTablePresets(locale), [locale]);
+  const cacheKeyPresets = useMemo(() => getCacheKeyPresets(locale), [locale]);
+  const eventSchemaPresets = useMemo(() => getEventSchemaPresets(locale), [locale]);
+  const paletteTemplates = useMemo(() => getPaletteTemplates(locale), [locale]);
 
   interface PaletteDetailInfo {
     key: string;
@@ -159,7 +93,7 @@ export function PaletteTabPane({
             `服务内部模块 · ${ruleProfile?.rootEntityName ?? ''}`,
             `Service Modules · ${ruleProfile?.rootEntityName ?? ''}`,
           ),
-          items: SERVICE_COMPONENT_PRESETS.filter(matchPreset),
+          items: serviceComponentPresets.filter(matchPreset),
         },
       ]
     : isErContext
@@ -169,7 +103,7 @@ export function PaletteTabPane({
               `ER 关系表原语${ruleProfile?.rootEntityName !== undefined ? ` · ${ruleProfile.rootEntityName}` : ''}`,
               `ER Table Primitives${ruleProfile?.rootEntityName !== undefined ? ` · ${ruleProfile.rootEntityName}` : ''}`,
             ),
-            items: ER_TABLE_PRESETS.filter(matchPreset),
+            items: erTablePresets.filter(matchPreset),
           },
         ]
       : isCacheContext
@@ -179,7 +113,7 @@ export function PaletteTabPane({
                 `Cache 键空间原语${ruleProfile?.rootEntityName !== undefined ? ` · ${ruleProfile.rootEntityName}` : ''}`,
                 `Cache Key Primitives${ruleProfile?.rootEntityName !== undefined ? ` · ${ruleProfile.rootEntityName}` : ''}`,
               ),
-              items: CACHE_KEY_PRESETS.filter(matchPreset),
+              items: cacheKeyPresets.filter(matchPreset),
             },
           ]
         : isEventContext
@@ -189,21 +123,21 @@ export function PaletteTabPane({
                   `Event Topic 契约${ruleProfile?.rootEntityName !== undefined ? ` · ${ruleProfile.rootEntityName}` : ''}`,
                   `Event Topic Schemas${ruleProfile?.rootEntityName !== undefined ? ` · ${ruleProfile.rootEntityName}` : ''}`,
                 ),
-                items: EVENT_SCHEMA_PRESETS.filter(matchPreset),
+                items: eventSchemaPresets.filter(matchPreset),
               },
             ]
           : isLineageContext
             ? [
-                { label: tr('关系表 (Table)', 'Tables'), items: ER_TABLE_PRESETS.filter(matchPreset) },
-                { label: tr('缓存键空间 (Cache Key)', 'Cache Keys'), items: CACHE_KEY_PRESETS.filter(matchPreset) },
-                { label: tr('事件契约 (Event Schema)', 'Event Schemas'), items: EVENT_SCHEMA_PRESETS.filter(matchPreset) },
+                { label: tr('关系表 (Table)', 'Tables'), items: erTablePresets.filter(matchPreset) },
+                { label: tr('缓存键空间 (Cache Key)', 'Cache Keys'), items: cacheKeyPresets.filter(matchPreset) },
+                { label: tr('事件契约 (Event Schema)', 'Event Schemas'), items: eventSchemaPresets.filter(matchPreset) },
               ]
             : [];
   const hasContextPresets = presetGroups.some((g) => g.items.length > 0);
 
   const allowedGenericTemplates = isAnyDataContext
     ? []
-    : PALETTE_TEMPLATES.filter((t) => allowedSet.has(t.kind));
+    : paletteTemplates.filter((t) => allowedSet.has(t.kind));
 
   const filteredTemplates = allowedGenericTemplates.filter(
     (t) =>
@@ -266,7 +200,7 @@ export function PaletteTabPane({
     if (preset.responsibility !== undefined) {
       return tr(
         `${preset.responsibility}，创建后自动归属当前服务内部模块。`,
-        `${PRESET_RESPONSIBILITY_EN[preset.id] ?? preset.responsibility}. Automatically scoped to the current service.`,
+        `${preset.responsibility}. Automatically scoped to the current service.`,
       );
     }
     if (preset.kind === 'table') {
@@ -288,49 +222,48 @@ export function PaletteTabPane({
       );
     }
     if (preset.kind === 'cache_key') {
-      const partsZh: string[] = [];
-      const partsEn: string[] = [];
+      const parts: string[] = [];
       if (preset.dataStructure !== undefined) {
-        partsZh.push(`结构 ${preset.dataStructure.toUpperCase()}`);
-        partsEn.push(`Type ${preset.dataStructure.toUpperCase()}`);
+        parts.push(
+          tr(
+            `结构 ${preset.dataStructure.toUpperCase()}`,
+            `Type ${preset.dataStructure.toUpperCase()}`,
+          ),
+        );
       }
       if (preset.keyPattern !== undefined) {
-        partsZh.push(`Key: ${preset.keyPattern}`);
-        partsEn.push(`Key: ${preset.keyPattern}`);
+        parts.push(`Key: ${preset.keyPattern}`);
       }
       if (preset.ttl !== undefined) {
-        partsZh.push(`TTL ${preset.ttl}`);
-        partsEn.push(`TTL ${preset.ttl}`);
+        parts.push(`TTL ${preset.ttl}`);
       }
       return tr(
-        `缓存键空间原语（${partsZh.join(' · ')}），自动归属当前缓存容器。`,
-        `Cache key primitive (${partsEn.join(' · ')}), auto-bound to the current cache store.`,
+        `缓存键空间原语（${parts.join(' · ')}），自动归属当前缓存容器。`,
+        `Cache key primitive (${parts.join(' · ')}), auto-bound to the current cache store.`,
       );
     }
-    const evtPartsZh: string[] = [];
-    const evtPartsEn: string[] = [];
+    const evtParts: string[] = [];
     if (preset.topicName !== undefined) {
-      evtPartsZh.push(`Topic: ${preset.topicName}`);
-      evtPartsEn.push(`Topic: ${preset.topicName}`);
+      evtParts.push(`Topic: ${preset.topicName}`);
     }
     if (preset.format !== undefined) {
-      evtPartsZh.push(`格式 ${preset.format.toUpperCase()}`);
-      evtPartsEn.push(`Format ${preset.format.toUpperCase()}`);
+      evtParts.push(
+        tr(`格式 ${preset.format.toUpperCase()}`, `Format ${preset.format.toUpperCase()}`),
+      );
     }
     return tr(
-      `事件契约原语（${evtPartsZh.join(' · ')}），自动归属当前消息队列容器。`,
-      `Event schema primitive (${evtPartsEn.join(' · ')}), auto-bound to the current message queue.`,
+      `事件契约原语（${evtParts.join(' · ')}），自动归属当前消息队列容器。`,
+      `Event schema primitive (${evtParts.join(' · ')}), auto-bound to the current message queue.`,
     );
   };
 
   const toTemplateDetail = (tpl: PaletteTemplateItem): PaletteDetailInfo => {
     const tone = isDark ? tpl.toneDark : tpl.toneLight;
-    const enMeta = TEMPLATE_EN[tpl.kind];
     return {
       key: `tpl-${tpl.kind}`,
-      title: tr(tpl.title, enMeta?.title ?? tpl.title),
+      title: tpl.title,
       badge: tpl.badge,
-      description: tr(tpl.description, enMeta?.description ?? tpl.description),
+      description: tpl.description,
       hint: tr(
         '拖拽至画布任意位置，或单击在视口中心创建',
         'Drag onto canvas or click to create at viewport center',
@@ -344,7 +277,7 @@ export function PaletteTabPane({
     const tone = isDark ? preset.toneDark : preset.toneLight;
     return {
       key: `preset-${preset.id}`,
-      title: tr(preset.title, PRESET_TITLES_EN[preset.id] ?? preset.title),
+      title: preset.title,
       badge: preset.badge,
       description: describePreset(preset),
       hint: tr(
@@ -360,20 +293,19 @@ export function PaletteTabPane({
     if (selectedEntityId === null) return null;
     const ent = workspace.model.entities[selectedEntityId];
     if (ent === undefined) return null;
-    const matchedTpl = PALETTE_TEMPLATES.find((t) => t.kind === ent.kind);
+    const matchedTpl = paletteTemplates.find((t) => t.kind === ent.kind);
     if (matchedTpl === undefined) return null;
     const tone = isDark ? matchedTpl.toneDark : matchedTpl.toneLight;
-    const enMeta = TEMPLATE_EN[matchedTpl.kind];
     return {
       key: `canvas-${ent.id}`,
-      title: tr(matchedTpl.title, enMeta?.title ?? matchedTpl.title),
+      title: matchedTpl.title,
       badge: matchedTpl.badge,
-      description: tr(matchedTpl.description, enMeta?.description ?? matchedTpl.description),
+      description: matchedTpl.description,
       hint: tr(`当前画布已选中：${ent.name}`, `Selected on canvas: ${ent.name}`),
       badgeBg: tone.badgeBg,
       badgeText: tone.badgeText,
     };
-  }, [isDark, selectedEntityId, tr, workspace.model.entities]);
+  }, [isDark, paletteTemplates, selectedEntityId, tr, workspace.model.entities]);
 
   const activeDetail = hoveredDetail ?? focusedDetail ?? canvasSelectedDetail;
 
@@ -439,7 +371,7 @@ export function PaletteTabPane({
                             tabIndex={0}
                             aria-label={tr(
                               `创建 ${preset.title}`,
-                              `Create ${PRESET_TITLES_EN[preset.id] ?? preset.title}`,
+                              `Create ${preset.title}`,
                             )}
                             draggable
                             onMouseEnter={() => setHoveredDetail(detail)}
@@ -485,7 +417,7 @@ export function PaletteTabPane({
                                 {renderPresetIcon(preset)}
                               </span>
                               <span className="truncate text-[12px] font-medium">
-                                {tr(preset.title, PRESET_TITLES_EN[preset.id] ?? preset.title)}
+                                {preset.title}
                               </span>
                             </div>
                             <span
@@ -548,7 +480,7 @@ export function PaletteTabPane({
                           {renderKindIcon(tpl.kind)}
                         </span>
                         <span className="truncate text-[12px] font-medium">
-                          {tr(tpl.title, TEMPLATE_EN[tpl.kind]?.title ?? tpl.title)}
+                          {tpl.title}
                         </span>
                       </div>
                       <span

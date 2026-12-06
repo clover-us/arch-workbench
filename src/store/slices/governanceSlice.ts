@@ -1,6 +1,7 @@
 import type { StoreApi } from 'zustand';
 import { BUILTIN_ARCHITECTURE_RULE_PRESETS } from '../../core/engine/fitnessRules';
 import type { ArchitectureRule } from '../../core/schema/types';
+import { trNow } from '../../utils/localeRuntime';
 import { nextCommandId, type PatchOp } from '../commandBus';
 import type { WorkspaceStoreState } from '../workspaceStoreTypes';
 
@@ -41,7 +42,10 @@ export function createGovernanceActions(
         commandId: nextCommandId('model'),
         timestamp: Date.now(),
         track: 'model',
-        label: `载入 ${toAdd.length} 条推荐架构治理规则`,
+        label: trNow(
+          `载入 ${toAdd.length} 条推荐架构治理规则`,
+          `Load ${toAdd.length} recommended architecture rules`,
+        ),
         doOps,
         undoOps,
       });
@@ -63,7 +67,10 @@ export function createGovernanceActions(
         commandId: nextCommandId('model'),
         timestamp: Date.now(),
         track: 'model',
-        label: prev !== undefined ? `更新架构规则 ${nextRule.name}` : `新建架构规则 ${nextRule.name}`,
+        label:
+          prev !== undefined
+            ? trNow(`更新架构规则 ${nextRule.name}`, `Update architecture rule ${nextRule.name}`)
+            : trNow(`新建架构规则 ${nextRule.name}`, `Create architecture rule ${nextRule.name}`),
         doOps,
         undoOps,
       });
@@ -77,7 +84,7 @@ export function createGovernanceActions(
         commandId: nextCommandId('model'),
         timestamp: Date.now(),
         track: 'model',
-        label: `删除架构规则 ${prev.name}`,
+        label: trNow(`删除架构规则 ${prev.name}`, `Delete architecture rule ${prev.name}`),
         doOps: [{ target: 'rule', action: 'delete', id: ruleId }],
         undoOps: [{ target: 'rule', action: 'upsert', id: prev.id, value: structuredClone(prev) }],
       });
@@ -98,7 +105,9 @@ export function createGovernanceActions(
         commandId: nextCommandId('model'),
         timestamp: Date.now(),
         track: 'model',
-        label: `${nextEnabled ? '启用' : '停用'}架构规则 ${prev.name}`,
+        label: nextEnabled
+          ? trNow(`启用架构规则 ${prev.name}`, `Enable architecture rule ${prev.name}`)
+          : trNow(`停用架构规则 ${prev.name}`, `Disable architecture rule ${prev.name}`),
         doOps: [{ target: 'rule', action: 'upsert', id: ruleId, value: nextRule }],
         undoOps: [{ target: 'rule', action: 'upsert', id: prev.id, value: structuredClone(prev) }],
       });
@@ -112,7 +121,10 @@ export function createGovernanceActions(
         commandId: nextCommandId('model'),
         timestamp: Date.now(),
         track: 'model',
-        label: prev !== undefined ? `更新环境叠加层 ${nextOverlay.name}` : `新建环境叠加层 ${nextOverlay.name}`,
+        label:
+          prev !== undefined
+            ? trNow(`更新环境叠加层 ${nextOverlay.name}`, `Update environment overlay ${nextOverlay.name}`)
+            : trNow(`新建环境叠加层 ${nextOverlay.name}`, `Create environment overlay ${nextOverlay.name}`),
         doOps: [{ target: 'overlay', action: 'upsert', id: nextOverlay.id, value: nextOverlay }],
         undoOps:
           prev !== undefined
@@ -132,7 +144,7 @@ export function createGovernanceActions(
         commandId: nextCommandId('model'),
         timestamp: Date.now(),
         track: 'model',
-        label: `删除环境叠加层 ${prev.name}`,
+        label: trNow(`删除环境叠加层 ${prev.name}`, `Delete environment overlay ${prev.name}`),
         doOps: [{ target: 'overlay', action: 'delete', id: overlayId }],
         undoOps: [{ target: 'overlay', action: 'upsert', id: prev.id, value: structuredClone(prev) }],
       });

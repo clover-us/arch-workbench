@@ -50,7 +50,7 @@ export function AppearanceTab({
               locale === 'zh' ? segActive : segIdle
             }`}
           >
-            简体中文
+            {tr('简体中文', '简体中文')}
           </button>
           <button
             type="button"

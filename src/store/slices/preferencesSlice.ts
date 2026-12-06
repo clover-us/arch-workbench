@@ -16,6 +16,7 @@ import {
   checkLatestRelease,
   GITHUB_RELEASES_URL,
 } from '../../utils/updateChecker';
+import { setActiveLocale, trNow } from '../../utils/localeRuntime';
 import type { StyleMode, ThemeMode, WorkspaceStoreState } from '../useWorkspaceStore';
 import { nextCommandId } from '../commandBus';
 
@@ -125,7 +126,7 @@ export function createPreferencesActions(
         mergeKey: 'cfg:grid-size',
         track: 'model',
         viewId: state.activeViewId,
-        label: `调整网格间距为 ${clamped}px`,
+        label: trNow(`调整网格间距为 ${clamped}px`, `Set grid size to ${clamped}px`),
         doOps: [{ target: 'workspace', action: 'upsert', id: prevConfig.id, value: nextConfig }],
         undoOps: [
           { target: 'workspace', action: 'upsert', id: prevConfig.id, value: prevConfig },
@@ -135,12 +136,16 @@ export function createPreferencesActions(
 
     updateAppPreferences: (patch) => {
       const nextPrefs: AppPreferences = { ...get().appPreferences, ...patch };
+      if (patch.locale !== undefined) {
+        setActiveLocale(nextPrefs.locale);
+      }
       saveAppPreferences(nextPrefs);
       set({ appPreferences: nextPrefs });
     },
 
     resetAppPreferences: () => {
       const defaults: AppPreferences = { ...DEFAULT_APP_PREFERENCES };
+      setActiveLocale(defaults.locale);
       const effective = resolveEffectiveTheme(defaults.themePreference);
       syncDocumentTheme(effective);
       saveAppPreferences(defaults);
@@ -306,8 +311,10 @@ export function createPreferencesActions(
           if (info.expectedSha256 === null) {
             set({
               updateCheckStatus: 'error',
-              updateError:
+              updateError: trNow(
                 '该版本发布未提供 SHA-256 校验值，为安全起见已阻止自动安装；请在 Releases 页面手动下载并校验。',
+                'This release does not provide a SHA-256 checksum; automatic installation was blocked for security. Please download and verify it manually from the Releases page.',
+              ),
               updateDownloadProgress: null,
             });
             void transport.openExternalUrl(targetUrl);
@@ -323,7 +330,7 @@ export function createPreferencesActions(
               percent: 0,
               speedBps: null,
               fileName: assetName,
-              message: '正在连接 GitHub Releases…',
+              message: trNow('正在连接 GitHub Releases…', 'Connecting to GitHub Releases…'),
             },
           });
           const unsubscribe = transport.subscribeUpdateDownloadProgress((progress) => {

@@ -1,3 +1,5 @@
+import { trNow } from './localeRuntime';
+
 export const APP_VERSION = '0.19.1';
 export const GITHUB_REPO = 'clover-us/arch-workbench';
 export const GITHUB_RELEASES_API = `https://api.github.com/repos/${GITHUB_REPO}/releases/latest`;
@@ -207,7 +209,12 @@ export async function checkLatestRelease(): Promise<UpdateCheckResult> {
     });
   } catch (err) {
     if (err instanceof Error && err.name === 'AbortError') {
-      throw new Error('检查更新请求超时（12s），请检查网络连接或稍后重试');
+      throw new Error(
+        trNow(
+          '检查更新请求超时（12s），请检查网络连接或稍后重试',
+          'Update check timed out (12s). Please check your network connection and try again.',
+        ),
+      );
     }
     throw err;
   } finally {
@@ -217,15 +224,28 @@ export async function checkLatestRelease(): Promise<UpdateCheckResult> {
   if (!response.ok) {
     if (response.status === 403 || response.status === 429) {
       throw new Error(
-        `GitHub API 匿名查询频率已达上限（HTTP ${response.status}），可点击右侧外链直接查看 Releases，或稍后重试`,
+        trNow(
+          `GitHub API 匿名查询频率已达上限（HTTP ${response.status}），可点击右侧外链直接查看 Releases，或稍后重试`,
+          `GitHub API anonymous rate limit reached (HTTP ${response.status}). Open Releases directly or try again later.`,
+        ),
       );
     }
-    throw new Error(`检查更新失败（HTTP ${response.status}），请检查网络或稍后重试`);
+    throw new Error(
+      trNow(
+        `检查更新失败（HTTP ${response.status}），请检查网络或稍后重试`,
+        `Update check failed (HTTP ${response.status}). Please check your network or try again later.`,
+      ),
+    );
   }
 
   const raw: unknown = await response.json();
   if (!isRecord(raw)) {
-    throw new Error('GitHub Releases 返回数据格式异常');
+    throw new Error(
+      trNow(
+        'GitHub Releases 返回数据格式异常',
+        'Unexpected response format from GitHub Releases',
+      ),
+    );
   }
 
   const tagName = typeof raw['tag_name'] === 'string' ? raw['tag_name'] : `v${APP_VERSION}`;

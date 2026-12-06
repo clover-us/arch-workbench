@@ -3,6 +3,7 @@ import type { ServiceBoundaryContext } from '../../core/engine/boundaryContext';
 import { ENTITY_ACCENT_COLORS } from '../../core/schema/constants';
 import type { NodeProjection } from '../../core/schema/types';
 import type { StyleMode, ThemeMode } from '../../store/useWorkspaceStore';
+import { useI18n } from '../../utils/i18n';
 
 interface ServiceBoundaryLayerProps {
   context: ServiceBoundaryContext;
@@ -38,6 +39,7 @@ export const ServiceBoundaryLayer = React.memo(function ServiceBoundaryLayer({
   onRenameHostEntity,
   onStartStubConnect,
 }: ServiceBoundaryLayerProps) {
+  const { tr } = useI18n();
   const isDark = theme === 'dark';
   const isSketch = styleMode === 'sketch';
   const { boundaryLevel, hostEntity, scopeRect, exposedEndpoints, upstreamStubs, downstreamStubs } =
@@ -144,7 +146,12 @@ export const ServiceBoundaryLayer = React.memo(function ServiceBoundaryLayer({
                 }
               }}
             >
-              <title>单击查看域/服务属性；双击原地重命名</title>
+              <title>
+                {tr(
+                  '单击查看域/服务属性；双击原地重命名',
+                  'Click to inspect domain/service; double-click to rename',
+                )}
+              </title>
               <rect
                 x={pillX}
                 y={pillY}
@@ -192,7 +199,10 @@ export const ServiceBoundaryLayer = React.memo(function ServiceBoundaryLayer({
                   fontWeight={600}
                   className="font-mono select-none"
                 >
-                  {hostEntity.name} · {isL2Domain ? 'L2 业务域边界' : 'L3 内部组件边界'}
+                  {hostEntity.name} ·{' '}
+                  {isL2Domain
+                    ? tr('L2 业务域边界', 'L2 Domain Boundary')
+                    : tr('L3 内部组件边界', 'L3 Internal Component Boundary')}
                 </text>
               )}
             </g>
@@ -202,7 +212,8 @@ export const ServiceBoundaryLayer = React.memo(function ServiceBoundaryLayer({
         {isL2Domain && domainMetaSummary !== '' && (
           <g transform={`translate(${scopeRect.x + 18}, ${scopeRect.y + 20})`}>
             <text x={0} y={10} fill={textMuted} fontSize={9.5} className="font-mono">
-              域边界属性：{domainMetaSummary}
+              {tr('域边界属性：', 'Boundary: ')}
+              {domainMetaSummary}
             </text>
           </g>
         )}
@@ -210,7 +221,8 @@ export const ServiceBoundaryLayer = React.memo(function ServiceBoundaryLayer({
         {!isL2Domain && exposedEndpoints.length > 0 && (
           <g transform={`translate(${scopeRect.x + 18}, ${scopeRect.y + 20})`}>
             <text x={0} y={10} fill={textMuted} fontSize={9.5} className="font-mono">
-              API 入口：{exposedEndpoints.slice(0, 4).map((ep) => ep.name).join(' · ')}
+              {tr('API 入口：', 'API Entry: ')}
+              {exposedEndpoints.slice(0, 4).map((ep) => ep.name).join(' · ')}
               {exposedEndpoints.length > 4 ? ` (+${exposedEndpoints.length - 4})` : ''}
             </text>
           </g>
@@ -397,7 +409,8 @@ export const ServiceBoundaryLayer = React.memo(function ServiceBoundaryLayer({
                 fontWeight={600}
                 className="font-mono uppercase"
               >
-                {isUp ? '← 上游调用' : '下游依赖 →'} · {stub.entityKind}
+                {isUp ? tr('← 上游调用', '← Upstream') : tr('下游依赖 →', 'Downstream →')} ·{' '}
+                {stub.entityKind}
               </text>
               <text
                 x={stub.rect.x + 12}
@@ -416,8 +429,11 @@ export const ServiceBoundaryLayer = React.memo(function ServiceBoundaryLayer({
                 className="font-mono"
               >
                 {hoveredConnectStubId === stub.entityId
-                  ? '松手建立跨边界调用连线'
-                  : `双击跳转 · ${stub.techSummary.slice(0, 16)}`}
+                  ? tr('松手建立跨边界调用连线', 'Drop to create cross-boundary link')
+                  : tr(
+                      `双击跳转 · ${stub.techSummary.slice(0, 16)}`,
+                      `Dbl-click · ${stub.techSummary.slice(0, 16)}`,
+                    )}
               </text>
             </g>
 
@@ -437,7 +453,17 @@ export const ServiceBoundaryLayer = React.memo(function ServiceBoundaryLayer({
                   onStartStubConnect(e, stub.entityId, stubPortX, stubPortY);
                 }}
               >
-                <title>{`从「${stub.name}」拖线连接至${isL2Domain ? '域内节点' : '服务内部组件'}`}</title>
+                <title>
+                  {isL2Domain
+                    ? tr(
+                        `从「${stub.name}」拖线连接至域内节点`,
+                        `Drag from "${stub.name}" to connect to a domain node`,
+                      )
+                    : tr(
+                        `从「${stub.name}」拖线连接至服务内部组件`,
+                        `Drag from "${stub.name}" to connect to an internal component`,
+                      )}
+                </title>
               </circle>
             )}
           </g>

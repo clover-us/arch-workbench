@@ -11,6 +11,7 @@ import { TopFloatingBar } from './components/topbar/TopFloatingBar';
 import { WorkspaceOpenPromptModal } from './components/topbar/WorkspaceOpenPromptModal';
 import { useWorkspaceStore } from './store/useWorkspaceStore';
 import { revealExportedPath } from './utils/exportDownload';
+import { useI18n } from './utils/i18n';
 import { loadMcpPolicySynced } from './utils/mcpPolicyStorage';
 import { isTauriDesktopRuntime, TauriNativeFsTransport } from './utils/tauriBridge';
 
@@ -71,6 +72,15 @@ export default function App() {
   const openProject = useWorkspaceStore((s) => s.openProject);
   const syncSystemTheme = useWorkspaceStore((s) => s.syncSystemTheme);
   const checkForUpdates = useWorkspaceStore((s) => s.checkForUpdates);
+  const { tr, locale } = useI18n();
+
+  // 同步浏览器窗口标题与 <html lang>
+  useEffect(() => {
+    if (typeof document !== 'undefined') {
+      document.title = locale === 'en' ? 'Arch Workbench' : 'Arch Workbench · 研构';
+      document.documentElement.lang = locale === 'en' ? 'en' : 'zh-CN';
+    }
+  }, [locale]);
 
   // 规则拦截提示条 4.5 秒后自动淡出
   useEffect(() => {
@@ -277,12 +287,12 @@ export default function App() {
               className="inline-flex shrink-0 items-center gap-1 rounded-lg border border-sky-500/40 bg-sky-500/15 px-2 py-1 text-[10.5px] font-medium text-sky-400 transition hover:bg-sky-500/25"
             >
               <FolderOpen className="h-3 w-3" />
-              <span>打开位置</span>
+              <span>{tr('打开位置', 'Reveal in Folder')}</span>
             </button>
           )}
           <button
             type="button"
-            aria-label="关闭导出提示"
+            aria-label={tr('关闭导出提示', 'Dismiss export notice')}
             onClick={clearExportToast}
             className="shrink-0 rounded p-0.5 opacity-60 transition hover:bg-slate-500/20 hover:opacity-100"
           >
@@ -302,18 +312,23 @@ export default function App() {
         >
           <AlertCircle className="h-4 w-4 shrink-0 text-rose-400" />
           <span className="min-w-0 flex-1 truncate" title={lastPersistError}>
-            保存失败：{lastPersistError}
+            {tr(
+              `保存失败：${lastPersistError}`,
+              `Save failed: ${lastPersistError
+                .replace(/^写盘被阻断（存在 (\d+) 项 Hard Error）：/, 'Write blocked ($1 Hard Error): ')
+                .replace(/检测到 parentId 层级成环：/, 'parentId hierarchy cycle detected: ')}`,
+            )}
           </span>
           <button
             type="button"
             onClick={() => openDrawer('lint')}
             className="shrink-0 rounded-lg bg-rose-500/20 px-2 py-1 text-[11px] font-medium text-rose-300 transition hover:bg-rose-500/30"
           >
-            查看诊断
+            {tr('查看诊断', 'View Diagnostics')}
           </button>
           <button
             type="button"
-            aria-label="关闭保存失败提示"
+            aria-label={tr('关闭保存失败提示', 'Dismiss save error notice')}
             onClick={() => setDismissedPersistError(lastPersistError)}
             className="shrink-0 rounded p-0.5 opacity-65 transition hover:bg-rose-500/20 hover:opacity-100"
           >

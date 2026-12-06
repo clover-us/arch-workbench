@@ -7,6 +7,7 @@ import type {
   NativeFsTransport,
 } from '../core/storage/nativeFs';
 import type { UpdateDownloadProgress } from './updateChecker';
+import { trNow } from './localeRuntime';
 
 interface TauriInternals {
   invoke<T>(cmd: string, args?: Record<string, unknown>): Promise<T>;
@@ -136,7 +137,7 @@ export async function tauriSaveFileDialog(params: {
       ? (window.__TAURI__?.core ?? window.__TAURI_INTERNALS__)
       : undefined;
   if (core === undefined) {
-    throw new Error('当前非 Tauri 桌面运行环境');
+    throw new Error(trNow('当前非 Tauri 桌面运行环境', 'Not running in Tauri desktop environment'));
   }
   return core.invoke<string | null>('arch_save_file_dialog', {
     defaultName: params.defaultName,
@@ -156,7 +157,7 @@ export async function tauriExportFilesToDir(params: {
       ? (window.__TAURI__?.core ?? window.__TAURI_INTERNALS__)
       : undefined;
   if (core === undefined) {
-    throw new Error('当前非 Tauri 桌面运行环境');
+    throw new Error(trNow('当前非 Tauri 桌面运行环境', 'Not running in Tauri desktop environment'));
   }
   return core.invoke<string | null>('arch_export_files_to_dir', {
     defaultSubdir: params.defaultSubdir ?? null,
@@ -196,7 +197,7 @@ export async function tauriEnsureWorkspaceRoot(workspaceRoot: string): Promise<s
       ? (window.__TAURI__?.core ?? window.__TAURI_INTERNALS__)
       : undefined;
   if (core === undefined) {
-    throw new Error('当前非 Tauri 桌面运行环境');
+    throw new Error(trNow('当前非 Tauri 桌面运行环境', 'Not running in Tauri desktop environment'));
   }
   return core.invoke<string>('arch_ensure_workspace_root', { workspaceRoot });
 }
@@ -216,11 +217,21 @@ export async function tauriPickWorkspaceDirectory(): Promise<string | null> {
 export class TauriNativeFsTransport implements NativeFsTransport {
   private getInternals(): TauriInternals {
     if (typeof window === 'undefined') {
-      throw new Error('当前非 Tauri 2.0 桌面运行环境，无法调用本地文件系统 IPC');
+      throw new Error(
+        trNow(
+          '当前非 Tauri 2.0 桌面运行环境，无法调用本地文件系统 IPC',
+          'Not running in Tauri 2.0 desktop environment; cannot invoke local filesystem IPC',
+        ),
+      );
     }
     const core = window.__TAURI__?.core ?? window.__TAURI_INTERNALS__;
     if (core === undefined) {
-      throw new Error('当前非 Tauri 2.0 桌面运行环境，无法调用本地文件系统 IPC');
+      throw new Error(
+        trNow(
+          '当前非 Tauri 2.0 桌面运行环境，无法调用本地文件系统 IPC',
+          'Not running in Tauri 2.0 desktop environment; cannot invoke local filesystem IPC',
+        ),
+      );
     }
     return core;
   }
@@ -334,7 +345,12 @@ export class TauriNativeFsTransport implements NativeFsTransport {
   ): Promise<void> {
     const normalized = expectedSha256.trim().toLowerCase();
     if (!/^[a-f0-9]{64}$/.test(normalized)) {
-      throw new Error('安装包 SHA-256 校验值缺失或格式非法，已拒绝自动安装');
+      throw new Error(
+        trNow(
+          '安装包 SHA-256 校验值缺失或格式非法，已拒绝自动安装',
+          'Installer SHA-256 checksum is missing or invalid; automatic installation was blocked',
+        ),
+      );
     }
     await this.getInternals().invoke('arch_download_and_run_installer', {
       downloadUrl,

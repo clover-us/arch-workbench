@@ -21,6 +21,7 @@ import {
   tauriSaveFileDialog,
   type NativeExportFileEntry,
 } from './tauriBridge';
+import { trNow } from './localeRuntime';
 
 export type ExportScale = 1 | 2 | 3;
 export type ExportFormat = 'png' | 'svg';
@@ -115,7 +116,8 @@ export async function renderSvgToPngBlob(
     img.decoding = 'async';
     await new Promise<void>((resolve, reject) => {
       img.onload = () => resolve();
-      img.onerror = () => reject(new Error('SVG 渲染为 PNG 位图失败'));
+      img.onerror = () =>
+        reject(new Error(trNow('SVG 渲染为 PNG 位图失败', 'Failed to render SVG to PNG bitmap')));
       img.src = url;
     });
 
@@ -124,7 +126,9 @@ export async function renderSvgToPngBlob(
     canvas.height = Math.max(1, Math.round(height * scale));
     const ctx = canvas.getContext('2d');
     if (ctx === null) {
-      throw new Error('当前环境无法创建 2D Canvas 上下文');
+      throw new Error(
+        trNow('当前环境无法创建 2D Canvas 上下文', 'Unable to create 2D Canvas context'),
+      );
     }
     ctx.scale(scale, scale);
     ctx.drawImage(img, 0, 0, width, height);
@@ -133,7 +137,7 @@ export async function renderSvgToPngBlob(
       canvas.toBlob((blob) => resolve(blob), 'image/png');
     });
     if (pngBlob === null) {
-      throw new Error('PNG 编码失败');
+      throw new Error(trNow('PNG 编码失败', 'PNG encoding failed'));
     }
     return pngBlob;
   } finally {
@@ -162,18 +166,21 @@ async function saveSingleTextFile(params: {
         text: params.content,
       });
       if (savedPath === null) {
-        return { ok: false, cancelled: true, message: '已取消导出' };
+        return { ok: false, cancelled: true, message: trNow('已取消导出', 'Export cancelled') };
       }
       return {
         ok: true,
         savedPath,
         fileCount: 1,
-        message: `已导出至 ${params.filename}`,
+        message: trNow(`已导出至 ${params.filename}`, `Exported to ${params.filename}`),
       };
     } catch (err) {
       return {
         ok: false,
-        message: err instanceof Error ? err.message : '原生保存文件失败',
+        message:
+          err instanceof Error
+            ? err.message
+            : trNow('原生保存文件失败', 'Failed to save file natively'),
       };
     }
   }
@@ -183,7 +190,7 @@ async function saveSingleTextFile(params: {
   return {
     ok: true,
     fileCount: 1,
-    message: `已开始下载 ${params.filename}`,
+    message: trNow(`已开始下载 ${params.filename}`, `Started download: ${params.filename}`),
   };
 }
 
@@ -203,18 +210,21 @@ async function saveSingleBinaryFile(params: {
         bytes,
       });
       if (savedPath === null) {
-        return { ok: false, cancelled: true, message: '已取消导出' };
+        return { ok: false, cancelled: true, message: trNow('已取消导出', 'Export cancelled') };
       }
       return {
         ok: true,
         savedPath,
         fileCount: 1,
-        message: `已导出至 ${params.filename}`,
+        message: trNow(`已导出至 ${params.filename}`, `Exported to ${params.filename}`),
       };
     } catch (err) {
       return {
         ok: false,
-        message: err instanceof Error ? err.message : '原生保存图片失败',
+        message:
+          err instanceof Error
+            ? err.message
+            : trNow('原生保存图片失败', 'Failed to save image natively'),
       };
     }
   }
@@ -223,7 +233,7 @@ async function saveSingleBinaryFile(params: {
   return {
     ok: true,
     fileCount: 1,
-    message: `已开始下载 ${params.filename}`,
+    message: trNow(`已开始下载 ${params.filename}`, `Started download: ${params.filename}`),
   };
 }
 
@@ -237,7 +247,7 @@ async function saveFileBundle(params: {
   }>;
 }): Promise<ExportOperationResult> {
   if (params.files.length === 0) {
-    return { ok: false, message: '没有可导出的文件' };
+    return { ok: false, message: trNow('没有可导出的文件', 'No files to export') };
   }
 
   if (isTauriDesktopRuntime()) {
@@ -261,18 +271,24 @@ async function saveFileBundle(params: {
         files: entries,
       });
       if (savedDir === null) {
-        return { ok: false, cancelled: true, message: '已取消导出' };
+        return { ok: false, cancelled: true, message: trNow('已取消导出', 'Export cancelled') };
       }
       return {
         ok: true,
         savedPath: savedDir,
         fileCount: entries.length,
-        message: `已导出 ${entries.length} 个文件至目标目录`,
+        message: trNow(
+          `已导出 ${entries.length} 个文件至目标目录`,
+          `Exported ${entries.length} files to target folder`,
+        ),
       };
     } catch (err) {
       return {
         ok: false,
-        message: err instanceof Error ? err.message : '批量写入目录失败',
+        message:
+          err instanceof Error
+            ? err.message
+            : trNow('批量写入目录失败', 'Failed to batch-write files to directory'),
       };
     }
   }
@@ -291,7 +307,10 @@ async function saveFileBundle(params: {
   return {
     ok: true,
     fileCount: params.files.length,
-    message: `已开始下载 ${params.files.length} 个文件`,
+    message: trNow(
+      `已开始下载 ${params.files.length} 个文件`,
+      `Started downloading ${params.files.length} files`,
+    ),
   };
 }
 
@@ -300,18 +319,27 @@ async function saveFileBundle(params: {
  */
 export async function copyTextToClipboard(
   text: string,
-  label = '内容',
+  label = trNow('内容', 'content'),
 ): Promise<ExportOperationResult> {
   try {
     if (typeof navigator === 'undefined' || navigator.clipboard === undefined) {
-      return { ok: false, message: '当前环境不支持剪贴板写入' };
+      return {
+        ok: false,
+        message: trNow('当前环境不支持剪贴板写入', 'Clipboard write is not supported here'),
+      };
     }
     await navigator.clipboard.writeText(text);
-    return { ok: true, message: `已复制 ${label} 到剪贴板` };
+    return {
+      ok: true,
+      message: trNow(`已复制 ${label} 到剪贴板`, `Copied ${label} to clipboard`),
+    };
   } catch (err) {
     return {
       ok: false,
-      message: err instanceof Error ? `复制失败：${err.message}` : '复制剪贴板失败',
+      message:
+        err instanceof Error
+          ? trNow(`复制失败：${err.message}`, `Copy failed: ${err.message}`)
+          : trNow('复制剪贴板失败', 'Failed to copy to clipboard'),
     };
   }
 }
@@ -335,7 +363,10 @@ export async function copyViewPngToClipboard(
     ) {
       return {
         ok: false,
-        message: '当前浏览器环境不支持复制图片到剪贴板，请使用「导出保存」',
+        message: trNow(
+          '当前浏览器环境不支持复制图片到剪贴板，请使用「导出保存」',
+          'Image clipboard copy is not supported in this browser; please use Export & Save instead',
+        ),
       };
     }
     const { svg, width, height } = generateStandaloneSvg(workspace, viewId, theme, options);
@@ -343,12 +374,18 @@ export async function copyViewPngToClipboard(
     await navigator.clipboard.write([new ClipboardItem({ 'image/png': pngBlob })]);
     return {
       ok: true,
-      message: `已复制高清 PNG（${Math.round(width * scale)}×${Math.round(height * scale)}）到剪贴板`,
+      message: trNow(
+        `已复制高清 PNG（${Math.round(width * scale)}×${Math.round(height * scale)}）到剪贴板`,
+        `Copied HD PNG (${Math.round(width * scale)}×${Math.round(height * scale)}) to clipboard`,
+      ),
     };
   } catch (err) {
     return {
       ok: false,
-      message: err instanceof Error ? `复制 PNG 失败：${err.message}` : '复制 PNG 到剪贴板失败',
+      message:
+        err instanceof Error
+          ? trNow(`复制 PNG 失败：${err.message}`, `Failed to copy PNG: ${err.message}`)
+          : trNow('复制 PNG 到剪贴板失败', 'Failed to copy PNG to clipboard'),
     };
   }
 }
@@ -387,7 +424,7 @@ export async function exportViewImage(params: {
       if (format === 'svg') {
         return await saveSingleTextFile({
           filename,
-          filterName: 'SVG 矢量图',
+          filterName: trNow('SVG 矢量图', 'SVG Vector Image'),
           extensions: ['svg'],
           mimeType: 'image/svg+xml;charset=utf-8',
           content: doc.svg,
@@ -396,7 +433,7 @@ export async function exportViewImage(params: {
       const pngBlob = await renderSvgToPngBlob(doc.svg, doc.width, doc.height, scale);
       return await saveSingleBinaryFile({
         filename,
-        filterName: 'PNG 高清图片',
+        filterName: trNow('PNG 高清图片', 'PNG Image'),
         extensions: ['png'],
         blob: pngBlob,
       });
@@ -433,7 +470,10 @@ export async function exportViewImage(params: {
   } catch (err) {
     return {
       ok: false,
-      message: err instanceof Error ? `导出失败：${err.message}` : '导出失败',
+      message:
+        err instanceof Error
+          ? trNow(`导出失败：${err.message}`, `Export failed: ${err.message}`)
+          : trNow('导出失败', 'Export failed'),
     };
   }
 }
@@ -503,7 +543,10 @@ export async function exportBatchViews(params: {
   } catch (err) {
     return {
       ok: false,
-      message: err instanceof Error ? `批量导出失败：${err.message}` : '批量导出失败',
+      message:
+        err instanceof Error
+          ? trNow(`批量导出失败：${err.message}`, `Batch export failed: ${err.message}`)
+          : trNow('批量导出失败', 'Batch export failed'),
     };
   }
 }
@@ -524,8 +567,11 @@ export async function exportRfcHtmlDocument(
   const baseName = sanitizeExportFilename(workspace.config.name, workspace.config.id);
   const ts = formatExportTimestamp();
   return saveSingleTextFile({
-    filename: `${baseName}-架构评审报告-${theme}-${ts}.html`,
-    filterName: 'HTML 架构评审文档',
+    filename: trNow(
+      `${baseName}-架构评审报告-${theme}-${ts}.html`,
+      `${baseName}-architecture-rfc-${theme}-${ts}.html`,
+    ),
+    filterName: trNow('HTML 架构评审文档', 'HTML Architecture RFC Document'),
     extensions: ['html'],
     mimeType: 'text/html;charset=utf-8',
     content: bundle.html,
@@ -574,7 +620,7 @@ export async function exportRfcMarkdownBundle(
   const suffix = svgMode === 'mermaid' ? 'mermaid' : theme;
   return saveSingleTextFile({
     filename: `${baseName}-architecture-rfc-${suffix}-${ts}.md`,
-    filterName: 'Markdown 文档',
+    filterName: trNow('Markdown 文档', 'Markdown Document'),
     extensions: ['md'],
     mimeType: 'text/markdown;charset=utf-8',
     content: bundle.markdown,
@@ -594,7 +640,7 @@ export async function exportViewMermaidFile(
   const ts = formatExportTimestamp();
   return saveSingleTextFile({
     filename: `${baseName}-${ts}.mmd`,
-    filterName: 'Mermaid 图表源码',
+    filterName: trNow('Mermaid 图表源码', 'Mermaid Diagram Source'),
     extensions: ['mmd', 'md'],
     mimeType: 'text/plain;charset=utf-8',
     content: doc.code,

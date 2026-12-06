@@ -3,7 +3,7 @@ import { ArrowLeft, Check, Pencil, Trash2 } from 'lucide-react';
 import type { AdrStatus, ArchitectureDecisionRecord } from '../../../core/schema/types';
 import { useWorkspaceStore } from '../../../store/useWorkspaceStore';
 import { useI18n } from '../../../utils/i18n';
-import { ADR_STATUS_STYLES } from '../palettePresets';
+import { getAdrStatusStyles } from '../palettePresets';
 import type { LeftNavPaneProps } from './navIcons';
 
 export function AdrsTabPane({
@@ -22,7 +22,8 @@ export function AdrsTabPane({
   const openAdrEditor = useWorkspaceStore((s) => s.openAdrEditor);
   const setActiveAdrHighlight = useWorkspaceStore((s) => s.setActiveAdrHighlight);
   const focusEntityInWorkspace = useWorkspaceStore((s) => s.focusEntityInWorkspace);
-  const { tr } = useI18n();
+  const { tr, locale } = useI18n();
+  const adrStatusStyles = useMemo(() => getAdrStatusStyles(locale), [locale]);
 
   const [adrStatusFilter, setAdrStatusFilter] = useState<'all' | AdrStatus>('all');
   const [adrId, setAdrId] = useState('');
@@ -360,7 +361,7 @@ export function AdrsTabPane({
                       {adr.id}
                     </span>
                     <span
-                      className={`shrink-0 rounded border px-1 py-0.5 font-mono text-[8.5px] uppercase ${ADR_STATUS_STYLES[adr.status]}`}
+                      className={`shrink-0 rounded border px-1 py-0.5 font-mono text-[8.5px] uppercase ${adrStatusStyles[adr.status]}`}
                     >
                       {adr.status}
                     </span>

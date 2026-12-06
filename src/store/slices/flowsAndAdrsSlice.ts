@@ -13,6 +13,7 @@ import type {
   Relation,
   RelationKind,
 } from '../../core/schema/types';
+import { trNow } from '../../utils/localeRuntime';
 import { nextCommandId, type PatchOp } from '../commandBus';
 import type { WorkspaceStoreState } from '../workspaceStoreTypes';
 
@@ -66,7 +67,7 @@ export function createFlowsAndAdrsActions(
       }
       const newFlow: Flow = {
         id: flowId,
-        name: input.name.trim() || `业务链路 ${seq}`,
+        name: input.name.trim() || trNow(`业务链路 ${seq}`, `Business Flow ${seq}`),
         steps: [],
       };
       if (input.entryPoint !== undefined) {
@@ -86,7 +87,7 @@ export function createFlowsAndAdrsActions(
         commandId: nextCommandId('model'),
         timestamp: Date.now(),
         track: 'model',
-        label: `新建业务链路 ${newFlow.name}`,
+        label: trNow(`新建业务链路 ${newFlow.name}`, `Create business flow ${newFlow.name}`),
         doOps: [{ target: 'flow', action: 'upsert', id: flowId, value: structuredClone(newFlow) }],
         undoOps: [{ target: 'flow', action: 'delete', id: flowId }],
       });
@@ -114,7 +115,7 @@ export function createFlowsAndAdrsActions(
         commandId: nextCommandId('model'),
         timestamp: Date.now(),
         track: 'model',
-        label: `生成接口时序 ${draft.name}`,
+        label: trNow(`生成接口时序 ${draft.name}`, `Generate endpoint sequence ${draft.name}`),
         doOps: [{ target: 'flow', action: 'upsert', id: draft.id, value: structuredClone(draft) }],
         undoOps: [{ target: 'flow', action: 'delete', id: draft.id }],
       });
@@ -152,7 +153,10 @@ export function createFlowsAndAdrsActions(
         return existingSeqView.id;
       }
 
-      const viewTitle = flow.name.endsWith('时序图') ? flow.name : `${flow.name} · 时序图`;
+      const seqSuffixRe = /(?:时序图|sequence)$/i;
+      const viewTitle = seqSuffixRe.test(flow.name.trim())
+        ? flow.name
+        : trNow(`${flow.name} · 时序图`, `${flow.name} · Sequence`);
       const createdViewId = get().createView({
         name: viewTitle,
         kind: 'flow',
@@ -203,7 +207,7 @@ export function createFlowsAndAdrsActions(
         commandId: nextCommandId('model'),
         timestamp: Date.now(),
         track: 'model',
-        label: `删除业务链路 ${prev.name}`,
+        label: trNow(`删除业务链路 ${prev.name}`, `Delete business flow ${prev.name}`),
         doOps: [{ target: 'flow', action: 'delete', id: flowId }],
         undoOps: [{ target: 'flow', action: 'upsert', id: flowId, value: structuredClone(prev) }],
       });
@@ -260,7 +264,7 @@ export function createFlowsAndAdrsActions(
         timestamp: Date.now(),
         mergeKey: `flow_meta:${flowId}`,
         track: 'model',
-        label: `更新链路信息 ${next.name}`,
+        label: trNow(`更新链路信息 ${next.name}`, `Update flow metadata ${next.name}`),
         doOps: [{ target: 'flow', action: 'upsert', id: flowId, value: next }],
         undoOps: [{ target: 'flow', action: 'upsert', id: flowId, value: structuredClone(prev) }],
       });
@@ -278,7 +282,14 @@ export function createFlowsAndAdrsActions(
       if (!isSelfCall) {
         const rule = evaluateRelationRule(src, tgt);
         if (!rule.allowed) {
-          set({ lastRuleNotice: rule.reason ?? '当前实体间不允许建立该调用消息' });
+          set({
+            lastRuleNotice:
+              rule.reason ??
+              trNow(
+                '当前实体间不允许建立该调用消息',
+                'This call message is not allowed between these entities',
+              ),
+          });
           return null;
         }
         relKind = rule.defaultKind;
@@ -336,12 +347,12 @@ export function createFlowsAndAdrsActions(
               ? 'Kafka'
               : 'gRPC';
         const defaultLabel = isSelfCall
-          ? '内部处理'
+          ? trNow('内部处理', 'Internal')
           : isDataRw
-            ? '读写数据'
+            ? trNow('读写数据', 'Read/Write')
             : isAsync
-              ? '发布事件'
-              : '调用';
+              ? trNow('发布事件', 'Publish Event')
+              : trNow('调用', 'Call');
 
         const createdRel: Relation = isFk
           ? {
@@ -425,7 +436,10 @@ export function createFlowsAndAdrsActions(
         commandId: nextCommandId('model'),
         timestamp: Date.now(),
         track: 'model',
-        label: `时序图新增消息 ${src.name} -> ${tgt.name}`,
+        label: trNow(
+          `时序图新增消息 ${src.name} -> ${tgt.name}`,
+          `Add sequence message ${src.name} -> ${tgt.name}`,
+        ),
         doOps,
         undoOps,
       });
@@ -444,7 +458,7 @@ export function createFlowsAndAdrsActions(
         commandId: nextCommandId('model'),
         timestamp: Date.now(),
         track: 'model',
-        label: `追加链路步骤 ${prev.name}`,
+        label: trNow(`追加链路步骤 ${prev.name}`, `Append flow step ${prev.name}`),
         doOps: [{ target: 'flow', action: 'upsert', id: flowId, value: next }],
         undoOps: [{ target: 'flow', action: 'upsert', id: flowId, value: structuredClone(prev) }],
       });
@@ -464,7 +478,7 @@ export function createFlowsAndAdrsActions(
         commandId: nextCommandId('model'),
         timestamp: Date.now(),
         track: 'model',
-        label: `编辑链路步骤 ${prev.name}`,
+        label: trNow(`编辑链路步骤 ${prev.name}`, `Edit flow step ${prev.name}`),
         doOps: [{ target: 'flow', action: 'upsert', id: flowId, value: next }],
         undoOps: [{ target: 'flow', action: 'upsert', id: flowId, value: structuredClone(prev) }],
       });
@@ -480,7 +494,7 @@ export function createFlowsAndAdrsActions(
         commandId: nextCommandId('model'),
         timestamp: Date.now(),
         track: 'model',
-        label: `删除链路步骤 ${prev.name}`,
+        label: trNow(`删除链路步骤 ${prev.name}`, `Delete flow step ${prev.name}`),
         doOps: [{ target: 'flow', action: 'upsert', id: flowId, value: next }],
         undoOps: [{ target: 'flow', action: 'upsert', id: flowId, value: structuredClone(prev) }],
       });
@@ -509,7 +523,7 @@ export function createFlowsAndAdrsActions(
         commandId: nextCommandId('model'),
         timestamp: Date.now(),
         track: 'model',
-        label: `调整链路步骤顺序 ${prev.name}`,
+        label: trNow(`调整链路步骤顺序 ${prev.name}`, `Reorder flow steps ${prev.name}`),
         doOps: [{ target: 'flow', action: 'upsert', id: flowId, value: next }],
         undoOps: [{ target: 'flow', action: 'upsert', id: flowId, value: structuredClone(prev) }],
       });
@@ -533,7 +547,7 @@ export function createFlowsAndAdrsActions(
         commandId: nextCommandId('model'),
         timestamp: Date.now(),
         track: 'model',
-        label: `移除链路步骤 ${prev.name}`,
+        label: trNow(`移除链路步骤 ${prev.name}`, `Remove flow step ${prev.name}`),
         doOps: [{ target: 'flow', action: 'upsert', id: flowId, value: next }],
         undoOps: [{ target: 'flow', action: 'upsert', id: flowId, value: structuredClone(prev) }],
       });
@@ -569,15 +583,21 @@ export function createFlowsAndAdrsActions(
     upsertAdr: (rawAdr) => {
       const id = rawAdr.id.trim();
       if (!ID_PATTERN.test(id)) {
-        return { ok: false, error: `非法 ADR ID "${id}"（须符合 ${ID_PATTERN.source}）` };
+        return {
+          ok: false,
+          error: trNow(
+            `非法 ADR ID "${id}"（须符合 ${ID_PATTERN.source}）`,
+            `Invalid ADR ID "${id}" (must match ${ID_PATTERN.source})`,
+          ),
+        };
       }
       const title = rawAdr.title.trim();
       const decision = rawAdr.decision.trim();
       if (title === '') {
-        return { ok: false, error: 'ADR 标题不能为空' };
+        return { ok: false, error: trNow('ADR 标题不能为空', 'ADR title cannot be empty') };
       }
       if (decision === '') {
-        return { ok: false, error: 'ADR 决策结论不能为空' };
+        return { ok: false, error: trNow('ADR 决策结论不能为空', 'ADR decision cannot be empty') };
       }
       const validStatuses: ReadonlySet<string> = new Set([
         'proposed',
@@ -586,7 +606,10 @@ export function createFlowsAndAdrsActions(
         'superseded',
       ]);
       if (!validStatuses.has(rawAdr.status)) {
-        return { ok: false, error: `非法 ADR 状态 "${rawAdr.status}"` };
+        return {
+          ok: false,
+          error: trNow(`非法 ADR 状态 "${rawAdr.status}"`, `Invalid ADR status "${rawAdr.status}"`),
+        };
       }
 
       const normalized: ArchitectureDecisionRecord = {
@@ -624,7 +647,10 @@ export function createFlowsAndAdrsActions(
         commandId: nextCommandId('model'),
         timestamp: Date.now(),
         track: 'model',
-        label: prev !== undefined ? `更新 ADR ${id}` : `新建 ADR ${id}`,
+        label:
+          prev !== undefined
+            ? trNow(`更新 ADR ${id}`, `Update ADR ${id}`)
+            : trNow(`新建 ADR ${id}`, `Create ADR ${id}`),
         doOps: [{ target: 'adr', action: 'upsert', id, value: structuredClone(normalized) }],
         undoOps:
           prev !== undefined
@@ -642,7 +668,7 @@ export function createFlowsAndAdrsActions(
         commandId: nextCommandId('model'),
         timestamp: Date.now(),
         track: 'model',
-        label: `删除 ADR ${adrId}`,
+        label: trNow(`删除 ADR ${adrId}`, `Delete ADR ${adrId}`),
         doOps: [{ target: 'adr', action: 'delete', id: adrId }],
         undoOps: [{ target: 'adr', action: 'upsert', id: adrId, value: structuredClone(prev) }],
       });
@@ -669,7 +695,10 @@ export function createFlowsAndAdrsActions(
         commandId: nextCommandId('model'),
         timestamp: Date.now(),
         track: 'model',
-        label: `解除 ADR ${adrId} 与 ${entityId} 关联`,
+        label: trNow(
+          `解除 ADR ${adrId} 与 ${entityId} 关联`,
+          `Unlink ADR ${adrId} from ${entityId}`,
+        ),
         doOps: [{ target: 'adr', action: 'upsert', id: adrId, value: next }],
         undoOps: [{ target: 'adr', action: 'upsert', id: adrId, value: structuredClone(prev) }],
       });

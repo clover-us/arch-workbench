@@ -9,6 +9,7 @@ import { WORKSPACE_FILE_PATHS } from '../../core/schema/constants';
 import type { WorkspaceState } from '../../core/schema/types';
 import type { GitRefOption } from '../../core/storage/nativeFs';
 import { saveSandboxWorkspaceFiles } from '../../utils/projectRegistry';
+import { trNow } from '../../utils/localeRuntime';
 import type { CommandDispatcher } from '../commandBus';
 import type { WorkspaceStoreState } from '../useWorkspaceStore';
 
@@ -25,17 +26,21 @@ export interface VisualDiffState {
   error: string | null;
 }
 
-export const DEFAULT_VISUAL_DIFF_STATE: VisualDiffState = {
-  active: false,
-  baseRef: '__baseline__',
-  baseLabel: '会话基线',
-  baseWorkspace: null,
-  availableRefs: [],
-  dimUnchanged: true,
-  showRemovedGhosts: true,
-  loading: false,
-  error: null,
-};
+export function createDefaultVisualDiffState(): VisualDiffState {
+  return {
+    active: false,
+    baseRef: '__baseline__',
+    baseLabel: trNow('会话基线', 'Session Baseline'),
+    baseWorkspace: null,
+    availableRefs: [],
+    dimUnchanged: true,
+    showRemovedGhosts: true,
+    loading: false,
+    error: null,
+  };
+}
+
+export const DEFAULT_VISUAL_DIFF_STATE: VisualDiffState = createDefaultVisualDiffState();
 
 export interface ArchitectureVersionEntry {
   id: string;
@@ -112,7 +117,10 @@ function loadPersistedLocalSnapshots(storageKey: string): ArchitectureVersionEnt
           id: rec['id'],
           shortLabel: rec['shortLabel'],
           message: rec['message'],
-          author: typeof rec['author'] === 'string' ? rec['author'] : '本地快照',
+          author:
+            typeof rec['author'] === 'string'
+              ? rec['author']
+              : trNow('本地快照', 'Local Snapshot'),
           timestamp: rec['timestamp'],
           source: 'snapshot',
           files: filesObj,
@@ -175,7 +183,10 @@ export function createVersioningActions(
       const state = get();
       const baselineOpt: GitRefOption = {
         refName: '__baseline__',
-        label: state.storageMode === 'native' ? '工作区打开基线' : '会话基线',
+        label:
+          state.storageMode === 'native'
+            ? trNow('工作区打开基线', 'Workspace Open Baseline')
+            : trNow('会话基线', 'Session Baseline'),
         kind: 'baseline',
       };
 
@@ -247,14 +258,19 @@ export function createVersioningActions(
             localSnaps.find((e) => e.id === targetRef) ??
             get().versionHistory.entries.find((e) => e.id === targetRef);
           if (snap?.files === undefined) {
-            throw new Error(`未找到本地快照 "${targetRef}"`);
+            throw new Error(
+              trNow(`未找到本地快照 "${targetRef}"`, `Local snapshot "${targetRef}" not found`),
+            );
           }
           baseFiles = snap.files;
         } else if (state.storageMode === 'native' && state.nativeFs !== null) {
           baseFiles = await state.nativeFs.loadWorkspaceFilesAtGitRef(targetRef);
         } else {
           throw new Error(
-            '浏览器沙盒模式支持对比「会话基线」与「本地快照」；请打开本地 Git 仓库使用 Git 分支/提交对比。',
+            trNow(
+              '浏览器沙盒模式支持对比「会话基线」与「本地快照」；请打开本地 Git 仓库使用 Git 分支/提交对比。',
+              'Browser sandbox mode supports comparing against Session Baseline and Local Snapshots; open a local Git repo to compare Git branches or commits.',
+            ),
           );
         }
 
@@ -289,7 +305,7 @@ export function createVersioningActions(
     },
 
     closeVisualDiff: () => {
-      set({ visualDiff: { ...DEFAULT_VISUAL_DIFF_STATE } });
+      set({ visualDiff: createDefaultVisualDiffState() });
     },
 
     setVisualDiffOptions: (patch) => {
@@ -361,8 +377,8 @@ export function createVersioningActions(
         const initialSnap: ArchitectureVersionEntry = {
           id: `snap_base_${Date.now().toString(36)}`,
           shortLabel: 'v0',
-          message: '初始基线快照',
-          author: '本地快照',
+          message: trNow('初始基线快照', 'Initial Baseline Snapshot'),
+          author: trNow('本地快照', 'Local Snapshot'),
           timestamp: new Date().toISOString(),
           source: 'snapshot',
           files:
@@ -422,7 +438,10 @@ export function createVersioningActions(
     saveArchitectureVersion: async (rawMessage) => {
       const trimmed = rawMessage.trim();
       if (trimmed === '') {
-        const error = '请输入版本说明（例如：feat(arch): 新增支付风控服务）';
+        const error = trNow(
+          '请输入版本说明（例如：feat(arch): 新增支付风控服务）',
+          'Please enter a version note (e.g. feat(arch): add payment risk service)',
+        );
         set((prev) => ({
           versionHistory: { ...prev.versionHistory, error, notice: null },
         }));
@@ -436,7 +455,11 @@ export function createVersioningActions(
       try {
         const flushed = await get().flushPersistNow();
         if (!flushed.ok) {
-          const error = `保存版本前写盘失败：${flushed.error ?? '未知错误'}`;
+          const unknownErr = trNow('未知错误', 'Unknown error');
+          const error = trNow(
+            `保存版本前写盘失败：${flushed.error ?? unknownErr}`,
+            `Failed to persist before saving version: ${flushed.error ?? unknownErr}`,
+          );
           set((prev) => ({
             versionHistory: { ...prev.versionHistory, busy: false, error, notice: null },
           }));
@@ -444,8 +467,10 @@ export function createVersioningActions(
         }
         const latest = get();
         if (latest.validationReport.hasHardErrors) {
-          const error =
-            '当前存在契约硬错误（Hard Error），请先在底部「契约校验」中修复后再保存版本。';
+          const error = trNow(
+            '当前存在契约硬错误（Hard Error），请先在底部「契约校验」中修复后再保存版本。',
+            'Contract Hard Errors exist. Fix them in the bottom Lint tab before saving a version.',
+          );
           set((prev) => ({
             versionHistory: { ...prev.versionHistory, busy: false, error },
           }));
@@ -469,7 +494,10 @@ export function createVersioningActions(
             timestamp: created.timestamp,
             source: 'git',
           };
-          const notice = `已保存架构版本 ${entry.shortLabel}（仅提交 .arch/，未改动业务代码）`;
+          const notice = trNow(
+            `已保存架构版本 ${entry.shortLabel}（仅提交 .arch/，未改动业务代码）`,
+            `Saved architecture version ${entry.shortLabel} (committed .arch/ only; business code untouched)`,
+          );
           set((prev) => ({
             fileStatuses: nextStatuses,
             gitBranch: nextBranch,
@@ -496,7 +524,10 @@ export function createVersioningActions(
 
         const currentFiles = serializeWorkspace(latest.workspace);
         if (existing[0] !== undefined && areWorkspaceFileMapsEqual(existing[0].files, currentFiles)) {
-          const error = `当前架构与最新快照 ${existing[0].shortLabel} 完全一致，暂无新增改动可保存。`;
+          const error = trNow(
+            `当前架构与最新快照 ${existing[0].shortLabel} 完全一致，暂无新增改动可保存。`,
+            `Current architecture matches the latest snapshot ${existing[0].shortLabel}; no new changes to save.`,
+          );
           set((prev) => ({
             versionHistory: { ...prev.versionHistory, busy: false, error },
           }));
@@ -514,7 +545,7 @@ export function createVersioningActions(
           id: `snap_${Date.now().toString(36)}_${nextSeq}`,
           shortLabel: `v${nextSeq}`,
           message: trimmed,
-          author: '本地快照',
+          author: trNow('本地快照', 'Local Snapshot'),
           timestamp: new Date().toISOString(),
           source: 'snapshot',
           files: currentFiles,
@@ -532,7 +563,10 @@ export function createVersioningActions(
             ? await latest.nativeFs.getFileStatuses()
             : await latest.vfs.getFileStatuses();
 
-        const notice = `已保存本地架构快照 ${entry.shortLabel}：${entry.message}`;
+        const notice = trNow(
+          `已保存本地架构快照 ${entry.shortLabel}：${entry.message}`,
+          `Saved local architecture snapshot ${entry.shortLabel}: ${entry.message}`,
+        );
         set((prev) => ({
           fileStatuses: nextStatuses,
           lastRuleNotice: notice,
@@ -573,7 +607,13 @@ export function createVersioningActions(
       try {
         const flushed = await get().flushPersistNow();
         if (!flushed.ok) {
-          throw new Error(`回退版本前写盘失败：${flushed.error ?? '未知错误'}`);
+          const unknownErr = trNow('未知错误', 'Unknown error');
+          throw new Error(
+            trNow(
+              `回退版本前写盘失败：${flushed.error ?? unknownErr}`,
+              `Failed to persist before rolling back: ${flushed.error ?? unknownErr}`,
+            ),
+          );
         }
         const state = get();
         const isNativeGit =
@@ -589,7 +629,10 @@ export function createVersioningActions(
             state.storageMode === 'native' && state.nativeFs !== null
               ? state.nativeFs.getBaselineFiles()
               : state.vfs.getBaselineFiles();
-          targetLabel = state.storageMode === 'native' ? '工作区基线' : '会话基线';
+          targetLabel =
+            state.storageMode === 'native'
+              ? trNow('工作区基线', 'Workspace Baseline')
+              : trNow('会话基线', 'Session Baseline');
         } else if (versionId.startsWith('snap_')) {
           const storageKey = getLocalSnapshotStorageKey(state);
           const pool = state.versionHistory.entries.some((e) => e.id === versionId)
@@ -597,7 +640,12 @@ export function createVersioningActions(
             : loadPersistedLocalSnapshots(storageKey);
           const found = pool.find((e) => e.id === versionId);
           if (found?.files === undefined) {
-            throw new Error(`未找到可回退的本地快照 "${versionId}"`);
+            throw new Error(
+              trNow(
+                `未找到可回退的本地快照 "${versionId}"`,
+                `Local snapshot "${versionId}" not found for rollback`,
+              ),
+            );
           }
           targetFiles = found.files;
           targetLabel = `${found.shortLabel} (${found.message})`;
@@ -607,11 +655,21 @@ export function createVersioningActions(
           targetLabel =
             match !== undefined ? `${match.shortLabel} (${match.message})` : versionId;
         } else {
-          throw new Error('当前工作区不支持从该 Git 引用回退版本');
+          throw new Error(
+            trNow(
+              '当前工作区不支持从该 Git 引用回退版本',
+              'Current workspace does not support rolling back from this Git ref',
+            ),
+          );
         }
 
         if (Object.keys(targetFiles).length === 0) {
-          throw new Error(`目标版本 "${targetLabel}" 不包含有效的 .arch/ 文件`);
+          throw new Error(
+            trNow(
+              `目标版本 "${targetLabel}" 不包含有效的 .arch/ 文件`,
+              `Target version "${targetLabel}" does not contain valid .arch/ files`,
+            ),
+          );
         }
 
         const parsed = deserializeWorkspaceWithDiagnostics(targetFiles);
@@ -621,7 +679,10 @@ export function createVersioningActions(
         });
         if (report.hasHardErrors) {
           throw new Error(
-            `目标版本 "${targetLabel}" 存在契约硬错误（${report.errors[0]?.code ?? 'E_INVALID'}），已阻止回退以保护工作区。`,
+            trNow(
+              `目标版本 "${targetLabel}" 存在契约硬错误（${report.errors[0]?.code ?? 'E_INVALID'}），已阻止回退以保护工作区。`,
+              `Target version "${targetLabel}" has contract Hard Errors (${report.errors[0]?.code ?? 'E_INVALID'}); rollback blocked to protect workspace.`,
+            ),
           );
         }
 
@@ -658,7 +719,10 @@ export function createVersioningActions(
               : (Object.keys(parsed.workspace.views)[0] ?? curActiveViewId);
 
         dispatcher.clear();
-        const notice = `已安全回退架构至版本 ${targetLabel}（仅恢复 .arch/，可随时保存为新版本或对比差异）`;
+        const notice = trNow(
+          `已安全回退架构至版本 ${targetLabel}（仅恢复 .arch/，可随时保存为新版本或对比差异）`,
+          `Safely rolled back architecture to ${targetLabel} (.arch/ restored only; you can save as a new version or compare diffs anytime)`,
+        );
         set((prev) => ({
           workspace: parsed.workspace,
           activeViewId: nextActiveViewId,

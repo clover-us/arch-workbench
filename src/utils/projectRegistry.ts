@@ -3,6 +3,7 @@ import {
   type ProjectTemplateId,
 } from '../core/schema/projectTemplates';
 import type { WorkspaceState } from '../core/schema/types';
+import { trNow } from './localeRuntime';
 
 export type ProjectKind = 'local' | 'sandbox';
 
@@ -216,7 +217,10 @@ export function createDefaultDemoProjectEntry(seedWs: WorkspaceState): ProjectEn
   return {
     id: 'proj_demo_commerce',
     name: seedWs.config.name,
-    description: '内置电商核心微服务 + Order DB ER 模型与主链路示例工作区',
+    description: trNow(
+      '内置电商核心微服务 + Order DB ER 模型与主链路示例工作区',
+      'Built-in e-commerce microservices + Order DB ER model & primary flow demo workspace',
+    ),
     kind: 'sandbox',
     templateId: 'commerce_microservices',
     pinned: false,

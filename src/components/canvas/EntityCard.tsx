@@ -11,6 +11,7 @@ import {
 } from '../../core/engine/router';
 import { measureNodeCardRect, resolveEffectiveLod } from './canvasHelpers';
 import type { StyleMode, ThemeMode } from '../../store/useWorkspaceStore';
+import { useI18n } from '../../utils/i18n';
 
 export type CardPortSide = 'top' | 'right' | 'bottom' | 'left';
 
@@ -191,6 +192,7 @@ export const EntityCard = React.memo(function EntityCard({
   onCommitRename,
   onCancelRename,
 }: EntityCardProps) {
+  const { tr } = useI18n();
   const [hovered, setHovered] = useState(false);
   const renameSourceLabel =
     entity.kind === 'cache_key'
@@ -490,7 +492,15 @@ export const EntityCard = React.memo(function EntityCard({
                 fontSize={10}
                 className="font-mono"
               >
-                +{hiddenCount} 个{isCacheKey || isEventSchema ? '字段' : '列'}（放大至 125%+ 查看详情）
+                {isCacheKey || isEventSchema
+                  ? tr(
+                      `+${hiddenCount} 个字段（放大至 125%+ 查看详情）`,
+                      `+${hiddenCount} more fields (zoom to 125%+ for details)`,
+                    )
+                  : tr(
+                      `+${hiddenCount} 个列（放大至 125%+ 查看详情）`,
+                      `+${hiddenCount} more columns (zoom to 125%+ for details)`,
+                    )}
               </text>
             )}
           </>
@@ -683,7 +693,7 @@ export const EntityCard = React.memo(function EntityCard({
                       onDrillDown?.(entity.id);
                     }}
                   >
-                    <title>点击直接下钻子视图</title>
+                    <title>{tr('点击直接下钻子视图', 'Click to drill down to sub-view')}</title>
                     <rect
                       x={0}
                       y={0}
@@ -1168,7 +1178,12 @@ export const EntityCard = React.memo(function EntityCard({
                 onPortPointerDown(e, entity.id, pt.side, tx + pt.cx, ty + pt.cy);
               }}
             >
-              <title>拖拽连线（拖到空白处松手可快速新建下游节点）</title>
+              <title>
+                {tr(
+                  '拖拽连线（拖到空白处松手可快速新建下游节点）',
+                  'Drag to connect (drop on canvas to quick-create downstream node)',
+                )}
+              </title>
             </circle>
           ))}
         </g>

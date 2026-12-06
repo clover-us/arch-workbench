@@ -49,6 +49,20 @@ import { HomeImportModal } from './HomeImportModal';
 
 type HomeScopeTab = 'active' | 'archived';
 
+const CANCEL_DIR_PICK_MESSAGE = {
+  zh: '已取消选择目录',
+  en: 'Directory selection cancelled',
+} as const;
+
+function isDirectoryPickCancelled(message: string): boolean {
+  const trimmed = message.trim();
+  return (
+    trimmed === CANCEL_DIR_PICK_MESSAGE.zh ||
+    trimmed === CANCEL_DIR_PICK_MESSAGE.en ||
+    /^((directory|folder)\s+selection\s+cancel|cancelled?\s+(directory|folder))/i.test(trimmed)
+  );
+}
+
 export function ProjectsHome() {
   const projects = useWorkspaceStore((s) => s.projects);
   const activeProjectId = useWorkspaceStore((s) => s.activeProjectId);
@@ -319,7 +333,7 @@ export function ProjectsHome() {
       return;
     }
     const res = await pickAndOpenLocalWorkspace();
-    if (!res.ok && res.message !== '已取消选择目录') {
+    if (!res.ok && !isDirectoryPickCancelled(res.message)) {
       setNotice({ type: 'err', text: res.message });
     }
   };
@@ -330,7 +344,11 @@ export function ProjectsHome() {
     setCreateMode(isBlank ? 'blank' : 'template');
     setNewTemplate(isBlank ? 'blank' : tplId);
     setSelectedCanvasKinds(['architecture']);
-    setNewName(tpl?.defaultProjectName ?? tr('未命名架构项目', 'Untitled Architecture Project'));
+    setNewName(
+      isBlank
+        ? tr('未命名架构项目', 'Untitled Architecture')
+        : (tpl?.defaultProjectName ?? tr('未命名架构项目', 'Untitled Architecture')),
+    );
     setNewDesc('');
     setNewStorageMode(isDesktop ? appPreferences.defaultStorageMode : 'sandbox');
     setLocalTargetMode('default_workspace');
@@ -386,7 +404,7 @@ export function ProjectsHome() {
           ...(useDefaultWs ? { workspaceRootDir: effectiveWorkspaceRoot } : {}),
         });
         if (!res.ok) {
-          if (res.message !== '已取消选择目录') {
+          if (!isDirectoryPickCancelled(res.message)) {
             setNotice({ type: 'err', text: res.message });
           }
           setCreating(false);
@@ -791,7 +809,7 @@ export function ProjectsHome() {
                 ? 'border-white/[0.1] bg-white/[0.04] text-slate-300 hover:bg-white/[0.08]'
                 : 'border-slate-200 bg-white text-slate-600 hover:bg-slate-100'
             }`}
-            title="Switch Language / 切换语言"
+            title={tr('切换界面语言', 'Switch Language')}
           >
             {locale === 'zh' ? 'EN' : '中文'}
           </button>
@@ -895,14 +913,14 @@ export function ProjectsHome() {
                   >
                     Arch Workbench
                   </span>
-                  {locale === 'zh' && (
+                  {locale === 'zh' ? (
                     <>
                       <span className="text-lg font-normal opacity-35">·</span>
                       <span className={isDark ? 'text-slate-100' : 'text-slate-800'}>
                         研构
                       </span>
                     </>
-                  )}
+                  ) : null}
                 </h1>
               </div>
 
@@ -1109,7 +1127,7 @@ export function ProjectsHome() {
                 </div>
 
                 <p className={`mt-2.5 truncate text-[11.5px] leading-snug ${mutedText}`}>
-                  {tr('自选架构、ER 或时序画布，从零构建', 'Pick architecture, ER, or sequence views and start from scratch')}
+                  {tr('自选架构、ER 或时序画布，从零构建', 'Pick architecture, ER, or sequence views')}
                 </p>
               </button>
             )}
@@ -1125,8 +1143,18 @@ export function ProjectsHome() {
               if (proj.gitBranch !== undefined && proj.gitBranch !== null) {
                 metaParts.push(proj.gitBranch);
               }
-              metaParts.push(tr(`${proj.entityCount} 实体`, `${proj.entityCount} entities`));
-              metaParts.push(tr(`${proj.viewCount} 视图`, `${proj.viewCount} views`));
+              metaParts.push(
+                tr(
+                  `${proj.entityCount} 实体`,
+                  proj.entityCount === 1 ? '1 entity' : `${proj.entityCount} entities`,
+                ),
+              );
+              metaParts.push(
+                tr(
+                  `${proj.viewCount} 视图`,
+                  proj.viewCount === 1 ? '1 view' : `${proj.viewCount} views`,
+                ),
+              );
 
               const menuItemHover = isDark
                 ? 'hover:bg-sky-500/15 hover:text-sky-300'
@@ -1150,7 +1178,15 @@ export function ProjectsHome() {
                       void handleOpenProject(proj);
                     }
                   }}
-                  title={proj.rootDir ?? proj.description ?? proj.name}
+                  title={
+                    proj.rootDir ??
+                    (proj.id === 'proj_demo_commerce'
+                      ? tr(
+                          proj.description ?? proj.name,
+                          'Built-in Commerce Microservices + Order DB ER & Core Flows Demo',
+                        )
+                      : (proj.description ?? proj.name))
+                  }
                   className={`group relative flex min-h-[104px] cursor-pointer flex-col justify-between rounded-xl border px-4 py-4 backdrop-blur-md transition ${
                     isMenuOpen ? 'z-40' : 'hover:z-10'
                   } ${cardSurface}`}

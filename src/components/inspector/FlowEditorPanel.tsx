@@ -528,7 +528,7 @@ function FlowEditorPanelContent({ activeFlowId }: { activeFlowId: string }) {
                 const summaryTitle =
                   rel !== undefined
                     ? `${srcEnt?.name ?? rel.source.entityId} → ${tgtEnt?.name ?? rel.target.entityId}`
-                    : `${step.relationId}（悬空关系）`;
+                    : tr(`${step.relationId}（悬空关系）`, `${step.relationId} (Dangling relation)`);
 
                 return (
                   <div
@@ -802,7 +802,10 @@ function FlowEditorPanelContent({ activeFlowId }: { activeFlowId: string }) {
                               .sort((a, b) => a.name.localeCompare(b.name))
                               .map((f) => (
                                 <option key={f.id} value={f.id}>
-                                  {f.name} ({f.steps.length} 步)
+                                  {tr(
+                                    `${f.name} (${f.steps.length} 步)`,
+                                    `${f.name} (${f.steps.length} ${f.steps.length === 1 ? 'step' : 'steps'})`,
+                                  )}
                                 </option>
                               ))}
                           </select>

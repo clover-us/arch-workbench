@@ -10,38 +10,24 @@ import type { CanvasToolMode, ThemeMode } from '../../store/useWorkspaceStore';
 import { useI18n } from '../../utils/i18n';
 import { FreehandColorPopover } from './FreehandColorPopover';
 
-const COLOR_LABELS_EN: Record<string, string> = {
-  '#10B981': 'Emerald',
-  '#8B5CF6': 'Violet',
-  '#38BDF8': 'Sky Blue',
-  '#F59E0B': 'Amber',
-  '#F43F5E': 'Coral Red',
-};
-
-const STROKE_LABELS_EN: Record<number, string> = {
-  1.8: 'Fine Stroke',
-  3.2: 'Regular Stroke',
-  5.5: 'Bold Stroke',
-  9: 'Heavy Marker',
-};
-
-export const FREEHAND_COLOR_SWATCHES: ReadonlyArray<{ color: string; label: string }> = [
-  { color: '#10B981', label: '翡翠绿' },
-  { color: '#8B5CF6', label: '紫罗兰' },
-  { color: '#38BDF8', label: '天青蓝' },
-  { color: '#F59E0B', label: '琥珀黄' },
-  { color: '#F43F5E', label: '珊瑚红' },
+export const FREEHAND_COLOR_SWATCHES: ReadonlyArray<{ color: string; zh: string; en: string }> = [
+  { color: '#10B981', zh: '翡翠绿', en: 'Emerald' },
+  { color: '#8B5CF6', zh: '紫罗兰', en: 'Violet' },
+  { color: '#38BDF8', zh: '天青蓝', en: 'Sky Blue' },
+  { color: '#F59E0B', zh: '琥珀黄', en: 'Amber' },
+  { color: '#F43F5E', zh: '珊瑚红', en: 'Coral Red' },
 ];
 
 export const FREEHAND_STROKE_PRESETS: ReadonlyArray<{
   width: number;
-  label: string;
+  zh: string;
+  en: string;
   dotPx: number;
 }> = [
-  { width: 1.8, label: '细笔触', dotPx: 4 },
-  { width: 3.2, label: '常规笔触', dotPx: 6 },
-  { width: 5.5, label: '粗笔触', dotPx: 9 },
-  { width: 9, label: '强调粗笔', dotPx: 12 },
+  { width: 1.8, zh: '细笔触', en: 'Fine Stroke', dotPx: 4 },
+  { width: 3.2, zh: '常规笔触', en: 'Regular Stroke', dotPx: 6 },
+  { width: 5.5, zh: '粗笔触', en: 'Bold Stroke', dotPx: 9 },
+  { width: 9, zh: '强调粗笔', en: 'Heavy Marker', dotPx: 12 },
 ];
 
 interface TopbarToolSwitcherProps {
@@ -191,7 +177,6 @@ export function FreehandPalettePill({
           <div className="flex shrink-0 items-center gap-1.5">
             {FREEHAND_COLOR_SWATCHES.map((swatch) => {
               const active = drawColor.toLowerCase() === swatch.color.toLowerCase();
-              const swatchEn = COLOR_LABELS_EN[swatch.color] ?? swatch.label;
               return (
                 <button
                   key={swatch.color}
@@ -200,8 +185,8 @@ export function FreehandPalettePill({
                     onChangeDrawColor(swatch.color);
                     setCustomPickerOpen(false);
                   }}
-                  title={tr(`画笔颜色：${swatch.label}`, `Brush color: ${swatchEn}`)}
-                  aria-label={tr(`画笔颜色 ${swatch.label}`, `Brush color ${swatchEn}`)}
+                  title={tr(`画笔颜色：${swatch.zh}`, `Brush color: ${swatch.en}`)}
+                  aria-label={tr(`画笔颜色 ${swatch.zh}`, `Brush color ${swatch.en}`)}
                   className={`flex h-4 w-4 items-center justify-center rounded-full transition ${
                     active ? 'scale-110' : 'opacity-75 hover:scale-110 hover:opacity-100'
                   }`}
@@ -281,15 +266,14 @@ export function FreehandPalettePill({
           >
             {FREEHAND_STROKE_PRESETS.map((preset) => {
               const active = Math.abs(strokeWidth - preset.width) < 0.2;
-              const strokeEn = STROKE_LABELS_EN[preset.width] ?? preset.label;
               return (
                 <button
                   key={preset.width}
                   type="button"
                   data-testid={`freehand-width-${preset.width}`}
                   onClick={() => onChangeStrokeWidth(preset.width)}
-                  title={tr(`${preset.label} (${preset.width}px)`, `${strokeEn} (${preset.width}px)`)}
-                  aria-label={tr(preset.label, strokeEn)}
+                  title={tr(`${preset.zh} (${preset.width}px)`, `${preset.en} (${preset.width}px)`)}
+                  aria-label={tr(preset.zh, preset.en)}
                   className={`flex h-6 w-6 items-center justify-center rounded-full transition ${
                     active
                       ? isDark

@@ -1,4 +1,6 @@
 import type { Cardinality, EntityKind, RelationKind } from '../../core/schema/types';
+import type { AppLocale } from '../../utils/appPreferences';
+import { getActiveLocale, trLocale } from '../../utils/localeRuntime';
 
 export interface QuickRelationPreset {
   label: string;
@@ -13,13 +15,14 @@ export interface QuickRelationPreset {
 export function getQuickRelationPresets(
   srcKind: EntityKind | undefined,
   tgtKind: EntityKind | undefined,
+  locale: AppLocale = getActiveLocale(),
 ): QuickRelationPreset[] {
   if (srcKind === 'table' && tgtKind === 'table') {
     return [
-      { label: 'N:1 外键', kind: 'foreign_key', cardinality: 'N:1' },
-      { label: '1:N 外键', kind: 'foreign_key', cardinality: '1:N' },
-      { label: '1:1 外键', kind: 'foreign_key', cardinality: '1:1' },
-      { label: 'N:M 关联', kind: 'foreign_key', cardinality: 'N:M' },
+      { label: trLocale(locale, 'N:1 外键', 'N:1 FK'), kind: 'foreign_key', cardinality: 'N:1' },
+      { label: trLocale(locale, '1:N 外键', '1:N FK'), kind: 'foreign_key', cardinality: '1:N' },
+      { label: trLocale(locale, '1:1 外键', '1:1 FK'), kind: 'foreign_key', cardinality: '1:1' },
+      { label: trLocale(locale, 'N:M 关联', 'N:M Rel'), kind: 'foreign_key', cardinality: 'N:M' },
     ];
   }
 
@@ -29,7 +32,7 @@ export function getQuickRelationPresets(
       { label: 'PostgreSQL', kind: 'data_rw', protocol: 'PostgreSQL' },
       { label: 'MySQL', kind: 'data_rw', protocol: 'MySQL' },
       { label: 'MongoDB', kind: 'data_rw', protocol: 'MongoDB' },
-      { label: '只读查询', kind: 'data_rw', protocol: 'SQL (Read)' },
+      { label: trLocale(locale, '只读查询', 'Read-Only'), kind: 'data_rw', protocol: 'SQL (Read)' },
     ];
   }
 
@@ -37,7 +40,7 @@ export function getQuickRelationPresets(
     return [
       { label: 'Redis', kind: 'data_rw', protocol: 'Redis' },
       { label: 'Cache-Aside', kind: 'data_rw', protocol: 'Redis Cache' },
-      { label: '分布式锁', kind: 'data_rw', protocol: 'Redis Lock' },
+      { label: trLocale(locale, '分布式锁', 'Dist. Lock'), kind: 'data_rw', protocol: 'Redis Lock' },
     ];
   }
 
@@ -61,9 +64,9 @@ export function getQuickRelationPresets(
 
   if (srcKind === 'component' && tgtKind === 'component') {
     return [
-      { label: '方法调用', kind: 'sync', protocol: 'In-Process' },
-      { label: '领域事件', kind: 'async', protocol: 'Event' },
-      { label: '依赖', kind: 'depends', protocol: 'Import' },
+      { label: trLocale(locale, '方法调用', 'Method Call'), kind: 'sync', protocol: 'In-Process' },
+      { label: trLocale(locale, '领域事件', 'Domain Event'), kind: 'async', protocol: 'Event' },
+      { label: trLocale(locale, '依赖', 'Depends'), kind: 'depends', protocol: 'Import' },
     ];
   }
 

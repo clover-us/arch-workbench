@@ -1,4 +1,5 @@
 import type { WorkspaceState } from '../core/schema/types';
+import { getActiveLocale, trLocale } from '../utils/localeRuntime';
 
 export type CommandItemCategory = 'entity' | 'member' | 'flow' | 'view' | 'action';
 
@@ -87,9 +88,9 @@ export function buildCommandPaletteItems(
   workspace: WorkspaceState,
   activeFlowId: string | null,
   routingXRayEnabled: boolean,
-  locale: 'zh' | 'en' = 'zh',
+  locale: 'zh' | 'en' = getActiveLocale(),
 ): CommandPaletteItem[] {
-  const tr = (zh: string, en: string): string => (locale === 'en' ? en : zh);
+  const tr = (zh: string, en: string): string => trLocale(locale, zh, en);
   const items: CommandPaletteItem[] = [];
 
   // 1. 动作指令（含隐藏路由透视层 Routing X-Ray）

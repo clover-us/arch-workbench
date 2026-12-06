@@ -87,6 +87,8 @@ import {
   type FreehandStroke,
 } from '../../store/useWorkspaceStore';
 import { getZoomFactorForSensitivity } from '../../utils/appPreferences';
+import { useI18n } from '../../utils/i18n';
+import { trNow } from '../../utils/localeRuntime';
 import { isImeComposing } from '../../utils/ime';
 import { CanvasMinimap } from './CanvasMinimap';
 import { EdgeLayer, type EdgeDragPreview } from './EdgeLayer';
@@ -117,6 +119,7 @@ interface ArchCanvasProps {
 }
 
 export function ArchCanvas({ onFitViewRef, onStatsChange }: ArchCanvasProps) {
+  const { tr, locale } = useI18n();
   const workspace = useWorkspaceStore((s) => s.workspace);
   const activeViewId = useWorkspaceStore((s) => s.activeViewId);
   const viewports = useWorkspaceStore((s) => s.viewports);
@@ -498,12 +501,19 @@ export function ArchCanvas({ onFitViewRef, onStatsChange }: ArchCanvasProps) {
     (info: { mode: ViewDisplayMode; autoLaidOut: boolean; restored: boolean }): void => {
       if (activeView === undefined) return;
       const meta = getViewDisplayModeMeta(activeView.kind, info.mode);
+      const enLabels: Record<ViewDisplayMode, string> =
+        activeView.kind === 'er'
+          ? { compact: 'Table Names', standard: 'Key Columns', detail: 'All Columns', auto: 'Auto (by Zoom)' }
+          : activeView.kind === 'flow'
+            ? { compact: 'Compact Flow', standard: 'Standard Flow', detail: 'Full Contract', auto: 'Auto (by Zoom)' }
+            : { compact: 'Compact', standard: 'Standard', detail: 'Detailed Spec', auto: 'Auto (by Zoom)' };
+      const label = tr(meta.label, enLabels[info.mode]);
       const detail = info.autoLaidOut
-        ? '已自动适配布局（原模式布局已独立保存）'
+        ? tr('已自动适配布局（原模式布局已独立保存）', 'Auto-adjusted layout (previous layout saved)')
         : info.restored
-          ? '已恢复该模式保存的布局'
-          : '已切换显示模式';
-      setDisplayModeToast({ mode: info.mode, label: meta.label, detail });
+          ? tr('已恢复该模式保存的布局', 'Restored saved layout for this mode')
+          : tr('已切换显示模式', 'Display mode switched');
+      setDisplayModeToast({ mode: info.mode, label, detail });
       if (displayModeToastTimerRef.current !== null) {
         clearTimeout(displayModeToastTimerRef.current);
       }
@@ -512,7 +522,7 @@ export function ArchCanvas({ onFitViewRef, onStatsChange }: ArchCanvasProps) {
         setDisplayModeToast(null);
       }, 6000);
     },
-    [activeView],
+    [activeView, tr],
   );
 
   // 服务 L3 内部组件边界与上下游外部桩（纯派生，绝不写盘；供渲染与拖线命中共用）
@@ -955,7 +965,10 @@ export function ArchCanvas({ onFitViewRef, onStatsChange }: ArchCanvasProps) {
           const removedCount = removeEntitiesFromActiveView(selIds);
           if (removedCount > 0) {
             showRuleNotice(
-              `已从当前视图移除 ${removedCount} 个节点（模型仍保留，Cmd/Ctrl+Z 可撤销；永久删除请用右键菜单）`,
+              trNow(
+                `已从当前视图移除 ${removedCount} 个节点（模型仍保留，Cmd/Ctrl+Z 可撤销；永久删除请用右键菜单）`,
+                `Removed ${removedCount} node(s) from this view (kept in model; Cmd/Ctrl+Z to undo, right-click to delete permanently)`,
+              ),
             );
           }
           return;
@@ -964,7 +977,12 @@ export function ArchCanvas({ onFitViewRef, onStatsChange }: ArchCanvasProps) {
           e.preventDefault();
           toggleEdgeHidden(storeSnap.selectedEdgeId);
           clearSelection();
-          showRuleNotice('已在当前视图隐藏选中连线（Cmd/Ctrl+Z 可撤销；从模型删除请用右键菜单）');
+          showRuleNotice(
+            trNow(
+              '已在当前视图隐藏选中连线（Cmd/Ctrl+Z 可撤销；从模型删除请用右键菜单）',
+              'Hid selected edge in this view (Cmd/Ctrl+Z to undo; right-click to delete from model)',
+            ),
+          );
           return;
         }
         return;
@@ -1367,7 +1385,12 @@ export function ArchCanvas({ onFitViewRef, onStatsChange }: ArchCanvasProps) {
       }
 
       if (movingEntities.length === 0 || (!alreadyInMultiSelect && lockedEntitySet.has(entityId))) {
-        showRuleNotice('节点位置已锁定，右键菜单或右侧检查器中可解锁');
+        showRuleNotice(
+          trNow(
+            '节点位置已锁定，右键菜单或右侧检查器中可解锁',
+            'Node position is locked. Unlock via right-click menu or inspector.',
+          ),
+        );
         return;
       }
 
@@ -2044,7 +2067,7 @@ export function ArchCanvas({ onFitViewRef, onStatsChange }: ArchCanvasProps) {
               width: gDrag.lastW,
               height: gDrag.lastH,
             }),
-            '调整视觉分组尺寸',
+            trNow('调整视觉分组尺寸', 'Resize visual group'),
           );
         }
         return;
@@ -2259,7 +2282,7 @@ export function ArchCanvas({ onFitViewRef, onStatsChange }: ArchCanvasProps) {
 
   const handleRenameHostEntity = useCallback(
     (eid: string, nextName: string) => {
-      updateEntity(eid, (prev) => ({ ...prev, name: nextName }), `重命名 ${nextName}`);
+      updateEntity(eid, (prev) => ({ ...prev, name: nextName }), trNow(`重命名 ${nextName}`, `Rename ${nextName}`));
     },
     [updateEntity],
   );
@@ -2277,7 +2300,11 @@ export function ArchCanvas({ onFitViewRef, onStatsChange }: ArchCanvasProps) {
 
   const handleCommitRenameGroup = useCallback(
     (gid: string, nextTitle: string) => {
-      updateVisualGroup(gid, (prev) => ({ ...prev, title: nextTitle }), `重命名分组 ${nextTitle}`);
+      updateVisualGroup(
+        gid,
+        (prev) => ({ ...prev, title: nextTitle }),
+        trNow(`重命名分组 ${nextTitle}`, `Rename group ${nextTitle}`),
+      );
       setRenamingGroupId(null);
     },
     [updateVisualGroup],
@@ -2343,7 +2370,7 @@ export function ArchCanvas({ onFitViewRef, onStatsChange }: ArchCanvasProps) {
           }
           return { ...prev, name: nextName };
         },
-        `重命名 ${nextName}`,
+        trNow(`重命名 ${nextName}`, `Rename ${nextName}`),
       );
       setRenamingEntityId(null);
     },
@@ -2482,7 +2509,7 @@ export function ArchCanvas({ onFitViewRef, onStatsChange }: ArchCanvasProps) {
   if (activeView === undefined) {
     return (
       <div className="flex h-full w-full items-center justify-center bg-[#0B0F17] text-slate-400">
-        未找到当前视图：{activeViewId}
+        {tr(`未找到当前视图：${activeViewId}`, `View not found: ${activeViewId}`)}
       </div>
     );
   }
@@ -2840,7 +2867,7 @@ export function ArchCanvas({ onFitViewRef, onStatsChange }: ArchCanvasProps) {
                 fontWeight={600}
                 className="font-mono"
               >
-                松手放置到此处
+                {tr('松手放置到此处', 'Drop here to place')}
               </text>
             </g>
           )}
@@ -2977,37 +3004,55 @@ export function ArchCanvas({ onFitViewRef, onStatsChange }: ArchCanvasProps) {
             const ctxKind = resolveViewContextKind(workspace.model, activeView);
             const emptyHeading =
               ctxKind === 'er_schema'
-                ? '当前 ER 视图尚无数据表，点击下方立即起草'
+                ? tr(
+                    '当前 ER 视图尚无数据表，点击下方立即起草',
+                    'No tables in this ER view yet. Click below to start modeling.',
+                  )
                 : ctxKind === 'cache_schema'
-                  ? '当前 Cache Key-Space 视图尚无缓存键，点击下方立即定义'
+                  ? tr(
+                      '当前 Cache Key-Space 视图尚无缓存键，点击下方立即定义',
+                      'No cache keys in this Key-Space view yet. Click below to define one.',
+                    )
                   : ctxKind === 'event_schema'
-                    ? '当前 Event 视图尚无事件契约，点击下方立即起草'
+                    ? tr(
+                        '当前 Event 视图尚无事件契约，点击下方立即起草',
+                        'No event schemas in this view yet. Click below to draft one.',
+                      )
                     : ctxKind === 'data_lineage'
-                      ? '当前跨存储数据流视图为空，点击下方组合表 / 缓存键 / 事件契约'
+                      ? tr(
+                          '当前跨存储数据流视图为空，点击下方组合表 / 缓存键 / 事件契约',
+                          'This data lineage view is empty. Add tables, cache keys, or event schemas below.',
+                        )
                       : ctxKind === 'service_l3'
-                        ? '当前 L3 服务内部视图尚无模块，点击下方拆分内部组件'
-                        : '当前画布为空，点击下方放置首个架构节点';
+                        ? tr(
+                            '当前 L3 服务内部视图尚无模块，点击下方拆分内部组件',
+                            'No internal modules in this L3 service view yet. Click below to decompose.',
+                          )
+                        : tr(
+                            '当前画布为空，点击下方放置首个架构节点',
+                            'Canvas is empty. Click below to place your first node.',
+                          );
             const quickButtons: Array<{ kind: EntityKind; label: string; cls: string }> =
               ctxKind === 'er_schema'
-                ? [{ kind: 'table', label: '+ 数据表 (Table)', cls: 'border-amber-500/40 bg-amber-500/15 text-amber-400' }]
+                ? [{ kind: 'table', label: tr('+ 数据表 (Table)', '+ Table'), cls: 'border-amber-500/40 bg-amber-500/15 text-amber-400' }]
                 : ctxKind === 'cache_schema'
-                  ? [{ kind: 'cache_key', label: '+ 缓存键 (Cache Key)', cls: 'border-rose-500/40 bg-rose-500/15 text-rose-400' }]
+                  ? [{ kind: 'cache_key', label: tr('+ 缓存键 (Cache Key)', '+ Cache Key'), cls: 'border-rose-500/40 bg-rose-500/15 text-rose-400' }]
                   : ctxKind === 'event_schema'
-                    ? [{ kind: 'event_schema', label: '+ 事件契约 (Event Schema)', cls: 'border-emerald-500/40 bg-emerald-500/15 text-emerald-400' }]
+                    ? [{ kind: 'event_schema', label: tr('+ 事件契约 (Event Schema)', '+ Event Schema'), cls: 'border-emerald-500/40 bg-emerald-500/15 text-emerald-400' }]
                     : ctxKind === 'data_lineage'
                       ? [
-                          { kind: 'table', label: '+ 关系表 (Table)', cls: 'border-amber-500/40 bg-amber-500/15 text-amber-400' },
-                          { kind: 'cache_key', label: '+ 缓存键 (Cache Key)', cls: 'border-rose-500/40 bg-rose-500/15 text-rose-400' },
-                          { kind: 'event_schema', label: '+ 事件契约 (Event)', cls: 'border-emerald-500/40 bg-emerald-500/15 text-emerald-400' },
+                          { kind: 'table', label: tr('+ 关系表 (Table)', '+ Table'), cls: 'border-amber-500/40 bg-amber-500/15 text-amber-400' },
+                          { kind: 'cache_key', label: tr('+ 缓存键 (Cache Key)', '+ Cache Key'), cls: 'border-rose-500/40 bg-rose-500/15 text-rose-400' },
+                          { kind: 'event_schema', label: tr('+ 事件契约 (Event)', '+ Event Schema'), cls: 'border-emerald-500/40 bg-emerald-500/15 text-emerald-400' },
                         ]
                       : ctxKind === 'service_l3'
-                        ? [{ kind: 'component', label: '+ 内部组件 (Component)', cls: 'border-indigo-500/40 bg-indigo-500/15 text-indigo-400' }]
+                        ? [{ kind: 'component', label: tr('+ 内部组件 (Component)', '+ Component'), cls: 'border-indigo-500/40 bg-indigo-500/15 text-indigo-400' }]
                         : [
-                            { kind: 'gateway', label: '+ 网关', cls: 'border-cyan-500/40 bg-cyan-500/15 text-cyan-400' },
-                            { kind: 'service', label: '+ 服务', cls: 'border-indigo-500/40 bg-indigo-500/15 text-indigo-400' },
-                            { kind: 'database', label: '+ 数据库', cls: 'border-amber-500/40 bg-amber-500/15 text-amber-400' },
-                            { kind: 'queue', label: '+ 消息队列', cls: 'border-emerald-500/40 bg-emerald-500/15 text-emerald-400' },
-                            { kind: 'cache', label: '+ 缓存', cls: 'border-rose-500/40 bg-rose-500/15 text-rose-400' },
+                            { kind: 'gateway', label: tr('+ 网关', '+ Gateway'), cls: 'border-cyan-500/40 bg-cyan-500/15 text-cyan-400' },
+                            { kind: 'service', label: tr('+ 服务', '+ Service'), cls: 'border-indigo-500/40 bg-indigo-500/15 text-indigo-400' },
+                            { kind: 'database', label: tr('+ 数据库', '+ Database'), cls: 'border-amber-500/40 bg-amber-500/15 text-amber-400' },
+                            { kind: 'queue', label: tr('+ 消息队列', '+ Queue'), cls: 'border-emerald-500/40 bg-emerald-500/15 text-emerald-400' },
+                            { kind: 'cache', label: tr('+ 缓存', '+ Cache'), cls: 'border-rose-500/40 bg-rose-500/15 text-rose-400' },
                           ];
             return (
               <>
@@ -3036,7 +3081,10 @@ export function ArchCanvas({ onFitViewRef, onStatsChange }: ArchCanvasProps) {
             );
           })()}
           <div className="mt-3.5 font-mono text-[10px] opacity-60">
-            按 N 随时新建 · 拖拽卡片四边圆点拉线 · Tab 派生下游 · 双击看详情 · F2 改名 · ⌘D 复制
+            {tr(
+              '按 N 随时新建 · 拖拽卡片四边圆点拉线 · Tab 派生下游 · 双击看详情 · F2 改名 · ⌘D 复制',
+              'Press N to create · Drag ports to connect · Tab to spawn downstream · Dbl-click to inspect · F2 to rename · ⌘D to duplicate',
+            )}
           </div>
         </div>
       )}
@@ -3065,16 +3113,20 @@ export function ArchCanvas({ onFitViewRef, onStatsChange }: ArchCanvasProps) {
           >
             <span className="h-1.5 w-1.5 shrink-0 rounded-full bg-sky-400" />
             <span className="truncate">
-              快速起草：按 <strong className="text-sky-400">N</strong> 新建节点 · 选中按{' '}
-              <strong className="text-sky-400">Tab</strong> 派生下游并连线 · 按{' '}
-              <strong className="text-sky-400">F2</strong> 原地改名 · 拖卡片四边圆点拉线
+              {tr('快速起草：按', 'Quick draft: Press')}{' '}
+              <strong className="text-sky-400">N</strong>{' '}
+              {tr('新建节点 · 选中按', 'to add node · Select & press')}{' '}
+              <strong className="text-sky-400">Tab</strong>{' '}
+              {tr('派生下游并连线 · 按', 'to spawn downstream · Press')}{' '}
+              <strong className="text-sky-400">F2</strong>{' '}
+              {tr('原地改名 · 拖卡片四边圆点拉线', 'to rename · Drag edge ports to connect')}
             </span>
             <button
               type="button"
               onClick={() => setQuickHintDismissed(true)}
               className="ml-0.5 rounded-full p-0.5 opacity-55 transition hover:bg-slate-500/20 hover:opacity-100"
-              title="关闭起草提示"
-              aria-label="关闭起草提示"
+              title={tr('关闭起草提示', 'Dismiss drafting hint')}
+              aria-label={tr('关闭起草提示', 'Dismiss drafting hint')}
             >
               <X className="h-3 w-3" />
             </button>
@@ -3096,9 +3148,9 @@ export function ArchCanvas({ onFitViewRef, onStatsChange }: ArchCanvasProps) {
           }
         };
         const dirButtons: Array<{ value: ImpactDirection; label: string }> = [
-          { value: 'both', label: '双向' },
-          { value: 'upstream', label: '上游' },
-          { value: 'downstream', label: '下游' },
+          { value: 'both', label: tr('双向', 'Both') },
+          { value: 'upstream', label: tr('上游', 'Upstream') },
+          { value: 'downstream', label: tr('下游', 'Downstream') },
         ];
         const depthButtons: Array<1 | 2 | 3> = [1, 2, 3];
         const hasRightInspector =
@@ -3138,7 +3190,8 @@ export function ArchCanvas({ onFitViewRef, onStatsChange }: ArchCanvasProps) {
               {impactReport.riskLevel}
             </span>
             <span className="text-[10px] opacity-75">
-              上游 {impactReport.upstream.length} · 下游 {impactReport.downstream.length} · 链路{' '}
+              {tr('上游', 'Up')} {impactReport.upstream.length} · {tr('下游', 'Down')}{' '}
+              {impactReport.downstream.length} · {tr('链路', 'Flows')}{' '}
               {impactReport.impactedFlows.length}
             </span>
 
@@ -3154,7 +3207,7 @@ export function ArchCanvas({ onFitViewRef, onStatsChange }: ArchCanvasProps) {
                       : 'opacity-65 hover:bg-slate-500/15 hover:opacity-100'
                   }`}
                 >
-                  {d}跳
+                  {tr(`${d}跳`, `${d}-hop`)}
                 </button>
               ))}
             </div>
@@ -3187,21 +3240,21 @@ export function ArchCanvas({ onFitViewRef, onStatsChange }: ArchCanvasProps) {
                 }
               }}
               className="flex items-center gap-1 rounded-full px-2 py-0.5 text-[10px] opacity-80 hover:bg-slate-500/20 hover:opacity-100"
-              title="复制 Markdown 影响面报告"
+              title={tr('复制 Markdown 影响面报告', 'Copy Markdown blast radius report')}
             >
               {impactBannerCopied ? (
                 <Check className="h-3 w-3 text-emerald-400" />
               ) : (
                 <Copy className="h-3 w-3" />
               )}
-              <span>{impactBannerCopied ? '已复制' : 'MD'}</span>
+              <span>{impactBannerCopied ? tr('已复制', 'Copied') : 'MD'}</span>
             </button>
 
             <button
               type="button"
               onClick={() => setImpactFocus(null)}
               className="rounded-full p-0.5 opacity-60 hover:bg-slate-500/20 hover:opacity-100"
-              title="退出影响面分析 (Esc)"
+              title={tr('退出影响面分析 (Esc)', 'Exit Blast Radius Analysis (Esc)')}
             >
               <X className="h-3.5 w-3.5" />
             </button>
@@ -3235,7 +3288,7 @@ export function ArchCanvas({ onFitViewRef, onStatsChange }: ArchCanvasProps) {
               if (existing.some((t) => t.toLowerCase() === tag.toLowerCase())) return null;
               return { ...prev, tech: [...existing, tag] };
             },
-            `批量添加技术栈标签 ${tag}`,
+            tr(`批量添加技术栈标签 ${tag}`, `Batch add tech tag ${tag}`),
           );
           setBatchTechDraft('');
           setMultiSelectPopover(null);
@@ -3252,7 +3305,7 @@ export function ArchCanvas({ onFitViewRef, onStatsChange }: ArchCanvasProps) {
             }`}
           >
             <span className="mr-0.5 shrink-0 whitespace-nowrap font-semibold text-sky-400">
-              已选 {selectedEntityIds.length}
+              {tr(`已选 ${selectedEntityIds.length}`, `${selectedEntityIds.length} selected`)}
             </span>
 
             {/* 对齐与均分按钮组 */}
@@ -3261,7 +3314,7 @@ export function ArchCanvas({ onFitViewRef, onStatsChange }: ArchCanvasProps) {
                 type="button"
                 onClick={() => alignSelectedEntities('left')}
                 className="rounded p-1 opacity-75 hover:bg-sky-500/20 hover:text-sky-400 hover:opacity-100"
-                title="左对齐"
+                title={tr('左对齐', 'Align Left')}
               >
                 <AlignStartVertical className="h-3.5 w-3.5" />
               </button>
@@ -3269,7 +3322,7 @@ export function ArchCanvas({ onFitViewRef, onStatsChange }: ArchCanvasProps) {
                 type="button"
                 onClick={() => alignSelectedEntities('center_x')}
                 className="rounded p-1 opacity-75 hover:bg-sky-500/20 hover:text-sky-400 hover:opacity-100"
-                title="水平居中对齐"
+                title={tr('水平居中对齐', 'Align Horizontal Center')}
               >
                 <AlignCenterVertical className="h-3.5 w-3.5" />
               </button>
@@ -3277,7 +3330,7 @@ export function ArchCanvas({ onFitViewRef, onStatsChange }: ArchCanvasProps) {
                 type="button"
                 onClick={() => alignSelectedEntities('right')}
                 className="rounded p-1 opacity-75 hover:bg-sky-500/20 hover:text-sky-400 hover:opacity-100"
-                title="右对齐"
+                title={tr('右对齐', 'Align Right')}
               >
                 <AlignEndVertical className="h-3.5 w-3.5" />
               </button>
@@ -3285,7 +3338,7 @@ export function ArchCanvas({ onFitViewRef, onStatsChange }: ArchCanvasProps) {
                 type="button"
                 onClick={() => alignSelectedEntities('top')}
                 className="rounded p-1 opacity-75 hover:bg-sky-500/20 hover:text-sky-400 hover:opacity-100"
-                title="顶对齐"
+                title={tr('顶对齐', 'Align Top')}
               >
                 <AlignStartHorizontal className="h-3.5 w-3.5" />
               </button>
@@ -3293,7 +3346,7 @@ export function ArchCanvas({ onFitViewRef, onStatsChange }: ArchCanvasProps) {
                 type="button"
                 onClick={() => alignSelectedEntities('center_y')}
                 className="rounded p-1 opacity-75 hover:bg-sky-500/20 hover:text-sky-400 hover:opacity-100"
-                title="垂直居中对齐"
+                title={tr('垂直居中对齐', 'Align Vertical Center')}
               >
                 <AlignCenterHorizontal className="h-3.5 w-3.5" />
               </button>
@@ -3301,7 +3354,7 @@ export function ArchCanvas({ onFitViewRef, onStatsChange }: ArchCanvasProps) {
                 type="button"
                 onClick={() => alignSelectedEntities('bottom')}
                 className="rounded p-1 opacity-75 hover:bg-sky-500/20 hover:text-sky-400 hover:opacity-100"
-                title="底对齐"
+                title={tr('底对齐', 'Align Bottom')}
               >
                 <AlignEndHorizontal className="h-3.5 w-3.5" />
               </button>
@@ -3311,7 +3364,7 @@ export function ArchCanvas({ onFitViewRef, onStatsChange }: ArchCanvasProps) {
                     type="button"
                     onClick={() => alignSelectedEntities('distribute_h')}
                     className="rounded p-1 opacity-75 hover:bg-sky-500/20 hover:text-sky-400 hover:opacity-100"
-                    title="水平等距分布"
+                    title={tr('水平等距分布', 'Distribute Horizontally')}
                   >
                     <AlignHorizontalSpaceAround className="h-3.5 w-3.5" />
                   </button>
@@ -3319,7 +3372,7 @@ export function ArchCanvas({ onFitViewRef, onStatsChange }: ArchCanvasProps) {
                     type="button"
                     onClick={() => alignSelectedEntities('distribute_v')}
                     className="rounded p-1 opacity-75 hover:bg-sky-500/20 hover:text-sky-400 hover:opacity-100"
-                    title="垂直等距分布"
+                    title={tr('垂直等距分布', 'Distribute Vertically')}
                   >
                     <AlignVerticalSpaceAround className="h-3.5 w-3.5" />
                   </button>
@@ -3331,10 +3384,10 @@ export function ArchCanvas({ onFitViewRef, onStatsChange }: ArchCanvasProps) {
               type="button"
               onClick={() => duplicateEntities(selectedEntityIds)}
               className="flex items-center gap-1 rounded-full px-2 py-0.5 opacity-80 hover:bg-slate-500/20 hover:opacity-100"
-              title="复制选中节点 (Cmd/Ctrl+D)"
+              title={tr('复制选中节点 (Cmd/Ctrl+D)', 'Duplicate selected nodes (Cmd/Ctrl+D)')}
             >
               <Copy className="h-3 w-3" />
-              <span>复制</span>
+              <span>{tr('复制', 'Duplicate')}</span>
             </button>
 
             {/* 批量归入已有业务域 */}
@@ -3351,10 +3404,10 @@ export function ArchCanvas({ onFitViewRef, onStatsChange }: ArchCanvasProps) {
                       ? 'bg-violet-500/25 text-violet-300'
                       : 'opacity-80 hover:bg-violet-500/15 hover:text-violet-300 hover:opacity-100'
                   }`}
-                  title="将选中实体批量归入已有业务域"
+                  title={tr('将选中实体批量归入已有业务域', 'Assign selected entities to an existing domain')}
                 >
                   <FolderInput className="h-3 w-3" />
-                  <span>归入域</span>
+                  <span>{tr('归入域', 'Domain')}</span>
                 </button>
                 {multiSelectPopover === 'domain' && (
                   <div
@@ -3366,7 +3419,7 @@ export function ArchCanvas({ onFitViewRef, onStatsChange }: ArchCanvasProps) {
                     }`}
                   >
                     <div className="px-2 py-1 text-[10px] font-medium text-slate-400">
-                      选择归属业务域
+                      {tr('选择归属业务域', 'Select Target Domain')}
                     </div>
                     <div className="scroll-stable max-h-44 space-y-0.5 overflow-y-auto">
                       {allDomains.map((dom) => (
@@ -3391,7 +3444,7 @@ export function ArchCanvas({ onFitViewRef, onStatsChange }: ArchCanvasProps) {
                         }}
                         className="mt-1 flex w-full items-center gap-2 border-t border-white/10 px-2 py-1.5 text-left text-[11px] text-slate-400 transition hover:bg-slate-500/15 hover:text-slate-200"
                       >
-                        <span>移出业务域（取消归属）</span>
+                        <span>{tr('移出业务域（取消归属）', 'Remove from Domain')}</span>
                       </button>
                     </div>
                   </div>
@@ -3413,10 +3466,10 @@ export function ArchCanvas({ onFitViewRef, onStatsChange }: ArchCanvasProps) {
                       ? 'bg-sky-500/25 text-sky-300'
                       : 'opacity-80 hover:bg-sky-500/15 hover:text-sky-300 hover:opacity-100'
                   }`}
-                  title="为所有选中实体批量添加技术栈标签"
+                  title={tr('为所有选中实体批量添加技术栈标签', 'Batch add tech tags to selected entities')}
                 >
                   <Tag className="h-3 w-3" />
-                  <span>标签</span>
+                  <span>{tr('标签', 'Tags')}</span>
                 </button>
                 {multiSelectPopover === 'tech' && (
                   <div
@@ -3428,7 +3481,7 @@ export function ArchCanvas({ onFitViewRef, onStatsChange }: ArchCanvasProps) {
                     }`}
                   >
                     <div className="text-[10.5px] font-medium text-slate-400">
-                      批量添加技术栈标签
+                      {tr('批量添加技术栈标签', 'Batch Add Tech Tags')}
                     </div>
                     <div className="flex gap-1">
                       <input
@@ -3446,7 +3499,7 @@ export function ArchCanvas({ onFitViewRef, onStatsChange }: ArchCanvasProps) {
                             setMultiSelectPopover(null);
                           }
                         }}
-                        placeholder="输入标签后回车…"
+                        placeholder={tr('输入标签后回车…', 'Type tag & press Enter…')}
                         className={`min-w-0 flex-1 rounded-lg border px-2 py-1 font-mono text-[11px] outline-none ${
                           isDark
                             ? 'border-white/10 bg-[#090E18] text-slate-100 focus:border-sky-500/70'
@@ -3459,7 +3512,7 @@ export function ArchCanvas({ onFitViewRef, onStatsChange }: ArchCanvasProps) {
                         onClick={() => applyBatchTechTag(batchTechDraft)}
                         className="shrink-0 rounded-lg bg-sky-500/20 px-2 text-[11px] font-medium text-sky-400 hover:bg-sky-500/30 disabled:opacity-40"
                       >
-                        添加
+                        {tr('添加', 'Add')}
                       </button>
                     </div>
                     <div className="flex flex-wrap gap-1">
@@ -3492,7 +3545,7 @@ export function ArchCanvas({ onFitViewRef, onStatsChange }: ArchCanvasProps) {
               className="flex items-center gap-1 rounded-full bg-sky-500/20 px-2.5 py-0.5 text-sky-400 hover:bg-sky-500/30"
             >
               <Boxes className="h-3 w-3" />
-              <span>分组 (⌘G)</span>
+              <span>{tr('分组 (⌘G)', 'Group (⌘G)')}</span>
             </button>
             <button
               type="button"
@@ -3501,10 +3554,10 @@ export function ArchCanvas({ onFitViewRef, onStatsChange }: ArchCanvasProps) {
                 groupSelectedEntities('domain');
               }}
               className="flex items-center gap-1 rounded-full bg-violet-500/20 px-2.5 py-0.5 text-violet-400 hover:bg-violet-500/30"
-              title="将选中节点打包为一个新的业务域"
+              title={tr('将选中节点打包为一个新的业务域', 'Wrap selected nodes into a new business domain')}
             >
               <FolderPlus className="h-3 w-3" />
-              <span>新建域</span>
+              <span>{tr('新建域', 'New Domain')}</span>
             </button>
             <button
               type="button"
@@ -3515,7 +3568,7 @@ export function ArchCanvas({ onFitViewRef, onStatsChange }: ArchCanvasProps) {
                 clearSelection();
               }}
               className="rounded-full p-1 opacity-70 transition hover:bg-slate-500/20 hover:text-amber-400 hover:opacity-100"
-              title="从当前视图隐藏选中节点（可在实体列表原位恢复）"
+              title={tr('从当前视图隐藏选中节点（可在实体列表原位恢复）', 'Hide selected nodes from this view (restore from entity list)')}
             >
               <EyeOff className="h-3.5 w-3.5" />
             </button>
@@ -3526,7 +3579,7 @@ export function ArchCanvas({ onFitViewRef, onStatsChange }: ArchCanvasProps) {
                 clearSelection();
               }}
               className="rounded-full p-0.5 opacity-60 hover:bg-slate-500/20 hover:opacity-100"
-              title="清除多选"
+              title={tr('清除多选', 'Clear selection')}
             >
               <X className="h-3 w-3" />
             </button>
@@ -3573,7 +3626,17 @@ export function ArchCanvas({ onFitViewRef, onStatsChange }: ArchCanvasProps) {
           }`}
         >
           <span>
-            「<strong className="text-sky-400">{displayModeToast.label}</strong>」{displayModeToast.detail}
+            {locale === 'en' ? (
+              <>
+                <strong className="text-sky-400">{displayModeToast.label}</strong> —{' '}
+                {displayModeToast.detail}
+              </>
+            ) : (
+              <>
+                「<strong className="text-sky-400">{displayModeToast.label}</strong>」
+                {displayModeToast.detail}
+              </>
+            )}
           </span>
           <button
             type="button"
@@ -3585,13 +3648,13 @@ export function ArchCanvas({ onFitViewRef, onStatsChange }: ArchCanvasProps) {
             }}
             className="rounded-full bg-sky-500/20 px-2.5 py-0.5 text-[10.5px] font-semibold text-sky-400 transition hover:bg-sky-500/30"
           >
-            重新整理布局
+            {tr('重新整理布局', 'Re-layout')}
           </button>
           <button
             type="button"
             onClick={() => setDisplayModeToast(null)}
             className="rounded-full p-0.5 opacity-60 transition hover:opacity-100"
-            title="关闭提示"
+            title={tr('关闭提示', 'Dismiss')}
           >
             <X className="h-3 w-3" />
           </button>
@@ -3626,14 +3689,17 @@ export function ArchCanvas({ onFitViewRef, onStatsChange }: ArchCanvasProps) {
         >
           <div className="mb-1.5 flex items-center justify-between">
             <span className="font-mono text-[10.5px] font-semibold text-sky-400">
-              选择要录制到链路的关系 ({recordEdgePicker.relationIds.length})
+              {tr(
+                `选择要录制到链路的关系 (${recordEdgePicker.relationIds.length})`,
+                `Select Relation to Record (${recordEdgePicker.relationIds.length})`,
+              )}
             </span>
             <button
               type="button"
               onClick={() => setRecordEdgePicker(null)}
               className="rounded px-1 text-[10px] opacity-65 hover:bg-slate-500/20 hover:opacity-100"
             >
-              取消
+              {tr('取消', 'Cancel')}
             </button>
           </div>
           <div className="scroll-stable max-h-48 space-y-1 overflow-y-auto">

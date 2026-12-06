@@ -1210,7 +1210,9 @@ export function ViewsTabPane({
                                   : 'text-purple-800'
                             }`}
                           >
-                            {bucket.domainName}
+                            {bucket.isShared
+                              ? tr(bucket.domainName, 'Shared / Top-Level')
+                              : bucket.domainName}
                           </span>
                         </span>
                         <span className={`shrink-0 font-mono text-[9px] tabular-nums ${mutedText}`}>

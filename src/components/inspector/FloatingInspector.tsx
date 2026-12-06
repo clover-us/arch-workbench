@@ -60,46 +60,34 @@ import type {
   RenderedEdge,
 } from '../../core/schema/types';
 import { useWorkspaceStore } from '../../store/useWorkspaceStore';
+import type { AppLocale } from '../../utils/appPreferences';
 import { useI18n } from '../../utils/i18n';
+import { trLocale } from '../../utils/localeRuntime';
 import { getProtocolSuggestionsForRelation } from '../canvas/relationPresets';
 
 type EntityInspectorTab = 'overview' | 'structure' | 'relations';
 
 const ALL_COLUMN_CONSTRAINTS: ColumnConstraint[] = ['PK', 'FK', 'NN', 'UQ', 'IDX'];
 
-const ENTITY_KIND_LABELS: Record<EntityKind, string> = {
-  domain: '业务域',
-  gateway: '接入网关',
-  service: '业务服务',
-  database: '数据库',
-  queue: '消息队列',
-  cache: '分布式缓存',
-  table: '数据表',
-  cache_key: '缓存键空间',
-  event_schema: '事件契约',
-  component: '内部模块',
-  external: '外部依赖',
+const ENTITY_KIND_LABELS: Record<EntityKind, { zh: string; en: string }> = {
+  domain: { zh: '业务域', en: 'Domain' },
+  gateway: { zh: '接入网关', en: 'Gateway' },
+  service: { zh: '业务服务', en: 'Service' },
+  database: { zh: '数据库', en: 'Database' },
+  queue: { zh: '消息队列', en: 'Queue' },
+  cache: { zh: '分布式缓存', en: 'Cache' },
+  table: { zh: '数据表', en: 'Table' },
+  cache_key: { zh: '缓存键空间', en: 'Cache Key' },
+  event_schema: { zh: '事件契约', en: 'Event Schema' },
+  component: { zh: '内部模块', en: 'Component' },
+  external: { zh: '外部依赖', en: 'External' },
 };
 
-const ENTITY_KIND_LABELS_EN: Record<EntityKind, string> = {
-  domain: 'Domain',
-  gateway: 'Gateway',
-  service: 'Service',
-  database: 'Database',
-  queue: 'Queue',
-  cache: 'Cache',
-  table: 'Table',
-  cache_key: 'Cache Key',
-  event_schema: 'Event Schema',
-  component: 'Component',
-  external: 'External',
-};
-
-const LOGICAL_SPEC_SECTION_TITLES: Partial<Record<EntityKind, string>> = {
-  table: '数据表结构规格',
-  cache_key: '缓存键策略规格',
-  event_schema: '事件契约规格',
-  component: '模块职责规格',
+const LOGICAL_SPEC_SECTION_TITLES: Partial<Record<EntityKind, { zh: string; en: string }>> = {
+  table: { zh: '数据表结构规格', en: 'Table Schema Spec' },
+  cache_key: { zh: '缓存键策略规格', en: 'Cache Key Policy Spec' },
+  event_schema: { zh: '事件契约规格', en: 'Event Schema Spec' },
+  component: { zh: '模块职责规格', en: 'Component Spec' },
 };
 
 const TECH_TAG_PRESETS_BY_KIND: Partial<Record<EntityKind, string[]>> = {
@@ -113,20 +101,12 @@ const TECH_TAG_PRESETS_BY_KIND: Partial<Record<EntityKind, string[]>> = {
   external: ['REST API', 'Webhook', 'OAuth2', 'SaaS', 'Payment', 'OSS / S3'],
 };
 
-const RELATION_KIND_LABELS: Record<RelationKind, string> = {
-  sync: '同步调用',
-  async: '异步消息',
-  data_rw: '数据读写',
-  foreign_key: '外键关联',
-  depends: '依赖关系',
-};
-
-const RELATION_KIND_LABELS_EN: Record<RelationKind, string> = {
-  sync: 'Sync Call',
-  async: 'Async Event',
-  data_rw: 'Data R/W',
-  foreign_key: 'Foreign Key',
-  depends: 'Depends On',
+const RELATION_KIND_LABELS: Record<RelationKind, { zh: string; en: string }> = {
+  sync: { zh: '同步调用', en: 'Sync Call' },
+  async: { zh: '异步消息', en: 'Async Event' },
+  data_rw: { zh: '数据读写', en: 'Data R/W' },
+  foreign_key: { zh: '外键关联', en: 'Foreign Key' },
+  depends: { zh: '依赖关系', en: 'Depends On' },
 };
 
 const CONSTRAINT_BADGE_STYLES: Record<ColumnConstraint, string> = {
@@ -185,7 +165,10 @@ function isDrillableEntityKind(kind: EntityKind): boolean {
   );
 }
 
-function allowedParentConfigForKind(kind: EntityKind): {
+function allowedParentConfigForKind(
+  kind: EntityKind,
+  locale: AppLocale,
+): {
   label: string;
   parentKinds: EntityKind[];
 } | null {
@@ -196,15 +179,18 @@ function allowedParentConfigForKind(kind: EntityKind): {
     case 'cache':
     case 'queue':
     case 'external':
-      return { label: '所属业务域', parentKinds: ['domain'] };
+      return { label: trLocale(locale, '所属业务域', 'Parent Domain'), parentKinds: ['domain'] };
     case 'table':
-      return { label: '所属数据库', parentKinds: ['database'] };
+      return { label: trLocale(locale, '所属数据库', 'Parent Database'), parentKinds: ['database'] };
     case 'cache_key':
-      return { label: '所属缓存实例', parentKinds: ['cache'] };
+      return { label: trLocale(locale, '所属缓存实例', 'Parent Cache'), parentKinds: ['cache'] };
     case 'event_schema':
-      return { label: '所属消息队列', parentKinds: ['queue'] };
+      return { label: trLocale(locale, '所属消息队列', 'Parent Queue'), parentKinds: ['queue'] };
     case 'component':
-      return { label: '所属服务 / 网关', parentKinds: ['service', 'gateway'] };
+      return {
+        label: trLocale(locale, '所属服务 / 网关', 'Parent Service / Gateway'),
+        parentKinds: ['service', 'gateway'],
+      };
     case 'domain':
       return null;
   }
@@ -215,10 +201,16 @@ function isSafeExternalUrl(raw: string): boolean {
   return trimmed.startsWith('https://') || trimmed.startsWith('http://');
 }
 
-function structureTabMeta(entity: Entity, childCount: number): {
+function structureTabMeta(
+  entity: Entity,
+  childCount: number,
+  locale: AppLocale,
+): {
   mode: 'members' | 'children';
   memberKind: MemberKind;
   label: string;
+  quickAddTitle: string;
+  addButtonTitle: string;
   count: number;
   namePlaceholder: string;
   typePlaceholder: string;
@@ -229,70 +221,118 @@ function structureTabMeta(entity: Entity, childCount: number): {
     return {
       mode: 'members',
       memberKind: 'endpoint',
-      label: '接口',
+      label: trLocale(locale, '接口', 'Endpoints'),
+      quickAddTitle: trLocale(locale, '快速新增接口', 'Quick Add Endpoint'),
+      addButtonTitle: trLocale(locale, '新增接口', 'Add endpoint'),
       count: memberCount,
-      namePlaceholder: '如 POST /v1/orders 或 CreateOrder',
-      typePlaceholder: '请求/协议类型',
-      emptyText: '尚未定义暴露接口，添加后可配置入参/响应契约并一键生成时序图',
+      namePlaceholder: trLocale(
+        locale,
+        '如 POST /v1/orders 或 CreateOrder',
+        'e.g. POST /v1/orders or CreateOrder',
+      ),
+      typePlaceholder: trLocale(locale, '请求/协议类型', 'Protocol / Type'),
+      emptyText: trLocale(
+        locale,
+        '尚未定义暴露接口，添加后可配置入参/响应契约并一键生成时序图',
+        'No endpoints defined yet. Add one to configure request/response contracts and generate sequence diagrams.',
+      ),
     };
   }
   if (entity.kind === 'external') {
     return {
       mode: 'members',
       memberKind: 'endpoint',
-      label: '接口',
+      label: trLocale(locale, '接口', 'Endpoints'),
+      quickAddTitle: trLocale(locale, '快速新增接口', 'Quick Add Endpoint'),
+      addButtonTitle: trLocale(locale, '新增接口', 'Add endpoint'),
       count: memberCount,
-      namePlaceholder: '如 POST /v1/charges',
-      typePlaceholder: '协议/契约',
-      emptyText: '可在此登记本系统调用的第三方接口契约',
+      namePlaceholder: trLocale(locale, '如 POST /v1/charges', 'e.g. POST /v1/charges'),
+      typePlaceholder: trLocale(locale, '协议/契约', 'Protocol / Contract'),
+      emptyText: trLocale(
+        locale,
+        '可在此登记本系统调用的第三方接口契约',
+        'Register third-party API contracts called by this system.',
+      ),
     };
   }
   if (entity.kind === 'table') {
     return {
       mode: 'members',
       memberKind: 'column',
-      label: '字段',
+      label: trLocale(locale, '字段', 'Columns'),
+      quickAddTitle: trLocale(locale, '快速新增字段', 'Quick Add Column'),
+      addButtonTitle: trLocale(locale, '新增字段', 'Add column'),
       count: memberCount,
-      namePlaceholder: '列名，如 order_id',
+      namePlaceholder: trLocale(locale, '列名，如 order_id', 'Column, e.g. order_id'),
       typePlaceholder: 'bigint / varchar(64)',
-      emptyText: '暂无字段定义，在下方添加数据表列与主外键约束',
+      emptyText: trLocale(
+        locale,
+        '暂无字段定义，在下方添加数据表列与主外键约束',
+        'No columns yet. Add table columns and PK/FK constraints below.',
+      ),
     };
   }
   if (entity.kind === 'cache_key' || entity.kind === 'event_schema') {
     return {
       mode: 'members',
       memberKind: 'column',
-      label: '字段',
+      label: trLocale(locale, '字段', 'Fields'),
+      quickAddTitle: trLocale(locale, '快速新增字段', 'Quick Add Field'),
+      addButtonTitle: trLocale(locale, '新增字段', 'Add field'),
       count: memberCount,
-      namePlaceholder: '字段名，如 status',
+      namePlaceholder: trLocale(locale, '字段名，如 status', 'Field, e.g. status'),
       typePlaceholder: 'string / int64',
-      emptyText: '暂无数据结构字段，在下方补充键或事件载荷字段',
+      emptyText: trLocale(
+        locale,
+        '暂无数据结构字段，在下方补充键或事件载荷字段',
+        'No fields yet. Add key or event payload fields below.',
+      ),
     };
   }
   if (entity.kind === 'queue') {
     return {
       mode: 'members',
       memberKind: 'topic',
-      label: '主题',
+      label: trLocale(locale, '主题', 'Topics'),
+      quickAddTitle: trLocale(locale, '快速新增主题', 'Quick Add Topic'),
+      addButtonTitle: trLocale(locale, '新增主题', 'Add topic'),
       count: memberCount,
-      namePlaceholder: '主题名，如 trade.order.created',
+      namePlaceholder: trLocale(locale, '主题名，如 trade.order.created', 'Topic, e.g. trade.order.created'),
       typePlaceholder: 'Protobuf / JSON',
-      emptyText: '尚未声明消息主题，添加后可配置分区、契约与消费时序',
+      emptyText: trLocale(
+        locale,
+        '尚未声明消息主题，添加后可配置分区、契约与消费时序',
+        'No topics declared yet. Add one to configure partitions, contracts, and consumer sequences.',
+      ),
     };
   }
   return {
     mode: 'children',
     memberKind: 'column',
-    label: '包含',
+    label: trLocale(locale, '包含', 'Children'),
+    quickAddTitle: trLocale(locale, '快速新增包含', 'Quick Add Member'),
+    addButtonTitle: trLocale(locale, '新增包含', 'Add member'),
     count: childCount,
-    namePlaceholder: '成员名',
-    typePlaceholder: '类型',
+    namePlaceholder: trLocale(locale, '成员名', 'Member name'),
+    typePlaceholder: trLocale(locale, '类型', 'Type'),
     emptyText:
       entity.kind === 'database'
-        ? '当前数据库下尚未建模数据表，点击上方进入 ER 视图创建表结构'
+        ? trLocale(
+            locale,
+            '当前数据库下尚未建模数据表，点击上方进入 ER 视图创建表结构',
+            'No tables modeled in this database yet. Open the ER view above to create tables.',
+          )
         : entity.kind === 'cache'
-          ? '当前缓存下尚未建模键空间，点击上方进入 Cache 视图定义 Key'
-          : '当前业务域下暂无归属子实体，可在其他实体的「所属业务域」中归入',
+          ? trLocale(
+              locale,
+              '当前缓存下尚未建模键空间，点击上方进入 Cache 视图定义 Key',
+              'No cache keys modeled yet. Open the Cache view above to define keys.',
+            )
+          : trLocale(
+              locale,
+              '当前业务域下暂无归属子实体，可在其他实体的「所属业务域」中归入',
+              'No child entities in this domain yet. Assign entities via their "Parent Domain" field.',
+            ),
   };
 }
 
@@ -384,6 +424,7 @@ function ContractFieldsEditor({
   dividerClass: string;
   mutedText: string;
 }) {
+  const { tr } = useI18n();
   const [nameDraft, setNameDraft] = useState('');
   const [typeDraft, setTypeDraft] = useState('');
 
@@ -429,15 +470,15 @@ function ContractFieldsEditor({
                       ? 'bg-amber-500/20 text-amber-400'
                       : 'bg-slate-500/15 text-slate-400'
                   }`}
-                  title="切换必填/可选"
+                  title={tr('切换必填/可选', 'Toggle required / optional')}
                 >
-                  {f.required === true ? '必填' : '可选'}
+                  {f.required === true ? tr('必填', 'Req') : tr('可选', 'Opt')}
                 </button>
                 <button
                   type="button"
                   onClick={() => onChange(fields.filter((_, i) => i !== idx))}
                   className="rounded p-0.5 opacity-60 hover:text-rose-400 hover:opacity-100"
-                  title="移除字段"
+                  title={tr('移除字段', 'Remove field')}
                 >
                   <X className="h-3 w-3" />
                 </button>
@@ -457,7 +498,7 @@ function ContractFieldsEditor({
               addField();
             }
           }}
-          placeholder="字段名"
+          placeholder={tr('字段名', 'Field name')}
           className={`min-w-0 flex-1 rounded-md border px-2 py-1 font-mono text-[10.5px] outline-none ${inputClass}`}
         />
         <input
@@ -470,7 +511,7 @@ function ContractFieldsEditor({
               addField();
             }
           }}
-          placeholder="类型"
+          placeholder={tr('类型', 'Type')}
           className={`w-24 rounded-md border px-2 py-1 font-mono text-[10.5px] outline-none ${inputClass}`}
         />
         <button
@@ -478,7 +519,7 @@ function ContractFieldsEditor({
           disabled={nameDraft.trim() === ''}
           onClick={addField}
           className="shrink-0 rounded-md border border-sky-500/40 bg-sky-500/15 px-2 text-sky-400 hover:bg-sky-500/25 disabled:opacity-40"
-          title="添加字段"
+          title={tr('添加字段', 'Add field')}
         >
           <Plus className="h-3.5 w-3.5" />
         </button>
@@ -551,7 +592,7 @@ function FloatingInspectorContent({
   const openFlowSequenceView = useWorkspaceStore((s) => s.openFlowSequenceView);
   const drillDownEntity = useWorkspaceStore((s) => s.drillDownEntity);
   const removeEntityFromActiveView = useWorkspaceStore((s) => s.removeEntityFromActiveView);
-  const { tr, isEn } = useI18n();
+  const { tr, locale } = useI18n();
   const deleteEntityFromModel = useWorkspaceStore((s) => s.deleteEntityFromModel);
   const openAdrEditor = useWorkspaceStore((s) => s.openAdrEditor);
   const unlinkAdrFromEntity = useWorkspaceStore((s) => s.unlinkAdrFromEntity);
@@ -722,7 +763,7 @@ function FloatingInspectorContent({
   // 可选父级归属候选（带防环校验）
   const parentCandidates = useMemo(() => {
     if (selectedEntity === undefined) return [];
-    const cfg = allowedParentConfigForKind(selectedEntity.kind);
+    const cfg = allowedParentConfigForKind(selectedEntity.kind, locale);
     if (cfg === null) return [];
     const selfFamily = collectEntityFamily(selectedEntity.id, workspace.model.entities);
     return Object.values(workspace.model.entities)
@@ -731,7 +772,7 @@ function FloatingInspectorContent({
           cfg.parentKinds.includes(candidate.kind) && !selfFamily.has(candidate.id),
       )
       .sort((a, b) => a.name.localeCompare(b.name));
-  }, [selectedEntity, workspace.model.entities]);
+  }, [selectedEntity, workspace.model.entities, locale]);
 
   // 直接上下游连线速览（按对端实体聚合）
   const directConnections = useMemo(() => {
@@ -759,7 +800,8 @@ function FloatingInspectorContent({
     };
 
     for (const rel of Object.values(workspace.model.relations)) {
-      const label = rel.protocol ?? rel.label ?? RELATION_KIND_LABELS[rel.kind];
+      const kindPair = RELATION_KIND_LABELS[rel.kind];
+      const label = rel.protocol ?? rel.label ?? trLocale(locale, kindPair.zh, kindPair.en);
       if (rel.target.entityId === selectedEntity.id && rel.source.entityId !== selectedEntity.id) {
         const src = workspace.model.entities[rel.source.entityId];
         if (src !== undefined) pushConn(inMap, src, label);
@@ -784,7 +826,7 @@ function FloatingInspectorContent({
       incoming: toSorted(inMap),
       outgoing: toSorted(outMap),
     };
-  }, [selectedEntity, workspace.model.entities, workspace.model.relations]);
+  }, [selectedEntity, workspace.model.entities, workspace.model.relations, locale]);
 
   // 反向链路索引（Reverse Flow Index）
   const participatingFlows = useMemo(() => {
@@ -861,7 +903,7 @@ function FloatingInspectorContent({
       onPointerUp={handleResizePointerUp}
       onPointerCancel={handleResizePointerUp}
       onDoubleClick={() => setInspectorWidth(400)}
-      title="拖拽调整右侧抽屉宽度（双击重置为 400px）"
+      title={tr('拖拽调整右侧抽屉宽度（双击重置为 400px）', 'Drag to resize inspector drawer (double-click to reset to 400px)')}
       className="group absolute inset-y-0 -left-1.5 z-40 flex w-3 cursor-col-resize items-center justify-center touch-none select-none"
     >
       <div
@@ -941,7 +983,7 @@ function FloatingInspectorContent({
         ...prev,
         links: [...(prev.links ?? []), { label, url }],
       }),
-      `新增关联链接 ${label}`,
+      tr(`新增关联链接 ${label}`, `Add link ${label}`),
     );
     setNewLinkLabel('');
     setNewLinkUrl('');
@@ -959,7 +1001,7 @@ function FloatingInspectorContent({
           <div className="space-y-2.5">
             <div className="grid grid-cols-2 gap-2.5">
               <label className="block">
-                <span className={fieldLabelClass}>Schema 名称</span>
+                <span className={fieldLabelClass}>{tr('Schema 名称', 'Schema Name')}</span>
                 <input
                   type="text"
                   value={entity.spec?.schemaName ?? 'public'}
@@ -973,7 +1015,7 @@ function FloatingInspectorContent({
                 />
               </label>
               <label className="block">
-                <span className={fieldLabelClass}>数据表类型</span>
+                <span className={fieldLabelClass}>{tr('数据表类型', 'Table Kind')}</span>
                 <select
                   value={entity.spec?.tableKind ?? 'entity'}
                   onChange={(e) => {
@@ -987,17 +1029,17 @@ function FloatingInspectorContent({
                   }}
                   className={monoFieldInputClass}
                 >
-                  <option value="entity">实体表 (entity)</option>
-                  <option value="junction">关联表 (junction)</option>
-                  <option value="log">流水/日志表 (log)</option>
-                  <option value="partitioned">分区表 (partitioned)</option>
+                  <option value="entity">{tr('实体表 (entity)', 'Entity Table (entity)')}</option>
+                  <option value="junction">{tr('关联表 (junction)', 'Junction Table (junction)')}</option>
+                  <option value="log">{tr('流水/日志表 (log)', 'Log Table (log)')}</option>
+                  <option value="partitioned">{tr('分区表 (partitioned)', 'Partitioned Table (partitioned)')}</option>
                 </select>
               </label>
             </div>
 
             {/* 联合索引编辑 */}
             <div>
-              <span className={fieldLabelClass}>联合索引</span>
+              <span className={fieldLabelClass}>{tr('联合索引', 'Composite Indexes')}</span>
               {(entity.spec?.compositeIndexes?.length ?? 0) > 0 && (
                 <div className="mt-1.5 flex flex-wrap gap-1.5">
                   {entity.spec?.compositeIndexes?.map((cols, idx) => (
@@ -1021,7 +1063,7 @@ function FloatingInspectorContent({
                           })
                         }
                         className="opacity-55 hover:text-rose-400 hover:opacity-100"
-                        title="移除联合索引"
+                        title={tr('移除联合索引', 'Remove composite index')}
                       >
                         <X className="h-2.5 w-2.5" />
                       </button>
@@ -1056,7 +1098,7 @@ function FloatingInspectorContent({
                       }
                     }
                   }}
-                  placeholder="逗号分隔列名后回车，如 user_id, created_at"
+                  placeholder={tr('逗号分隔列名后回车，如 user_id, created_at', 'Comma-separated columns + Enter, e.g. user_id, created_at')}
                   className={`min-w-0 flex-1 rounded-lg border px-2.5 py-1 font-mono text-[11px] outline-none ${inputClass}`}
                 />
               </div>
@@ -1068,7 +1110,7 @@ function FloatingInspectorContent({
         return (
           <div className="space-y-2.5">
             <label className="block">
-              <span className={fieldLabelClass}>键命名模式</span>
+              <span className={fieldLabelClass}>{tr('键命名模式', 'Key Pattern')}</span>
               <input
                 type="text"
                 value={entity.spec?.keyPattern ?? ''}
@@ -1084,7 +1126,7 @@ function FloatingInspectorContent({
             </label>
             <div className="grid grid-cols-2 gap-2.5">
               <label className="block">
-                <span className={fieldLabelClass}>数据结构</span>
+                <span className={fieldLabelClass}>{tr('数据结构', 'Data Structure')}</span>
                 <select
                   value={entity.spec?.dataStructure ?? 'hash'}
                   onChange={(e) => {
@@ -1106,7 +1148,7 @@ function FloatingInspectorContent({
                 </select>
               </label>
               <label className="block">
-                <span className={fieldLabelClass}>TTL 过期时间</span>
+                <span className={fieldLabelClass}>{tr('TTL 过期时间', 'TTL Expiration')}</span>
                 <input
                   type="text"
                   value={entity.spec?.ttl ?? ''}
@@ -1122,7 +1164,7 @@ function FloatingInspectorContent({
               </label>
             </div>
             <label className="block">
-              <span className={fieldLabelClass}>读写模式</span>
+              <span className={fieldLabelClass}>{tr('读写模式', 'Cache Pattern')}</span>
               <select
                 value={entity.spec?.cachePattern ?? 'cache_aside'}
                 onChange={(e) => {
@@ -1134,11 +1176,11 @@ function FloatingInspectorContent({
                 }}
                 className={monoFieldInputClass}
               >
-                <option value="cache_aside">cache_aside (旁路缓存)</option>
-                <option value="write_through">write_through (直写)</option>
-                <option value="write_behind">write_behind (异步回写)</option>
-                <option value="distributed_lock">distributed_lock (分布式锁)</option>
-                <option value="rate_limit">rate_limit (限流计数)</option>
+                <option value="cache_aside">{tr('cache_aside (旁路缓存)', 'cache_aside (Cache-Aside)')}</option>
+                <option value="write_through">{tr('write_through (直写)', 'write_through (Write-Through)')}</option>
+                <option value="write_behind">{tr('write_behind (异步回写)', 'write_behind (Write-Behind)')}</option>
+                <option value="distributed_lock">{tr('distributed_lock (分布式锁)', 'distributed_lock (Distributed Lock)')}</option>
+                <option value="rate_limit">{tr('rate_limit (限流计数)', 'rate_limit (Rate Limit)')}</option>
               </select>
             </label>
             <ToggleSwitch
@@ -1149,8 +1191,8 @@ function FloatingInspectorContent({
                   return { ...prev, spec: { ...prev.spec, evictionSafe: checked } };
                 })
               }
-              label="允许 LRU 淘汰回源"
-              hint="内存淘汰后可安全从持久化存储重建"
+              label={tr('允许 LRU 淘汰回源', 'Eviction Safe (LRU)')}
+              hint={tr('内存淘汰后可安全从持久化存储重建', 'Can be safely rebuilt from persistent storage after eviction')}
               isDark={isDark}
             />
           </div>
@@ -1160,7 +1202,7 @@ function FloatingInspectorContent({
         return (
           <div className="space-y-2.5">
             <label className="block">
-              <span className={fieldLabelClass}>主题名称</span>
+              <span className={fieldLabelClass}>{tr('主题名称', 'Topic Name')}</span>
               <input
                 type="text"
                 value={entity.spec?.topicName ?? ''}
@@ -1176,7 +1218,7 @@ function FloatingInspectorContent({
             </label>
             <div className="grid grid-cols-2 gap-2.5">
               <label className="block">
-                <span className={fieldLabelClass}>消息格式</span>
+                <span className={fieldLabelClass}>{tr('消息格式', 'Message Format')}</span>
                 <select
                   value={entity.spec?.format ?? 'json'}
                   onChange={(e) => {
@@ -1194,7 +1236,7 @@ function FloatingInspectorContent({
                 </select>
               </label>
               <label className="block">
-                <span className={fieldLabelClass}>留存周期</span>
+                <span className={fieldLabelClass}>{tr('留存周期', 'Retention')}</span>
                 <input
                   type="text"
                   value={entity.spec?.retention ?? ''}
@@ -1211,7 +1253,7 @@ function FloatingInspectorContent({
             </div>
             <div className="grid grid-cols-2 gap-2.5">
               <label className="block">
-                <span className={fieldLabelClass}>分区键</span>
+                <span className={fieldLabelClass}>{tr('分区键', 'Partition Key')}</span>
                 <input
                   type="text"
                   value={entity.spec?.partitionKey ?? ''}
@@ -1226,7 +1268,7 @@ function FloatingInspectorContent({
                 />
               </label>
               <label className="block">
-                <span className={fieldLabelClass}>幂等键</span>
+                <span className={fieldLabelClass}>{tr('幂等键', 'Idempotency Key')}</span>
                 <input
                   type="text"
                   value={entity.spec?.idempotencyKey ?? ''}
@@ -1242,7 +1284,7 @@ function FloatingInspectorContent({
               </label>
             </div>
             <label className="block">
-              <span className={fieldLabelClass}>死信主题 (DLQ)</span>
+              <span className={fieldLabelClass}>{tr('死信主题 (DLQ)', 'Dead Letter Queue (DLQ)')}</span>
               <input
                 type="text"
                 value={entity.spec?.dlqTopic ?? ''}
@@ -1266,7 +1308,7 @@ function FloatingInspectorContent({
         return (
           <div className="space-y-2.5">
             <label className="block">
-              <span className={fieldLabelClass}>源码模块路径</span>
+              <span className={fieldLabelClass}>{tr('源码模块路径', 'Source Module Path')}</span>
               <input
                 type="text"
                 value={entity.spec?.modulePath ?? ''}
@@ -1281,11 +1323,11 @@ function FloatingInspectorContent({
               />
             </label>
             <label className="block">
-              <span className={fieldLabelClass}>核心职责</span>
+              <span className={fieldLabelClass}>{tr('核心职责', 'Core Responsibility')}</span>
               <input
                 type="text"
                 value={entity.spec?.responsibility ?? ''}
-                placeholder="如 订单计价与优惠分摊计算"
+                placeholder={tr('如 订单计价与优惠分摊计算', 'e.g. Order pricing and discount allocation')}
                 onChange={(e) =>
                   updateEntity(entity.id, (prev) => {
                     if (prev.kind !== 'component') return prev;
@@ -1353,7 +1395,7 @@ function FloatingInspectorContent({
         ...prev,
         members: [...(prev.members ?? []), nextMember],
       }),
-      `新增成员 ${trimmed}`,
+      tr(`新增成员 ${trimmed}`, `Add member ${trimmed}`),
     );
     setNewMemberName('');
     setNewMemberType('');
@@ -1406,7 +1448,11 @@ function FloatingInspectorContent({
             <div className="min-w-0 flex-1">
               <div className="flex flex-wrap items-center gap-1.5">
                 <span className="rounded-md bg-sky-500/15 px-1.5 py-0.5 text-[10px] font-semibold text-sky-400">
-                  {isEn ? RELATION_KIND_LABELS_EN[selectedEdge.kind] : RELATION_KIND_LABELS[selectedEdge.kind]}
+                  {trLocale(
+                    locale,
+                    RELATION_KIND_LABELS[selectedEdge.kind].zh,
+                    RELATION_KIND_LABELS[selectedEdge.kind].en,
+                  )}
                 </span>
                 {selectedEdge.badgeText !== '' && (
                   <span
@@ -1417,12 +1463,15 @@ function FloatingInspectorContent({
                 )}
                 {selectedEdge.isRolledUp && (
                   <span className="rounded-md bg-amber-500/15 px-1.5 py-0.5 text-[10px] font-medium text-amber-400">
-                    上卷汇总
+                    {tr('上卷汇总', 'Rolled Up')}
                   </span>
                 )}
                 {selectedEdge.isConsolidated && (
                   <span className="rounded-md bg-indigo-500/15 px-1.5 py-0.5 text-[10px] font-medium text-indigo-400">
-                    合并 {selectedEdge.underlyingRelationIds.length} 条
+                    {tr(
+                      `合并 ${selectedEdge.underlyingRelationIds.length} 条`,
+                      `${selectedEdge.underlyingRelationIds.length} Merged`,
+                    )}
                   </span>
                 )}
               </div>
@@ -1432,7 +1481,7 @@ function FloatingInspectorContent({
                   type="button"
                   onClick={() => focusEntityInWorkspace(selectedEdge.sourceEntityId, false)}
                   className="truncate transition-colors hover:text-sky-400"
-                  title={`定位到 ${srcName}`}
+                  title={tr(`定位到 ${srcName}`, `Focus ${srcName}`)}
                 >
                   {srcName}
                 </button>
@@ -1441,7 +1490,7 @@ function FloatingInspectorContent({
                   type="button"
                   onClick={() => focusEntityInWorkspace(selectedEdge.targetEntityId, false)}
                   className="truncate transition-colors hover:text-sky-400"
-                  title={`定位到 ${tgtName}`}
+                  title={tr(`定位到 ${tgtName}`, `Focus ${tgtName}`)}
                 >
                   {tgtName}
                 </button>
@@ -1469,7 +1518,7 @@ function FloatingInspectorContent({
               }`}
             >
               {isEdgeHidden ? <Eye className="h-3.5 w-3.5" /> : <EyeOff className="h-3.5 w-3.5" />}
-              <span>{isEdgeHidden ? '恢复显示' : '视图隐藏'}</span>
+              <span>{isEdgeHidden ? tr('恢复显示', 'Show in View') : tr('视图隐藏', 'Hide in View')}</span>
             </button>
 
             {singleRelId !== undefined && !selectedEdge.isRolledUp && (
@@ -1477,10 +1526,10 @@ function FloatingInspectorContent({
                 type="button"
                 onClick={() => reverseRelationDirection(singleRelId)}
                 className={`flex flex-1 items-center justify-center gap-1.5 rounded-lg border px-2.5 py-1.5 text-[11.5px] font-medium transition ${dividerClass} hover:bg-slate-500/10`}
-                title="互换关系起点与终点方向"
+                title={tr('互换关系起点与终点方向', 'Swap source and target direction')}
               >
                 <ArrowLeftRight className="h-3.5 w-3.5" />
-                <span>反转方向</span>
+                <span>{tr('反转方向', 'Reverse')}</span>
               </button>
             )}
           </div>
@@ -1536,7 +1585,11 @@ function FloatingInspectorContent({
                         type="button"
                         onClick={() => toggleEdgeHidden(relId)}
                         className="rounded-md p-1 opacity-70 transition hover:bg-slate-500/15 hover:opacity-100"
-                        title={relHidden ? '在当前视图恢复显示' : '在当前视图隐藏此关系'}
+                        title={
+                          relHidden
+                            ? tr('在当前视图恢复显示', 'Show this relation in current view')
+                            : tr('在当前视图隐藏此关系', 'Hide this relation in current view')
+                        }
                       >
                         {relHidden ? (
                           <Eye className="h-3.5 w-3.5 text-amber-400" />
@@ -1559,9 +1612,9 @@ function FloatingInspectorContent({
                             ? 'bg-rose-500/20 text-rose-400'
                             : 'opacity-60 hover:bg-rose-500/15 hover:text-rose-400 hover:opacity-100'
                         }`}
-                        title="从模型中永久删除此关系"
+                        title={tr('从模型中永久删除此关系', 'Permanently delete this relation from model')}
                       >
-                        {isConfirmingDel ? '确认?' : <Trash2 className="h-3.5 w-3.5" />}
+                        {isConfirmingDel ? tr('确认?', 'Confirm?') : <Trash2 className="h-3.5 w-3.5" />}
                       </button>
                     </div>
                   </div>
@@ -1586,15 +1639,15 @@ function FloatingInspectorContent({
                         }}
                         className={monoFieldInputClass}
                       >
-                        <option value="sync">同步调用 (sync)</option>
-                        <option value="async">异步消息 (async)</option>
-                        <option value="data_rw">数据读写 (data_rw)</option>
-                        <option value="foreign_key">外键 (foreign_key)</option>
-                        <option value="depends">依赖 (depends)</option>
+                        <option value="sync">{tr('同步调用 (sync)', 'Sync Call (sync)')}</option>
+                        <option value="async">{tr('异步消息 (async)', 'Async Event (async)')}</option>
+                        <option value="data_rw">{tr('数据读写 (data_rw)', 'Data R/W (data_rw)')}</option>
+                        <option value="foreign_key">{tr('外键 (foreign_key)', 'Foreign Key (foreign_key)')}</option>
+                        <option value="depends">{tr('依赖 (depends)', 'Depends On (depends)')}</option>
                       </select>
                     </label>
                     <label className="block">
-                      <span className={fieldLabelClass}>通信协议</span>
+                      <span className={fieldLabelClass}>{tr('通信协议', 'Protocol')}</span>
                       <input
                         type="text"
                         value={rel.protocol ?? ''}
@@ -1622,7 +1675,7 @@ function FloatingInspectorContent({
                     if (protocolSuggestions.length === 0) return null;
                     return (
                       <div className="flex flex-wrap items-center gap-1">
-                        <span className={`mr-0.5 text-[10px] ${mutedText}`}>协议：</span>
+                        <span className={`mr-0.5 text-[10px] ${mutedText}`}>{tr('协议：', 'Presets:')}</span>
                         {protocolSuggestions.map((proto) => {
                           const active =
                             (rel.protocol ?? '').toLowerCase() === proto.toLowerCase();
@@ -1660,11 +1713,13 @@ function FloatingInspectorContent({
                     const tgtMembers = tgtRelEnt?.members ?? [];
                     if (srcMembers.length === 0 && tgtMembers.length === 0) return null;
                     const memberLabelFor = (ent: Entity | undefined): string => {
-                      if (ent === undefined) return '成员';
-                      if (ent.kind === 'queue') return '主题';
-                      if (isDataSchemaEntityKind(ent.kind)) return '字段';
-                      return '接口';
+                      if (ent === undefined) return tr('成员', 'Member');
+                      if (ent.kind === 'queue') return tr('主题', 'Topic');
+                      if (isDataSchemaEntityKind(ent.kind)) return tr('字段', 'Field');
+                      return tr('接口', 'Endpoint');
                     };
+                    const srcMemberLabel = memberLabelFor(srcRelEnt);
+                    const tgtMemberLabel = memberLabelFor(tgtRelEnt);
                     return (
                       <div
                         className={`grid gap-2 ${
@@ -1676,7 +1731,7 @@ function FloatingInspectorContent({
                         {srcMembers.length > 0 && (
                           <label className="block">
                             <span className={fieldLabelClass}>
-                              源{memberLabelFor(srcRelEnt)} ({rSrc})
+                              {tr(`源${srcMemberLabel} (${rSrc})`, `Source ${srcMemberLabel} (${rSrc})`)}
                             </span>
                             <select
                               data-testid={`edge-bind-source-member-${rel.id}`}
@@ -1692,7 +1747,9 @@ function FloatingInspectorContent({
                               }}
                               className={monoFieldInputClass}
                             >
-                              <option value="">不限定具体{memberLabelFor(srcRelEnt)}</option>
+                              <option value="">
+                                {tr(`不限定具体${srcMemberLabel}`, `Any ${srcMemberLabel.toLowerCase()}`)}
+                              </option>
                               {srcMembers.map((m) => (
                                 <option key={m.id} value={m.id}>
                                   {m.name}
@@ -1704,7 +1761,7 @@ function FloatingInspectorContent({
                         {tgtMembers.length > 0 && (
                           <label className="block">
                             <span className={fieldLabelClass}>
-                              目标{memberLabelFor(tgtRelEnt)} ({rTgt})
+                              {tr(`目标${tgtMemberLabel} (${rTgt})`, `Target ${tgtMemberLabel} (${rTgt})`)}
                             </span>
                             <select
                               data-testid={`edge-bind-target-member-${rel.id}`}
@@ -1728,7 +1785,9 @@ function FloatingInspectorContent({
                               }}
                               className={monoFieldInputClass}
                             >
-                              <option value="">不限定具体{memberLabelFor(tgtRelEnt)}</option>
+                              <option value="">
+                                {tr(`不限定具体${tgtMemberLabel}`, `Any ${tgtMemberLabel.toLowerCase()}`)}
+                              </option>
                               {tgtMembers.map((m) => (
                                 <option key={m.id} value={m.id}>
                                   {m.name}
@@ -1743,11 +1802,11 @@ function FloatingInspectorContent({
 
                   <div className="grid grid-cols-2 gap-2.5">
                     <label className="block">
-                      <span className={fieldLabelClass}>调用标签</span>
+                      <span className={fieldLabelClass}>{tr('调用标签', 'Call Label')}</span>
                       <input
                         type="text"
                         value={rel.label ?? ''}
-                        placeholder="动作描述"
+                        placeholder={tr('动作描述', 'Action label')}
                         onChange={(e) =>
                           updateRelation(rel.id, (prev) => {
                             const next = { ...prev };
@@ -1761,7 +1820,7 @@ function FloatingInspectorContent({
                     </label>
                     {rel.kind === 'foreign_key' ? (
                       <label className="block">
-                        <span className={fieldLabelClass}>基数关系</span>
+                        <span className={fieldLabelClass}>{tr('基数关系', 'Cardinality')}</span>
                         <select
                           value={rel.cardinality ?? 'N:1'}
                           onChange={(e) => {
@@ -1784,7 +1843,7 @@ function FloatingInspectorContent({
                       </label>
                     ) : (
                       <label className="block">
-                        <span className={fieldLabelClass}>超时 (ms)</span>
+                        <span className={fieldLabelClass}>{tr('超时 (ms)', 'Timeout (ms)')}</span>
                         <input
                           type="number"
                           value={rel.timeoutMs ?? ''}
@@ -1809,11 +1868,11 @@ function FloatingInspectorContent({
                   </div>
 
                   <label className="block">
-                    <span className={fieldLabelClass}>关系说明</span>
+                    <span className={fieldLabelClass}>{tr('关系说明', 'Description')}</span>
                     <input
                       type="text"
                       value={rel.description ?? ''}
-                      placeholder="补充交互目的、数据流向或异常处理约定…"
+                      placeholder={tr('补充交互目的、数据流向或异常处理约定…', 'Describe purpose, data flow, or error handling…')}
                       onChange={(e) =>
                         updateRelation(rel.id, (prev) => {
                           const next = { ...prev };
@@ -1837,7 +1896,7 @@ function FloatingInspectorContent({
                           return next;
                         })
                       }
-                      label="幂等可重试"
+                      label={tr('幂等可重试', 'Idempotent / Retryable')}
                       isDark={isDark}
                     />
                   )}
@@ -1845,7 +1904,7 @@ function FloatingInspectorContent({
                   {allFlows.length > 0 && (
                     <div className={`border-t pt-2.5 ${dividerClass}`}>
                       <div className={`mb-1.5 text-[10.5px] font-medium ${mutedText}`}>
-                        编排到业务链路
+                        {tr('编排到业务链路', 'Add to Business Flow')}
                       </div>
                       {linkedSteps.length > 0 && (
                         <div className="mb-2 flex flex-wrap gap-1">
@@ -1861,7 +1920,7 @@ function FloatingInspectorContent({
                                 type="button"
                                 onClick={() => removeStepFromFlow(st.flowId, rel.id, st.order)}
                                 className="hover:text-rose-400"
-                                title="从该链路移除此步骤"
+                                title={tr('从该链路移除此步骤', 'Remove step from flow')}
                               >
                                 ×
                               </button>
@@ -1897,7 +1956,7 @@ function FloatingInspectorContent({
                             }))
                           }
                           className={`w-12 rounded-lg border px-1.5 py-1 text-center font-mono text-[11px] outline-none ${inputClass}`}
-                          title="步骤序号"
+                          title={tr('步骤序号', 'Step order')}
                         />
                         <button
                           type="button"
@@ -1911,9 +1970,9 @@ function FloatingInspectorContent({
                             });
                           }}
                           className="shrink-0 rounded-lg border border-sky-500/40 bg-sky-500/15 px-2.5 py-1 text-[11px] font-medium text-sky-400 transition hover:bg-sky-500/25"
-                          title="将此关系追加至所选业务链路"
+                          title={tr('将此关系追加至所选业务链路', 'Append this relation to selected flow')}
                         >
-                          加入
+                          {tr('加入', 'Add')}
                         </button>
                       </div>
                     </div>
@@ -1934,8 +1993,8 @@ function FloatingInspectorContent({
   const isLocked = lockedEntityIds.includes(selectedEntity.id);
   const isEgoFocused = egoFocus?.entityId === selectedEntity.id;
   const isImpactActive = impactFocus?.entityId === selectedEntity.id;
-  const structureMeta = structureTabMeta(selectedEntity, childEntities.length);
-  const parentCfg = allowedParentConfigForKind(selectedEntity.kind);
+  const structureMeta = structureTabMeta(selectedEntity, childEntities.length, locale);
+  const parentCfg = allowedParentConfigForKind(selectedEntity.kind, locale);
 
   const relationsBadgeCount =
     participatingFlows.length +
@@ -1958,19 +2017,19 @@ function FloatingInspectorContent({
 
   const drillActionLabel =
     selectedEntity.kind === 'database'
-      ? 'ER 数据模型视图'
+      ? tr('ER 数据模型视图', 'ER Data Model View')
       : selectedEntity.kind === 'cache'
-        ? '缓存 Key-Space 视图'
+        ? tr('缓存 Key-Space 视图', 'Cache Key-Space View')
         : selectedEntity.kind === 'queue'
-          ? '事件契约视图'
+          ? tr('事件契约视图', 'Event Schema View')
           : selectedEntity.kind === 'service' || selectedEntity.kind === 'gateway'
-            ? '内部组件视图 (L3)'
-            : '域架构视图 (L2)';
+            ? tr('内部组件视图 (L3)', 'Internal Component View (L3)')
+            : tr('域架构视图 (L2)', 'Domain Architecture View (L2)');
 
   const handleCreateDrillView = (): void => {
     if (selectedEntity.kind === 'database') {
       createView({
-        name: `${selectedEntity.name} · ER 模型`,
+        name: tr(`${selectedEntity.name} · ER 模型`, `${selectedEntity.name} · ER Model`),
         kind: 'er',
         dataModelKind: 'relational',
         rootEntityId: selectedEntity.id,
@@ -1984,7 +2043,7 @@ function FloatingInspectorContent({
       });
     } else if (selectedEntity.kind === 'queue') {
       createView({
-        name: `${selectedEntity.name} · Event 契约`,
+        name: tr(`${selectedEntity.name} · Event 契约`, `${selectedEntity.name} · Event Schema`),
         kind: 'er',
         dataModelKind: 'event',
         rootEntityId: selectedEntity.id,
@@ -2095,7 +2154,7 @@ function FloatingInspectorContent({
                       return updated;
                     }),
                   }),
-                  `更新成员 ${trimmedName}`,
+                  tr(`更新成员 ${trimmedName}`, `Update member ${trimmedName}`),
                 );
                 setEditingMemberId(null);
               };
@@ -2111,7 +2170,11 @@ function FloatingInspectorContent({
                       <div className="grid grid-cols-12 gap-2">
                         <label className={isTopic ? 'col-span-6 block' : 'col-span-7 block'}>
                           <span className={fieldLabelClass}>
-                            {isEndpoint ? '接口名称 / 路径' : isTopic ? '主题名称' : '字段 / 列名'}
+                            {isEndpoint
+                              ? tr('接口名称 / 路径', 'Endpoint Name / Path')
+                              : isTopic
+                                ? tr('主题名称', 'Topic Name')
+                                : tr('字段 / 列名', 'Field / Column Name')}
                           </span>
                           <input
                             type="text"
@@ -2132,7 +2195,11 @@ function FloatingInspectorContent({
                         </label>
                         <label className={isTopic ? 'col-span-4 block' : 'col-span-5 block'}>
                           <span className={fieldLabelClass}>
-                            {isEndpoint ? '请求 / 协议类型' : isTopic ? '载荷 Schema' : '数据类型'}
+                            {isEndpoint
+                              ? tr('请求 / 协议类型', 'Request / Protocol Type')
+                              : isTopic
+                                ? tr('载荷 Schema', 'Payload Schema')
+                                : tr('数据类型', 'Data Type')}
                           </span>
                           <input
                             type="text"
@@ -2144,7 +2211,7 @@ function FloatingInspectorContent({
                         </label>
                         {isTopic && (
                           <label className="col-span-2 block">
-                            <span className={fieldLabelClass}>分区</span>
+                            <span className={fieldLabelClass}>{tr('分区', 'Parts')}</span>
                             <input
                               type="number"
                               min={1}
@@ -2161,7 +2228,9 @@ function FloatingInspectorContent({
                       {isColumn && (
                         <>
                           <div>
-                            <span className={fieldLabelClass}>字段约束与敏感标记</span>
+                            <span className={fieldLabelClass}>
+                              {tr('字段约束与敏感标记', 'Constraints & Sensitivity')}
+                            </span>
                             <div className="mt-1.5 flex flex-wrap gap-1.5">
                               {ALL_COLUMN_CONSTRAINTS.map((c) => {
                                 const active = editMemberConstraints.includes(c);
@@ -2195,17 +2264,17 @@ function FloatingInspectorContent({
                                     : `${dividerClass} opacity-55 hover:opacity-100`
                                 }`}
                               >
-                                PII 敏感
+                                {tr('PII 敏感', 'PII')}
                               </button>
                             </div>
                           </div>
                           <label className="block">
-                            <span className={fieldLabelClass}>默认值</span>
+                            <span className={fieldLabelClass}>{tr('默认值', 'Default Value')}</span>
                             <input
                               type="text"
                               value={editMemberDefaultValue}
                               onChange={(e) => setEditMemberDefaultValue(e.target.value)}
-                              placeholder="如 now() / 'ACTIVE' / 0"
+                              placeholder={tr("如 now() / 'ACTIVE' / 0", "e.g. now() / 'ACTIVE' / 0")}
                               className={monoFieldInputClass}
                             />
                           </label>
@@ -2216,12 +2285,14 @@ function FloatingInspectorContent({
                       {isCallable && (
                         <>
                           <label className="block">
-                            <span className={fieldLabelClass}>契约文件引用 (可选)</span>
+                            <span className={fieldLabelClass}>
+                              {tr('契约文件引用 (可选)', 'Contract Ref (Optional)')}
+                            </span>
                             <input
                               type="text"
                               value={editMemberContractRef}
                               onChange={(e) => setEditMemberContractRef(e.target.value)}
-                              placeholder="如 proto/order.proto#CreateOrder"
+                              placeholder={tr('如 proto/order.proto#CreateOrder', 'e.g. proto/order.proto#CreateOrder')}
                               className={monoFieldInputClass}
                             />
                           </label>
@@ -2236,7 +2307,9 @@ function FloatingInspectorContent({
                                   : `${dividerClass} ${mutedText} hover:opacity-100`
                               }`}
                             >
-                              {isEndpoint ? '✓ 幂等接口' : '✓ 幂等消费'}
+                              {isEndpoint
+                                ? tr('✓ 幂等接口', '✓ Idempotent')
+                                : tr('✓ 幂等消费', '✓ Idempotent')}
                             </button>
                             <button
                               type="button"
@@ -2247,7 +2320,7 @@ function FloatingInspectorContent({
                                   : `${dividerClass} ${mutedText} hover:opacity-100`
                               }`}
                             >
-                              含敏感数据 (PII)
+                              {tr('含敏感数据 (PII)', 'Contains PII')}
                             </button>
                           </div>
 
@@ -2265,14 +2338,24 @@ function FloatingInspectorContent({
                               )}
                               <span>
                                 {isEndpoint
-                                  ? `请求 / 响应载荷字段 (${editMemberReqFields.length} / ${editMemberResFields.length})`
-                                  : `消息体载荷字段 (${editMemberReqFields.length})`}
+                                  ? tr(
+                                      `请求 / 响应载荷字段 (${editMemberReqFields.length} / ${editMemberResFields.length})`,
+                                      `Request / Response Fields (${editMemberReqFields.length} / ${editMemberResFields.length})`,
+                                    )
+                                  : tr(
+                                      `消息体载荷字段 (${editMemberReqFields.length})`,
+                                      `Payload Fields (${editMemberReqFields.length})`,
+                                    )}
                               </span>
                             </button>
                             {showContractFieldsInEdit && (
                               <div className="mt-2 space-y-2">
                                 <ContractFieldsEditor
-                                  title={isEndpoint ? '请求参数 (Request)' : '消息体字段 (Payload)'}
+                                  title={
+                                    isEndpoint
+                                      ? tr('请求参数 (Request)', 'Request Fields')
+                                      : tr('消息体字段 (Payload)', 'Payload Fields')
+                                  }
                                   fields={editMemberReqFields}
                                   onChange={setEditMemberReqFields}
                                   inputClass={inputClass}
@@ -2281,7 +2364,7 @@ function FloatingInspectorContent({
                                 />
                                 {isEndpoint && (
                                   <ContractFieldsEditor
-                                    title="响应结构 (Response)"
+                                    title={tr('响应结构 (Response)', 'Response Fields')}
                                     fields={editMemberResFields}
                                     onChange={setEditMemberResFields}
                                     inputClass={inputClass}
@@ -2298,7 +2381,11 @@ function FloatingInspectorContent({
                       {/* 通用：说明/注释 */}
                       <label className="block">
                         <span className={fieldLabelClass}>
-                          {isColumn ? '字段注释' : isTopic ? '主题说明' : '接口说明'}
+                          {isColumn
+                            ? tr('字段注释', 'Column Comment')
+                            : isTopic
+                              ? tr('主题说明', 'Topic Description')
+                              : tr('接口说明', 'Endpoint Description')}
                         </span>
                         <input
                           type="text"
@@ -2306,8 +2393,8 @@ function FloatingInspectorContent({
                           onChange={(e) => setEditMemberDescription(e.target.value)}
                           placeholder={
                             isColumn
-                              ? '字段含义、取值枚举或业务口径…'
-                              : '简要描述用途、触发时机或边界约束…'
+                              ? tr('字段含义、取值枚举或业务口径…', 'Meaning, enum values, or business rules…')
+                              : tr('简要描述用途、触发时机或边界约束…', 'Briefly describe purpose, trigger, or constraints…')
                           }
                           className={fieldInputClass}
                         />
@@ -2319,7 +2406,7 @@ function FloatingInspectorContent({
                           onClick={() => setEditingMemberId(null)}
                           className="rounded-lg px-2.5 py-1 text-[11px] opacity-70 hover:bg-slate-500/15 hover:opacity-100"
                         >
-                          取消
+                          {tr('取消', 'Cancel')}
                         </button>
                         <button
                           type="button"
@@ -2327,7 +2414,7 @@ function FloatingInspectorContent({
                           onClick={commitMemberEdit}
                           className="rounded-lg bg-sky-500/20 px-3 py-1 text-[11px] font-medium text-sky-400 hover:bg-sky-500/30 disabled:opacity-40"
                         >
-                          保存修改
+                          {tr('保存修改', 'Save')}
                         </button>
                       </div>
                     </div>
@@ -2373,12 +2460,12 @@ function FloatingInspectorContent({
                             )}
                             {isTopic && member.partitions !== undefined && (
                               <span className="rounded border border-teal-500/30 bg-teal-500/15 px-1.5 py-0.5 font-mono text-[9.5px] text-teal-400">
-                                {member.partitions} 分区
+                                {tr(`${member.partitions} 分区`, `${member.partitions} parts`)}
                               </span>
                             )}
                             {isCallable && member.idempotent === true && (
                               <span className="rounded border border-emerald-500/30 bg-emerald-500/15 px-1.5 py-0.5 text-[9.5px] font-medium text-emerald-400">
-                                幂等
+                                {tr('幂等', 'Idempotent')}
                               </span>
                             )}
                             {(member.constraints ?? []).map((c) => (
@@ -2395,7 +2482,7 @@ function FloatingInspectorContent({
                               member.defaultValue !== undefined &&
                               member.defaultValue !== '' && (
                                 <span className={`font-mono text-[10px] ${mutedText}`}>
-                                  默认 {member.defaultValue}
+                                  {tr(`默认 ${member.defaultValue}`, `default ${member.defaultValue}`)}
                                 </span>
                               )}
                             {member.sensitive && (
@@ -2430,12 +2517,23 @@ function FloatingInspectorContent({
                                 )}
                                 {(member.requestFields?.length ?? 0) > 0 && (
                                   <span className={`rounded bg-slate-500/15 px-1.5 py-0.5 ${mutedText}`}>
-                                    {isEndpoint ? '入参' : '载荷'} {member.requestFields?.length} 字段
+                                    {isEndpoint
+                                      ? tr(
+                                          `入参 ${member.requestFields?.length} 字段`,
+                                          `Req ${member.requestFields?.length} fields`,
+                                        )
+                                      : tr(
+                                          `载荷 ${member.requestFields?.length} 字段`,
+                                          `Payload ${member.requestFields?.length} fields`,
+                                        )}
                                   </span>
                                 )}
                                 {isEndpoint && (member.responseFields?.length ?? 0) > 0 && (
                                   <span className={`rounded bg-slate-500/15 px-1.5 py-0.5 ${mutedText}`}>
-                                    响应 {member.responseFields?.length} 字段
+                                    {tr(
+                                      `响应 ${member.responseFields?.length} 字段`,
+                                      `Res ${member.responseFields?.length} fields`,
+                                    )}
                                   </span>
                                 )}
                               </div>
@@ -2459,12 +2557,22 @@ function FloatingInspectorContent({
                               }`}
                               title={
                                 epStats.boundFlow !== undefined
-                                  ? `打开已绑定的接口时序图：${epStats.boundFlow.name}`
-                                  : `基于模型拓扑为 ${member.name} 自动生成时序图`
+                                  ? tr(
+                                      `打开已绑定的接口时序图：${epStats.boundFlow.name}`,
+                                      `Open bound sequence diagram: ${epStats.boundFlow.name}`,
+                                    )
+                                  : tr(
+                                      `基于模型拓扑为 ${member.name} 自动生成时序图`,
+                                      `Auto-generate sequence diagram for ${member.name}`,
+                                    )
                               }
                             >
                               <GitCommitHorizontal className="h-3 w-3" />
-                              <span>{epStats.boundFlow !== undefined ? '时序' : '生成时序'}</span>
+                              <span>
+                                {epStats.boundFlow !== undefined
+                                  ? tr('时序', 'Seq')
+                                  : tr('生成时序', 'Gen Seq')}
+                              </span>
                             </button>
                           )}
                           <button
@@ -2472,7 +2580,7 @@ function FloatingInspectorContent({
                             data-testid={`inspector-edit-member-${member.id}`}
                             onClick={() => beginEditMember(member)}
                             className="rounded-md p-1 opacity-55 transition hover:bg-sky-500/15 hover:text-sky-400 hover:opacity-100"
-                            title="编辑详细属性"
+                            title={tr('编辑详细属性', 'Edit details')}
                           >
                             <Pencil className="h-3.5 w-3.5" />
                           </button>
@@ -2485,11 +2593,11 @@ function FloatingInspectorContent({
                                   ...prev,
                                   members: (prev.members ?? []).filter((m) => m.id !== member.id),
                                 }),
-                                `删除成员 ${member.name}`,
+                                tr(`删除成员 ${member.name}`, `Delete member ${member.name}`),
                               )
                             }
                             className="rounded-md p-1 opacity-50 transition hover:bg-rose-500/15 hover:text-rose-400 hover:opacity-100"
-                            title="删除"
+                            title={tr('删除', 'Delete')}
                           >
                             <Trash2 className="h-3.5 w-3.5" />
                           </button>
@@ -2506,17 +2614,26 @@ function FloatingInspectorContent({
                           >
                             {epStats.upstreamRelations.length > 0 && (
                               <span className="rounded bg-slate-500/15 px-1.5 py-0.5">
-                                ← {epStats.upstreamRelations.length} 调用方
+                                {tr(
+                                  `← ${epStats.upstreamRelations.length} 调用方`,
+                                  `← ${epStats.upstreamRelations.length} callers`,
+                                )}
                               </span>
                             )}
                             {epStats.downstreamRelations.length > 0 && (
                               <span className="rounded bg-slate-500/15 px-1.5 py-0.5">
-                                → {epStats.downstreamRelations.length} 下游
+                                {tr(
+                                  `→ ${epStats.downstreamRelations.length} 下游`,
+                                  `→ ${epStats.downstreamRelations.length} downstream`,
+                                )}
                               </span>
                             )}
                             {epStats.upstreamFlowIds.length > 0 && (
                               <span className="rounded bg-sky-500/10 px-1.5 py-0.5 text-sky-400">
-                                {epStats.upstreamFlowIds.length} 链路引用
+                                {tr(
+                                  `${epStats.upstreamFlowIds.length} 链路引用`,
+                                  `${epStats.upstreamFlowIds.length} flow refs`,
+                                )}
                               </span>
                             )}
                           </div>
@@ -2532,7 +2649,7 @@ function FloatingInspectorContent({
         {/* 按成员类型定制的快速新增栏 */}
         <div className={`space-y-2 rounded-xl border p-3 ${cardSurface}`}>
           <div className={`text-[11px] font-semibold ${mutedText}`}>
-            快速新增{structureMeta.label}
+            {structureMeta.quickAddTitle}
           </div>
           <div className="flex gap-1.5">
             <input
@@ -2565,7 +2682,7 @@ function FloatingInspectorContent({
               <input
                 type="number"
                 min={1}
-                placeholder="分区"
+                placeholder={tr('分区', 'Parts')}
                 value={newMemberPartitions}
                 onChange={(e) => setNewMemberPartitions(e.target.value)}
                 onKeyDown={(e) => {
@@ -2575,7 +2692,7 @@ function FloatingInspectorContent({
                   }
                 }}
                 className={`w-14 rounded-lg border px-1.5 py-1.5 text-center font-mono text-[11.5px] outline-none ${inputClass}`}
-                title="分区数（可选）"
+                title={tr('分区数（可选）', 'Partitions (optional)')}
               />
             )}
             <button
@@ -2583,7 +2700,7 @@ function FloatingInspectorContent({
               disabled={newMemberName.trim() === ''}
               onClick={() => handleAddMember(entity)}
               className="flex shrink-0 items-center justify-center rounded-lg border border-sky-500/40 bg-sky-500/15 px-2.5 text-sky-400 transition hover:bg-sky-500/25 disabled:cursor-not-allowed disabled:opacity-40"
-              title={`新增${structureMeta.label}`}
+              title={structureMeta.addButtonTitle}
             >
               <Plus className="h-4 w-4" />
             </button>
@@ -2601,14 +2718,14 @@ function FloatingInspectorContent({
                     : `${dividerClass} ${mutedText} hover:opacity-100`
                 }`}
               >
-                {newMemberIdempotent ? '✓ 幂等接口' : '+ 标记为幂等'}
+                {newMemberIdempotent ? tr('✓ 幂等接口', '✓ Idempotent') : tr('+ 标记为幂等', '+ Idempotent')}
               </button>
             </div>
           )}
 
           {memberKind === 'column' && (
             <div className="flex flex-wrap items-center gap-1.5">
-              <span className={`text-[10px] ${mutedText}`}>约束：</span>
+              <span className={`text-[10px] ${mutedText}`}>{tr('约束：', 'Constraints:')}</span>
               {ALL_COLUMN_CONSTRAINTS.map((c) => {
                 const active = newMemberConstraints.includes(c);
                 return (
@@ -2643,7 +2760,11 @@ function FloatingInspectorContent({
       const pkCols = (child.members ?? [])
         .filter((m) => m.constraints?.includes('PK'))
         .map((m) => m.name);
-      return `${colCount} 字段${pkCols.length > 0 ? ` · PK: ${pkCols.join(', ')}` : ''}`;
+      const pkSuffix = pkCols.length > 0 ? ` · PK: ${pkCols.join(', ')}` : '';
+      return tr(
+        `${colCount} 字段${pkSuffix}`,
+        `${colCount} ${colCount === 1 ? 'column' : 'columns'}${pkSuffix}`,
+      );
     }
     if (child.kind === 'cache_key') {
       const parts: string[] = [];
@@ -2652,7 +2773,7 @@ function FloatingInspectorContent({
       if (child.spec?.keyPattern !== undefined && child.spec.keyPattern !== '') {
         parts.push(child.spec.keyPattern);
       }
-      return parts.length > 0 ? parts.join(' · ') : '缓存键空间';
+      return parts.length > 0 ? parts.join(' · ') : tr('缓存键空间', 'Cache Key');
     }
     if (child.kind === 'event_schema') {
       const parts: string[] = [];
@@ -2660,10 +2781,11 @@ function FloatingInspectorContent({
       if (child.spec?.topicName !== undefined && child.spec.topicName !== '') {
         parts.push(child.spec.topicName);
       }
-      return parts.length > 0 ? parts.join(' · ') : '事件契约';
+      return parts.length > 0 ? parts.join(' · ') : tr('事件契约', 'Event Schema');
     }
     const techPreview = (child.tech ?? []).slice(0, 2).join(', ');
-    return `${ENTITY_KIND_LABELS[child.kind]}${techPreview !== '' ? ` · ${techPreview}` : ''}`;
+    const kindPair = ENTITY_KIND_LABELS[child.kind];
+    return `${trLocale(locale, kindPair.zh, kindPair.en)}${techPreview !== '' ? ` · ${techPreview}` : ''}`;
   };
 
   return (
@@ -2690,7 +2812,11 @@ function FloatingInspectorContent({
                   color: accent,
                 }}
               >
-                {isEn ? ENTITY_KIND_LABELS_EN[selectedEntity.kind] : ENTITY_KIND_LABELS[selectedEntity.kind]}
+                {trLocale(
+                  locale,
+                  ENTITY_KIND_LABELS[selectedEntity.kind].zh,
+                  ENTITY_KIND_LABELS[selectedEntity.kind].en,
+                )}
               </span>
               <button
                 type="button"
@@ -2934,7 +3060,7 @@ function FloatingInspectorContent({
                       updateEntity(
                         selectedEntity.id,
                         (prev) => ({ ...prev, name: raw }),
-                        `重命名实体 ${selectedEntity.id}`,
+                        tr(`重命名实体 ${selectedEntity.id}`, `Rename entity ${selectedEntity.id}`),
                       );
                     }
                   }}
@@ -2951,7 +3077,7 @@ function FloatingInspectorContent({
                 />
                 {entityNameDraft.trim() === '' && (
                   <span className="mt-1 block text-[10.5px] text-amber-400">
-                    名称不能为空（失焦将自动恢复原名）
+                    {tr('名称不能为空（失焦将自动恢复原名）', 'Name cannot be empty (reverts on blur)')}
                   </span>
                 )}
               </label>
@@ -2961,7 +3087,7 @@ function FloatingInspectorContent({
                 <textarea
                   rows={2}
                   value={selectedEntity.summary ?? ''}
-                  placeholder="简要描述职责定位、核心能力或边界约定…"
+                  placeholder={tr('简要描述职责定位、核心能力或边界约定…', 'Briefly describe responsibilities, capabilities, or boundaries…')}
                   onChange={(e) =>
                     updateEntity(selectedEntity.id, (prev) => ({
                       ...prev,
@@ -2979,7 +3105,7 @@ function FloatingInspectorContent({
                   <input
                     type="text"
                     value={selectedEntity.spec?.vendor ?? ''}
-                    placeholder="Stripe / 微信支付 / AWS S3"
+                    placeholder={tr('Stripe / 微信支付 / AWS S3', 'Stripe / PayPal / AWS S3')}
                     onChange={(e) =>
                       updateEntity(selectedEntity.id, (prev) => {
                         if (prev.kind !== 'external') return prev;
@@ -3009,7 +3135,7 @@ function FloatingInspectorContent({
                       }}
                       className={fieldInputClass}
                     >
-                      <option value="">未归属</option>
+                      <option value="">{tr('未归属', 'Unassigned')}</option>
                       {parentCandidates.map((p) => (
                         <option key={p.id} value={p.id}>
                           {p.name}
@@ -3080,7 +3206,7 @@ function FloatingInspectorContent({
                                 setEditingTechDraft(tag);
                               }}
                               className="min-w-0 cursor-text truncate text-left hover:text-sky-400"
-                              title={`${tag}（点击编辑）`}
+                              title={tr(`${tag}（点击编辑）`, `${tag} (click to edit)`)}
                             >
                               {tag}
                             </button>
@@ -3088,7 +3214,7 @@ function FloatingInspectorContent({
                               type="button"
                               onClick={() => removeTechToken(selectedEntity, idx)}
                               className="shrink-0 rounded opacity-55 transition hover:text-rose-400 hover:opacity-100"
-                              title={`移除 ${tag}`}
+                              title={tr(`移除 ${tag}`, `Remove ${tag}`)}
                             >
                               <X className="h-2.5 w-2.5" />
                             </button>
@@ -3102,7 +3228,7 @@ function FloatingInspectorContent({
                       type="text"
                       maxLength={40}
                       value={techInput}
-                      placeholder="输入技术栈后回车添加…"
+                      placeholder={tr('输入技术栈后回车添加…', 'Type a tech tag and press Enter…')}
                       onChange={(e) => setTechInput(e.target.value)}
                       onBlur={() => {
                         if (techInput.trim() !== '') {
@@ -3131,7 +3257,7 @@ function FloatingInspectorContent({
                         onClick={() => commitTechTokens(selectedEntity, techInput)}
                         className="shrink-0 rounded-lg border border-sky-500/40 bg-sky-500/15 px-2.5 text-[11px] font-medium text-sky-400 hover:bg-sky-500/25"
                       >
-                        添加
+                        {tr('添加', 'Add')}
                       </button>
                     )}
                   </div>
@@ -3147,7 +3273,7 @@ function FloatingInspectorContent({
                     if (suggestions.length === 0) return null;
                     return (
                       <div className="mt-2 flex flex-wrap items-center gap-1">
-                        <span className={`mr-0.5 text-[10px] ${mutedText}`}>常用：</span>
+                        <span className={`mr-0.5 text-[10px] ${mutedText}`}>{tr('常用：', 'Presets:')}</span>
                         {suggestions.map((preset) => (
                           <button
                             key={preset}
@@ -3159,7 +3285,7 @@ function FloatingInspectorContent({
                                 ? 'border-white/15 bg-white/5 text-slate-400 hover:border-sky-500/50 hover:bg-sky-500/10 hover:text-sky-300'
                                 : 'border-slate-300 bg-slate-100/70 text-slate-600 hover:border-sky-500/50 hover:bg-sky-50 hover:text-sky-600'
                             }`}
-                            title={`一键添加技术栈标签 ${preset}`}
+                            title={tr(`一键添加技术栈标签 ${preset}`, `Add tech tag ${preset}`)}
                           >
                             + {preset}
                           </button>
@@ -3174,12 +3300,14 @@ function FloatingInspectorContent({
             {/* 逻辑设计规格卡片（仅数据表/缓存键/事件契约/L3 模块显示） */}
             {(() => {
               const specNode = renderLogicalSpecForm(selectedEntity);
-              const specTitle = LOGICAL_SPEC_SECTION_TITLES[selectedEntity.kind];
-              if (specNode === null || specTitle === undefined) return null;
+              const specTitlePair = LOGICAL_SPEC_SECTION_TITLES[selectedEntity.kind];
+              if (specNode === null || specTitlePair === undefined) return null;
               return (
                 <section className={`space-y-3 rounded-xl border p-3.5 ${cardSurface}`}>
                   <div className="flex items-center justify-between">
-                    <span className={`text-[11px] font-semibold ${mutedText}`}>{specTitle}</span>
+                    <span className={`text-[11px] font-semibold ${mutedText}`}>
+                      {trLocale(locale, specTitlePair.zh, specTitlePair.en)}
+                    </span>
                   </div>
                   {specNode}
                 </section>
@@ -3198,7 +3326,7 @@ function FloatingInspectorContent({
                   className="inline-flex items-center gap-1 rounded-md border border-sky-500/35 bg-sky-500/10 px-2 py-0.5 text-[10.5px] font-medium text-sky-400 transition hover:bg-sky-500/20"
                 >
                   <Plus className="h-3 w-3" />
-                  <span>{addingLink ? '收起' : '添加'}</span>
+                  <span>{addingLink ? tr('收起', 'Hide') : tr('添加', 'Add')}</span>
                 </button>
               </div>
 
@@ -3246,7 +3374,7 @@ function FloatingInspectorContent({
                           })
                         }
                         className="shrink-0 rounded p-0.5 opacity-50 hover:text-rose-400 hover:opacity-100"
-                        title="移除链接"
+                        title={tr('移除链接', 'Remove link')}
                       >
                         <X className="h-3 w-3" />
                       </button>
@@ -3262,7 +3390,7 @@ function FloatingInspectorContent({
                       type="text"
                       value={newLinkLabel}
                       onChange={(e) => setNewLinkLabel(e.target.value)}
-                      placeholder="名称，如 Swagger"
+                      placeholder={tr('名称，如 Swagger', 'Label, e.g. Swagger')}
                       className={`col-span-2 rounded-lg border px-2 py-1 text-[11px] outline-none ${inputClass}`}
                     />
                     <input
@@ -3286,7 +3414,7 @@ function FloatingInspectorContent({
                       onClick={() => handleAddExternalLink(selectedEntity)}
                       className="rounded-md bg-sky-500/20 px-2.5 py-1 text-[10.5px] font-medium text-sky-400 hover:bg-sky-500/30 disabled:opacity-40"
                     >
-                      确认添加
+                      {tr('确认添加', 'Confirm')}
                     </button>
                   </div>
                 </div>
@@ -3391,14 +3519,14 @@ function FloatingInspectorContent({
                       }
                     }}
                     className="flex items-center gap-1 rounded-md px-2 py-0.5 text-[10.5px] opacity-80 transition hover:bg-slate-500/20 hover:opacity-100"
-                    title="复制 PR 评审用 Markdown 报告"
+                    title={tr('复制 PR 评审用 Markdown 报告', 'Copy Markdown report for PR review')}
                   >
                     {impactCopied ? (
                       <Check className="h-3 w-3 text-emerald-400" />
                     ) : (
                       <Copy className="h-3 w-3" />
                     )}
-                    <span>{impactCopied ? '已复制' : '复制报告'}</span>
+                    <span>{impactCopied ? tr('已复制', 'Copied') : tr('复制报告', 'Copy Report')}</span>
                   </button>
                 </div>
 
@@ -3411,21 +3539,55 @@ function FloatingInspectorContent({
                     }`}
                   >
                     <span className="truncate">
-                      分析源：<strong>{impactReport.target.name}</strong>
+                      {tr('分析源：', 'Source: ')}
+                      <strong>{impactReport.target.name}</strong>
                     </span>
                     <button
                       type="button"
                       onClick={() => focusEntityInWorkspace(impactFocus.entityId, false)}
                       className="shrink-0 rounded bg-rose-500/20 px-2 py-0.5 text-[10px] font-semibold text-rose-400 hover:bg-rose-500/30"
                     >
-                      回到源节点
+                      {tr('回到源节点', 'Back to Source')}
                     </button>
                   </div>
                 )}
 
                 {impactReport.riskReasons.length > 0 && (
                   <div className={`text-[11px] leading-relaxed ${mutedText}`}>
-                    {impactReport.riskReasons.join(' · ')}
+                    {locale === 'en'
+                      ? (() => {
+                          const p0Count = impactReport.impactedFlows.filter(
+                            (f) => f.criticality === 'P0',
+                          ).length;
+                          const reasons: string[] = [];
+                          if (p0Count > 0) {
+                            reasons.push(
+                              `Impacts ${p0Count} P0 critical ${p0Count === 1 ? 'flow' : 'flows'}`,
+                            );
+                          }
+                          if (impactReport.target.hasPii) {
+                            reasons.push('Contains sensitive / PII field contracts');
+                          }
+                          if (impactReport.upstream.length >= 3) {
+                            reasons.push(
+                              `${impactReport.upstream.length} upstream direct/indirect callers`,
+                            );
+                          }
+                          if (impactReport.downstream.length >= 3) {
+                            reasons.push(
+                              `Cascades to ${impactReport.downstream.length} downstream components or stores`,
+                            );
+                          }
+                          if (impactReport.impactedAdrs.length > 0) {
+                            reasons.push(
+                              `Linked to ${impactReport.impactedAdrs.length} archived ${impactReport.impactedAdrs.length === 1 ? 'ADR' : 'ADRs'}`,
+                            );
+                          }
+                          return reasons.length > 0
+                            ? reasons.join(' · ')
+                            : impactReport.riskReasons.join(' · ');
+                        })()
+                      : impactReport.riskReasons.join(' · ')}
                   </div>
                 )}
 
@@ -3434,19 +3596,19 @@ function FloatingInspectorContent({
                     <div className="text-[12.5px] font-bold text-amber-400">
                       {impactReport.upstream.length}
                     </div>
-                    <div className="text-[9.5px] opacity-65">上游</div>
+                    <div className="text-[9.5px] opacity-65">{tr('上游', 'Upstream')}</div>
                   </div>
                   <div className={`rounded-lg border py-1.5 ${dividerClass}`}>
                     <div className="text-[12.5px] font-bold text-sky-400">
                       {impactReport.downstream.length}
                     </div>
-                    <div className="text-[9.5px] opacity-65">下游</div>
+                    <div className="text-[9.5px] opacity-65">{tr('下游', 'Downstream')}</div>
                   </div>
                   <div className={`rounded-lg border py-1.5 ${dividerClass}`}>
                     <div className="text-[12.5px] font-bold text-violet-400">
                       {impactReport.impactedFlows.length}
                     </div>
-                    <div className="text-[9.5px] opacity-65">链路</div>
+                    <div className="text-[9.5px] opacity-65">{tr('链路', 'Flows')}</div>
                   </div>
                   <div className={`rounded-lg border py-1.5 ${dividerClass}`}>
                     <div className="text-[12.5px] font-bold text-emerald-400">
@@ -3459,7 +3621,7 @@ function FloatingInspectorContent({
                 {impactReport.upstream.length > 0 && (
                   <div className="space-y-1">
                     <div className={`text-[10.5px] font-medium ${mutedText}`}>
-                      受影响上游 ({impactReport.upstream.length})
+                      {tr('受影响上游', 'Impacted Upstream')} ({impactReport.upstream.length})
                     </div>
                     <div className="scroll-stable max-h-32 space-y-1 overflow-y-auto">
                       {impactReport.upstream.map((item) => (
@@ -3471,7 +3633,7 @@ function FloatingInspectorContent({
                         >
                           <span className="truncate font-medium">{item.name}</span>
                           <span className="shrink-0 font-mono text-[10px] text-amber-400">
-                            {item.hop}跳
+                            {tr(`${item.hop}跳`, `${item.hop} ${item.hop === 1 ? 'hop' : 'hops'}`)}
                           </span>
                         </button>
                       ))}
@@ -3482,7 +3644,7 @@ function FloatingInspectorContent({
                 {impactReport.downstream.length > 0 && (
                   <div className="space-y-1">
                     <div className={`text-[10.5px] font-medium ${mutedText}`}>
-                      受影响下游 ({impactReport.downstream.length})
+                      {tr('受影响下游', 'Impacted Downstream')} ({impactReport.downstream.length})
                     </div>
                     <div className="scroll-stable max-h-32 space-y-1 overflow-y-auto">
                       {impactReport.downstream.map((item) => (
@@ -3494,7 +3656,7 @@ function FloatingInspectorContent({
                         >
                           <span className="truncate font-medium">{item.name}</span>
                           <span className="shrink-0 font-mono text-[10px] text-sky-400">
-                            {item.hop}跳
+                            {tr(`${item.hop}跳`, `${item.hop} ${item.hop === 1 ? 'hop' : 'hops'}`)}
                           </span>
                         </button>
                       ))}
@@ -3509,14 +3671,20 @@ function FloatingInspectorContent({
               <div className="flex items-center justify-between">
                 <span className={`text-[11px] font-semibold ${mutedText}`}>{tr('直接拓扑连接', 'Direct Connections')}</span>
                 <span className={`font-mono text-[10.5px] ${mutedText}`}>
-                  入 {directConnections.incoming.length} · 出 {directConnections.outgoing.length}
+                  {tr(
+                    `入 ${directConnections.incoming.length} · 出 ${directConnections.outgoing.length}`,
+                    `In ${directConnections.incoming.length} · Out ${directConnections.outgoing.length}`,
+                  )}
                 </span>
               </div>
 
               {directConnections.incoming.length === 0 &&
               directConnections.outgoing.length === 0 ? (
                 <div className={`text-[11.5px] ${mutedText}`}>
-                  暂未与其他实体建立连线，可在画布拖拽端口连接
+                  {tr(
+                    '暂未与其他实体建立连线，可在画布拖拽端口连接',
+                    'No connections yet. Drag from a node port on the canvas to connect.',
+                  )}
                 </div>
               ) : (
                 <div className="space-y-2.5">
@@ -3524,7 +3692,7 @@ function FloatingInspectorContent({
                     <div className="space-y-1.5">
                       <div className={`flex items-center gap-1 text-[10.5px] ${mutedText}`}>
                         <ArrowDownLeft className="h-3 w-3 text-amber-400" />
-                        <span>上游调用 / 写入</span>
+                        <span>{tr('上游调用 / 写入', 'Upstream Callers / Writers')}</span>
                       </div>
                       <div className="space-y-1">
                         {directConnections.incoming.map((conn) => (
@@ -3556,7 +3724,7 @@ function FloatingInspectorContent({
                     <div className="space-y-1.5">
                       <div className={`flex items-center gap-1 text-[10.5px] ${mutedText}`}>
                         <ArrowUpRight className="h-3 w-3 text-sky-400" />
-                        <span>下游依赖 / 调用</span>
+                        <span>{tr('下游依赖 / 调用', 'Downstream Dependencies / Calls')}</span>
                       </div>
                       <div className="space-y-1">
                         {directConnections.outgoing.map((conn) => (
@@ -3591,11 +3759,13 @@ function FloatingInspectorContent({
             <section className={`space-y-2 rounded-xl border p-3.5 ${cardSurface}`}>
               <div className="flex items-center justify-between">
                 <span className={`text-[11px] font-semibold ${mutedText}`}>
-                  参与的业务链路 ({participatingFlows.length})
+                  {tr('参与的业务链路', 'Participating Flows')} ({participatingFlows.length})
                 </span>
               </div>
               {participatingFlows.length === 0 ? (
-                <div className={`text-[11.5px] ${mutedText}`}>暂未参与任何已定义业务链路</div>
+                <div className={`text-[11.5px] ${mutedText}`}>
+                  {tr('暂未参与任何已定义业务链路', 'Not part of any defined business flow yet')}
+                </div>
               ) : (
                 <div className="space-y-1.5">
                   {participatingFlows.map(({ flow, orders }) => {
@@ -3629,20 +3799,22 @@ function FloatingInspectorContent({
             <section className={`space-y-2 rounded-xl border p-3.5 ${cardSurface}`}>
               <div className="flex items-center justify-between">
                 <span className={`text-[11px] font-semibold ${mutedText}`}>
-                  架构决策 ADR ({linkedAdrs.length})
+                  {tr('架构决策 ADR', 'Architecture Decisions (ADR)')} ({linkedAdrs.length})
                 </span>
                 <button
                   type="button"
                   onClick={() => openAdrEditor('__new__', selectedEntity.id)}
                   className="inline-flex items-center gap-1 rounded-md border border-sky-500/40 bg-sky-500/15 px-2 py-0.5 text-[10.5px] font-medium text-sky-400 transition hover:bg-sky-500/25"
-                  title="新建并关联到当前实体的 ADR"
+                  title={tr('新建并关联到当前实体的 ADR', 'Create and link an ADR to this entity')}
                 >
                   <Plus className="h-3 w-3" />
-                  <span>新建</span>
+                  <span>{tr('新建', 'New')}</span>
                 </button>
               </div>
               {linkedAdrs.length === 0 ? (
-                <div className={`text-[11.5px] ${mutedText}`}>暂无关联的架构决策记录</div>
+                <div className={`text-[11.5px] ${mutedText}`}>
+                  {tr('暂无关联的架构决策记录', 'No linked architecture decisions yet')}
+                </div>
               ) : (
                 <div className="space-y-2">
                   {linkedAdrs.map((adr) => (
@@ -3668,16 +3840,16 @@ function FloatingInspectorContent({
                             }`}
                           >
                             {adr.status === 'accepted'
-                              ? '已采纳'
+                              ? tr('已采纳', 'Accepted')
                               : adr.status === 'proposed'
-                                ? '提议中'
+                                ? tr('提议中', 'Proposed')
                                 : adr.status}
                           </span>
                           <button
                             type="button"
                             onClick={() => openAdrEditor(adr.id)}
                             className="rounded p-0.5 opacity-65 hover:bg-sky-500/20 hover:text-sky-400 hover:opacity-100"
-                            title="编辑该 ADR"
+                            title={tr('编辑该 ADR', 'Edit this ADR')}
                           >
                             <Pencil className="h-3 w-3" />
                           </button>
@@ -3685,7 +3857,7 @@ function FloatingInspectorContent({
                             type="button"
                             onClick={() => unlinkAdrFromEntity(adr.id, selectedEntity.id)}
                             className="rounded p-0.5 opacity-65 hover:bg-rose-500/15 hover:text-rose-400 hover:opacity-100"
-                            title="解除与当前实体的关联"
+                            title={tr('解除与当前实体的关联', 'Unlink from this entity')}
                           >
                             <X className="h-3 w-3" />
                           </button>

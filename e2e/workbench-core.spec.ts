@@ -434,14 +434,28 @@ test.describe('Arch Workbench 核心架构工作台回归套件', () => {
     await expect(settingsModal).toContainText('Default Workspace Root');
     await settingsModal.getByRole('button', { name: 'MCP Server' }).click();
     await expect(settingsModal).toContainText('Connection');
+    await settingsModal.getByRole('button', { name: 'Shortcuts' }).click();
+    await expect(settingsModal).toContainText('Navigation & Viewport');
+    await expect(settingsModal).toContainText('Rapid Modeling & Editing');
     await page.keyboard.press('Escape');
     await expect(settingsModal).toHaveCount(0);
 
-    // 英文态下验证底部栏与命令面板完整切换为英文
+    // 英文态下验证底部栏、命令面板、组件库与右侧属性检查器完整切换为英文
     const statusBarEn = page.getByTestId('bottom-status-bar');
     await expect(statusBarEn).toContainText('Contract Lint');
     await expect(statusBarEn).toContainText('Assets & Drift');
     await expect(statusBarEn).toContainText('YAML & Diff');
+    await page.getByTestId('left-nav-btn-palette').click();
+    await expect(page.getByTestId('left-nav-panel')).toContainText('Architecture Entities');
+    await expect(page.getByTestId('left-nav-panel')).toContainText('API Gateway');
+    await expect(page.getByTestId('left-nav-panel')).not.toContainText(/[\u4e00-\u9fff]/);
+    await page.getByTestId('left-nav-btn-palette').click();
+    await page.locator('[data-entity-id="svc_order"]').click();
+    const inspectorEn = page.getByTestId('floating-inspector');
+    if ((await inspectorEn.count()) > 0) {
+      await expect(inspectorEn).toContainText(/Overview|Impact|Connections/);
+    }
+    await page.keyboard.press('Escape');
     await page.keyboard.press('Control+k');
     await expect(page.getByPlaceholder(/Search entities/i)).toBeVisible();
     await page.keyboard.press('Escape');
@@ -479,6 +493,34 @@ test.describe('Arch Workbench 核心架构工作台回归套件', () => {
     await expect(overlayModal).toContainText('已保存环境叠加层');
     await page.keyboard.press('Escape');
     await expect(overlayModal).toHaveCount(0);
+
+    assertZeroConsoleErrors(guard);
+  });
+
+  test('8. 冷启动迁移闭环：首页导入 Prisma Schema 与 Mermaid 架构图一键出图', async ({ page }) => {
+    const guard = attachConsoleGuards(page);
+    await page.goto('/');
+
+    // 1. 首页打开「导入工程资产」，切换 Prisma Tab 一键生成 ER 架构项目
+    await page.getByRole('button', { name: '导入工程资产' }).click();
+    const importModal = page.getByTestId('home-import-modal');
+    await expect(importModal).toBeVisible();
+    await importModal.getByTestId('import-tab-prisma').click();
+    await expect(importModal).toContainText(/识别 4 个模型表/);
+    await importModal.getByRole('button', { name: '导入并进入画布' }).click();
+    await expect(page.getByTestId('bottom-status-bar')).toBeVisible();
+    await expect(page.locator('[data-entity-id^="tbl_"]').first()).toBeVisible();
+    await expect(page.getByTestId('bottom-status-bar')).toContainText(/4 实体/);
+
+    // 2. 返回首页，再次打开「导入工程资产」切换 Mermaid Tab 一键迁移 Flowchart
+    await page.getByRole('button', { name: /返回项目主页/ }).click();
+    await page.getByRole('button', { name: '导入工程资产' }).click();
+    await expect(importModal).toBeVisible();
+    await importModal.getByTestId('import-tab-mermaid').click();
+    await expect(importModal).toContainText(/Mermaid flowchart/);
+    await importModal.getByRole('button', { name: '导入并进入画布' }).click();
+    await expect(page.getByTestId('bottom-status-bar')).toBeVisible();
+    await expect(page.locator('[data-entity-id]').first()).toBeVisible();
 
     assertZeroConsoleErrors(guard);
   });
