@@ -18,6 +18,7 @@ import {
 import { getViewRuleProfile } from '../../core/engine/viewRules';
 import type { EntityKind } from '../../core/schema/types';
 import { useWorkspaceStore, type LeftNavTab } from '../../store/useWorkspaceStore';
+import { useI18n } from '../../utils/i18n';
 import { computeVisibleCanvasRect } from './canvasHelpers';
 import {
   CACHE_KEY_PRESETS,
@@ -68,6 +69,7 @@ export function LeftNavRail() {
     (s) => s.setSequenceParticipantPickerOpen,
   );
   const openAdrEditor = useWorkspaceStore((s) => s.openAdrEditor);
+  const { tr } = useI18n();
 
   const [queryByTab, setQueryByTab] = useState<Partial<Record<LeftNavTab, string>>>({});
   const query = queryByTab[leftNavTab] ?? '';
@@ -109,19 +111,19 @@ export function LeftNavRail() {
     icon: React.ReactNode;
     dot?: boolean;
   }> = [
-    { id: 'views', label: '视图树 (Views)', icon: <Layers className="h-4 w-4" /> },
-    { id: 'palette', label: '实体模型组件库 (拖入画布)', icon: <Shapes className="h-4 w-4" /> },
-    { id: 'entities', label: '已有模型实体 (Entities)', icon: <Boxes className="h-4 w-4" /> },
-    { id: 'flows', label: '业务链路 (Flows)', icon: <Route className="h-4 w-4" /> },
+    { id: 'views', label: tr('视图树 (Views)', 'Views'), icon: <Layers className="h-4 w-4" /> },
+    { id: 'palette', label: tr('实体模型组件库 (拖入画布)', 'Component Palette (Drag to Canvas)'), icon: <Shapes className="h-4 w-4" /> },
+    { id: 'entities', label: tr('已有模型实体 (Entities)', 'Entities'), icon: <Boxes className="h-4 w-4" /> },
+    { id: 'flows', label: tr('业务链路 (Flows)', 'Business Flows'), icon: <Route className="h-4 w-4" /> },
     {
       id: 'adrs',
-      label: '架构决策 (ADRs)',
+      label: tr('架构决策 (ADRs)', 'Architecture Decisions (ADRs)'),
       icon: <Scale className="h-4 w-4" />,
       dot: hasProposedAdr,
     },
     {
       id: 'versions',
-      label: '版本与快照 (保存 / 对比 / 回退)',
+      label: tr('版本与快照 (保存 / 对比 / 回退)', 'Versions & Snapshots (Save / Diff / Rollback)'),
       icon: <History className="h-4 w-4" />,
       dot: hasDirtyFiles,
     },
@@ -129,27 +131,57 @@ export function LeftNavRail() {
 
   const paletteHeaderTitle =
     sequencePreviewMode || activeRuleProfile?.contextKind === 'flow_sequence'
-      ? '时序图组件'
+      ? tr('时序图组件', 'Sequence Components')
       : activeRuleProfile?.contextKind === 'service_l3'
-        ? `服务内部模块 (${SERVICE_COMPONENT_PRESETS.length + 1})`
+        ? tr(
+            `服务内部模块 (${SERVICE_COMPONENT_PRESETS.length + 1})`,
+            `Service Modules (${SERVICE_COMPONENT_PRESETS.length + 1})`,
+          )
         : activeRuleProfile?.contextKind === 'er_schema'
-          ? `ER 关系表原语 (${ER_TABLE_PRESETS.length})`
+          ? tr(
+              `ER 关系表原语 (${ER_TABLE_PRESETS.length})`,
+              `ER Table Primitives (${ER_TABLE_PRESETS.length})`,
+            )
           : activeRuleProfile?.contextKind === 'cache_schema'
-            ? `Cache 键空间原语 (${CACHE_KEY_PRESETS.length})`
+            ? tr(
+                `Cache 键空间原语 (${CACHE_KEY_PRESETS.length})`,
+                `Cache Key Primitives (${CACHE_KEY_PRESETS.length})`,
+              )
             : activeRuleProfile?.contextKind === 'event_schema'
-              ? `Event 契约原语 (${EVENT_SCHEMA_PRESETS.length})`
+              ? tr(
+                  `Event 契约原语 (${EVENT_SCHEMA_PRESETS.length})`,
+                  `Event Schema Primitives (${EVENT_SCHEMA_PRESETS.length})`,
+                )
               : activeRuleProfile?.contextKind === 'data_lineage'
-                ? `跨存储数据原语 (${ER_TABLE_PRESETS.length + CACHE_KEY_PRESETS.length + EVENT_SCHEMA_PRESETS.length})`
-                : `系统架构实体 (${activeRuleProfile?.allowedEntityKinds.length ?? PALETTE_TEMPLATES.length})`;
+                ? tr(
+                    `跨存储数据原语 (${ER_TABLE_PRESETS.length + CACHE_KEY_PRESETS.length + EVENT_SCHEMA_PRESETS.length})`,
+                    `Cross-Store Primitives (${ER_TABLE_PRESETS.length + CACHE_KEY_PRESETS.length + EVENT_SCHEMA_PRESETS.length})`,
+                  )
+                : tr(
+                    `系统架构实体 (${activeRuleProfile?.allowedEntityKinds.length ?? PALETTE_TEMPLATES.length})`,
+                    `Architecture Entities (${activeRuleProfile?.allowedEntityKinds.length ?? PALETTE_TEMPLATES.length})`,
+                  );
 
   const panelBottomPx = drawerOpen ? drawerHeight + 28 : 28;
   const tabHeaderLabel: Record<LeftNavTab, string> = {
-    views: `视图 (${Object.keys(workspace.views).length} 已存)`,
+    views: tr(
+      `视图 (${Object.keys(workspace.views).length} 已存)`,
+      `Views (${Object.keys(workspace.views).length} saved)`,
+    ),
     palette: paletteHeaderTitle,
-    entities: `实体 (${Object.keys(workspace.model.entities).length})`,
-    flows: `链路 (${Object.keys(workspace.model.flows).length})`,
-    adrs: `决策 ADR (${allAdrsCount})`,
-    versions: versionHistoryCount > 0 ? `版本 (${versionHistoryCount})` : '版本与快照',
+    entities: tr(
+      `实体 (${Object.keys(workspace.model.entities).length})`,
+      `Entities (${Object.keys(workspace.model.entities).length})`,
+    ),
+    flows: tr(
+      `链路 (${Object.keys(workspace.model.flows).length})`,
+      `Flows (${Object.keys(workspace.model.flows).length})`,
+    ),
+    adrs: tr(`决策 ADR (${allAdrsCount})`, `ADRs (${allAdrsCount})`),
+    versions:
+      versionHistoryCount > 0
+        ? tr(`版本 (${versionHistoryCount})`, `Versions (${versionHistoryCount})`)
+        : tr('版本与快照', 'Versions & Snapshots'),
   };
 
   const paneProps = { query, isDark, borderClass, mutedText, inputClass };
@@ -159,7 +191,7 @@ export function LeftNavRail() {
       {/* 左侧一列常驻极窄图标导航栏（44px Activity Rail，紧贴 40px 顶栏下沿至 28px 底部状态条） */}
       <nav
         data-testid="left-nav-rail"
-        aria-label="主导航栏"
+        aria-label={tr('主导航栏', 'Primary Navigation')}
         className={`fixed bottom-[28px] left-0 top-[40px] z-[35] flex w-[44px] flex-col items-center justify-between border-r py-2 select-none backdrop-blur-md ${railClass}`}
       >
         <div className="flex w-full flex-col items-center gap-1">
@@ -201,7 +233,7 @@ export function LeftNavRail() {
                 ? 'hover:bg-slate-800 hover:text-slate-100'
                 : 'hover:bg-slate-200 hover:text-slate-900'
             }`}
-            title="本地 MCP Server 配置"
+            title={tr('本地 MCP Server 配置', 'Local MCP Server Config')}
           >
             <Cpu className="h-4 w-4" />
           </button>
@@ -213,7 +245,7 @@ export function LeftNavRail() {
                 ? 'hover:bg-slate-800 hover:text-slate-100'
                 : 'hover:bg-slate-200 hover:text-slate-900'
             }`}
-            title="设置中心"
+            title={tr('设置中心', 'Settings')}
           >
             <Settings className="h-4 w-4" />
           </button>
@@ -229,7 +261,11 @@ export function LeftNavRail() {
                   ? 'hover:bg-slate-800 hover:text-slate-100'
                   : 'hover:bg-slate-200 hover:text-slate-900'
             }`}
-            title={leftNavOpen ? '收起导航面板 ([)' : '展开导航面板 ([)'}
+            title={
+              leftNavOpen
+                ? tr('收起导航面板 ([)', 'Collapse Navigation ([)')
+                : tr('展开导航面板 ([)', 'Expand Navigation ([)')
+            }
           >
             {leftNavOpen ? (
               <PanelLeftClose className="h-4 w-4" />
@@ -261,7 +297,7 @@ export function LeftNavRail() {
                       : 'bg-violet-100 text-violet-700'
                   }`}
                 >
-                  拖放
+                  {tr('拖放', 'Drag')}
                 </span>
               )}
             </div>
@@ -314,12 +350,18 @@ export function LeftNavRail() {
                   className="inline-flex items-center gap-1 rounded border border-sky-500/40 bg-sky-500/15 px-1.5 py-0.5 font-mono text-[10px] text-sky-400 hover:bg-sky-500/25"
                   title={
                     sequencePreviewMode || activeRuleProfile?.contextKind === 'flow_sequence'
-                      ? '打开参与者选择器以新建服务 / DB / MQ 生命线'
-                      : '在画布中心快速新建实体（也可按 N 选择类型）'
+                      ? tr(
+                          '打开参与者选择器以新建服务 / DB / MQ 生命线',
+                          'Open participant picker to add Service / DB / MQ lifeline',
+                        )
+                      : tr(
+                          '在画布中心快速新建实体（也可按 N 选择类型）',
+                          'Quickly create entity at canvas center (or press N to pick type)',
+                        )
                   }
                 >
                   <Plus className="h-3 w-3" />
-                  <span>新建</span>
+                  <span>{tr('新建', 'New')}</span>
                 </button>
               )}
               {leftNavTab === 'adrs' && editingAdrId === null && (
@@ -327,17 +369,17 @@ export function LeftNavRail() {
                   type="button"
                   onClick={() => openAdrEditor('__new__')}
                   className="inline-flex items-center gap-1 rounded border border-sky-500/40 bg-sky-500/15 px-1.5 py-0.5 font-mono text-[10px] text-sky-400 hover:bg-sky-500/25"
-                  title="新建架构决策记录 ADR"
+                  title={tr('新建架构决策记录 ADR', 'New Architecture Decision Record (ADR)')}
                 >
                   <Plus className="h-3 w-3" />
-                  <span>新建</span>
+                  <span>{tr('新建', 'New')}</span>
                 </button>
               )}
               <button
                 type="button"
                 onClick={closeLeftNav}
                 className="rounded p-1 opacity-60 hover:bg-slate-500/20 hover:opacity-100"
-                title="收起面板 ([)"
+                title={tr('收起面板 ([)', 'Collapse Panel ([)')}
               >
                 <ChevronsLeft className="h-3.5 w-3.5" />
               </button>
@@ -353,7 +395,11 @@ export function LeftNavRail() {
                   type="text"
                   value={query}
                   onChange={(e) => setQuery(e.target.value)}
-                  placeholder={leftNavTab === 'palette' ? '筛选实体原语…' : '快速过滤名称 / ID…'}
+                  placeholder={
+                    leftNavTab === 'palette'
+                      ? tr('筛选实体原语…', 'Filter primitives…')
+                      : tr('快速过滤名称 / ID…', 'Filter by name / ID…')
+                  }
                   className={`w-full rounded-lg border py-1.5 pl-8 pr-6 text-[11.5px] outline-none ${inputClass}`}
                 />
                 {query !== '' && (

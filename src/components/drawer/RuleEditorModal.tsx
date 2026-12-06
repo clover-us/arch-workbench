@@ -54,6 +54,14 @@ const RULE_KIND_LABELS: Record<ArchitectureRuleKind, string> = {
   require_relation_policy: '通信契约策略 (require_relation_policy)',
 };
 
+const RULE_KIND_LABELS_EN: Record<ArchitectureRuleKind, string> = {
+  forbid_relation: 'Forbid Relation (forbid_relation)',
+  require_fields: 'Require Fields (require_fields)',
+  forbid_cycle: 'Forbid Cycle (forbid_cycle)',
+  max_degree: 'Max Degree (max_degree)',
+  require_relation_policy: 'Relation Policy (require_relation_policy)',
+};
+
 function parseCsvList(raw: string): string[] {
   return raw
     .split(/[,，\n]/)
@@ -69,7 +77,7 @@ export function RuleEditorModal({
   onSave,
   onClose,
 }: RuleEditorModalProps) {
-  const { t } = useI18n();
+  const { t, tr } = useI18n();
   const isEditing = initialRule !== null;
 
   const [id, setId] = useState(initialRule?.id ?? 'rule_custom_guard');
@@ -222,15 +230,25 @@ export function RuleEditorModal({
   const handleSubmit = (): void => {
     const cleanId = id.trim();
     if (!ID_PATTERN.test(cleanId)) {
-      setErrorMsg('规则 ID 需为 snake_case（小写字母开头，2–64 位字母/数字/下划线，如 rule_no_ext_db）。');
+      setErrorMsg(
+        tr(
+          '规则 ID 需为 snake_case（小写字母开头，2–64 位字母/数字/下划线，如 rule_no_ext_db）。',
+          'Rule ID must be snake_case (lowercase start, 2–64 chars: letters, digits, underscores, e.g. rule_no_ext_db).',
+        ),
+      );
       return;
     }
     if (name.trim() === '') {
-      setErrorMsg('请填写可读的规则名称。');
+      setErrorMsg(tr('请填写可读的规则名称。', 'Please enter a readable rule name.'));
       return;
     }
     if (kind === 'require_fields' && parseCsvList(requiredFieldsCsv).length === 0) {
-      setErrorMsg('require_fields 规则至少需要指定一个必填字段路径（如 spec.owner）。');
+      setErrorMsg(
+        tr(
+          'require_fields 规则至少需要指定一个必填字段路径（如 spec.owner）。',
+          'A require_fields rule requires at least one field path (e.g. spec.owner).',
+        ),
+      );
       return;
     }
     setErrorMsg(null);
@@ -304,7 +322,7 @@ export function RuleEditorModal({
           <div className="grid grid-cols-1 gap-3 sm:grid-cols-2">
             <div>
               <label className={`mb-1 block text-[11px] font-medium ${mutedText}`}>
-                规则 ID（snake_case）
+                {tr('规则 ID（snake_case）', 'Rule ID (snake_case)')}
               </label>
               <input
                 type="text"
@@ -317,13 +335,13 @@ export function RuleEditorModal({
             </div>
             <div>
               <label className={`mb-1 block text-[11px] font-medium ${mutedText}`}>
-                规则名称
+                {tr('规则名称', 'Rule Name')}
               </label>
               <input
                 type="text"
                 value={name}
                 onChange={(e) => setName(e.target.value)}
-                placeholder="例如：禁止外部系统直连数据库"
+                placeholder={tr('例如：禁止外部系统直连数据库', 'e.g. Forbid external systems accessing DB directly')}
                 className={inputClass}
               />
             </div>
@@ -332,7 +350,7 @@ export function RuleEditorModal({
           <div className="grid grid-cols-1 gap-3 sm:grid-cols-2">
             <div>
               <label className={`mb-1 block text-[11px] font-medium ${mutedText}`}>
-                规则类型
+                {tr('规则类型', 'Rule Kind')}
               </label>
               <select
                 value={kind}
@@ -341,14 +359,17 @@ export function RuleEditorModal({
               >
                 {(Object.keys(RULE_KIND_LABELS) as ArchitectureRuleKind[]).map((k) => (
                   <option key={k} value={k}>
-                    {RULE_KIND_LABELS[k]}
+                    {tr(RULE_KIND_LABELS[k], RULE_KIND_LABELS_EN[k])}
                   </option>
                 ))}
               </select>
             </div>
             <div>
               <label className={`mb-1 block text-[11px] font-medium ${mutedText}`}>
-                违规级别（Error 会阻断 CI `arch validate`）
+                {tr(
+                  '违规级别（Error 会阻断 CI `arch validate`）',
+                  'Severity (Error fails CI `arch validate`)',
+                )}
               </label>
               <div className="grid grid-cols-2 gap-2">
                 {(['error', 'warning'] as const).map((sev) => (
@@ -373,11 +394,21 @@ export function RuleEditorModal({
 
           {(kind === 'forbid_relation' || kind === 'require_relation_policy') && (
             <div className="space-y-3">
-              {renderEntityKindChips('源端实体类型 (from.kinds，留空表示不限)', fromKinds, setFromKinds)}
-              {renderEntityKindChips('目标端实体类型 (to.kinds，留空表示不限)', toKinds, setToKinds)}
+              {renderEntityKindChips(
+                tr('源端实体类型 (from.kinds，留空表示不限)', 'Source Entity Kinds (from.kinds, empty = any)'),
+                fromKinds,
+                setFromKinds,
+              )}
+              {renderEntityKindChips(
+                tr('目标端实体类型 (to.kinds，留空表示不限)', 'Target Entity Kinds (to.kinds, empty = any)'),
+                toKinds,
+                setToKinds,
+              )}
               <div>
                 <div className={`mb-1.5 text-[11px] font-medium ${mutedText}`}>
-                  {kind === 'forbid_relation' ? '限制的关系类型（留空表示全部）' : '允许的关系类型白名单'}
+                  {kind === 'forbid_relation'
+                    ? tr('限制的关系类型（留空表示全部）', 'Restricted Relation Kinds (empty = all)')
+                    : tr('允许的关系类型白名单', 'Allowed Relation Kinds')}
                 </div>
                 <div className="flex flex-wrap gap-1.5">
                   {ALL_RELATION_KINDS.map((rk) => {
@@ -402,7 +433,9 @@ export function RuleEditorModal({
               <div className="grid grid-cols-1 gap-3 sm:grid-cols-2">
                 <div>
                   <label className={`mb-1 block text-[11px] font-medium ${mutedText}`}>
-                    {kind === 'forbid_relation' ? '禁止的协议（逗号分隔，可选）' : '允许的协议白名单（逗号分隔，可选）'}
+                    {kind === 'forbid_relation'
+                      ? tr('禁止的协议（逗号分隔，可选）', 'Forbidden Protocols (comma-separated, optional)')
+                      : tr('允许的协议白名单（逗号分隔，可选）', 'Allowed Protocols (comma-separated, optional)')}
                   </label>
                   <input
                     type="text"
@@ -420,7 +453,7 @@ export function RuleEditorModal({
                       onChange={(e) => setCrossDomainOnly(e.target.checked)}
                       className="accent-violet-500"
                     />
-                    <span>仅检查跨顶层业务域（crossDomainOnly）</span>
+                    <span>{tr('仅检查跨顶层业务域（crossDomainOnly）', 'Cross-domain only (crossDomainOnly)')}</span>
                   </label>
                 </div>
               </div>
@@ -433,7 +466,7 @@ export function RuleEditorModal({
                       onChange={(e) => setRequireTimeoutMs(e.target.checked)}
                       className="accent-violet-500"
                     />
-                    <span>要求声明 timeoutMs</span>
+                    <span>{tr('要求声明 timeoutMs', 'Require timeoutMs')}</span>
                   </label>
                   <label className="inline-flex cursor-pointer items-center gap-2 text-[11px]">
                     <input
@@ -442,14 +475,14 @@ export function RuleEditorModal({
                       onChange={(e) => setRequireLabel(e.target.checked)}
                       className="accent-violet-500"
                     />
-                    <span>要求非空标签</span>
+                    <span>{tr('要求非空标签', 'Require non-empty label')}</span>
                   </label>
                   <input
                     type="number"
                     min={1}
                     value={maxTimeoutMs}
                     onChange={(e) => setMaxTimeoutMs(e.target.value)}
-                    placeholder="最大 timeoutMs（可选）"
+                    placeholder={tr('最大 timeoutMs（可选）', 'Max timeoutMs (optional)')}
                     className={`${inputClass} font-mono`}
                   />
                 </div>
@@ -459,10 +492,17 @@ export function RuleEditorModal({
 
           {kind === 'require_fields' && (
             <div className="space-y-3">
-              {renderEntityKindChips('适用实体类型 (target.kinds)', targetKinds, setTargetKinds)}
+              {renderEntityKindChips(
+                tr('适用实体类型 (target.kinds)', 'Target Entity Kinds (target.kinds)'),
+                targetKinds,
+                setTargetKinds,
+              )}
               <div>
                 <label className={`mb-1 block text-[11px] font-medium ${mutedText}`}>
-                  必填字段路径（逗号分隔，如 summary, tech, spec.owner, spec.sla, spec.ttl）
+                  {tr(
+                    '必填字段路径（逗号分隔，如 summary, tech, spec.owner, spec.sla, spec.ttl）',
+                    'Required Field Paths (comma-separated, e.g. summary, tech, spec.owner, spec.sla, spec.ttl)',
+                  )}
                 </label>
                 <input
                   type="text"
@@ -476,10 +516,14 @@ export function RuleEditorModal({
 
           {kind === 'forbid_cycle' && (
             <div className="space-y-3">
-              {renderEntityKindChips('环检测范围 (scope.kinds)', scopeKinds, setScopeKinds)}
+              {renderEntityKindChips(
+                tr('环检测范围 (scope.kinds)', 'Cycle Scope (scope.kinds)'),
+                scopeKinds,
+                setScopeKinds,
+              )}
               <div>
                 <div className={`mb-1.5 text-[11px] font-medium ${mutedText}`}>
-                  纳入环检测的关系类型（留空表示全部）
+                  {tr('纳入环检测的关系类型（留空表示全部）', 'Relation Kinds in Cycle Check (empty = all)')}
                 </div>
                 <div className="flex flex-wrap gap-1.5">
                   {ALL_RELATION_KINDS.map((rk) => {
@@ -506,25 +550,29 @@ export function RuleEditorModal({
 
           {kind === 'max_degree' && (
             <div className="space-y-3">
-              {renderEntityKindChips('适用实体类型 (target.kinds)', targetKinds, setTargetKinds)}
+              {renderEntityKindChips(
+                tr('适用实体类型 (target.kinds)', 'Target Entity Kinds (target.kinds)'),
+                targetKinds,
+                setTargetKinds,
+              )}
               <div className="grid grid-cols-2 gap-3">
                 <div>
                   <label className={`mb-1 block text-[11px] font-medium ${mutedText}`}>
-                    度数统计方向
+                    {tr('度数统计方向', 'Degree Direction')}
                   </label>
                   <select
                     value={direction}
                     onChange={(e) => setDirection(e.target.value as RuleDegreeDirection)}
                     className={inputClass}
                   >
-                    <option value="out">出度 (out)</option>
-                    <option value="in">入度 (in)</option>
-                    <option value="total">总度数 (total)</option>
+                    <option value="out">{tr('出度 (out)', 'Out-degree (out)')}</option>
+                    <option value="in">{tr('入度 (in)', 'In-degree (in)')}</option>
+                    <option value="total">{tr('总度数 (total)', 'Total degree (total)')}</option>
                   </select>
                 </div>
                 <div>
                   <label className={`mb-1 block text-[11px] font-medium ${mutedText}`}>
-                    最大允许关系数
+                    {tr('最大允许关系数', 'Max Allowed Relations')}
                   </label>
                   <input
                     type="number"
@@ -542,25 +590,25 @@ export function RuleEditorModal({
           <div className="grid grid-cols-1 gap-3 sm:grid-cols-2">
             <div>
               <label className={`mb-1 block text-[11px] font-medium ${mutedText}`}>
-                规则背景说明（可选）
+                {tr('规则背景说明（可选）', 'Description (optional)')}
               </label>
               <input
                 type="text"
                 value={description}
                 onChange={(e) => setDescription(e.target.value)}
-                placeholder="解释为何设立该治理约束"
+                placeholder={tr('解释为何设立该治理约束', 'Explain why this governance constraint exists')}
                 className={inputClass}
               />
             </div>
             <div>
               <label className={`mb-1 block text-[11px] font-medium ${mutedText}`}>
-                违规修复建议（可选）
+                {tr('违规修复建议（可选）', 'Fix Suggestion (optional)')}
               </label>
               <input
                 type="text"
                 value={suggestion}
                 onChange={(e) => setSuggestion(e.target.value)}
-                placeholder="例如：请通过 API Gateway 转发请求"
+                placeholder={tr('例如：请通过 API Gateway 转发请求', 'e.g. Route requests through API Gateway')}
                 className={inputClass}
               />
             </div>
@@ -582,10 +630,15 @@ export function RuleEditorModal({
                   <ShieldAlert className="h-3.5 w-3.5" />
                 )}
                 <span>
-                  当前模型实时试跑：
                   {previewReport.violations.length === 0
-                    ? '0 条违规（立即通过）'
-                    : `命中 ${previewReport.violations.length} 条违规`}
+                    ? tr(
+                        '当前模型实时试跑：0 条违规（立即通过）',
+                        'Live dry-run on current model: 0 violations (passing)',
+                      )
+                    : tr(
+                        `当前模型实时试跑：命中 ${previewReport.violations.length} 条违规`,
+                        `Live dry-run on current model: ${previewReport.violations.length} violations matched`,
+                      )}
                 </span>
               </span>
             </div>
@@ -604,7 +657,7 @@ export function RuleEditorModal({
             onClick={onClose}
             className={`rounded-xl border px-3.5 py-1.5 text-xs font-medium ${borderClass} ${mutedText}`}
           >
-            取消
+            {tr('取消', 'Cancel')}
           </button>
           <button
             type="button"

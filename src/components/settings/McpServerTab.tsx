@@ -52,7 +52,7 @@ export function McpServerTab({
   const projects = useWorkspaceStore((s) => s.projects);
   const nativeRootDir = useWorkspaceStore((s) => s.nativeRootDir);
   const updateAppPreferences = useWorkspaceStore((s) => s.updateAppPreferences);
-  const { t } = useI18n();
+  const { t, tr } = useI18n();
 
   const [subTab, setSubTab] = useState<McpSubTab>('connection');
   const [envStatus, setEnvStatus] = useState<McpEnvStatusInfo | null>(null);
@@ -156,18 +156,18 @@ export function McpServerTab({
               type="button"
               onClick={() => setShowHelp((v) => !v)}
               className={`rounded-full p-0.5 transition ${mutedText} hover:text-sky-400`}
-              title="什么是 Arch Workbench MCP Server？"
+              title={tr('什么是 Arch Workbench MCP Server？', 'What is Arch Workbench MCP Server?')}
             >
               <HelpCircle className="h-3.5 w-3.5" />
             </button>
             {saveState === 'saved' && (
               <span className="rounded-md bg-emerald-500/15 px-2 py-0.5 text-[10px] font-medium text-emerald-400">
-                策略已即时生效
+                {tr('策略已即时生效', 'Policy saved & live')}
               </span>
             )}
             {saveState === 'error' && (
               <span className="rounded-md bg-rose-500/15 px-2 py-0.5 text-[10px] font-medium text-rose-400">
-                策略保存失败
+                {tr('策略保存失败', 'Failed to save policy')}
               </span>
             )}
           </div>
@@ -176,7 +176,12 @@ export function McpServerTab({
             {httpRunning ? (
               <span className="inline-flex items-center gap-1.5 rounded-lg border border-emerald-500/35 bg-emerald-500/12 px-2.5 py-1 font-mono text-[10.5px] font-medium text-emerald-400">
                 <span className="h-1.5 w-1.5 animate-pulse rounded-full bg-emerald-400" />
-                <span>HTTP 运行中 :{envStatus?.http.port}</span>
+                <span>
+                  {tr(
+                    `HTTP 运行中 :${envStatus?.http.port}`,
+                    `HTTP Running :${envStatus?.http.port}`,
+                  )}
+                </span>
               </span>
             ) : isInstalled ? (
               <span
@@ -189,14 +194,22 @@ export function McpServerTab({
                 <CheckCircle2 className="h-3 w-3" />
                 <span>
                   {hasNewerVersion
-                    ? `v${envStatus?.installedVersion} · 有新版`
-                    : `已安装 · v${envStatus?.installedVersion ?? ''}`}
+                    ? tr(
+                        `v${envStatus?.installedVersion} · 有新版`,
+                        `v${envStatus?.installedVersion} · Update`,
+                      )
+                    : tr(
+                        `已安装 · v${envStatus?.installedVersion ?? ''}`,
+                        `Installed · v${envStatus?.installedVersion ?? ''}`,
+                      )}
                 </span>
               </span>
             ) : (
               <span className="inline-flex items-center gap-1 rounded-lg border border-amber-500/40 bg-amber-500/10 px-2.5 py-1 text-[10.5px] font-medium text-amber-400">
                 <AlertTriangle className="h-3 w-3" />
-                <span>{isDesktop ? '未安装' : 'Web 预览'}</span>
+                <span>
+                  {isDesktop ? tr('未安装', 'Not Installed') : tr('Web 预览', 'Web Preview')}
+                </span>
               </span>
             )}
 
@@ -207,7 +220,7 @@ export function McpServerTab({
                 className={`inline-flex h-7 w-7 items-center justify-center rounded-lg border transition ${borderClass} ${mutedText} ${
                   isDark ? 'hover:bg-white/[0.06] hover:text-slate-100' : 'hover:bg-white hover:text-slate-900'
                 }`}
-                title="刷新本机 MCP 状态"
+                title={tr('刷新本机 MCP 状态', 'Refresh local MCP status')}
               >
                 <RefreshCw className={`h-3.5 w-3.5 ${loadingEnv ? 'animate-spin' : ''}`} />
               </button>
@@ -217,9 +230,17 @@ export function McpServerTab({
 
         {showHelp && (
           <div className={`mt-2.5 border-t pt-2.5 text-[11px] leading-relaxed ${borderClass} ${mutedText}`}>
-            Arch Workbench MCP Server 通过标准 Model Context Protocol（JSON-RPC 2.0，支持本地 stdio 与本机回环 Streamable HTTP）向 Claude Code、Cursor、Antigravity 等外部 AI 助手暴露多项目架构拓扑、数据模型、规则校验、变更简报与受控写入能力。所有能力开关与项目权限均写入用户级{' '}
-            <code className="font-mono text-sky-400">~/.arch-workbench/mcp-policy.json</code>，热重载免重启且绝不污染任何代码仓库的{' '}
-            <code className="font-mono">.arch/</code> 文件。
+            {tr(
+              'Arch Workbench MCP Server 通过标准 Model Context Protocol（JSON-RPC 2.0，支持本地 stdio 与本机回环 Streamable HTTP）向 Claude Code、Cursor、Antigravity 等外部 AI 助手暴露多项目架构拓扑、数据模型、规则校验、变更简报与受控写入能力。所有能力开关与项目权限均写入用户级 ',
+              'Arch Workbench MCP Server exposes multi-project architecture topology, data models, fitness rules, pre-change briefs, and controlled writes to external AI agents (Claude Code, Cursor, Antigravity, etc.) via standard Model Context Protocol (JSON-RPC 2.0 over local stdio or loopback Streamable HTTP). All tool toggles and project permissions are stored in user-level ',
+            )}
+            <code className="font-mono text-sky-400">~/.arch-workbench/mcp-policy.json</code>
+            {tr(
+              '，热重载免重启且绝不污染任何代码仓库的 ',
+              ' with instant hot reload, without polluting any repository ',
+            )}
+            <code className="font-mono">.arch/</code>
+            {tr(' 文件。', ' files.')}
           </div>
         )}
       </div>

@@ -10,13 +10,10 @@ import {
   ChevronDown,
   ChevronUp,
   Cpu,
-  Database,
   Download,
   FolderKanban,
   FolderOpen,
   GitFork,
-  HardDrive,
-  Layers,
   LayoutTemplate,
   Menu,
   Moon,
@@ -29,11 +26,9 @@ import {
   Settings,
   Sun,
   Trash2,
-  Workflow,
   X,
 } from 'lucide-react';
 import {
-  BLANK_CANVAS_OPTIONS,
   PROJECT_TEMPLATES,
   type ProjectTemplateId,
 } from '../../core/schema/projectTemplates';
@@ -42,13 +37,14 @@ import { useWorkspaceStore } from '../../store/useWorkspaceStore';
 import { useI18n } from '../../utils/i18n';
 import type { ProjectEntry } from '../../utils/projectRegistry';
 import { isTauriDesktopRuntime } from '../../utils/tauriBridge';
-import { joinWorkspacePreviewPath } from '../../utils/workspacePaths';
 import { APP_VERSION } from '../../utils/updateChecker';
 import {
   handleNativeWindowDragDoubleClick,
   handleNativeWindowDragMouseDown,
   WindowControls,
 } from '../window/WindowControls';
+import { HomeCreateProjectModal } from './HomeCreateProjectModal';
+import { HomeDeleteProjectModal } from './HomeDeleteProjectModal';
 import { HomeImportModal } from './HomeImportModal';
 
 type HomeScopeTab = 'active' | 'archived';
@@ -78,7 +74,7 @@ export function ProjectsHome() {
   const toggleProjectArchived = useWorkspaceStore((s) => s.toggleProjectArchived);
   const renameProject = useWorkspaceStore((s) => s.renameProject);
   const removeProjectFromList = useWorkspaceStore((s) => s.removeProjectFromList);
-  const { locale, t, setLocale } = useI18n();
+  const { locale, t, tr, setLocale } = useI18n();
 
   const isDesktop = isTauriDesktopRuntime();
 
@@ -315,7 +311,10 @@ export function ProjectsHome() {
     if (!isDesktop) {
       setNotice({
         type: 'err',
-        text: '当前为浏览器模式；请在桌面端点击「打开本地目录」直接挂载本地 .arch/ 仓库。',
+        text: tr(
+          '当前为浏览器模式；请在桌面端点击「打开本地目录」直接挂载本地 .arch/ 仓库。',
+          'Running in browser mode; use the desktop app to mount a local .arch/ repository.',
+        ),
       });
       return;
     }
@@ -331,7 +330,7 @@ export function ProjectsHome() {
     setCreateMode(isBlank ? 'blank' : 'template');
     setNewTemplate(isBlank ? 'blank' : tplId);
     setSelectedCanvasKinds(['architecture']);
-    setNewName(tpl?.defaultProjectName ?? '未命名架构项目');
+    setNewName(tpl?.defaultProjectName ?? tr('未命名架构项目', 'Untitled Architecture Project'));
     setNewDesc('');
     setNewStorageMode(isDesktop ? appPreferences.defaultStorageMode : 'sandbox');
     setLocalTargetMode('default_workspace');
@@ -533,7 +532,7 @@ export function ProjectsHome() {
                   ? 'text-slate-400 hover:bg-white/[0.07] hover:text-slate-100'
                   : 'text-slate-600 hover:bg-slate-200/70 hover:text-slate-900'
             }`}
-            title="导航菜单"
+            title={tr('导航菜单', 'Navigation Menu')}
           >
             <Menu className="h-4 w-4" />
           </button>
@@ -556,7 +555,9 @@ export function ProjectsHome() {
                     }}
                     className="flex w-full items-center justify-between gap-2 rounded-lg px-2.5 py-1.5 text-left transition hover:bg-violet-500/15 hover:text-violet-300"
                   >
-                    <span className="truncate">继续：{activeProject.name}</span>
+                    <span className="truncate">
+                      {tr(`继续：${activeProject.name}`, `Resume: ${activeProject.name}`)}
+                    </span>
                     <ArrowRight className="h-3.5 w-3.5 shrink-0 opacity-75" />
                   </button>
                   <div className={`my-1 border-t ${borderSubtle}`} />
@@ -574,7 +575,7 @@ export function ProjectsHome() {
                 }`}
               >
                 <Plus className="h-3.5 w-3.5 text-violet-400" />
-                <span>新建空白项目</span>
+                <span>{tr('新建空白项目', 'New Blank Project')}</span>
               </button>
 
               <button
@@ -588,7 +589,7 @@ export function ProjectsHome() {
                 }`}
               >
                 <LayoutTemplate className="h-3.5 w-3.5 text-sky-400" />
-                <span>从架构模板新建</span>
+                <span>{tr('从架构模板新建', 'New from Template')}</span>
               </button>
 
               <button
@@ -602,7 +603,7 @@ export function ProjectsHome() {
                 }`}
               >
                 <Download className="h-3.5 w-3.5 text-sky-400" />
-                <span>导入工程资产</span>
+                <span>{tr('导入工程资产', 'Import Assets')}</span>
               </button>
 
               <button
@@ -616,7 +617,7 @@ export function ProjectsHome() {
                 }`}
               >
                 <FolderOpen className="h-3.5 w-3.5 text-emerald-400" />
-                <span>打开本地目录 (.arch/)</span>
+                <span>{tr('打开本地目录 (.arch/)', 'Open Local Repo (.arch/)')}</span>
               </button>
 
               <div className={`my-1 border-t ${borderSubtle}`} />
@@ -632,7 +633,7 @@ export function ProjectsHome() {
                 }`}
               >
                 <Cpu className="h-3.5 w-3.5 text-sky-400" />
-                <span>本地 MCP Server 配置</span>
+                <span>{tr('本地 MCP Server 配置', 'Local MCP Server Config')}</span>
               </button>
 
               <button
@@ -650,7 +651,9 @@ export function ProjectsHome() {
                 ) : (
                   <Moon className="h-3.5 w-3.5 text-indigo-400" />
                 )}
-                <span>{isDark ? '切换亮色主题' : '切换暗色主题'}</span>
+                <span>
+                  {isDark ? tr('切换亮色主题', 'Switch to Light Theme') : tr('切换暗色主题', 'Switch to Dark Theme')}
+                </span>
               </button>
 
               <button
@@ -664,7 +667,7 @@ export function ProjectsHome() {
                 }`}
               >
                 <Settings className="h-3.5 w-3.5 text-slate-400" />
-                <span>设置</span>
+                <span>{tr('设置', 'Settings')}</span>
               </button>
             </div>
           )}
@@ -692,7 +695,7 @@ export function ProjectsHome() {
                 ? 'text-slate-400 hover:bg-white/[0.06] hover:text-sky-300'
                 : 'text-slate-500 hover:bg-slate-200/70 hover:text-sky-700'
             }`}
-            title="本地 MCP Server 接入配置"
+            title={tr('本地 MCP Server 接入配置', 'Local MCP Server Configuration')}
           >
             <Cpu className="h-3.5 w-3.5 shrink-0" />
             <span className="leading-none">MCP</span>
@@ -706,7 +709,7 @@ export function ProjectsHome() {
                 ? 'text-slate-400 hover:bg-white/[0.06] hover:text-slate-100'
                 : 'text-slate-500 hover:bg-slate-200/70 hover:text-slate-900'
             }`}
-            title={isDark ? '切换亮色主题' : '切换暗色主题'}
+            title={isDark ? tr('切换亮色主题', 'Switch to Light Theme') : tr('切换暗色主题', 'Switch to Dark Theme')}
           >
             {isDark ? <Sun className="h-3.5 w-3.5 shrink-0" /> : <Moon className="h-3.5 w-3.5 shrink-0" />}
           </button>
@@ -717,7 +720,7 @@ export function ProjectsHome() {
               data-testid="home-update-progress-pill"
               onClick={() => openSettings('about')}
               className="relative inline-flex h-6 items-center gap-1.5 overflow-hidden rounded-md border border-sky-500/40 bg-sky-500/12 px-2.5 font-sans text-[10.5px] font-semibold leading-none text-sky-400 transition hover:bg-sky-500/20"
-              title="点击查看新版安装包实时下载进度与详情"
+              title={tr('点击查看新版安装包实时下载进度与详情', 'Click to view update download progress and details')}
             >
               {updateDownloadProgress?.percent !== null &&
                 updateDownloadProgress?.percent !== undefined && (
@@ -732,13 +735,13 @@ export function ProjectsHome() {
               <span className="relative h-1.5 w-1.5 animate-pulse rounded-full bg-sky-400" />
               <span className="relative tabular-nums">
                 {updateDownloadProgress?.phase === 'verifying'
-                  ? '校验中…'
+                  ? tr('校验中…', 'Verifying…')
                   : updateDownloadProgress?.phase === 'launching'
-                    ? '启动安装…'
+                    ? tr('启动安装…', 'Launching…')
                     : updateDownloadProgress?.percent !== null &&
                         updateDownloadProgress?.percent !== undefined
-                      ? `下载中 ${updateDownloadProgress.percent}%`
-                      : '准备下载…'}
+                      ? tr(`下载中 ${updateDownloadProgress.percent}%`, `Downloading ${updateDownloadProgress.percent}%`)
+                      : tr('准备下载…', 'Preparing…')}
               </span>
             </button>
           ) : updateCheckStatus === 'available' && updateInfo !== null ? (
@@ -747,10 +750,13 @@ export function ProjectsHome() {
                 type="button"
                 onClick={() => openSettings('about')}
                 className="inline-flex h-6 items-center gap-1 px-2 font-sans text-[10.5px] font-semibold leading-none text-sky-400 transition hover:bg-sky-500/20"
-                title={`发现新版本 v${updateInfo.latestVersion}，点击查看更新说明`}
+                title={tr(
+                  `发现新版本 v${updateInfo.latestVersion}，点击查看更新说明`,
+                  `Update v${updateInfo.latestVersion} available — click for release notes`,
+                )}
               >
                 <span className="h-1.5 w-1.5 rounded-full bg-sky-400" />
-                <span>新版本 v{updateInfo.latestVersion}</span>
+                <span>{tr(`新版本 v${updateInfo.latestVersion}`, `Update v${updateInfo.latestVersion}`)}</span>
               </button>
               <button
                 type="button"
@@ -760,7 +766,7 @@ export function ProjectsHome() {
                   void installLatestUpdate();
                 }}
                 className="inline-flex h-6 items-center justify-center border-l border-sky-500/30 px-1.5 text-sky-400 transition hover:bg-sky-500/25"
-                title={isDesktop ? '一键下载并启动更新向导' : '前往下载新版本'}
+                title={isDesktop ? tr('一键下载并启动更新向导', 'Download & launch updater') : tr('前往下载新版本', 'Download latest release')}
               >
                 <Download className="h-3 w-3" />
               </button>
@@ -836,7 +842,7 @@ export function ProjectsHome() {
                 ? 'text-slate-400 hover:bg-white/[0.08] hover:text-slate-100'
                 : 'text-slate-400 hover:bg-slate-100 hover:text-slate-700'
             }`}
-            aria-label="关闭提示"
+            aria-label={tr('关闭提示', 'Dismiss notice')}
           >
             <X className="h-3.5 w-3.5" />
           </button>
@@ -889,10 +895,14 @@ export function ProjectsHome() {
                   >
                     Arch Workbench
                   </span>
-                  <span className="text-lg font-normal opacity-35">·</span>
-                  <span className={isDark ? 'text-slate-100' : 'text-slate-800'}>
-                    研构
-                  </span>
+                  {locale === 'zh' && (
+                    <>
+                      <span className="text-lg font-normal opacity-35">·</span>
+                      <span className={isDark ? 'text-slate-100' : 'text-slate-800'}>
+                        研构
+                      </span>
+                    </>
+                  )}
                 </h1>
               </div>
 
@@ -904,7 +914,7 @@ export function ProjectsHome() {
                 Structure first, clarity follows.
               </p>
               <p className={`mt-1.5 text-[12.5px] tracking-wide ${mutedText}`}>
-                研思成构，让复杂系统清晰可见。
+                {tr('研思成构，让复杂系统清晰可见。', 'Design with structure, see complex systems clearly.')}
               </p>
             </div>
 
@@ -997,7 +1007,10 @@ export function ProjectsHome() {
                   type="button"
                   onClick={() => setImportOpen(true)}
                   className={`inline-flex h-8 items-center gap-1.5 rounded-lg border px-3 text-xs font-medium leading-none transition ${actionBtnClass}`}
-                  title="从 Docker Compose / PostgreSQL SQL / OpenAPI / Protobuf 导入并创建新项目"
+                  title={tr(
+                    '从 Docker Compose / PostgreSQL SQL / OpenAPI / Protobuf 导入并创建新项目',
+                    'Import from Docker Compose / PostgreSQL SQL / OpenAPI / Protobuf to create a project',
+                  )}
                 >
                   <Download className="h-3.5 w-3.5 shrink-0 text-sky-400" />
                   <span>{t('home.importAssets')}</span>
@@ -1032,8 +1045,16 @@ export function ProjectsHome() {
                           ? 'border-white/[0.08] bg-white/[0.03] text-slate-400 hover:border-white/[0.16] hover:text-slate-200'
                           : 'border-slate-200 bg-white/80 text-slate-500 hover:text-slate-800'
                     }`}
-                    title={isHeaderCollapsed ? '展开顶部品牌区' : '收起顶部品牌区以浏览更多项目'}
-                    aria-label={isHeaderCollapsed ? '展开顶部品牌区' : '收起顶部品牌区'}
+                    title={
+                      isHeaderCollapsed
+                        ? tr('展开顶部品牌区', 'Expand header banner')
+                        : tr('收起顶部品牌区以浏览更多项目', 'Collapse header banner to browse more projects')
+                    }
+                    aria-label={
+                      isHeaderCollapsed
+                        ? tr('展开顶部品牌区', 'Expand header banner')
+                        : tr('收起顶部品牌区', 'Collapse header banner')
+                    }
                   >
                     {isHeaderCollapsed ? (
                       <ChevronDown className="h-3.5 w-3.5" />
@@ -1083,12 +1104,12 @@ export function ProjectsHome() {
                       isDark ? 'group-hover:text-sky-400' : 'group-hover:text-indigo-600'
                     }`}
                   >
-                    新建空白项目
+                    {t('home.newBlankProject')}
                   </div>
                 </div>
 
                 <p className={`mt-2.5 truncate text-[11.5px] leading-snug ${mutedText}`}>
-                  自选架构、ER 或时序画布，从零构建
+                  {tr('自选架构、ER 或时序画布，从零构建', 'Pick architecture, ER, or sequence views and start from scratch')}
                 </p>
               </button>
             )}
@@ -1099,13 +1120,13 @@ export function ProjectsHome() {
               const isMenuOpen = menuOpenId === proj.id;
 
               const metaParts: string[] = [
-                proj.kind === 'local' ? '本地项目' : '沙盒项目',
+                proj.kind === 'local' ? t('home.localProject') : t('home.sandboxProject'),
               ];
               if (proj.gitBranch !== undefined && proj.gitBranch !== null) {
                 metaParts.push(proj.gitBranch);
               }
-              metaParts.push(`${proj.entityCount} 实体`);
-              metaParts.push(`${proj.viewCount} 视图`);
+              metaParts.push(tr(`${proj.entityCount} 实体`, `${proj.entityCount} entities`));
+              metaParts.push(tr(`${proj.viewCount} 视图`, `${proj.viewCount} views`));
 
               const menuItemHover = isDark
                 ? 'hover:bg-sky-500/15 hover:text-sky-300'
@@ -1163,7 +1184,7 @@ export function ProjectsHome() {
                         <button
                           type="button"
                           onClick={() => toggleProjectPinned(proj.id)}
-                          title="已置顶（点击取消置顶）"
+                          title={tr('已置顶（点击取消置顶）', 'Pinned (click to unpin)')}
                           className={`flex h-6 w-6 items-center justify-center rounded-md border transition ${
                             isDark
                               ? 'border-indigo-400/25 bg-indigo-400/12 text-indigo-300 hover:border-indigo-400/45 hover:bg-indigo-400/20'
@@ -1192,7 +1213,7 @@ export function ProjectsHome() {
                               ? 'text-slate-400 opacity-60 hover:bg-white/[0.08] hover:text-slate-100 hover:opacity-100'
                               : 'text-slate-400 hover:bg-slate-100 hover:text-slate-700'
                         }`}
-                        title="项目操作"
+                        title={tr('项目操作', 'Project actions')}
                       >
                         <MoreVertical className="h-3.5 w-3.5" />
                       </button>
@@ -1214,7 +1235,7 @@ export function ProjectsHome() {
                             className={`flex w-full items-center gap-2 rounded-lg px-2.5 py-1.5 text-left transition ${menuItemHover}`}
                           >
                             <Pin className="h-3.5 w-3.5" />
-                            <span>{proj.pinned ? '取消置顶' : '置顶项目'}</span>
+                            <span>{proj.pinned ? tr('取消置顶', 'Unpin') : tr('置顶项目', 'Pin Project')}</span>
                           </button>
 
                           <button
@@ -1223,7 +1244,7 @@ export function ProjectsHome() {
                             className={`flex w-full items-center gap-2 rounded-lg px-2.5 py-1.5 text-left transition ${menuItemHover}`}
                           >
                             <Pencil className="h-3.5 w-3.5" />
-                            <span>重命名</span>
+                            <span>{tr('重命名', 'Rename')}</span>
                           </button>
 
                           <button
@@ -1237,12 +1258,12 @@ export function ProjectsHome() {
                             {proj.archived ? (
                               <>
                                 <ArchiveRestore className="h-3.5 w-3.5" />
-                                <span>恢复到我的项目</span>
+                                <span>{tr('恢复到我的项目', 'Restore to My Projects')}</span>
                               </>
                             ) : (
                               <>
                                 <Archive className="h-3.5 w-3.5" />
-                                <span>归档项目</span>
+                                <span>{tr('归档项目', 'Archive Project')}</span>
                               </>
                             )}
                           </button>
@@ -1264,7 +1285,9 @@ export function ProjectsHome() {
                           >
                             <Trash2 className="h-3.5 w-3.5" />
                             <span>
-                              {proj.kind === 'local' ? '移出列表' : '删除项目'}
+                              {proj.kind === 'local'
+                                ? tr('移出列表', 'Remove from List')
+                                : tr('删除项目', 'Delete Project')}
                             </span>
                           </button>
                         </div>
@@ -1288,7 +1311,7 @@ export function ProjectsHome() {
                         }}
                         autoFocus
                         className={`h-8 w-full rounded-lg border px-2.5 text-xs font-medium outline-none ${inputSurface}`}
-                        placeholder="项目名称"
+                        placeholder={tr('项目名称', 'Project name')}
                       />
                       <input
                         type="text"
@@ -1299,7 +1322,7 @@ export function ProjectsHome() {
                           if (e.key === 'Escape') setEditingId(null);
                         }}
                         className={`h-7 w-full rounded-lg border px-2.5 text-[11px] outline-none ${inputSurface}`}
-                        placeholder="项目简介（可选）"
+                        placeholder={tr('项目简介（可选）', 'Description (optional)')}
                       />
                       <div className="flex justify-end gap-1.5">
                         <button
@@ -1309,7 +1332,7 @@ export function ProjectsHome() {
                             isDark ? 'hover:bg-white/[0.06]' : 'hover:bg-slate-100'
                           }`}
                         >
-                          取消
+                          {tr('取消', 'Cancel')}
                         </button>
                         <button
                           type="button"
@@ -1317,13 +1340,13 @@ export function ProjectsHome() {
                           className="inline-flex items-center gap-1 rounded-md bg-sky-500 px-2.5 py-1 text-[11px] font-semibold text-slate-950 hover:bg-sky-400"
                         >
                           <Check className="h-3 w-3" />
-                          <span>保存</span>
+                          <span>{tr('保存', 'Save')}</span>
                         </button>
                       </div>
                     </div>
                   ) : (
                     <div className={`mt-2.5 truncate font-mono text-[11px] tabular-nums ${mutedText}`}>
-                      {isOpening ? '正在载入工作区…' : metaParts.join(' · ')}
+                      {isOpening ? tr('正在载入工作区…', 'Loading workspace…') : metaParts.join(' · ')}
                     </div>
                   )}
                 </div>
@@ -1336,9 +1359,12 @@ export function ProjectsHome() {
               className={`mt-6 flex w-full flex-col items-center justify-center rounded-2xl border border-dashed py-14 text-center ${borderSubtle}`}
             >
               <Archive className={`mb-2 h-7 w-7 opacity-35 ${mutedText}`} />
-              <div className="text-xs font-medium">暂无归档项目</div>
+              <div className="text-xs font-medium">{tr('暂无归档项目', 'No archived projects')}</div>
               <p className={`mt-1 text-[11.5px] ${mutedText}`}>
-                在项目卡片右上角「⋮」菜单中可将暂不常用的项目归档。
+                {tr(
+                  '在项目卡片右上角「⋮」菜单中可将暂不常用的项目归档。',
+                  'Use the "⋮" menu on any project card to archive projects you are not actively working on.',
+                )}
               </p>
             </div>
           )}
@@ -1347,442 +1373,63 @@ export function ProjectsHome() {
       </div>
 
       {/* 新建空白项目 / 从架构模板新建弹窗 */}
-      {createOpen && (
-        <div
-          data-testid="create-project-modal"
-          className="fixed inset-0 z-50 flex items-center justify-center bg-black/60 px-4 backdrop-blur-sm"
-          onPointerDown={(e) => {
-            if (e.target === e.currentTarget) {
-              setCreateOpen(false);
-            }
-          }}
-        >
-          <div
-            className={`w-full max-w-lg overflow-hidden rounded-2xl border shadow-2xl ${
-              isDark
-                ? 'border-white/[0.1] bg-[#131624] text-slate-100'
-                : 'border-slate-200 bg-white text-slate-900'
-            }`}
-          >
-            <div className={`flex items-center justify-between border-b px-5 py-3.5 ${borderSubtle}`}>
-              <div className="flex items-center gap-2">
-                {createMode === 'blank' ? (
-                  <Plus className="h-4 w-4 text-sky-400" />
-                ) : (
-                  <LayoutTemplate className="h-4 w-4 text-indigo-400" />
-                )}
-                <span className="text-sm font-semibold">
-                  {createMode === 'blank' ? '新建空白项目' : '从架构模板新建'}
-                </span>
-              </div>
-              <button
-                type="button"
-                onClick={() => setCreateOpen(false)}
-                className="rounded p-1 opacity-60 hover:bg-white/[0.08] hover:opacity-100"
-              >
-                <X className="h-4 w-4" />
-              </button>
-            </div>
+      <HomeCreateProjectModal
+        open={createOpen}
+        isDark={isDark}
+        isDesktop={isDesktop}
+        createMode={createMode}
+        newName={newName}
+        newDesc={newDesc}
+        newTemplate={newTemplate}
+        selectedCanvasKinds={selectedCanvasKinds}
+        newStorageMode={newStorageMode}
+        localTargetMode={localTargetMode}
+        effectiveWorkspaceRoot={effectiveWorkspaceRoot}
+        nonBlankTemplates={nonBlankTemplates}
+        creating={creating}
+        borderSubtle={borderSubtle}
+        mutedText={mutedText}
+        inputSurface={inputSurface}
+        onNameChange={setNewName}
+        onDescChange={setNewDesc}
+        onTemplateChange={setNewTemplate}
+        onToggleCanvasKind={toggleCanvasKind}
+        onSelectAllCanvasKinds={() => setSelectedCanvasKinds(['architecture', 'er', 'flow'])}
+        onStorageModeChange={setNewStorageMode}
+        onLocalTargetModeChange={setLocalTargetMode}
+        onOpenWorkspaceSettings={() => {
+          setCreateOpen(false);
+          openSettings('workspace');
+        }}
+        onSubmit={() => void handleCreateSubmit()}
+        onClose={() => setCreateOpen(false)}
+      />
 
-            <div className="space-y-4 p-5 text-xs">
-              <div>
-                <label className={`mb-1 block text-[11px] font-medium ${mutedText}`}>
-                  项目名称
-                </label>
-                <input
-                  type="text"
-                  value={newName}
-                  onChange={(e) => setNewName(e.target.value)}
-                  onKeyDown={(e) => {
-                    if (e.key === 'Enter') void handleCreateSubmit();
-                  }}
-                  autoFocus
-                  placeholder="例如：微服务网关与 RPC 架构"
-                  className={`h-9 w-full rounded-xl border px-3 text-xs outline-none ${inputSurface}`}
-                />
-              </div>
-
-              <div>
-                <label className={`mb-1 block text-[11px] font-medium ${mutedText}`}>
-                  项目说明（可选）
-                </label>
-                <input
-                  type="text"
-                  value={newDesc}
-                  onChange={(e) => setNewDesc(e.target.value)}
-                  placeholder="简要记录系统边界或团队归属"
-                  className={`h-9 w-full rounded-xl border px-3 text-xs outline-none ${inputSurface}`}
-                />
-              </div>
-
-              {createMode === 'blank' ? (
-                <div>
-                  <div className="mb-1.5 flex items-center justify-between">
-                    <label className={`text-[11px] font-medium ${mutedText}`}>
-                      初始画布类型（单选 / 多选）
-                    </label>
-                    <div className="flex items-center gap-2">
-                      <span className={`font-mono text-[10.5px] tabular-nums ${mutedText}`}>
-                        已选 {selectedCanvasKinds.length} / {BLANK_CANVAS_OPTIONS.length}
-                      </span>
-                      {selectedCanvasKinds.length < BLANK_CANVAS_OPTIONS.length && (
-                        <button
-                          type="button"
-                          onClick={() =>
-                            setSelectedCanvasKinds(['architecture', 'er', 'flow'])
-                          }
-                          className="text-[10.5px] font-medium text-sky-400 transition hover:text-sky-300"
-                        >
-                          全选
-                        </button>
-                      )}
-                    </div>
-                  </div>
-                  <div className="space-y-2" data-testid="blank-canvas-kind-picker">
-                    {BLANK_CANVAS_OPTIONS.map((opt) => {
-                      const selected = selectedCanvasKinds.includes(opt.kind);
-                      const isOnlySelected = selected && selectedCanvasKinds.length === 1;
-                      const accentClasses =
-                        opt.kind === 'architecture'
-                          ? selected
-                            ? isDark
-                              ? 'border-sky-500/60 bg-sky-500/15 text-sky-200'
-                              : 'border-sky-500/60 bg-sky-50 text-sky-900'
-                            : `${borderSubtle} ${isDark ? 'hover:bg-white/[0.04]' : 'hover:bg-slate-50'}`
-                          : opt.kind === 'er'
-                            ? selected
-                              ? isDark
-                                ? 'border-amber-500/60 bg-amber-500/15 text-amber-200'
-                                : 'border-amber-500/60 bg-amber-50 text-amber-900'
-                              : `${borderSubtle} ${isDark ? 'hover:bg-white/[0.04]' : 'hover:bg-slate-50'}`
-                            : selected
-                              ? isDark
-                                ? 'border-violet-500/60 bg-violet-500/15 text-violet-200'
-                                : 'border-violet-500/60 bg-violet-50 text-violet-900'
-                              : `${borderSubtle} ${isDark ? 'hover:bg-white/[0.04]' : 'hover:bg-slate-50'}`;
-
-                      const iconBadgeClasses =
-                        opt.kind === 'architecture'
-                          ? isDark
-                            ? 'border-sky-400/25 bg-sky-500/15 text-sky-300'
-                            : 'border-sky-200 bg-sky-100/80 text-sky-600'
-                          : opt.kind === 'er'
-                            ? isDark
-                              ? 'border-amber-400/25 bg-amber-500/15 text-amber-300'
-                              : 'border-amber-200 bg-amber-100/80 text-amber-600'
-                            : isDark
-                              ? 'border-violet-400/25 bg-violet-500/15 text-violet-300'
-                              : 'border-violet-200 bg-violet-100/80 text-violet-600';
-
-                      const checkBoxClasses = selected
-                        ? opt.kind === 'architecture'
-                          ? 'border-sky-400 bg-sky-500 text-white'
-                          : opt.kind === 'er'
-                            ? 'border-amber-400 bg-amber-500 text-white'
-                            : 'border-violet-400 bg-violet-500 text-white'
-                        : isDark
-                          ? 'border-white/20 bg-transparent text-transparent'
-                          : 'border-slate-300 bg-white text-transparent';
-
-                      return (
-                        <button
-                          key={opt.kind}
-                          type="button"
-                          data-testid={`canvas-kind-option-${opt.kind}`}
-                          aria-pressed={selected}
-                          onClick={() => toggleCanvasKind(opt.kind)}
-                          title={isOnlySelected ? '至少需保留 1 种初始画布类型' : undefined}
-                          className={`flex w-full items-center justify-between gap-3 rounded-xl border px-3.5 py-2.5 text-left transition ${accentClasses}`}
-                        >
-                          <div className="flex min-w-0 items-center gap-3">
-                            <div
-                              className={`flex h-8 w-8 shrink-0 items-center justify-center rounded-lg border ${iconBadgeClasses}`}
-                            >
-                              {opt.kind === 'architecture' ? (
-                                <Layers className="h-4 w-4" />
-                              ) : opt.kind === 'er' ? (
-                                <Database className="h-4 w-4" />
-                              ) : (
-                                <Workflow className="h-4 w-4" />
-                              )}
-                            </div>
-                            <div className="min-w-0">
-                              <div className="flex items-center gap-2">
-                                <span className="font-semibold">{opt.name}</span>
-                                <span className="font-mono text-[10px] opacity-65">
-                                  {opt.badge}
-                                </span>
-                              </div>
-                              <div className={`mt-0.5 truncate text-[11px] ${mutedText}`}>
-                                {opt.description}
-                              </div>
-                            </div>
-                          </div>
-                          <span
-                            className={`flex h-4 w-4 shrink-0 items-center justify-center rounded border transition ${checkBoxClasses}`}
-                          >
-                            <Check className="h-3 w-3 stroke-[2.5]" />
-                          </span>
-                        </button>
-                      );
-                    })}
-                  </div>
-                </div>
-              ) : (
-                <div>
-                  <label className={`mb-1.5 block text-[11px] font-medium ${mutedText}`}>
-                    初始架构模板
-                  </label>
-                  <div className="space-y-1.5">
-                    {nonBlankTemplates.map((tpl) => {
-                      const selected = newTemplate === tpl.id;
-                      return (
-                        <button
-                          key={tpl.id}
-                          type="button"
-                          onClick={() => setNewTemplate(tpl.id)}
-                          className={`flex w-full items-center justify-between rounded-xl border px-3 py-2.5 text-left transition ${
-                            selected
-                              ? 'border-sky-500/60 bg-sky-500/15 text-sky-300'
-                              : `${borderSubtle} hover:bg-white/[0.04]`
-                          }`}
-                        >
-                          <div className="min-w-0 pr-3">
-                            <div className="font-medium">{tpl.name}</div>
-                            <div className={`mt-0.5 truncate text-[11px] ${mutedText}`}>
-                              {tpl.previewStats} · {tpl.description}
-                            </div>
-                          </div>
-                          <span className="shrink-0 font-mono text-[10px] opacity-75">
-                            {tpl.badge}
-                          </span>
-                        </button>
-                      );
-                    })}
-                  </div>
-                </div>
-              )}
-
-              <div>
-                <label className={`mb-1.5 block text-[11px] font-medium ${mutedText}`}>
-                  存储方式
-                </label>
-                <div className="grid grid-cols-2 gap-2">
-                  <button
-                    type="button"
-                    disabled={!isDesktop}
-                    onClick={() => setNewStorageMode('local')}
-                    className={`flex flex-col items-start rounded-xl border p-3 text-left transition disabled:cursor-not-allowed disabled:opacity-40 ${
-                      newStorageMode === 'local'
-                        ? 'border-emerald-500/60 bg-emerald-500/15'
-                        : `${borderSubtle} hover:bg-white/[0.04]`
-                    }`}
-                  >
-                    <div className="flex items-center gap-1.5 font-semibold text-emerald-400">
-                      <HardDrive className="h-3.5 w-3.5" />
-                      <span>本地磁盘目录 (.arch/)</span>
-                    </div>
-                    <span className={`mt-1 text-[10.5px] ${mutedText}`}>
-                      {isDesktop
-                        ? '落盘 Git 友好 YAML（支持默认工作空间或指定代码仓）'
-                        : '仅桌面端可用（当前为浏览器模式）'}
-                    </span>
-                  </button>
-
-                  <button
-                    type="button"
-                    onClick={() => setNewStorageMode('sandbox')}
-                    className={`flex flex-col items-start rounded-xl border p-3 text-left transition ${
-                      newStorageMode === 'sandbox'
-                        ? 'border-sky-500/60 bg-sky-500/15'
-                        : `${borderSubtle} hover:bg-white/[0.04]`
-                    }`}
-                  >
-                    <div className="flex items-center gap-1.5 font-semibold text-sky-400">
-                      <Boxes className="h-3.5 w-3.5" />
-                      <span>工作台沙盒项目</span>
-                    </div>
-                    <span className={`mt-1 text-[10.5px] ${mutedText}`}>
-                      即开即画，自动保存在本地浏览器存储中
-                    </span>
-                  </button>
-                </div>
-
-                {isDesktop && newStorageMode === 'local' && (
-                  <div
-                    className={`mt-2.5 rounded-xl border p-3 ${borderSubtle} ${
-                      isDark ? 'bg-white/[0.02]' : 'bg-slate-50/80'
-                    }`}
-                  >
-                    <div className="flex flex-wrap items-center justify-between gap-2">
-                      <div className="inline-flex items-center gap-1 rounded-lg border border-white/[0.08] p-0.5 text-[11px]">
-                        <button
-                          type="button"
-                          onClick={() => setLocalTargetMode('default_workspace')}
-                          className={`rounded-md px-2.5 py-1 font-medium transition ${
-                            localTargetMode === 'default_workspace'
-                              ? 'bg-emerald-500/20 text-emerald-300'
-                              : `${mutedText} hover:text-slate-200`
-                          }`}
-                        >
-                          默认工作空间（推荐）
-                        </button>
-                        <button
-                          type="button"
-                          onClick={() => setLocalTargetMode('pick_directory')}
-                          className={`rounded-md px-2.5 py-1 font-medium transition ${
-                            localTargetMode === 'pick_directory'
-                              ? 'bg-violet-500/20 text-violet-300'
-                              : `${mutedText} hover:text-slate-200`
-                          }`}
-                        >
-                          手动指定代码仓目录…
-                        </button>
-                      </div>
-                      <button
-                        type="button"
-                        onClick={() => {
-                          setCreateOpen(false);
-                          openSettings('workspace');
-                        }}
-                        className="text-[11px] font-medium text-sky-400 hover:underline"
-                      >
-                        更改默认目录
-                      </button>
-                    </div>
-                    <div className={`mt-2 font-mono text-[10.5px] leading-relaxed ${mutedText}`}>
-                      {localTargetMode === 'default_workspace' && effectiveWorkspaceRoot !== '' ? (
-                        <span className="break-all">
-                          将自动创建至：
-                          <span className="text-emerald-400">
-                            {joinWorkspacePreviewPath(
-                              effectiveWorkspaceRoot,
-                              newName.trim() || '未命名架构项目',
-                            )}
-                          </span>
-                        </span>
-                      ) : (
-                        <span>点击下方按钮后弹出系统目录选择器，适合挂载已有业务代码仓库。</span>
-                      )}
-                    </div>
-                  </div>
-                )}
-              </div>
-            </div>
-
-            <div className={`flex items-center justify-end gap-2 border-t px-5 py-3 ${borderSubtle}`}>
-              <button
-                type="button"
-                onClick={() => setCreateOpen(false)}
-                className={`rounded-xl px-3.5 py-1.5 text-xs ${mutedText} hover:bg-white/[0.06]`}
-              >
-                取消
-              </button>
-              <button
-                type="button"
-                disabled={creating || newName.trim() === ''}
-                onClick={() => void handleCreateSubmit()}
-                className="inline-flex items-center gap-1.5 rounded-xl bg-gradient-to-r from-indigo-500 to-sky-500 px-4 py-1.5 text-xs font-semibold text-white shadow-sm transition hover:brightness-110 disabled:opacity-50"
-              >
-                <span>
-                  {creating
-                    ? '创建中…'
-                    : newStorageMode === 'local'
-                      ? localTargetMode === 'default_workspace' && effectiveWorkspaceRoot !== ''
-                        ? '在工作空间中创建'
-                        : '选择目录并创建'
-                      : '创建并进入画布'}
-                </span>
-              </button>
-            </div>
-          </div>
-        </div>
-      )}
-
-      {/* 删除项目 / 移出列表二次确认弹窗（防止单次误点永久清空沙盒项目） */}
-      {pendingDeleteProject !== null && (
-        <div
-          data-testid="delete-project-confirm-modal"
-          role="dialog"
-          aria-modal="true"
-          aria-labelledby="delete-project-confirm-title"
-          className="fixed inset-0 z-50 flex items-center justify-center bg-black/60 p-4 backdrop-blur-sm"
-          onClick={() => setPendingDeleteProject(null)}
-        >
-          <div
-            onClick={(e) => e.stopPropagation()}
-            className={`w-full max-w-md overflow-hidden rounded-2xl border shadow-2xl ${
-              isDark
-                ? 'border-slate-700/90 bg-[#0F172A] text-slate-100'
-                : 'border-slate-200 bg-white text-slate-900'
-            }`}
-          >
-            <div className="flex items-start gap-3 px-5 py-4">
-              <div
-                className={`mt-0.5 flex h-9 w-9 shrink-0 items-center justify-center rounded-xl ${
-                  pendingDeleteProject.kind === 'sandbox'
-                    ? 'bg-rose-500/15 text-rose-400'
-                    : 'bg-amber-500/15 text-amber-400'
-                }`}
-              >
-                <AlertTriangle className="h-4.5 w-4.5" />
-              </div>
-              <div className="min-w-0 flex-1">
-                <h3
-                  id="delete-project-confirm-title"
-                  className="text-sm font-semibold leading-snug"
-                >
-                  {pendingDeleteProject.kind === 'local'
-                    ? `移出项目「${pendingDeleteProject.name}」？`
-                    : `永久删除沙盒项目「${pendingDeleteProject.name}」？`}
-                </h3>
-                <p className={`mt-1.5 text-xs leading-relaxed ${mutedText}`}>
-                  {pendingDeleteProject.kind === 'local'
-                    ? '仅会从最近项目列表中移除该快捷入口，不会删除本地磁盘上的 .arch/ 架构文件，后续可随时重新打开目录。'
-                    : '此操作会永久清除浏览器沙盒中保存的全部模型、视图与草稿数据，且无法撤销。'}
-                </p>
-              </div>
-            </div>
-
-            <div className={`flex items-center justify-end gap-2 border-t px-5 py-3 ${borderSubtle}`}>
-              <button
-                type="button"
-                data-testid="delete-project-cancel-btn"
-                onClick={() => setPendingDeleteProject(null)}
-                className={`rounded-xl px-3.5 py-1.5 text-xs ${mutedText} hover:bg-white/[0.06]`}
-              >
-                取消
-              </button>
-              <button
-                type="button"
-                data-testid="delete-project-confirm-btn"
-                onClick={() => {
-                  const target = pendingDeleteProject;
-                  setPendingDeleteProject(null);
-                  removeProjectFromList(target.id);
-                  setNotice({
-                    type: 'ok',
-                    text:
-                      target.kind === 'local'
-                        ? `已将「${target.name}」移出最近项目列表`
-                        : `已永久删除沙盒项目「${target.name}」`,
-                  });
-                }}
-                className={`inline-flex items-center gap-1.5 rounded-xl px-4 py-1.5 text-xs font-semibold text-white shadow-sm transition hover:brightness-110 ${
-                  pendingDeleteProject.kind === 'sandbox'
-                    ? 'bg-rose-600 hover:bg-rose-500'
-                    : 'bg-amber-600 hover:bg-amber-500'
-                }`}
-              >
-                <Trash2 className="h-3.5 w-3.5" />
-                <span>
-                  {pendingDeleteProject.kind === 'local' ? '确认移出列表' : '确认永久删除'}
-                </span>
-              </button>
-            </div>
-          </div>
-        </div>
-      )}
+      {/* 删除项目 / 移出列表二次确认弹窗 */}
+      <HomeDeleteProjectModal
+        project={pendingDeleteProject}
+        isDark={isDark}
+        borderSubtle={borderSubtle}
+        mutedText={mutedText}
+        onCancel={() => setPendingDeleteProject(null)}
+        onConfirm={(target) => {
+          setPendingDeleteProject(null);
+          removeProjectFromList(target.id);
+          setNotice({
+            type: 'ok',
+            text:
+              target.kind === 'local'
+                ? tr(
+                    `已将「${target.name}」移出最近项目列表`,
+                    `Removed "${target.name}" from recent projects`,
+                  )
+                : tr(
+                    `已永久删除沙盒项目「${target.name}」`,
+                    `Permanently deleted sandbox project "${target.name}"`,
+                  ),
+          });
+        }}
+      />
 
       {/* 主页独立工程资产导入弹窗（Docker Compose / PostgreSQL DDL / OpenAPI & Protobuf） */}
       <HomeImportModal open={importOpen} onClose={() => setImportOpen(false)} />

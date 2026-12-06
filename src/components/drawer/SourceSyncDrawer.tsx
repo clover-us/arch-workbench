@@ -1,6 +1,7 @@
 import React, { useCallback, useRef } from 'react';
 import { ChevronDown, GripHorizontal } from 'lucide-react';
 import { useWorkspaceStore, type DrawerTab } from '../../store/useWorkspaceStore';
+import { useI18n } from '../../utils/i18n';
 import type { ArchCanvasStats } from '../canvas/ArchCanvas';
 import { AssetDriftTab } from './AssetDriftTab';
 import { BottomStatusBar } from './BottomStatusBar';
@@ -27,6 +28,7 @@ export function SourceSyncDrawer({ stats }: SourceSyncDrawerProps) {
   const zenMode = useWorkspaceStore((s) => s.zenMode);
   const setDrawerHeight = useWorkspaceStore((s) => s.setDrawerHeight);
   const closeDrawer = useWorkspaceStore((s) => s.closeDrawer);
+  const { tr } = useI18n();
 
   const dragStartYRef = useRef<number | null>(null);
   const dragStartHeightRef = useRef<number>(280);
@@ -89,7 +91,7 @@ export function SourceSyncDrawer({ stats }: SourceSyncDrawerProps) {
             onPointerUp={handleResizePointerUp}
             onPointerCancel={handleResizePointerUp}
             className={`group flex h-6 shrink-0 cursor-ns-resize items-center justify-between border-b px-3 select-none ${headerBarClass}`}
-            title="拖拽调节抽屉高度 (180px - 520px)"
+            title={tr('拖拽调节抽屉高度 (180px - 520px)', 'Drag to resize drawer (180px - 520px)')}
           >
             <span className="font-mono text-[10px] font-semibold tracking-wider opacity-75">
               {TAB_TITLES[drawerTab]}
@@ -104,9 +106,9 @@ export function SourceSyncDrawer({ stats }: SourceSyncDrawerProps) {
               onPointerDown={(e) => e.stopPropagation()}
               onClick={closeDrawer}
               className="inline-flex h-5 items-center gap-1 rounded px-1.5 font-sans text-[11px] leading-none opacity-70 transition hover:bg-slate-500/20 hover:opacity-100"
-              title="收起底部抽屉"
+              title={tr('收起底部抽屉', 'Collapse bottom drawer')}
             >
-              <span className="leading-none">收起</span>
+              <span className="leading-none">{tr('收起', 'Collapse')}</span>
               <ChevronDown className="h-3 w-3 shrink-0" />
             </button>
           </div>

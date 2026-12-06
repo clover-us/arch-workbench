@@ -11,6 +11,7 @@ import {
 import type { McpAuditEntry } from '../../../core/mcp/policyEngine';
 import { isImeComposing } from '../../../utils/ime';
 import { isTauriDesktopRuntime, TauriNativeFsTransport } from '../../../utils/tauriBridge';
+import { useI18n } from '../../../utils/i18n';
 
 interface McpAuditLogModalProps {
   open: boolean;
@@ -29,6 +30,7 @@ function formatTs(ts: number): string {
 }
 
 export function McpAuditLogModal({ open, isDark, onClose }: McpAuditLogModalProps) {
+  const { tr } = useI18n();
   const [logs, setLogs] = useState<McpAuditEntry[]>([]);
   const [loading, setLoading] = useState(false);
   const [statusFilter, setStatusFilter] = useState<'all' | 'ok' | 'denied' | 'error'>('all');
@@ -104,7 +106,7 @@ export function McpAuditLogModal({ open, isDark, onClose }: McpAuditLogModalProp
         <div className={`flex items-center justify-between border-b px-5 py-3.5 ${borderClass}`}>
           <div className="flex items-center gap-2">
             <History className="h-4 w-4 text-sky-400" />
-            <span className="text-sm font-semibold">MCP 调用记录</span>
+            <span className="text-sm font-semibold">{tr('MCP 调用记录', 'MCP Audit Log')}</span>
             <span className={`font-mono text-[11px] ${mutedText}`}>({filtered.length})</span>
           </div>
           <div className="flex items-center gap-2">
@@ -116,7 +118,7 @@ export function McpAuditLogModal({ open, isDark, onClose }: McpAuditLogModalProp
               }`}
             >
               <RefreshCw className={`h-3 w-3 ${loading ? 'animate-spin' : ''}`} />
-              <span>刷新</span>
+              <span>{tr('刷新', 'Refresh')}</span>
             </button>
             <button
               type="button"
@@ -125,7 +127,7 @@ export function McpAuditLogModal({ open, isDark, onClose }: McpAuditLogModalProp
               className="inline-flex items-center gap-1 rounded-lg border border-rose-500/30 bg-rose-500/10 px-2.5 py-1 text-[11px] text-rose-400 transition hover:bg-rose-500/20 disabled:opacity-40"
             >
               <Trash2 className="h-3 w-3" />
-              <span>清空</span>
+              <span>{tr('清空', 'Clear')}</span>
             </button>
             <button
               type="button"
@@ -142,7 +144,7 @@ export function McpAuditLogModal({ open, isDark, onClose }: McpAuditLogModalProp
             type="text"
             value={search}
             onChange={(e) => setSearch(e.target.value)}
-            placeholder="搜索工具名、项目或拦截原因..."
+            placeholder={tr('搜索工具名、项目或拦截原因...', 'Search tool, project, or denial reason...')}
             className={`w-64 rounded-lg border px-2.5 py-1 text-xs outline-none ${borderClass} ${
               isDark ? 'bg-[#090910] text-slate-100 placeholder:text-slate-500' : 'bg-slate-50 text-slate-900 placeholder:text-slate-400'
             }`}
@@ -150,10 +152,10 @@ export function McpAuditLogModal({ open, isDark, onClose }: McpAuditLogModalProp
           <div className="inline-flex items-center gap-1 text-[11px]">
             {(
               [
-                { id: 'all', label: '全部' },
-                { id: 'ok', label: '成功' },
-                { id: 'denied', label: '权限拦截' },
-                { id: 'error', label: '执行异常' },
+                { id: 'all', label: tr('全部', 'All') },
+                { id: 'ok', label: tr('成功', 'Success') },
+                { id: 'denied', label: tr('权限拦截', 'Denied') },
+                { id: 'error', label: tr('执行异常', 'Error') },
               ] as const
             ).map((opt) => (
               <button
@@ -177,11 +179,17 @@ export function McpAuditLogModal({ open, isDark, onClose }: McpAuditLogModalProp
         <div className="scroll-stable flex-1 overflow-y-auto p-4 text-xs">
           {!isTauriDesktopRuntime() ? (
             <div className={`py-14 text-center ${mutedText}`}>
-              当前为 Web 预览模式，调用审计日志仅在桌面端读写 `~/.arch-workbench/mcp-audit.jsonl` 时可用。
+              {tr(
+                '当前为 Web 预览模式，调用审计日志仅在桌面端读写 `~/.arch-workbench/mcp-audit.jsonl` 时可用。',
+                'Web preview mode: audit logs are only available in the desktop app, which reads and writes `~/.arch-workbench/mcp-audit.jsonl`.',
+              )}
             </div>
           ) : filtered.length === 0 ? (
             <div className={`py-14 text-center ${mutedText}`}>
-              暂无匹配的 MCP 调用记录。外部 AI 代理调用本地 stdio 或 HTTP MCP 工具后会自动记录于此。
+              {tr(
+                '暂无匹配的 MCP 调用记录。外部 AI 代理调用本地 stdio 或 HTTP MCP 工具后会自动记录于此。',
+                'No matching MCP audit entries yet. Calls from external AI agents over local stdio or HTTP will appear here.',
+              )}
             </div>
           ) : (
             <div className="space-y-2">

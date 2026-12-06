@@ -1,6 +1,7 @@
 import { useEffect, useState, type MouseEvent as ReactMouseEvent } from 'react';
 import { Minus, X } from 'lucide-react';
 import { useWorkspaceStore, type ThemeMode } from '../../store/useWorkspaceStore';
+import { useI18n } from '../../utils/i18n';
 import { isTauriDesktopRuntime, TauriNativeFsTransport } from '../../utils/tauriBridge';
 
 const INTERACTIVE_SELECTOR =
@@ -47,6 +48,7 @@ export function WindowControls({
 }: WindowControlsProps) {
   const isDesktop = isTauriDesktopRuntime();
   const [maximized, setMaximized] = useState(false);
+  const { tr } = useI18n();
 
   useEffect(() => {
     if (!isDesktop) return;
@@ -114,8 +116,8 @@ export function WindowControls({
         type="button"
         onClick={handleMinimize}
         className={`inline-flex items-center justify-center transition ${btnShape} ${idleClass}`}
-        title="最小化"
-        aria-label="最小化窗口"
+        title={tr('最小化', 'Minimize')}
+        aria-label={tr('最小化窗口', 'Minimize window')}
       >
         <Minus className="h-3.5 w-3.5" />
       </button>
@@ -124,8 +126,8 @@ export function WindowControls({
         type="button"
         onClick={handleToggleMaximize}
         className={`inline-flex items-center justify-center transition ${btnShape} ${idleClass}`}
-        title={maximized ? '向下还原' : '最大化'}
-        aria-label={maximized ? '还原窗口' : '最大化窗口'}
+        title={maximized ? tr('向下还原', 'Restore') : tr('最大化', 'Maximize')}
+        aria-label={maximized ? tr('还原窗口', 'Restore window') : tr('最大化窗口', 'Maximize window')}
       >
         {maximized ? (
           <svg
@@ -178,8 +180,8 @@ export function WindowControls({
             ? 'text-slate-400 hover:bg-rose-500/85 hover:text-white'
             : 'text-slate-500 hover:bg-rose-500 hover:text-white'
         }`}
-        title="关闭"
-        aria-label="关闭窗口"
+        title={tr('关闭', 'Close')}
+        aria-label={tr('关闭窗口', 'Close window')}
       >
         <X className="h-3.5 w-3.5" />
       </button>

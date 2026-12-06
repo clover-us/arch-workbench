@@ -160,21 +160,34 @@ export function translate(locale: AppLocale, key: I18nKey): string {
   return locale === 'en' ? EN_MESSAGES[key] : ZH_MESSAGES[key];
 }
 
+export function pickLocaleText(locale: AppLocale, zh: string, en: string): string {
+  return locale === 'en' ? en : zh;
+}
+
 export function useI18n(): {
   locale: AppLocale;
+  isEn: boolean;
   t: (key: I18nKey) => string;
+  tr: (zh: string, en: string) => string;
   setLocale: (next: AppLocale) => void;
 } {
   const locale = useWorkspaceStore((s) => s.appPreferences.locale);
   const updateAppPreferences = useWorkspaceStore((s) => s.updateAppPreferences);
 
   const t = useCallback((key: I18nKey): string => translate(locale, key), [locale]);
+  const tr = useCallback(
+    (zh: string, en: string): string => (locale === 'en' ? en : zh),
+    [locale],
+  );
   const setLocale = useCallback(
     (next: AppLocale): void => {
       updateAppPreferences({ locale: next });
+      if (typeof document !== 'undefined') {
+        document.documentElement.lang = next === 'en' ? 'en' : 'zh-CN';
+      }
     },
     [updateAppPreferences],
   );
 
-  return { locale, t, setLocale };
+  return { locale, isEn: locale === 'en', t, tr, setLocale };
 }

@@ -8,6 +8,7 @@ import type {
   ViewportState,
 } from '../../core/schema/types';
 import { useWorkspaceStore } from '../../store/useWorkspaceStore';
+import { useI18n } from '../../utils/i18n';
 import { computeRightOverlayOffsetPx, measureNodeCardRect } from './canvasHelpers';
 
 interface CanvasMinimapProps {
@@ -39,6 +40,7 @@ export function CanvasMinimap({
   onPanTo,
   onClose,
 }: CanvasMinimapProps) {
+  const { tr } = useI18n();
   const dragBoxRef = useRef<{ left: number; top: number; width: number; height: number } | null>(null);
   // 迷你图屏幕矩形缓存：仅在 pointerenter / 窗口尺寸变化时读取一次，
   // pointerdown 与 pointermove 都只用缓存；pointermove 内绝不 getBoundingClientRect。
@@ -202,7 +204,7 @@ export function CanvasMinimap({
           isDark ? 'bg-[#0B0F17]/75 text-slate-300' : 'bg-white/85 text-slate-600'
         }`}
       >
-        {zoomPercent}% · {visibleNodeIds.length} 节点
+        {tr(`${zoomPercent}% · ${visibleNodeIds.length} 节点`, `${zoomPercent}% · ${visibleNodeIds.length} nodes`)}
       </div>
       <button
         type="button"
@@ -212,8 +214,8 @@ export function CanvasMinimap({
             ? 'bg-[#0B0F17]/75 text-slate-300 hover:bg-slate-800'
             : 'bg-white/85 text-slate-500 hover:bg-slate-100 hover:text-slate-800'
         }`}
-        title="收起迷你概览图 (M)"
-        aria-label="收起迷你概览图"
+        title={tr('收起迷你概览图 (M)', 'Collapse Minimap (M)')}
+        aria-label={tr('收起迷你概览图', 'Collapse Minimap')}
       >
         <X className="h-3 w-3" />
       </button>

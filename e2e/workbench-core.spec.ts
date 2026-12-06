@@ -423,13 +423,33 @@ test.describe('Arch Workbench 核心架构工作台回归套件', () => {
     const guard = attachConsoleGuards(page);
     await enterDemoWorkspace(page);
 
-    // 1. 设置页实时切换 English 与简体中文
+    // 1. 设置页实时切换 English 与简体中文，验证全栈英文界面（设置各 Tab / 顶栏 / 底部栏 / 命令面板）
     await page.getByTitle('设置中心').click();
     const settingsModal = page.getByTestId('settings-modal');
     await expect(settingsModal).toBeVisible();
     await settingsModal.getByTestId('locale-btn-en').click();
     await expect(settingsModal).toContainText('AI Collaboration');
     await expect(settingsModal).toContainText('Interface Language');
+    await settingsModal.getByRole('button', { name: 'Workspace & Storage' }).click();
+    await expect(settingsModal).toContainText('Default Workspace Root');
+    await settingsModal.getByRole('button', { name: 'MCP Server' }).click();
+    await expect(settingsModal).toContainText('Connection');
+    await page.keyboard.press('Escape');
+    await expect(settingsModal).toHaveCount(0);
+
+    // 英文态下验证底部栏与命令面板完整切换为英文
+    const statusBarEn = page.getByTestId('bottom-status-bar');
+    await expect(statusBarEn).toContainText('Contract Lint');
+    await expect(statusBarEn).toContainText('Assets & Drift');
+    await expect(statusBarEn).toContainText('YAML & Diff');
+    await page.keyboard.press('Control+k');
+    await expect(page.getByPlaceholder(/Search entities/i)).toBeVisible();
+    await page.keyboard.press('Escape');
+
+    // 切回简体中文继续验证中文回归
+    await page.getByTitle('Settings').click();
+    await expect(settingsModal).toBeVisible();
+    await settingsModal.getByRole('button', { name: 'Appearance' }).click();
     await settingsModal.getByTestId('locale-btn-zh').click();
     await expect(settingsModal).toContainText('AI 协作');
     await page.keyboard.press('Escape');

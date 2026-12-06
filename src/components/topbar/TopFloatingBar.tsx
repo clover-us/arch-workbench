@@ -54,6 +54,7 @@ import {
 } from '../../utils/exportDownload';
 import { isTauriDesktopRuntime } from '../../utils/tauriBridge';
 import { isImeComposing } from '../../utils/ime';
+import { useI18n } from '../../utils/i18n';
 import type { ArchCanvasStats } from '../canvas/ArchCanvas';
 import {
   computeBottomFilterReservedPx,
@@ -78,6 +79,7 @@ const CHANNEL_BUTTONS: Array<{ kind: RelationKind; label: string; dotClass: stri
 ];
 
 export function TopFloatingBar({ stats, onFitView }: TopFloatingBarProps) {
+  const { tr } = useI18n();
   const workspace = useWorkspaceStore((s) => s.workspace);
   const activeViewId = useWorkspaceStore((s) => s.activeViewId);
   // 细粒度原子订阅 zoom 数值：画布 60fps 平移（Pan）不改变 zoom，顶栏实现零重渲染
@@ -255,7 +257,7 @@ export function TopFloatingBar({ stats, onFitView }: TopFloatingBarProps) {
   const groupedFlows = useMemo(() => {
     const map = new Map<string, Flow[]>();
     for (const flow of Object.values(workspace.model.flows)) {
-      const cat = flow.category ?? '其他链路';
+      const cat = flow.category ?? tr('其他链路', 'Other Flows');
       const list = map.get(cat);
       if (list === undefined) {
         map.set(cat, [flow]);
@@ -264,7 +266,7 @@ export function TopFloatingBar({ stats, onFitView }: TopFloatingBarProps) {
       }
     }
     return Array.from(map.entries());
-  }, [workspace.model.flows]);
+  }, [tr, workspace.model.flows]);
 
   const isStandaloneSequenceView = activeView?.kind === 'flow';
   const isTransientSequencePreview =
@@ -474,10 +476,10 @@ export function TopFloatingBar({ stats, onFitView }: TopFloatingBarProps) {
             type="button"
             onClick={toggleZenMode}
             className={`pointer-events-auto flex h-8 items-center gap-1.5 rounded-full border px-3 font-mono text-xs backdrop-blur-md transition opacity-45 hover:opacity-100 ${capsuleClass}`}
-            title="退出 Zen 模式 (Z / Esc)"
+            title={tr('退出 Zen 模式 (Z / Esc)', 'Exit Zen Mode (Z / Esc)')}
           >
             <Minimize2 className="h-3.5 w-3.5" />
-            <span>Zen · 按 Z 退出</span>
+            <span>{tr('Zen · 按 Z 退出', 'Zen · Press Z to exit')}</span>
           </button>
           {isDesktop && (
             <div
@@ -520,7 +522,7 @@ export function TopFloatingBar({ stats, onFitView }: TopFloatingBarProps) {
               }}
               className="font-mono text-[10px] text-sky-400 hover:underline"
             >
-              重置全图
+              {tr('重置全图', 'Reset View')}
             </button>
           )}
         </div>
@@ -549,7 +551,7 @@ export function TopFloatingBar({ stats, onFitView }: TopFloatingBarProps) {
                         if (isStandaloneSequenceView) {
                           updateActiveView(
                             (prev) => ({ ...prev, defaultFlowId: flow.id }),
-                            '切换时序视图默认链路',
+                            tr('切换时序视图默认链路', 'Switch default sequence flow'),
                           );
                         }
                       } else {
@@ -574,7 +576,9 @@ export function TopFloatingBar({ stats, onFitView }: TopFloatingBarProps) {
                   </button>
                   {pendingDeleteFlowId === flow.id ? (
                     <div className="ml-1 flex shrink-0 items-center gap-1 rounded-md bg-rose-500/10 px-1 py-0.5">
-                      <span className="text-[9px] font-medium text-rose-300">删除后不可撤销</span>
+                      <span className="text-[9px] font-medium text-rose-300">
+                        {tr('删除后不可撤销', 'Irreversible')}
+                      </span>
                       <button
                         type="button"
                         onClick={() => {
@@ -584,14 +588,14 @@ export function TopFloatingBar({ stats, onFitView }: TopFloatingBarProps) {
                         }}
                         className="rounded bg-rose-500/25 px-1 py-0.5 text-[9px] font-semibold text-rose-200 hover:bg-rose-500/35"
                       >
-                        确认删除
+                        {tr('确认删除', 'Delete')}
                       </button>
                       <button
                         type="button"
                         onClick={() => setPendingDeleteFlowId(null)}
                         className="rounded px-1 py-0.5 text-[9px] text-slate-400 hover:bg-white/10"
                       >
-                        取消
+                        {tr('取消', 'Cancel')}
                       </button>
                     </div>
                   ) : (
@@ -599,7 +603,10 @@ export function TopFloatingBar({ stats, onFitView }: TopFloatingBarProps) {
                       type="button"
                       onClick={() => setPendingDeleteFlowId(flow.id)}
                       className="ml-1 rounded p-1 opacity-45 hover:bg-rose-500/15 hover:text-rose-400 hover:opacity-100"
-                      title={`删除链路 ${flow.name}（需二次确认，删除后不可撤销）`}
+                      title={tr(
+                        `删除链路 ${flow.name}（需二次确认，删除后不可撤销）`,
+                        `Delete flow ${flow.name} (irreversible, confirmation required)`,
+                      )}
                     >
                       <Trash2 className="h-3 w-3" />
                     </button>
@@ -622,7 +629,7 @@ export function TopFloatingBar({ stats, onFitView }: TopFloatingBarProps) {
                 e.preventDefault();
                 createFlow({
                   name: newFlowName.trim(),
-                  category: '自定义链路',
+                  category: tr('自定义链路', 'Custom Flows'),
                   criticality: newFlowCrit,
                 });
                 setFlowEditorOpen(true);
@@ -630,7 +637,7 @@ export function TopFloatingBar({ stats, onFitView }: TopFloatingBarProps) {
                 setFlowMenuOpen(false);
               }
             }}
-            placeholder="新建业务链路名称…"
+            placeholder={tr('新建业务链路名称…', 'New business flow name…')}
             className={`min-w-0 flex-1 rounded border px-2 py-1 text-[11px] outline-none ${
               isDark
                 ? 'border-slate-700 bg-[#0B0F17] text-slate-100'
@@ -660,7 +667,7 @@ export function TopFloatingBar({ stats, onFitView }: TopFloatingBarProps) {
               if (newFlowName.trim() === '') return;
               createFlow({
                 name: newFlowName.trim(),
-                category: '自定义链路',
+                category: tr('自定义链路', 'Custom Flows'),
                 criticality: newFlowCrit,
               });
               setFlowEditorOpen(true);
@@ -668,7 +675,7 @@ export function TopFloatingBar({ stats, onFitView }: TopFloatingBarProps) {
               setFlowMenuOpen(false);
             }}
             className="flex h-7 w-7 shrink-0 items-center justify-center rounded border border-sky-500/40 bg-sky-500/15 text-sky-400 hover:bg-sky-500/25 disabled:cursor-not-allowed disabled:opacity-40"
-            title="新建业务链路并打开编排面板"
+            title={tr('新建业务链路并打开编排面板', 'Create flow & open step editor')}
           >
             <Plus className="h-3.5 w-3.5" />
           </button>
@@ -697,7 +704,7 @@ export function TopFloatingBar({ stats, onFitView }: TopFloatingBarProps) {
               type="button"
               onClick={goHome}
               className={`flex h-7 w-7 items-center justify-center rounded-md transition ${subtleBtnClass}`}
-              title="返回项目主页 (Projects Hub)"
+              title={tr('返回项目主页 (Projects Hub)', 'Back to Projects Hub')}
             >
               <Home className="h-4 w-4" />
             </button>
@@ -727,13 +734,15 @@ export function TopFloatingBar({ stats, onFitView }: TopFloatingBarProps) {
                       className="inline-flex h-6 shrink-0 items-center gap-1 rounded-md bg-sky-500/15 px-2 text-[11px] font-medium leading-none text-sky-400 transition hover:bg-sky-500/25"
                       title={
                         returnTargetView.kind === 'er'
-                          ? `返回数据视图：${returnTargetView.name}`
-                          : `返回架构图：${returnTargetView.name}`
+                          ? tr(`返回数据视图：${returnTargetView.name}`, `Back to Data View: ${returnTargetView.name}`)
+                          : tr(`返回架构图：${returnTargetView.name}`, `Back to Diagram: ${returnTargetView.name}`)
                       }
                     >
                       <ArrowLeft className="h-3.5 w-3.5 shrink-0" />
                       <span className="leading-none">
-                        {returnTargetView.kind === 'er' ? '返回数据视图' : '返回架构图'}
+                        {returnTargetView.kind === 'er'
+                          ? tr('返回数据视图', 'Back to Data')
+                          : tr('返回架构图', 'Back to Diagram')}
                       </span>
                     </button>
                     <span className={`mx-0.5 hidden h-3.5 w-px shrink-0 lg:inline-block ${dividerClass}`} />
@@ -772,15 +781,18 @@ export function TopFloatingBar({ stats, onFitView }: TopFloatingBarProps) {
                           ? 'border-slate-700 bg-slate-900/70 text-slate-300'
                           : 'border-slate-200 bg-white text-slate-700'
                     }`}
-                    title="切换环境/部署叠加层（纯瞬态视图预览，绝不脏改基础模型）"
+                    title={tr(
+                      '切换环境/部署叠加层（纯瞬态视图预览，绝不脏改基础模型）',
+                      'Switch environment overlay (transient preview, never mutates base model)',
+                    )}
                   >
-                    <option value="">Env: 基础模型</option>
+                    <option value="">{tr('Env: 基础模型', 'Env: Base')}</option>
                     {availableOverlays.map((ov) => (
                       <option key={ov.id} value={ov.id}>
                         Env: {ov.name}
                       </option>
                     ))}
-                    <option value="__manage__">⚙ 管理叠加层…</option>
+                    <option value="__manage__">{tr('⚙ 管理叠加层…', '⚙ Manage Overlays…')}</option>
                   </select>
                 </>
               )}
@@ -851,7 +863,7 @@ export function TopFloatingBar({ stats, onFitView }: TopFloatingBarProps) {
                       className="flex w-full items-center gap-2 rounded-lg bg-sky-500/15 px-2.5 py-1.5 text-left font-mono text-[11px] font-medium text-sky-400 transition hover:bg-sky-500/25"
                     >
                       <FolderOpen className="h-3.5 w-3.5 shrink-0" />
-                      <span>打开本地仓库目录 (.arch/)</span>
+                      <span>{tr('打开本地仓库目录 (.arch/)', 'Open Local Repo (.arch/)')}</span>
                     </button>
                     {nativeRootDir !== null && (
                       <div className="mt-1 truncate px-1 font-mono text-[9.5px] opacity-55" title={nativeRootDir}>
@@ -906,7 +918,7 @@ export function TopFloatingBar({ stats, onFitView }: TopFloatingBarProps) {
                             {pendingDeleteViewId === v.id ? (
                               <div className="ml-1 flex shrink-0 items-center gap-1 rounded-md bg-rose-500/10 px-1 py-0.5">
                                 <span className="text-[9px] font-medium text-rose-300">
-                                  删除后不可撤销
+                                  {tr('删除后不可撤销', 'Irreversible')}
                                 </span>
                                 <button
                                   type="button"
@@ -917,14 +929,14 @@ export function TopFloatingBar({ stats, onFitView }: TopFloatingBarProps) {
                                   }}
                                   className="rounded bg-rose-500/25 px-1 py-0.5 text-[9px] font-semibold text-rose-200 hover:bg-rose-500/35"
                                 >
-                                  确认删除
+                                  {tr('确认删除', 'Delete')}
                                 </button>
                                 <button
                                   type="button"
                                   onClick={() => setPendingDeleteViewId(null)}
                                   className="rounded px-1 py-0.5 text-[9px] text-slate-400 hover:bg-white/10"
                                 >
-                                  取消
+                                  {tr('取消', 'Cancel')}
                                 </button>
                               </div>
                             ) : (
@@ -932,7 +944,10 @@ export function TopFloatingBar({ stats, onFitView }: TopFloatingBarProps) {
                                 type="button"
                                 onClick={() => setPendingDeleteViewId(v.id)}
                                 className="ml-1 rounded p-1 opacity-45 hover:bg-rose-500/15 hover:text-rose-400 hover:opacity-100"
-                                title={`删除视图 ${liveName}（需二次确认，删除后不可撤销）`}
+                                title={tr(
+                                  `删除视图 ${liveName}（需二次确认，删除后不可撤销）`,
+                                  `Delete view ${liveName} (irreversible, confirmation required)`,
+                                )}
                               >
                                 <Trash2 className="h-3 w-3" />
                               </button>
@@ -978,7 +993,7 @@ export function TopFloatingBar({ stats, onFitView }: TopFloatingBarProps) {
                         setViewMenuOpen(false);
                       }
                     }}
-                    placeholder="新建视图名称…"
+                    placeholder={tr('新建视图名称…', 'New view name…')}
                     className={`min-w-0 flex-1 rounded border px-2 py-1 text-[11px] outline-none ${
                       isDark
                         ? 'border-slate-700 bg-[#0B0F17] text-slate-100'
@@ -1004,7 +1019,7 @@ export function TopFloatingBar({ stats, onFitView }: TopFloatingBarProps) {
                     }`}
                   >
                     <option value="architecture">Arch</option>
-                    <option value="er_relational">ER 表</option>
+                    <option value="er_relational">{tr('ER 表', 'ER')}</option>
                     <option value="er_cache">Cache</option>
                     <option value="er_event">Event</option>
                     <option value="er_lineage">Lineage</option>
@@ -1039,7 +1054,7 @@ export function TopFloatingBar({ stats, onFitView }: TopFloatingBarProps) {
                       setViewMenuOpen(false);
                     }}
                     className="flex h-7 w-7 shrink-0 items-center justify-center rounded border border-sky-500/40 bg-sky-500/15 text-sky-400 hover:bg-sky-500/25 disabled:cursor-not-allowed disabled:opacity-40"
-                    title="创建新视图"
+                    title={tr('创建新视图', 'Create new view')}
                   >
                     <Plus className="h-3.5 w-3.5" />
                   </button>
@@ -1076,15 +1091,15 @@ export function TopFloatingBar({ stats, onFitView }: TopFloatingBarProps) {
                       ? 'text-slate-300 hover:bg-white/[0.07] hover:text-slate-100'
                       : 'text-slate-700 hover:bg-white/80 hover:text-slate-900'
                 }`}
-                title="向当前时序图添加参与者生命线"
-                aria-label="添加参与者"
+                title={tr('向当前时序图添加参与者生命线', 'Add participant lifeline to sequence diagram')}
+                aria-label={tr('添加参与者', 'Add Participant')}
               >
                 <UserPlus
                   className={`h-3.5 w-3.5 shrink-0 ${
                     sequenceParticipantPickerOpen ? 'text-white' : 'text-sky-400'
                   }`}
                 />
-                <span className="hidden md:inline">参与者</span>
+                <span className="hidden md:inline">{tr('参与者', 'Lifeline')}</span>
               </button>
 
               <button
@@ -1096,11 +1111,11 @@ export function TopFloatingBar({ stats, onFitView }: TopFloatingBarProps) {
                     ? 'text-slate-300 hover:bg-white/[0.07] hover:text-slate-100'
                     : 'text-slate-700 hover:bg-white/80 hover:text-slate-900'
                 }`}
-                title="新增一条消息步骤（也可直接按住生命线拖拽连线）"
-                aria-label="新增消息"
+                title={tr('新增一条消息步骤（也可直接按住生命线拖拽连线）', 'Add a message step (or drag between lifelines)')}
+                aria-label={tr('新增消息', 'Add Message')}
               >
                 <Plus className="h-3.5 w-3.5 shrink-0 text-violet-400" />
-                <span className="hidden md:inline">消息</span>
+                <span className="hidden md:inline">{tr('消息', 'Message')}</span>
               </button>
 
               {displayFlow !== undefined && (
@@ -1117,11 +1132,11 @@ export function TopFloatingBar({ stats, onFitView }: TopFloatingBarProps) {
                         ? 'text-slate-300 hover:bg-white/[0.07] hover:text-slate-100'
                         : 'text-slate-700 hover:bg-white/80 hover:text-slate-900'
                   }`}
-                  title="打开或收起业务链路步骤编排面板"
-                  aria-label="编排步骤"
+                  title={tr('打开或收起业务链路步骤编排面板', 'Toggle flow step editor panel')}
+                  aria-label={tr('编排步骤', 'Edit Steps')}
                 >
                   <Pencil className="h-3.5 w-3.5 shrink-0 opacity-80" />
-                  <span className="hidden lg:inline">编排</span>
+                  <span className="hidden lg:inline">{tr('编排', 'Steps')}</span>
                 </button>
               )}
             </div>
@@ -1153,8 +1168,8 @@ export function TopFloatingBar({ stats, onFitView }: TopFloatingBarProps) {
               className={`flex h-7 w-7 items-center justify-center rounded-md transition ${
                 moreMenuOpen ? 'bg-sky-500/15 text-sky-400' : subtleBtnClass
               }`}
-              title="更多画布操作"
-              aria-label="更多画布操作"
+              title={tr('更多画布操作', 'More canvas actions')}
+              aria-label={tr('更多画布操作', 'More canvas actions')}
             >
               <MoreHorizontal className="h-4 w-4" />
             </button>
@@ -1172,7 +1187,7 @@ export function TopFloatingBar({ stats, onFitView }: TopFloatingBarProps) {
                   className={`flex w-full items-center gap-2 rounded-lg px-2.5 py-1.5 text-left transition disabled:opacity-35 ${subtleBtnClass}`}
                 >
                   <Undo2 className="h-3.5 w-3.5 shrink-0" />
-                  <span>撤销</span>
+                  <span>{tr('撤销', 'Undo')}</span>
                 </button>
                 <button
                   type="button"
@@ -1184,7 +1199,7 @@ export function TopFloatingBar({ stats, onFitView }: TopFloatingBarProps) {
                   className={`flex w-full items-center gap-2 rounded-lg px-2.5 py-1.5 text-left transition disabled:opacity-35 ${subtleBtnClass}`}
                 >
                   <Redo2 className="h-3.5 w-3.5 shrink-0" />
-                  <span>重做</span>
+                  <span>{tr('重做', 'Redo')}</span>
                 </button>
                 <div className={`my-1 border-t ${dividerClass}`} />
                 {!isSequenceMode && (
@@ -1203,7 +1218,11 @@ export function TopFloatingBar({ stats, onFitView }: TopFloatingBarProps) {
                     }`}
                   >
                     <GitCompareArrows className="h-3.5 w-3.5 shrink-0" />
-                    <span>{visualDiffActive ? '关闭架构 Diff' : '可视化架构 Diff'}</span>
+                    <span>
+                      {visualDiffActive
+                        ? tr('关闭架构 Diff', 'Close Diff')
+                        : tr('可视化架构 Diff', 'Visual Diff')}
+                    </span>
                   </button>
                 )}
                 <button
@@ -1215,7 +1234,7 @@ export function TopFloatingBar({ stats, onFitView }: TopFloatingBarProps) {
                   className={`flex w-full items-center gap-2 rounded-lg px-2.5 py-1.5 text-left transition ${subtleBtnClass}`}
                 >
                   <Command className="h-3.5 w-3.5 shrink-0" />
-                  <span>命令面板 (⌘K)</span>
+                  <span>{tr('命令面板 (⌘K)', 'Command Palette (⌘K)')}</span>
                 </button>
                 <button
                   type="button"
@@ -1231,7 +1250,9 @@ export function TopFloatingBar({ stats, onFitView }: TopFloatingBarProps) {
                     <SlidersHorizontal className="h-3.5 w-3.5 shrink-0" />
                   )}
                   <span>
-                    {styleMode === 'engineering' ? '切换手绘草图风' : '切换精密工程风'}
+                    {styleMode === 'engineering'
+                      ? tr('切换手绘草图风', 'Switch to Sketch Style')
+                      : tr('切换精密工程风', 'Switch to Engineering Style')}
                   </span>
                 </button>
                 <div className={`my-1 border-t ${dividerClass}`} />
@@ -1244,7 +1265,7 @@ export function TopFloatingBar({ stats, onFitView }: TopFloatingBarProps) {
                   className={`flex w-full items-center gap-2 rounded-lg px-2.5 py-1.5 text-left transition ${subtleBtnClass}`}
                 >
                   <Copy className="h-3.5 w-3.5 shrink-0 text-sky-400" />
-                  <span>复制高清 PNG</span>
+                  <span>{tr('复制高清 PNG', 'Copy HD PNG')}</span>
                 </button>
                 <button
                   type="button"
@@ -1255,7 +1276,7 @@ export function TopFloatingBar({ stats, onFitView }: TopFloatingBarProps) {
                   className={`flex w-full items-center gap-2 rounded-lg px-2.5 py-1.5 text-left transition ${subtleBtnClass}`}
                 >
                   <Download className="h-3.5 w-3.5 shrink-0 text-emerald-400" />
-                  <span>导出工作台…</span>
+                  <span>{tr('导出工作台…', 'Export Workbench…')}</span>
                 </button>
               </div>
             )}
@@ -1266,7 +1287,11 @@ export function TopFloatingBar({ stats, onFitView }: TopFloatingBarProps) {
             onClick={undo}
             disabled={!history.canUndo}
             className={`hidden h-7 w-7 items-center justify-center rounded-md transition disabled:opacity-30 md:flex ${subtleBtnClass}`}
-            title={history.lastUndoLabel !== undefined ? `撤销：${history.lastUndoLabel} (Ctrl+Z)` : '撤销 (Ctrl+Z)'}
+            title={
+              history.lastUndoLabel !== undefined
+                ? tr(`撤销：${history.lastUndoLabel} (Ctrl+Z)`, `Undo: ${history.lastUndoLabel} (Ctrl+Z)`)
+                : tr('撤销 (Ctrl+Z)', 'Undo (Ctrl+Z)')
+            }
           >
             <Undo2 className="h-3.5 w-3.5" />
           </button>
@@ -1275,7 +1300,11 @@ export function TopFloatingBar({ stats, onFitView }: TopFloatingBarProps) {
             onClick={redo}
             disabled={!history.canRedo}
             className={`hidden h-7 w-7 items-center justify-center rounded-md transition disabled:opacity-30 md:flex ${subtleBtnClass}`}
-            title={history.lastRedoLabel !== undefined ? `重做：${history.lastRedoLabel} (Ctrl+Shift+Z)` : '重做 (Ctrl+Shift+Z)'}
+            title={
+              history.lastRedoLabel !== undefined
+                ? tr(`重做：${history.lastRedoLabel} (Ctrl+Shift+Z)`, `Redo: ${history.lastRedoLabel} (Ctrl+Shift+Z)`)
+                : tr('重做 (Ctrl+Shift+Z)', 'Redo (Ctrl+Shift+Z)')
+            }
           >
             <Redo2 className="h-3.5 w-3.5" />
           </button>
@@ -1300,8 +1329,11 @@ export function TopFloatingBar({ stats, onFitView }: TopFloatingBarProps) {
               }`}
               title={
                 visualDiffActive
-                  ? '关闭画布可视化架构 Diff'
-                  : '开启画布可视化架构 Diff（对比 Git 分支/提交或会话基线）'
+                  ? tr('关闭画布可视化架构 Diff', 'Close Visual Architecture Diff')
+                  : tr(
+                      '开启画布可视化架构 Diff（对比 Git 分支/提交或会话基线）',
+                      'Open Visual Architecture Diff (compare Git branch/commit or session baseline)',
+                    )
               }
             >
               <GitCompareArrows className="h-3.5 w-3.5" />
@@ -1312,7 +1344,7 @@ export function TopFloatingBar({ stats, onFitView }: TopFloatingBarProps) {
             type="button"
             onClick={openCommandPalette}
             className={`hidden h-7 w-7 items-center justify-center rounded-md transition lg:flex ${subtleBtnClass}`}
-            title="打开全局命令面板 (Cmd/Ctrl + K)"
+            title={tr('打开全局命令面板 (Cmd/Ctrl + K)', 'Open Command Palette (Cmd/Ctrl + K)')}
           >
             <Command className="h-3.5 w-3.5" />
           </button>
@@ -1323,8 +1355,8 @@ export function TopFloatingBar({ stats, onFitView }: TopFloatingBarProps) {
             className={`hidden h-7 w-7 items-center justify-center rounded-md transition md:flex ${subtleBtnClass}`}
             title={
               styleMode === 'engineering'
-                ? '当前：精密工程风（点击切换手绘草图风）'
-                : '当前：手绘草图风（点击切换精密工程风）'
+                ? tr('当前：精密工程风（点击切换手绘草图风）', 'Current: Engineering style (click for Sketch style)')
+                : tr('当前：手绘草图风（点击切换精密工程风）', 'Current: Sketch style (click for Engineering style)')
             }
           >
             {styleMode === 'engineering' ? (
@@ -1345,7 +1377,7 @@ export function TopFloatingBar({ stats, onFitView }: TopFloatingBarProps) {
                 setMoreMenuOpen(false);
               }}
               className={`flex h-7 w-7 items-center justify-center rounded-md transition ${subtleBtnClass}`}
-              title="导出图片 / 矢量 / Mermaid / 架构文档"
+              title={tr('导出图片 / 矢量 / Mermaid / 架构文档', 'Export Image / SVG / Mermaid / Docs')}
               data-testid="export-menu-trigger"
             >
               <Download className="h-3.5 w-3.5" />
@@ -1355,7 +1387,7 @@ export function TopFloatingBar({ stats, onFitView }: TopFloatingBarProps) {
                 className={`absolute right-0 top-[36px] z-50 w-64 rounded-xl border p-1.5 text-[11.5px] ${dropdownClass}`}
               >
                 <div className="px-2.5 py-1 font-mono text-[10px] uppercase tracking-wider opacity-50">
-                  快捷导出（当前画面）
+                  {tr('快捷导出（当前画面）', 'Quick Export (Current View)')}
                 </div>
                 <button
                   type="button"
@@ -1368,7 +1400,7 @@ export function TopFloatingBar({ stats, onFitView }: TopFloatingBarProps) {
                 >
                   <span className="inline-flex items-center gap-2">
                     <Copy className="h-3.5 w-3.5 text-sky-400" />
-                    <span>复制高清 PNG</span>
+                    <span>{tr('复制高清 PNG', 'Copy HD PNG')}</span>
                   </span>
                   <span className="font-mono text-[9.5px] opacity-60">⇧⌘C</span>
                 </button>
@@ -1390,7 +1422,7 @@ export function TopFloatingBar({ stats, onFitView }: TopFloatingBarProps) {
                 >
                   <span className="inline-flex items-center gap-2">
                     <ImageIcon className="h-3.5 w-3.5 text-emerald-400" />
-                    <span>导出当前图 PNG</span>
+                    <span>{tr('导出当前图 PNG', 'Export PNG')}</span>
                   </span>
                   <span className="font-mono text-[9.5px] text-emerald-400">2x</span>
                 </button>
@@ -1411,7 +1443,7 @@ export function TopFloatingBar({ stats, onFitView }: TopFloatingBarProps) {
                 >
                   <span className="inline-flex items-center gap-2">
                     <Download className="h-3.5 w-3.5 text-sky-400" />
-                    <span>导出当前图 SVG</span>
+                    <span>{tr('导出当前图 SVG', 'Export SVG')}</span>
                   </span>
                   <span className="font-mono text-[9.5px] opacity-60">{theme}</span>
                 </button>
@@ -1440,7 +1472,7 @@ export function TopFloatingBar({ stats, onFitView }: TopFloatingBarProps) {
                 >
                   <span className="inline-flex items-center gap-2">
                     <Code2 className="h-3.5 w-3.5 text-amber-400" />
-                    <span>复制 Mermaid 代码</span>
+                    <span>{tr('复制 Mermaid 代码', 'Copy Mermaid Code')}</span>
                   </span>
                   <span className="font-mono text-[9.5px] text-amber-400">MMD</span>
                 </button>
@@ -1457,9 +1489,9 @@ export function TopFloatingBar({ stats, onFitView }: TopFloatingBarProps) {
                 >
                   <span className="inline-flex items-center gap-2">
                     <SlidersHorizontal className="h-3.5 w-3.5 text-sky-400" />
-                    <span>导出设置与预览…</span>
+                    <span>{tr('导出设置与预览…', 'Export Settings & Preview…')}</span>
                   </span>
-                  <span className="font-mono text-[9.5px] opacity-60">透明底/倍率</span>
+                  <span className="font-mono text-[9.5px] opacity-60">{tr('透明底/倍率', 'Alpha / Scale')}</span>
                 </button>
                 <button
                   type="button"
@@ -1472,7 +1504,7 @@ export function TopFloatingBar({ stats, onFitView }: TopFloatingBarProps) {
                 >
                   <span className="inline-flex items-center gap-2">
                     <FileText className="h-3.5 w-3.5 text-violet-400" />
-                    <span>评审文档与批量切图…</span>
+                    <span>{tr('评审文档与批量切图…', 'RFC Docs & Batch Export…')}</span>
                   </span>
                   <span className="font-mono text-[9.5px] text-violet-400">RFC</span>
                 </button>
@@ -1484,7 +1516,7 @@ export function TopFloatingBar({ stats, onFitView }: TopFloatingBarProps) {
             type="button"
             onClick={toggleTheme}
             className={`flex h-7 w-7 items-center justify-center rounded-md transition ${subtleBtnClass}`}
-            title={isDark ? '切换亮色主题' : '切换暗色主题'}
+            title={isDark ? tr('切换亮色主题', 'Switch to Light Theme') : tr('切换暗色主题', 'Switch to Dark Theme')}
           >
             {isDark ? <Sun className="h-3.5 w-3.5" /> : <Moon className="h-3.5 w-3.5" />}
           </button>
@@ -1493,7 +1525,7 @@ export function TopFloatingBar({ stats, onFitView }: TopFloatingBarProps) {
             type="button"
             onClick={toggleZenMode}
             className={`flex h-7 items-center gap-1 rounded-md px-2 font-mono text-[11px] transition ${subtleBtnClass}`}
-            title="Zen 纯净模式 (Z)"
+            title={tr('Zen 纯净模式 (Z)', 'Zen Mode (Z)')}
           >
             <Maximize2 className="h-3 w-3" />
             <span className="hidden xl:inline">Zen</span>
@@ -1529,7 +1561,7 @@ export function TopFloatingBar({ stats, onFitView }: TopFloatingBarProps) {
               type="button"
               onClick={() => stepActiveFlow(-1)}
               className={`flex h-6 w-6 items-center justify-center rounded-full transition ${subtleBtnClass}`}
-              title="上一步 (←)"
+              title={tr('上一步 (←)', 'Previous step (←)')}
             >
               <ChevronLeft className="h-3.5 w-3.5" />
             </button>
@@ -1543,7 +1575,7 @@ export function TopFloatingBar({ stats, onFitView }: TopFloatingBarProps) {
                   : subtleBtnClass
               }`}
             >
-              全链路
+              {tr('全链路', 'All')}
             </button>
 
             {activeFlowOrders.map((order) => {
@@ -1568,7 +1600,7 @@ export function TopFloatingBar({ stats, onFitView }: TopFloatingBarProps) {
               type="button"
               onClick={() => stepActiveFlow(1)}
               className={`flex h-6 w-6 items-center justify-center rounded-full transition ${subtleBtnClass}`}
-              title="下一步 (→)"
+              title={tr('下一步 (→)', 'Next step (→)')}
             >
               <ChevronRight className="h-3.5 w-3.5" />
             </button>
@@ -1592,10 +1624,10 @@ export function TopFloatingBar({ stats, onFitView }: TopFloatingBarProps) {
                   ? 'bg-violet-500/20 text-violet-300 font-semibold'
                   : subtleBtnClass
               }`}
-              title="打开当前业务链路对应的交互式时序图视图"
+              title={tr('打开当前业务链路对应的交互式时序图视图', 'Open interactive sequence diagram for this flow')}
             >
               <Route className="h-3 w-3" />
-              <span>时序图</span>
+              <span>{tr('时序图', 'Sequence')}</span>
             </button>
             <button
               type="button"
@@ -1607,18 +1639,18 @@ export function TopFloatingBar({ stats, onFitView }: TopFloatingBarProps) {
                     ? 'bg-sky-500/20 text-sky-400 font-semibold'
                     : subtleBtnClass
               }`}
-              title="打开或收起业务链路步骤编排面板"
+              title={tr('打开或收起业务链路步骤编排面板', 'Toggle flow step editor panel')}
             >
               <Pencil className="h-3 w-3" />
-              <span>{flowRecordingMode ? '录制中' : '编排'}</span>
+              <span>{flowRecordingMode ? tr('录制中', 'Recording') : tr('编排', 'Steps')}</span>
             </button>
             <span className={`mx-0.5 h-3.5 w-px ${dividerClass}`} />
             <button
               type="button"
               onClick={() => setActiveFlow(null)}
               className={`flex h-6 w-6 shrink-0 items-center justify-center rounded-full transition ${subtleBtnClass}`}
-              title="退出链路聚焦 (Esc)"
-              aria-label="退出链路聚焦"
+              title={tr('退出链路聚焦 (Esc)', 'Exit flow focus (Esc)')}
+              aria-label={tr('退出链路聚焦', 'Exit flow focus')}
             >
               <X className="h-3.5 w-3.5" />
             </button>
@@ -1657,7 +1689,7 @@ export function TopFloatingBar({ stats, onFitView }: TopFloatingBarProps) {
                 ? 'bg-sky-500/20 text-sky-400 ring-1 ring-sky-500/40'
                 : subtleBtnClass
             }`}
-            title={isSequenceMode ? '切换当前时序链路' : '链路切片器 (Flow Lens)'}
+            title={isSequenceMode ? tr('切换当前时序链路', 'Switch active sequence flow') : tr('链路切片器 (Flow Lens)', 'Flow Lens')}
           >
             <Route className="h-3.5 w-3.5 shrink-0" />
             <span
@@ -1675,7 +1707,7 @@ export function TopFloatingBar({ stats, onFitView }: TopFloatingBarProps) {
                   isDark ? 'bg-sky-500/20 text-sky-300' : 'bg-sky-100 text-sky-700'
                 }`}
               >
-                {displayFlow.steps.length}步
+                {tr(`${displayFlow.steps.length}步`, `${displayFlow.steps.length} steps`)}
               </span>
             )}
             <ChevronDown
@@ -1694,7 +1726,7 @@ export function TopFloatingBar({ stats, onFitView }: TopFloatingBarProps) {
                     type="button"
                     onClick={() => stepActiveFlow(-1)}
                     className={`flex h-7 w-6 items-center justify-center rounded-full transition ${subtleBtnClass}`}
-                    title="上一步 (←)"
+                    title={tr('上一步 (←)', 'Previous step (←)')}
                   >
                     <ChevronLeft className="h-3.5 w-3.5" />
                   </button>
@@ -1707,7 +1739,7 @@ export function TopFloatingBar({ stats, onFitView }: TopFloatingBarProps) {
                         : subtleBtnClass
                     }`}
                   >
-                    全链路
+                    {tr('全链路', 'All')}
                   </button>
                   {activeFlowOrders.slice(0, 7).map((order) => {
                     const active = activeFlowStepOrder === order;
@@ -1730,7 +1762,7 @@ export function TopFloatingBar({ stats, onFitView }: TopFloatingBarProps) {
                     type="button"
                     onClick={() => stepActiveFlow(1)}
                     className={`flex h-7 w-6 items-center justify-center rounded-full transition ${subtleBtnClass}`}
-                    title="下一步 (→)"
+                    title={tr('下一步 (→)', 'Next step (→)')}
                   >
                     <ChevronRight className="h-3.5 w-3.5" />
                   </button>
@@ -1776,10 +1808,10 @@ export function TopFloatingBar({ stats, onFitView }: TopFloatingBarProps) {
                     ? 'bg-sky-500/15 text-sky-400'
                     : subtleBtnClass
                 }`}
-                title="切换同源多边自动折叠"
+                title={tr('切换同源多边自动折叠', 'Toggle parallel edge consolidation')}
               >
                 <GitBranch className="h-3 w-3 shrink-0" />
-                <span className="hidden xl:inline">折叠</span>
+                <span className="hidden xl:inline">{tr('折叠', 'Merge')}</span>
                 <span className="opacity-70 tabular-nums">
                   {stats.visibleEdgeCount}/{stats.rawEdgeCount}
                 </span>
@@ -1795,9 +1827,12 @@ export function TopFloatingBar({ stats, onFitView }: TopFloatingBarProps) {
                     ? 'bg-violet-500/20 text-violet-300 font-semibold'
                     : subtleBtnClass
                 }`}
-                title="切换 Domain 域级摘要折叠（适用于 100+ 节点大规模架构图）"
+                title={tr(
+                  '切换 Domain 域级摘要折叠（适用于 100+ 节点大规模架构图）',
+                  'Toggle domain summary collapse (for 100+ node diagrams)',
+                )}
               >
-                域摘要
+                {tr('域摘要', 'Domains')}
               </button>
             </>
           )}
@@ -1823,8 +1858,8 @@ export function TopFloatingBar({ stats, onFitView }: TopFloatingBarProps) {
           type="button"
           onClick={() => stepZoom(1.2)}
           className={`flex h-7 w-full items-center justify-center transition ${subtleBtnClass}`}
-          title={`放大画布（当前 ${zoomPercent}%）`}
-          aria-label="放大画布"
+          title={tr(`放大画布（当前 ${zoomPercent}%）`, `Zoom in (current ${zoomPercent}%)`)}
+          aria-label={tr('放大画布', 'Zoom in')}
         >
           <Plus className="h-3.5 w-3.5" />
         </button>
@@ -1835,8 +1870,8 @@ export function TopFloatingBar({ stats, onFitView }: TopFloatingBarProps) {
           type="button"
           onClick={() => stepZoom(1 / 1.2)}
           className={`flex h-7 w-full items-center justify-center transition ${subtleBtnClass}`}
-          title={`缩小画布（当前 ${zoomPercent}%）`}
-          aria-label="缩小画布"
+          title={tr(`缩小画布（当前 ${zoomPercent}%）`, `Zoom out (current ${zoomPercent}%)`)}
+          aria-label={tr('缩小画布', 'Zoom out')}
         >
           <Minus className="h-3.5 w-3.5" />
         </button>
@@ -1847,8 +1882,8 @@ export function TopFloatingBar({ stats, onFitView }: TopFloatingBarProps) {
           type="button"
           onClick={onFitView}
           className={`flex h-7 w-full items-center justify-center transition ${subtleBtnClass}`}
-          title={`自适应画布 (0 · 当前 ${zoomPercent}%)`}
-          aria-label="自适应画布"
+          title={tr(`自适应画布 (0 · 当前 ${zoomPercent}%)`, `Fit to view (0 · current ${zoomPercent}%)`)}
+          aria-label={tr('自适应画布', 'Fit to view')}
         >
           <Scan className="h-3.5 w-3.5" />
         </button>
@@ -1865,8 +1900,8 @@ export function TopFloatingBar({ stats, onFitView }: TopFloatingBarProps) {
                 requestAnimationFrame(() => onFitView());
               }}
               className={`flex h-7 w-full items-center justify-center transition ${subtleBtnClass}`}
-              title="一键智能自动布局（语义分层 + 零重叠 + 居中对齐）"
-              aria-label="一键自动布局"
+              title={tr('一键智能自动布局（语义分层 + 零重叠 + 居中对齐）', 'Smart Auto Layout (layered + zero-overlap + centered)')}
+              aria-label={tr('一键自动布局', 'Auto Layout')}
             >
               <LayoutGrid className="h-3.5 w-3.5" />
             </button>
@@ -1883,8 +1918,8 @@ export function TopFloatingBar({ stats, onFitView }: TopFloatingBarProps) {
                     : 'text-violet-600 hover:text-violet-700'
                   : subtleBtnClass
               }`}
-              title={minimapOpen ? '收起迷你概览图 (M)' : '展开迷你概览图 (M)'}
-              aria-label="切换迷你概览图"
+              title={minimapOpen ? tr('收起迷你概览图 (M)', 'Hide minimap (M)') : tr('展开迷你概览图 (M)', 'Show minimap (M)')}
+              aria-label={tr('切换迷你概览图', 'Toggle minimap')}
             >
               <MapIcon className="h-3.5 w-3.5" />
             </button>

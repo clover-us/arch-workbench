@@ -1,6 +1,7 @@
 import { useEffect, useState } from 'react';
 import { AlertTriangle, ChevronRight, FolderGit2, FolderPlus, ShieldAlert, X } from 'lucide-react';
 import { useWorkspaceStore } from '../../store/useWorkspaceStore';
+import { useI18n } from '../../utils/i18n';
 
 export function WorkspaceOpenPromptModal() {
   const prompt = useWorkspaceStore((s) => s.workspaceOpenPrompt);
@@ -8,6 +9,7 @@ export function WorkspaceOpenPromptModal() {
   const dismissWorkspaceOpenPrompt = useWorkspaceStore((s) => s.dismissWorkspaceOpenPrompt);
   const confirmInitPendingWorkspace = useWorkspaceStore((s) => s.confirmInitPendingWorkspace);
   const openDiscoveredWorkspace = useWorkspaceStore((s) => s.openDiscoveredWorkspace);
+  const { tr } = useI18n();
   const [initializing, setInitializing] = useState(false);
 
   useEffect(() => {
@@ -69,12 +71,20 @@ export function WorkspaceOpenPromptModal() {
             )}
             <div>
               <h2 className="text-sm font-semibold leading-tight">
-                {isMissing ? '未找到 .arch/ 架构工作区' : '打开本地工作区失败'}
+                {isMissing
+                  ? tr('未找到 .arch/ 架构工作区', 'No .arch/ Workspace Found')
+                  : tr('打开本地工作区失败', 'Failed to Open Local Workspace')}
               </h2>
               <p className={`mt-0.5 text-[11px] leading-tight ${mutedText}`}>
                 {isMissing
-                  ? '为防止误操作，研构不会静默写入空白模板覆盖你的目录'
-                  : '原目录文件未做任何改写，请检查目录权限或 YAML 语法'}
+                  ? tr(
+                      '为防止误操作，研构不会静默写入空白模板覆盖你的目录',
+                      'To prevent accidental changes, Arch Workbench will not silently write files to your directory',
+                    )
+                  : tr(
+                      '原目录文件未做任何改写，请检查目录权限或 YAML 语法',
+                      'No files were modified; please check folder permissions or YAML syntax',
+                    )}
               </p>
             </div>
           </div>
@@ -85,7 +95,7 @@ export function WorkspaceOpenPromptModal() {
             className={`rounded-lg p-1.5 opacity-60 transition hover:opacity-100 disabled:opacity-30 ${
               isDark ? 'hover:bg-white/[0.08]' : 'hover:bg-slate-100'
             }`}
-            title="关闭 (Esc)"
+            title={tr('关闭 (Esc)', 'Close (Esc)')}
           >
             <X className="h-4 w-4" />
           </button>
@@ -93,7 +103,9 @@ export function WorkspaceOpenPromptModal() {
 
         <div className="space-y-3 px-5 py-4 text-xs">
           <div>
-            <div className={`mb-1 text-[11px] font-medium ${mutedText}`}>所选目录</div>
+            <div className={`mb-1 text-[11px] font-medium ${mutedText}`}>
+              {tr('所选目录', 'Selected Directory')}
+            </div>
             <div className={`break-all rounded-xl border px-3 py-2 font-mono text-[11px] ${pathBoxClass}`}>
               {prompt.rootDir}
             </div>
@@ -106,7 +118,10 @@ export function WorkspaceOpenPromptModal() {
                 <div className="space-y-2">
                   <div className="flex items-center justify-between">
                     <span className="text-[11px] font-semibold text-sky-400">
-                      在子目录中发现 {prompt.discoveredWorkspaces.length} 个架构工作区（点击直接打开）
+                      {tr(
+                        `在子目录中发现 ${prompt.discoveredWorkspaces.length} 个架构工作区（点击直接打开）`,
+                        `Found ${prompt.discoveredWorkspaces.length} workspace(s) in subdirectories (click to open)`,
+                      )}
                     </span>
                   </div>
                   <div className="scroll-stable max-h-56 space-y-1.5 overflow-y-auto">
@@ -143,11 +158,19 @@ export function WorkspaceOpenPromptModal() {
                 </div>
               ) : null}
               <p className={`leading-relaxed ${mutedText}`}>
-                所选根目录本身尚未包含 <code className="font-mono text-sky-400">.arch/</code> 目录。
+                {tr('所选根目录本身尚未包含 ', 'The selected root directory does not contain a ')}
+                <code className="font-mono text-sky-400">.arch/</code>
+                {tr(' 目录。', ' folder yet. ')}
                 {prompt.discoveredWorkspaces !== undefined &&
                 prompt.discoveredWorkspaces.length > 0
-                  ? '你可以直接点击上方已发现的子工作区打开，或点击下方按钮在根目录新建工作区。'
-                  : '如果你打算打开已有的架构模型，请取消并选择包含 .arch/ 的仓库根目录（或直接选中 .arch 目录本身）；如果是首次为该仓库建立架构工作区，可点击下方按钮初始化标准 v0.2 骨架。'}
+                  ? tr(
+                      '你可以直接点击上方已发现的子工作区打开，或点击下方按钮在根目录新建工作区。',
+                      'You can open one of the discovered sub-workspaces above, or click below to initialize a new workspace in the root directory.',
+                    )
+                  : tr(
+                      '如果你打算打开已有的架构模型，请取消并选择包含 .arch/ 的仓库根目录（或直接选中 .arch 目录本身）；如果是首次为该仓库建立架构工作区，可点击下方按钮初始化标准 v0.2 骨架。',
+                      'To open an existing model, cancel and select the repository root containing .arch/ (or the .arch folder itself). To set up this repository for the first time, click below to initialize a standard v0.2 workspace.',
+                    )}
               </p>
             </div>
           ) : (
@@ -168,7 +191,7 @@ export function WorkspaceOpenPromptModal() {
                 : 'bg-white text-slate-700 hover:bg-slate-100'
             }`}
           >
-            {isMissing ? '取消' : '我知道了'}
+            {isMissing ? tr('取消', 'Cancel') : tr('我知道了', 'Got it')}
           </button>
           {isMissing && (
             <button
@@ -178,7 +201,11 @@ export function WorkspaceOpenPromptModal() {
               className="inline-flex items-center gap-1.5 rounded-xl bg-gradient-to-r from-violet-600 to-sky-500 px-4 py-1.5 text-xs font-semibold text-white shadow-sm transition hover:brightness-110 disabled:opacity-50"
             >
               <FolderPlus className="h-3.5 w-3.5" />
-              <span>{initializing ? '正在初始化…' : '初始化新 .arch/ 工作区'}</span>
+              <span>
+                {initializing
+                  ? tr('正在初始化…', 'Initializing…')
+                  : tr('初始化新 .arch/ 工作区', 'Initialize New .arch/ Workspace')}
+              </span>
             </button>
           )}
         </div>

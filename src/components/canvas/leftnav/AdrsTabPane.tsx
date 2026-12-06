@@ -2,6 +2,7 @@ import { useEffect, useMemo, useState } from 'react';
 import { ArrowLeft, Check, Pencil, Trash2 } from 'lucide-react';
 import type { AdrStatus, ArchitectureDecisionRecord } from '../../../core/schema/types';
 import { useWorkspaceStore } from '../../../store/useWorkspaceStore';
+import { useI18n } from '../../../utils/i18n';
 import { ADR_STATUS_STYLES } from '../palettePresets';
 import type { LeftNavPaneProps } from './navIcons';
 
@@ -21,6 +22,7 @@ export function AdrsTabPane({
   const openAdrEditor = useWorkspaceStore((s) => s.openAdrEditor);
   const setActiveAdrHighlight = useWorkspaceStore((s) => s.setActiveAdrHighlight);
   const focusEntityInWorkspace = useWorkspaceStore((s) => s.focusEntityInWorkspace);
+  const { tr } = useI18n();
 
   const [adrStatusFilter, setAdrStatusFilter] = useState<'all' | AdrStatus>('all');
   const [adrId, setAdrId] = useState('');
@@ -120,7 +122,7 @@ export function AdrsTabPane({
 
     const res = upsertAdr(payload);
     if (!res.ok) {
-      setAdrError(res.error ?? '保存失败');
+      setAdrError(res.error ?? tr('保存失败', 'Save failed'));
       return;
     }
     setAdrError(null);
@@ -137,7 +139,7 @@ export function AdrsTabPane({
           className={`inline-flex items-center gap-1 text-[11px] hover:text-sky-400 ${mutedText}`}
         >
           <ArrowLeft className="h-3 w-3" />
-          <span>返回 ADR 列表</span>
+          <span>{tr('返回 ADR 列表', 'Back to ADR List')}</span>
         </button>
 
         {adrError !== null && (
@@ -148,7 +150,7 @@ export function AdrsTabPane({
 
         <label className="block space-y-0.5">
           <span className={`font-mono text-[10px] ${mutedText}`}>
-            ADR ID {editingAdrId !== '__new__' ? '（已锁定）' : ''}
+            ADR ID {editingAdrId !== '__new__' ? tr('（已锁定）', ' (locked)') : ''}
           </span>
           <input
             type="text"
@@ -161,19 +163,19 @@ export function AdrsTabPane({
         </label>
 
         <label className="block space-y-0.5">
-          <span className={`font-mono text-[10px] ${mutedText}`}>标题</span>
+          <span className={`font-mono text-[10px] ${mutedText}`}>{tr('标题', 'Title')}</span>
           <input
             type="text"
             value={adrTitle}
             onChange={(e) => setAdrTitle(e.target.value)}
-            placeholder="例如：采用 Outbox 模式保障最终一致性"
+            placeholder={tr('例如：采用 Outbox 模式保障最终一致性', 'e.g. Adopt Outbox pattern for eventual consistency')}
             className={`w-full rounded border px-2 py-1 text-[11px] outline-none ${inputClass}`}
           />
         </label>
 
         <div className="grid grid-cols-2 gap-1.5">
           <label className="space-y-0.5">
-            <span className={`font-mono text-[10px] ${mutedText}`}>状态</span>
+            <span className={`font-mono text-[10px] ${mutedText}`}>{tr('状态', 'Status')}</span>
             <select
               value={adrStatus}
               onChange={(e) => {
@@ -196,7 +198,7 @@ export function AdrsTabPane({
             </select>
           </label>
           <label className="space-y-0.5">
-            <span className={`font-mono text-[10px] ${mutedText}`}>日期</span>
+            <span className={`font-mono text-[10px] ${mutedText}`}>{tr('日期', 'Date')}</span>
             <input
               type="text"
               value={adrDate}
@@ -208,40 +210,40 @@ export function AdrsTabPane({
         </div>
 
         <label className="block space-y-0.5">
-          <span className={`font-mono text-[10px] ${mutedText}`}>决策背景 (Context)</span>
+          <span className={`font-mono text-[10px] ${mutedText}`}>{tr('决策背景 (Context)', 'Context')}</span>
           <textarea
             rows={2}
             value={adrContext}
             onChange={(e) => setAdrContext(e.target.value)}
-            placeholder="面临的架构痛点与约束…"
+            placeholder={tr('面临的架构痛点与约束…', 'Architectural challenges and constraints…')}
             className={`w-full resize-y rounded border px-2 py-1 text-[11px] outline-none ${inputClass}`}
           />
         </label>
 
         <label className="block space-y-0.5">
-          <span className={`font-mono text-[10px] ${mutedText}`}>决策结论 (Decision)</span>
+          <span className={`font-mono text-[10px] ${mutedText}`}>{tr('决策结论 (Decision)', 'Decision')}</span>
           <textarea
             rows={3}
             value={adrDecision}
             onChange={(e) => setAdrDecision(e.target.value)}
-            placeholder="最终选型与约束规则…"
+            placeholder={tr('最终选型与约束规则…', 'Final choice and governing rules…')}
             className={`w-full resize-y rounded border px-2 py-1 text-[11px] outline-none ${inputClass}`}
           />
         </label>
 
         <label className="block space-y-0.5">
-          <span className={`font-mono text-[10px] ${mutedText}`}>影响与权衡 (可选)</span>
+          <span className={`font-mono text-[10px] ${mutedText}`}>{tr('影响与权衡 (可选)', 'Consequences (optional)')}</span>
           <textarea
             rows={2}
             value={adrConsequences}
             onChange={(e) => setAdrConsequences(e.target.value)}
-            placeholder="收益、风险与后续演进代价…"
+            placeholder={tr('收益、风险与后续演进代价…', 'Benefits, risks, and trade-offs…')}
             className={`w-full resize-y rounded border px-2 py-1 text-[11px] outline-none ${inputClass}`}
           />
         </label>
 
         <label className="block space-y-0.5">
-          <span className={`font-mono text-[10px] ${mutedText}`}>决策人 (逗号分隔)</span>
+          <span className={`font-mono text-[10px] ${mutedText}`}>{tr('决策人 (逗号分隔)', 'Deciders (comma-separated)')}</span>
           <input
             type="text"
             value={adrDeciders}
@@ -253,7 +255,7 @@ export function AdrsTabPane({
 
         <div className="space-y-1">
           <span className={`block font-mono text-[10px] ${mutedText}`}>
-            关联实体 ({adrEntityIds.length})
+            {tr(`关联实体 (${adrEntityIds.length})`, `Linked Entities (${adrEntityIds.length})`)}
           </span>
           <div className={`scroll-stable max-h-32 space-y-0.5 overflow-y-auto rounded border py-1.5 pl-2 pr-0 ${borderClass}`}>
             {Object.values(workspace.model.entities)
@@ -289,14 +291,14 @@ export function AdrsTabPane({
             className="flex flex-1 items-center justify-center gap-1 rounded-md bg-sky-500 py-1.5 text-[11px] font-semibold text-slate-950 transition hover:bg-sky-400"
           >
             <Check className="h-3.5 w-3.5" />
-            <span>保存至 adrs.yaml</span>
+            <span>{tr('保存至 adrs.yaml', 'Save to adrs.yaml')}</span>
           </button>
           <button
             type="button"
             onClick={() => openAdrEditor(null)}
             className={`rounded-md border px-3 py-1.5 text-[11px] ${borderClass}`}
           >
-            取消
+            {tr('取消', 'Cancel')}
           </button>
         </div>
       </div>
@@ -317,7 +319,7 @@ export function AdrsTabPane({
                 : `${borderClass} ${mutedText}`
             }`}
           >
-            {st === 'all' ? '全部' : st}
+            {st === 'all' ? tr('全部', 'All') : st}
           </button>
         ))}
       </div>
@@ -326,7 +328,10 @@ export function AdrsTabPane({
         <div
           className={`rounded-lg border border-dashed p-3 text-center text-[11px] ${borderClass} ${mutedText}`}
         >
-          暂无架构决策记录（`.arch/model/adrs.yaml`）。点击右上角「新建」记录首条 ADR。
+          {tr(
+            '暂无架构决策记录（`.arch/model/adrs.yaml`）。点击右上角「新建」记录首条 ADR。',
+            'No ADRs yet (`.arch/model/adrs.yaml`). Click "New" in the top-right to record your first ADR.',
+          )}
         </div>
       ) : (
         <div className="space-y-2">
@@ -346,7 +351,10 @@ export function AdrsTabPane({
                     type="button"
                     onClick={() => setActiveAdrHighlight(highlighted ? null : adr.id)}
                     className="flex min-w-0 flex-1 items-center gap-1.5 text-left"
-                    title="点击在画布瞬态高亮该 ADR 关联的实体"
+                    title={tr(
+                      '点击在画布瞬态高亮该 ADR 关联的实体',
+                      'Click to highlight entities linked to this ADR on canvas',
+                    )}
                   >
                     <span className="truncate font-mono text-[10.5px] font-semibold text-sky-400">
                       {adr.id}
@@ -362,13 +370,15 @@ export function AdrsTabPane({
                       type="button"
                       onClick={() => openAdrEditor(adr.id)}
                       className="rounded p-1 opacity-65 hover:bg-sky-500/20 hover:text-sky-400 hover:opacity-100"
-                      title="编辑 ADR"
+                      title={tr('编辑 ADR', 'Edit ADR')}
                     >
                       <Pencil className="h-3 w-3" />
                     </button>
                     {pendingDeleteAdrId === adr.id ? (
                       <div className="flex shrink-0 items-center gap-0.5 rounded bg-rose-500/10 px-1 py-0.5">
-                        <span className="text-[8.5px] font-medium text-rose-300">不可撤销</span>
+                        <span className="text-[8.5px] font-medium text-rose-300">
+                          {tr('不可撤销', 'Irreversible')}
+                        </span>
                         <button
                           type="button"
                           onClick={() => {
@@ -377,14 +387,14 @@ export function AdrsTabPane({
                           }}
                           className="rounded bg-rose-500/25 px-1 py-0.5 text-[9px] font-semibold text-rose-200 hover:bg-rose-500/35"
                         >
-                          确认
+                          {tr('确认', 'Confirm')}
                         </button>
                         <button
                           type="button"
                           onClick={() => setPendingDeleteAdrId(null)}
                           className="rounded px-1 py-0.5 text-[9px] opacity-70 hover:bg-white/10"
                         >
-                          取消
+                          {tr('取消', 'Cancel')}
                         </button>
                       </div>
                     ) : (
@@ -392,7 +402,10 @@ export function AdrsTabPane({
                         type="button"
                         onClick={() => setPendingDeleteAdrId(adr.id)}
                         className="rounded p-1 opacity-65 hover:bg-rose-500/15 hover:text-rose-400 hover:opacity-100"
-                        title={`删除 ADR ${adr.id}（需二次确认，删除后不可撤销）`}
+                        title={tr(
+                          `删除 ADR ${adr.id}（需二次确认，删除后不可撤销）`,
+                          `Delete ADR ${adr.id} (irreversible, requires confirmation)`,
+                        )}
                       >
                         <Trash2 className="h-3 w-3" />
                       </button>

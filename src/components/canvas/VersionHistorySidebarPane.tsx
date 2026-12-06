@@ -10,14 +10,15 @@ import {
   Save,
 } from 'lucide-react';
 import { useWorkspaceStore } from '../../store/useWorkspaceStore';
+import { useI18n } from '../../utils/i18n';
 
-function formatShortTime(iso: string): string {
+function formatShortTime(iso: string, tr: (zh: string, en: string) => string): string {
   const ts = Date.parse(iso);
   if (!Number.isFinite(ts)) return iso;
   const diffSec = Math.max(0, Math.floor((Date.now() - ts) / 1000));
-  if (diffSec < 60) return '刚刚';
-  if (diffSec < 3600) return `${Math.floor(diffSec / 60)} 分钟前`;
-  if (diffSec < 86400) return `${Math.floor(diffSec / 3600)} 小时前`;
+  if (diffSec < 60) return tr('刚刚', 'Just now');
+  if (diffSec < 3600) return tr(`${Math.floor(diffSec / 60)} 分钟前`, `${Math.floor(diffSec / 60)}m ago`);
+  if (diffSec < 86400) return tr(`${Math.floor(diffSec / 3600)} 小时前`, `${Math.floor(diffSec / 3600)}h ago`);
   const d = new Date(ts);
   const mm = String(d.getMonth() + 1).padStart(2, '0');
   const dd = String(d.getDate()).padStart(2, '0');
@@ -41,6 +42,7 @@ export function VersionHistorySidebarPane() {
   const saveArchitectureVersion = useWorkspaceStore((s) => s.saveArchitectureVersion);
   const compareWithVersion = useWorkspaceStore((s) => s.compareWithVersion);
   const rollbackToVersion = useWorkspaceStore((s) => s.rollbackToVersion);
+  const { tr } = useI18n();
 
   const [message, setMessage] = useState('');
   const [confirmRollbackId, setConfirmRollbackId] = useState<string | null>(null);
@@ -82,13 +84,21 @@ export function VersionHistorySidebarPane() {
           }`}
           title={
             versionHistory.backend === 'git'
-              ? 'Git 模式：仅提交 .arch/ 架构目录，绝不夹带业务代码、绝不自动推送'
-              : '本地快照模式：保存不可变架构快照，支持随时画布对比与安全回退'
+              ? tr(
+                  'Git 模式：仅提交 .arch/ 架构目录，绝不夹带业务代码、绝不自动推送',
+                  'Git mode: commits only .arch/ files, never touches app code or auto-pushes',
+                )
+              : tr(
+                  '本地快照模式：保存不可变架构快照，支持随时画布对比与安全回退',
+                  'Local snapshot mode: saves immutable architecture snapshots for visual diff and safe rollback',
+                )
           }
         >
           {versionHistory.backend === 'git' && <GitBranch className="h-2.5 w-2.5 shrink-0" />}
           <span className="truncate">
-            {versionHistory.backend === 'git' ? `Git · ${gitBranch ?? 'HEAD'}` : '本地快照'}
+            {versionHistory.backend === 'git'
+              ? `Git · ${gitBranch ?? 'HEAD'}`
+              : tr('本地快照', 'Local Snapshots')}
           </span>
         </span>
 
@@ -101,17 +111,17 @@ export function VersionHistorySidebarPane() {
               ? 'text-slate-400 hover:bg-slate-800 hover:text-slate-200'
               : 'text-slate-500 hover:bg-slate-200/80 hover:text-slate-800'
           }`}
-          title="刷新版本历史"
+          title={tr('刷新版本历史', 'Refresh version history')}
         >
           <RefreshCw className={`h-3 w-3 ${versionHistory.loading ? 'animate-spin' : ''}`} />
-          <span>刷新</span>
+          <span>{tr('刷新', 'Refresh')}</span>
         </button>
       </div>
 
       {/* 保存当前版本表单 */}
       <div className={`space-y-2 border-b pb-2.5 ${borderClass}`}>
         <div className="flex items-center justify-between text-[10.5px]">
-          <span className="font-medium">保存新版本</span>
+          <span className="font-medium">{tr('保存新版本', 'Save New Version')}</span>
           <span
             className={`font-mono text-[9.5px] ${
               hasHardErrors
@@ -122,10 +132,10 @@ export function VersionHistorySidebarPane() {
             }`}
           >
             {hasHardErrors
-              ? `${validationReport.errors.length} 硬错误`
+              ? tr(`${validationReport.errors.length} 硬错误`, `${validationReport.errors.length} hard errors`)
               : dirtyCount > 0
-                ? `${dirtyCount} 处待保存`
-                : '无未提交改动'}
+                ? tr(`${dirtyCount} 处待保存`, `${dirtyCount} dirty`)
+                : tr('无未提交改动', 'No uncommitted changes')}
           </span>
         </div>
 
@@ -139,7 +149,7 @@ export function VersionHistorySidebarPane() {
               void handleSave();
             }
           }}
-          placeholder="输入版本说明，如：新增风控服务"
+          placeholder={tr('输入版本说明，如：新增风控服务', 'Version note, e.g. Add risk service')}
           disabled={versionHistory.busy}
           className={`w-full rounded-lg border px-2.5 py-1.5 text-[11px] outline-none transition ${inputClass}`}
         />
@@ -157,14 +167,22 @@ export function VersionHistorySidebarPane() {
             <Save className="h-3.5 w-3.5" />
           )}
           <span>
-            {versionHistory.backend === 'git' ? '保存架构版本 (Commit .arch/)' : '保存架构快照'}
+            {versionHistory.backend === 'git'
+              ? tr('保存架构版本 (Commit .arch/)', 'Save Version (Commit .arch/)')
+              : tr('保存架构快照', 'Save Snapshot')}
           </span>
         </button>
 
         <p className={`text-[9.5px] leading-relaxed ${mutedText}`}>
           {versionHistory.backend === 'git'
-            ? '仅提交 .arch/ 架构目录，绝不夹带业务代码、绝不自动推送。'
-            : '编辑实时落盘；点击保存将当前状态固化为命名快照。'}
+            ? tr(
+                '仅提交 .arch/ 架构目录，绝不夹带业务代码、绝不自动推送。',
+                'Commits only .arch/ files. Never stages app code or auto-pushes.',
+              )
+            : tr(
+                '编辑实时落盘；点击保存将当前状态固化为命名快照。',
+                'Edits persist automatically; save creates a named snapshot.',
+              )}
         </p>
 
         {versionHistory.error !== null && (
@@ -185,22 +203,27 @@ export function VersionHistorySidebarPane() {
       {/* 历史时间线列表 */}
       <div className="flex items-center justify-between">
         <span className={`font-mono text-[9.5px] uppercase tracking-wider ${mutedText}`}>
-          历史版本 ({versionHistory.entries.length})
+          {tr(`历史版本 (${versionHistory.entries.length})`, `History (${versionHistory.entries.length})`)}
         </span>
-        <span className={`text-[9.5px] ${mutedText}`}>支持画布 Diff 与回退</span>
+        <span className={`text-[9.5px] ${mutedText}`}>
+          {tr('支持画布 Diff 与回退', 'Visual Diff & Rollback')}
+        </span>
       </div>
 
       <div className="scroll-stable min-h-0 flex-1 space-y-1.5 overflow-y-auto">
         {versionHistory.loading && versionHistory.entries.length === 0 ? (
           <div className={`flex items-center justify-center gap-1.5 py-6 text-[11px] ${mutedText}`}>
             <Loader2 className="h-3.5 w-3.5 animate-spin" />
-            <span>读取版本历史...</span>
+            <span>{tr('读取版本历史...', 'Loading version history...')}</span>
           </div>
         ) : versionHistory.entries.length === 0 ? (
           <div
             className={`rounded-lg border border-dashed px-2.5 py-5 text-center text-[10.5px] leading-relaxed ${borderClass} ${mutedText}`}
           >
-            尚无已保存版本。请在上方输入说明并点击「保存」。
+            {tr(
+              '尚无已保存版本。请在上方输入说明并点击「保存」。',
+              'No saved versions yet. Enter a note above and click Save.',
+            )}
           </div>
         ) : (
           versionHistory.entries.map((entry, idx) => {
@@ -227,16 +250,16 @@ export function VersionHistorySidebarPane() {
                   </span>
                   {idx === 0 && (
                     <span className="rounded bg-emerald-500/15 px-1 py-0.5 font-mono text-[9px] font-semibold text-emerald-400">
-                      最新
+                      {tr('最新', 'Latest')}
                     </span>
                   )}
                   {isComparing && (
                     <span className="rounded bg-sky-500/20 px-1 py-0.5 font-mono text-[9px] font-semibold text-sky-400">
-                      对比中
+                      {tr('对比中', 'Diffing')}
                     </span>
                   )}
                   <span className={`ml-auto shrink-0 font-mono text-[9.5px] ${mutedText}`}>
-                    {formatShortTime(entry.timestamp)}
+                    {formatShortTime(entry.timestamp, tr)}
                   </span>
                 </div>
 
@@ -250,14 +273,16 @@ export function VersionHistorySidebarPane() {
                 <div className="mt-1.5 flex items-center justify-end gap-1">
                   {isConfirming ? (
                     <>
-                      <span className="mr-auto text-[9.5px] text-amber-400">确认回退？</span>
+                      <span className="mr-auto text-[9.5px] text-amber-400">
+                        {tr('确认回退？', 'Confirm rollback?')}
+                      </span>
                       <button
                         type="button"
                         onClick={() => setConfirmRollbackId(null)}
                         disabled={versionHistory.busy}
                         className={`rounded border px-1.5 py-0.5 text-[10px] ${borderClass} ${mutedText}`}
                       >
-                        取消
+                        {tr('取消', 'Cancel')}
                       </button>
                       <button
                         type="button"
@@ -266,7 +291,7 @@ export function VersionHistorySidebarPane() {
                         disabled={versionHistory.busy}
                         className="rounded bg-amber-500 px-1.5 py-0.5 text-[10px] font-semibold text-slate-950 hover:bg-amber-400 disabled:opacity-40"
                       >
-                        确认
+                        {tr('确认', 'Confirm')}
                       </button>
                     </>
                   ) : (
@@ -285,10 +310,13 @@ export function VersionHistorySidebarPane() {
                                   : 'text-slate-700 hover:bg-slate-200/70'
                               }`
                         }`}
-                        title="在画布上以绿/黄/红虚线对比当前与此版本"
+                        title={tr(
+                          '在画布上以绿/黄/红虚线对比当前与此版本',
+                          'Compare current workspace against this version on canvas',
+                        )}
                       >
                         <GitCompareArrows className="h-2.5 w-2.5" />
-                        <span>对比</span>
+                        <span>{tr('对比', 'Diff')}</span>
                       </button>
                       <button
                         type="button"
@@ -300,10 +328,13 @@ export function VersionHistorySidebarPane() {
                             ? 'text-amber-300 hover:border-amber-500/40 hover:bg-amber-500/15'
                             : 'text-amber-700 hover:border-amber-400 hover:bg-amber-50'
                         }`}
-                        title="安全恢复 .arch/ 到此版本（不改动业务代码）"
+                        title={tr(
+                          '安全恢复 .arch/ 到此版本（不改动业务代码）',
+                          'Safely restore .arch/ to this version without touching app code',
+                        )}
                       >
                         <RotateCcw className="h-2.5 w-2.5" />
-                        <span>回退</span>
+                        <span>{tr('回退', 'Rollback')}</span>
                       </button>
                     </>
                   )}

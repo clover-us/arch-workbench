@@ -21,19 +21,12 @@ import {
   downloadDualThemePng,
   downloadDualThemeSvg,
 } from '../../utils/exportDownload';
+import { useI18n } from '../../utils/i18n';
 import { isImeComposing } from '../../utils/ime';
 
 interface CommandPaletteProps {
   onFitView: () => void;
 }
-
-const CATEGORY_LABELS: Record<CommandItemCategory, string> = {
-  action: '动作指令',
-  flow: '业务链路',
-  view: '画布视图',
-  entity: '架构实体',
-  member: '字段 / 成员',
-};
 
 /**
  * 外层薄壳：仅挂全局 Cmd/Ctrl+K 监听，关闭态不订阅 workspace、不构建全量命令列表。
@@ -91,6 +84,18 @@ function CommandPaletteDialog({ onFitView }: CommandPaletteProps) {
   const autoLayoutActiveView = useWorkspaceStore((s) => s.autoLayoutActiveView);
   const pickAndOpenLocalWorkspace = useWorkspaceStore((s) => s.pickAndOpenLocalWorkspace);
   const routerOptions = useWorkspaceStore((s) => s.routerOptions);
+  const { tr, locale } = useI18n();
+
+  const categoryLabels = useMemo<Record<CommandItemCategory, string>>(
+    () => ({
+      action: tr('动作指令', 'Action'),
+      flow: tr('业务链路', 'Flow'),
+      view: tr('画布视图', 'View'),
+      entity: tr('架构实体', 'Entity'),
+      member: tr('字段 / 成员', 'Member'),
+    }),
+    [tr],
+  );
 
   const [query, setQuery] = useState('');
   const [activeIndex, setActiveIndex] = useState(0);
@@ -106,8 +111,8 @@ function CommandPaletteDialog({ onFitView }: CommandPaletteProps) {
   }, []);
 
   const allItems = useMemo(
-    () => buildCommandPaletteItems(workspace, activeFlowId, routingXRayEnabled),
-    [workspace, activeFlowId, routingXRayEnabled],
+    () => buildCommandPaletteItems(workspace, activeFlowId, routingXRayEnabled, locale),
+    [workspace, activeFlowId, routingXRayEnabled, locale],
   );
 
   const results = useMemo(
@@ -257,7 +262,10 @@ function CommandPaletteDialog({ onFitView }: CommandPaletteProps) {
             .then((res) => {
               st.showExportToast({
                 type: 'ok',
-                message: `整仓扫描完成：命中 ${res.scannedAssetCount} 份资产，生成 ${res.summary.pendingCount} 条待审候选`,
+                message: tr(
+                  `整仓扫描完成：命中 ${res.scannedAssetCount} 份资产，生成 ${res.summary.pendingCount} 条待审候选`,
+                  `Repository scan complete: ${res.scannedAssetCount} assets found, ${res.summary.pendingCount} staging candidates generated`,
+                ),
               });
             })
             .catch((err: unknown) => {
@@ -314,6 +322,7 @@ function CommandPaletteDialog({ onFitView }: CommandPaletteProps) {
       toggleStyleMode,
       toggleTheme,
       toggleZenMode,
+      tr,
       workspace,
     ],
   );
@@ -345,7 +354,7 @@ function CommandPaletteDialog({ onFitView }: CommandPaletteProps) {
       data-testid="command-palette"
       role="dialog"
       aria-modal="true"
-      aria-label="全局命令面板"
+      aria-label={tr('全局命令面板', 'Command Palette')}
       className="fixed inset-0 z-50 flex items-start justify-center bg-black/50 px-4 pt-[12vh] backdrop-blur-sm"
       onPointerDown={(e) => {
         if (e.target === e.currentTarget) {
@@ -400,14 +409,17 @@ function CommandPaletteDialog({ onFitView }: CommandPaletteProps) {
                 }
               }
             }}
-            placeholder="搜索实体、字段、业务链路、视图或指令（如「X-Ray」「导出」「设置」）..."
+            placeholder={tr(
+              '搜索实体、字段、业务链路、视图或指令（如「X-Ray」「导出」「设置」）...',
+              'Search entities, members, flows, views, or commands (e.g. "X-Ray", "Export", "Settings")...',
+            )}
             className="min-w-0 flex-1 bg-transparent text-sm outline-none placeholder:text-slate-500"
           />
           <button
             type="button"
             onClick={closeCommandPalette}
             className="rounded p-1 opacity-55 hover:bg-slate-500/20 hover:opacity-100"
-            title="关闭 (Esc)"
+            title={tr('关闭 (Esc)', 'Close (Esc)')}
           >
             <X className="h-4 w-4" />
           </button>
@@ -417,7 +429,10 @@ function CommandPaletteDialog({ onFitView }: CommandPaletteProps) {
         <div ref={resultListRef} className="scroll-stable max-h-[380px] overflow-y-auto py-2 pl-2.5 pr-0.5">
           {results.length === 0 ? (
             <div className={`px-4 py-8 text-center text-xs ${mutedText}`}>
-              未找到匹配「{query}」的实体、字段或指令
+              {tr(
+                `未找到匹配「${query}」的实体、字段或指令`,
+                `No entities, members, or commands matching "${query}"`,
+              )}
             </div>
           ) : (
             results.map((item, idx) => {
@@ -450,7 +465,7 @@ function CommandPaletteDialog({ onFitView }: CommandPaletteProps) {
                   </div>
                   <div className="flex shrink-0 items-center gap-1.5">
                     <span className={`font-mono text-[9.5px] ${mutedText}`}>
-                      {CATEGORY_LABELS[item.category]}
+                      {categoryLabels[item.category]}
                     </span>
                     {item.badge !== undefined && (
                       <span className="rounded bg-slate-500/20 px-1.5 py-0.5 font-mono text-[10px] font-semibold">
@@ -469,13 +484,13 @@ function CommandPaletteDialog({ onFitView }: CommandPaletteProps) {
           className={`flex items-center justify-between border-t px-4 py-2 font-mono text-[10px] ${borderClass} ${mutedText}`}
         >
           <div className="flex items-center gap-3">
-            <span>↑↓ 选择</span>
+            <span>{tr('↑↓ 选择', '↑↓ Navigate')}</span>
             <span className="flex items-center gap-1">
-              <CornerDownLeft className="h-3 w-3" /> 执行 / 聚焦
+              <CornerDownLeft className="h-3 w-3" /> {tr('执行 / 聚焦', 'Run / Focus')}
             </span>
-            <span>Esc 关闭</span>
+            <span>{tr('Esc 关闭', 'Esc Close')}</span>
           </div>
-          <span>Shift+X 快速切换 Routing X-Ray</span>
+          <span>{tr('Shift+X 快速切换 Routing X-Ray', 'Shift+X Toggle Routing X-Ray')}</span>
         </div>
       </div>
     </div>

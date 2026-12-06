@@ -7,7 +7,23 @@ import {
   Undo2,
 } from 'lucide-react';
 import type { CanvasToolMode, ThemeMode } from '../../store/useWorkspaceStore';
+import { useI18n } from '../../utils/i18n';
 import { FreehandColorPopover } from './FreehandColorPopover';
+
+const COLOR_LABELS_EN: Record<string, string> = {
+  '#10B981': 'Emerald',
+  '#8B5CF6': 'Violet',
+  '#38BDF8': 'Sky Blue',
+  '#F59E0B': 'Amber',
+  '#F43F5E': 'Coral Red',
+};
+
+const STROKE_LABELS_EN: Record<number, string> = {
+  1.8: 'Fine Stroke',
+  3.2: 'Regular Stroke',
+  5.5: 'Bold Stroke',
+  9: 'Heavy Marker',
+};
 
 export const FREEHAND_COLOR_SWATCHES: ReadonlyArray<{ color: string; label: string }> = [
   { color: '#10B981', label: '翡翠绿' },
@@ -42,6 +58,7 @@ export function TopbarToolSwitcher({
   onChangeMode,
   theme,
 }: TopbarToolSwitcherProps) {
+  const { tr } = useI18n();
   const isDark = theme === 'dark';
   const trackClass = isDark
     ? 'border-white/[0.08] bg-white/[0.035] shadow-[inset_0_1px_0_rgba(255,255,255,0.04)]'
@@ -59,8 +76,8 @@ export function TopbarToolSwitcher({
         type="button"
         data-testid="tool-mode-select"
         onClick={() => onChangeMode('select')}
-        title="选择与编排 (V)"
-        aria-label="选择"
+        title={tr('选择与编排 (V)', 'Select & Arrange (V)')}
+        aria-label={tr('选择', 'Select')}
         className={`inline-flex h-[26px] shrink-0 items-center justify-center gap-1.5 rounded-full px-2.5 font-medium leading-none transition md:px-3 ${
           mode === 'select'
             ? 'bg-gradient-to-r from-violet-600 to-purple-500 text-white shadow-sm shadow-violet-600/35'
@@ -68,15 +85,18 @@ export function TopbarToolSwitcher({
         }`}
       >
         <MousePointer2 className="h-3.5 w-3.5 shrink-0" />
-        <span className="hidden md:inline">选择</span>
+        <span className="hidden md:inline">{tr('选择', 'Select')}</span>
       </button>
 
       <button
         type="button"
         data-testid="tool-mode-connect"
         onClick={() => onChangeMode('connect')}
-        title="推演连线：依次点击源与目标节点快速建立语义关系 (L)"
-        aria-label="推演连线"
+        title={tr(
+          '推演连线：依次点击源与目标节点快速建立语义关系 (L)',
+          'Connect: click source and target nodes to create a semantic relation (L)',
+        )}
+        aria-label={tr('推演连线', 'Connect')}
         className={`inline-flex h-[26px] shrink-0 items-center justify-center gap-1.5 rounded-full px-2.5 font-medium leading-none transition md:px-3 ${
           mode === 'connect'
             ? 'bg-gradient-to-r from-violet-600 to-indigo-500 text-white shadow-sm shadow-indigo-600/35'
@@ -88,15 +108,18 @@ export function TopbarToolSwitcher({
             mode === 'connect' ? 'text-white' : isDark ? 'text-violet-400' : 'text-violet-500'
           }`}
         />
-        <span className="hidden md:inline">推演连线</span>
+        <span className="hidden md:inline">{tr('推演连线', 'Connect')}</span>
       </button>
 
       <button
         type="button"
         data-testid="tool-mode-draw"
         onClick={() => onChangeMode('draw')}
-        title="自由落绘：纯瞬态推演草图笔，零写盘零污染模型 (P)"
-        aria-label="自由落绘"
+        title={tr(
+          '自由落绘：纯瞬态推演草图笔，零写盘零污染模型 (P)',
+          'Freehand Sketch: transient canvas pen, zero disk writes (P)',
+        )}
+        aria-label={tr('自由落绘', 'Sketch')}
         className={`inline-flex h-[26px] shrink-0 items-center justify-center gap-1.5 rounded-full px-2.5 font-medium leading-none transition md:px-3 ${
           mode === 'draw'
             ? 'bg-gradient-to-r from-emerald-500 to-teal-500 text-white shadow-sm shadow-emerald-600/35'
@@ -108,7 +131,7 @@ export function TopbarToolSwitcher({
             mode === 'draw' ? 'text-white' : isDark ? 'text-emerald-400' : 'text-emerald-500'
           }`}
         />
-        <span className="hidden md:inline">自由落绘</span>
+        <span className="hidden md:inline">{tr('自由落绘', 'Sketch')}</span>
       </button>
     </div>
   );
@@ -140,6 +163,7 @@ export function FreehandPalettePill({
   onClearStrokes,
   theme,
 }: FreehandPalettePillProps) {
+  const { tr } = useI18n();
   const [customPickerOpen, setCustomPickerOpen] = useState(false);
 
   if (mode !== 'draw' && strokeCount === 0) return null;
@@ -167,6 +191,7 @@ export function FreehandPalettePill({
           <div className="flex shrink-0 items-center gap-1.5">
             {FREEHAND_COLOR_SWATCHES.map((swatch) => {
               const active = drawColor.toLowerCase() === swatch.color.toLowerCase();
+              const swatchEn = COLOR_LABELS_EN[swatch.color] ?? swatch.label;
               return (
                 <button
                   key={swatch.color}
@@ -175,8 +200,8 @@ export function FreehandPalettePill({
                     onChangeDrawColor(swatch.color);
                     setCustomPickerOpen(false);
                   }}
-                  title={`画笔颜色：${swatch.label}`}
-                  aria-label={`画笔颜色 ${swatch.label}`}
+                  title={tr(`画笔颜色：${swatch.label}`, `Brush color: ${swatchEn}`)}
+                  aria-label={tr(`画笔颜色 ${swatch.label}`, `Brush color ${swatchEn}`)}
                   className={`flex h-4 w-4 items-center justify-center rounded-full transition ${
                     active ? 'scale-110' : 'opacity-75 hover:scale-110 hover:opacity-100'
                   }`}
@@ -200,8 +225,11 @@ export function FreehandPalettePill({
               data-testid="freehand-custom-color-picker"
               onPointerDown={(e) => e.stopPropagation()}
               onClick={() => setCustomPickerOpen((v) => !v)}
-              title={`自定义画笔颜色（当前 ${drawColor.toUpperCase()}）`}
-              aria-label="自定义画笔颜色"
+              title={tr(
+                `自定义画笔颜色（当前 ${drawColor.toUpperCase()}）`,
+                `Custom brush color (${drawColor.toUpperCase()})`,
+              )}
+              aria-label={tr('自定义画笔颜色', 'Custom brush color')}
               className={`relative flex h-4 w-4 items-center justify-center rounded-full transition ${
                 isCustomColor || customPickerOpen
                   ? 'scale-110'
@@ -253,14 +281,15 @@ export function FreehandPalettePill({
           >
             {FREEHAND_STROKE_PRESETS.map((preset) => {
               const active = Math.abs(strokeWidth - preset.width) < 0.2;
+              const strokeEn = STROKE_LABELS_EN[preset.width] ?? preset.label;
               return (
                 <button
                   key={preset.width}
                   type="button"
                   data-testid={`freehand-width-${preset.width}`}
                   onClick={() => onChangeStrokeWidth(preset.width)}
-                  title={`${preset.label} (${preset.width}px)`}
-                  aria-label={preset.label}
+                  title={tr(`${preset.label} (${preset.width}px)`, `${strokeEn} (${preset.width}px)`)}
+                  aria-label={tr(preset.label, strokeEn)}
                   className={`flex h-6 w-6 items-center justify-center rounded-full transition ${
                     active
                       ? isDark
@@ -298,7 +327,7 @@ export function FreehandPalettePill({
             type="button"
             data-testid="freehand-undo-btn"
             onClick={onUndoStroke}
-            title="撤销上一笔落绘"
+            title={tr('撤销上一笔落绘', 'Undo last stroke')}
             className={`flex h-6 w-6 items-center justify-center rounded-full transition ${idleBtn}`}
           >
             <Undo2 className="h-3 w-3" />
@@ -307,7 +336,10 @@ export function FreehandPalettePill({
             type="button"
             data-testid="freehand-clear-btn"
             onClick={onClearStrokes}
-            title={`清空当前视图全部 ${strokeCount} 笔瞬态落绘`}
+            title={tr(
+              `清空当前视图全部 ${strokeCount} 笔瞬态落绘`,
+              `Clear all ${strokeCount} transient strokes in this view`,
+            )}
             className={`inline-flex h-6 items-center gap-1 rounded-full px-1.5 font-mono text-[10.5px] transition ${
               isDark
                 ? 'text-slate-400 hover:bg-rose-500/15 hover:text-rose-300'

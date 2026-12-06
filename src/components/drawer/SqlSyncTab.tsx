@@ -4,12 +4,14 @@ import { exportDatabaseToSqlDdl } from '../../core/engine/ddlSync';
 import { resolveDataModelKind } from '../../core/engine/viewRules';
 import { SAMPLE_APPEND_DDL } from '../../core/schema/seedWorkspace';
 import { useWorkspaceStore } from '../../store/useWorkspaceStore';
+import { useI18n } from '../../utils/i18n';
 
 export function SqlSyncTab() {
   const workspace = useWorkspaceStore((s) => s.workspace);
   const theme = useWorkspaceStore((s) => s.theme);
   const applySqlDdlSync = useWorkspaceStore((s) => s.applySqlDdlSync);
   const setActiveView = useWorkspaceStore((s) => s.setActiveView);
+  const { tr } = useI18n();
 
   const databases = useMemo(
     () => Object.values(workspace.model.entities).filter((e) => e.kind === 'database'),
@@ -69,20 +71,33 @@ export function SqlSyncTab() {
         ? prev
         : `${prev.trimEnd()}\n\n${SAMPLE_APPEND_DDL}`,
     );
-    setStatusMsg('已追加 shipments & coupons 示例 DDL，点击「解析并同步至模型」即可增量导入。');
+    setStatusMsg(
+      tr(
+        '已追加 shipments & coupons 示例 DDL，点击「解析并同步至模型」即可增量导入。',
+        'Appended sample shipments & coupons DDL. Click "Parse & Sync to Model" to import incrementally.',
+      ),
+    );
   };
 
   const handleSyncToModel = async (): Promise<void> => {
     const res = await applySqlDdlSync(targetDbId, targetErViewId, sqlText);
     setStatusMsg(
-      `同步成功：新增 ${res.addedTables.length} 张表（${res.addedTables.join(', ') || '无'}），更新 ${res.updatedTables.length} 张表，新增 ${res.addedForeignKeys} 条外键。`,
+      tr(
+        `同步成功：新增 ${res.addedTables.length} 张表（${res.addedTables.join(', ') || '无'}），更新 ${res.updatedTables.length} 张表，新增 ${res.addedForeignKeys} 条外键。`,
+        `Synced: added ${res.addedTables.length} tables (${res.addedTables.join(', ') || 'none'}), updated ${res.updatedTables.length}, added ${res.addedForeignKeys} foreign keys.`,
+      ),
     );
   };
 
   const handleExportFromModel = (): void => {
     const generated = exportDatabaseToSqlDdl(workspace, targetDbId);
     setSqlText(generated);
-    setStatusMsg('已按外键拓扑排序（主表先于子表）从模型反向生成 PostgreSQL DDL。');
+    setStatusMsg(
+      tr(
+        '已按外键拓扑排序（主表先于子表）从模型反向生成 PostgreSQL DDL。',
+        'Generated PostgreSQL DDL from model in FK topological order (parent tables first).',
+      ),
+    );
   };
 
   return (
@@ -90,7 +105,7 @@ export function SqlSyncTab() {
       {/* 顶部工具条 */}
       <div className={`flex flex-wrap items-center justify-between gap-2 border-b px-3 py-1.5 font-mono text-[11px] ${borderClass}`}>
         <div className="flex items-center gap-2">
-          <span className="opacity-60">目标库:</span>
+          <span className="opacity-60">{tr('目标库:', 'Target DB:')}</span>
           <select
             value={targetDbId}
             onChange={(e) => {
@@ -113,7 +128,7 @@ export function SqlSyncTab() {
             ))}
           </select>
 
-          <span className="opacity-60">ER 视图:</span>
+          <span className="opacity-60">{tr('ER 视图:', 'ER View:')}</span>
           <select
             value={targetErViewId}
             onChange={(e) => setTargetErViewId(e.target.value)}
@@ -134,7 +149,7 @@ export function SqlSyncTab() {
             className={`flex items-center gap-1 rounded border px-2 py-1 text-[10.5px] transition ${borderClass} hover:bg-slate-500/15`}
           >
             <PlusCircle className="h-3 w-3 text-amber-400" />
-            <span>追加 shipments &amp; coupons 示例</span>
+            <span>{tr('追加 shipments & coupons 示例', 'Append shipments & coupons sample')}</span>
           </button>
 
           <button
@@ -143,7 +158,7 @@ export function SqlSyncTab() {
             className="flex items-center gap-1 rounded bg-sky-500 px-2.5 py-1 text-[10.5px] font-semibold text-slate-950 hover:bg-sky-400"
           >
             <Zap className="h-3 w-3" />
-            <span>解析并同步至模型</span>
+            <span>{tr('解析并同步至模型', 'Parse & Sync to Model')}</span>
           </button>
 
           <button
@@ -152,7 +167,7 @@ export function SqlSyncTab() {
             className={`flex items-center gap-1 rounded border px-2 py-1 text-[10.5px] transition ${borderClass} hover:bg-slate-500/15`}
           >
             <ArrowDownLeft className="h-3 w-3" />
-            <span>从模型反向生成 SQL</span>
+            <span>{tr('从模型反向生成 SQL', 'Export SQL from Model')}</span>
           </button>
 
           <button
@@ -161,7 +176,7 @@ export function SqlSyncTab() {
             className={`flex items-center gap-1 rounded border px-2 py-1 text-[10.5px] text-sky-400 transition ${borderClass} hover:bg-sky-500/15`}
           >
             <ArrowUpRight className="h-3 w-3" />
-            <span>查看 ER 图</span>
+            <span>{tr('查看 ER 图', 'Open ER View')}</span>
           </button>
         </div>
       </div>

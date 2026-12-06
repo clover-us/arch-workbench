@@ -19,6 +19,7 @@ import type {
   McpProjectPermissionSetting,
 } from '../../../core/mcp/toolCatalog';
 import { isTauriDesktopRuntime, TauriNativeFsTransport } from '../../../utils/tauriBridge';
+import { useI18n } from '../../../utils/i18n';
 
 interface McpPermissionsPaneProps {
   isDark: boolean;
@@ -34,7 +35,7 @@ interface McpPermissionsPaneProps {
   renderToggle: (checked: boolean, onToggle: () => void, label: string) => JSX.Element;
 }
 
-const GLOBAL_PERMISSION_DESCRIPTIONS: Record<
+const GLOBAL_PERMISSION_DESCRIPTIONS_ZH: Record<
   Exclude<McpPermissionLevel, 'deny'>,
   string
 > = {
@@ -44,6 +45,25 @@ const GLOBAL_PERMISSION_DESCRIPTIONS: Record<
     '允许常规增量建模（upsert 实体/关系/链路/ADR）、视图排版、仓库扫描与规则维护（均受 Hard Error 门禁与原子回滚保护）；阻止删除实体/关系与工作区自愈等高危操作。',
   full_access:
     '开放全部已开启的读、写与高危能力（含受控删除与一键自愈）；仍严格执行 Hard Error 门禁、符号链接防逃逸与 Model/View 隔离。',
+};
+
+const GLOBAL_PERMISSION_DESCRIPTIONS_EN: Record<
+  Exclude<McpPermissionLevel, 'deny'>,
+  string
+> = {
+  read_only:
+    'Allows querying topology, data models, blast radius, semantic diff, and exporting docs only. Blocks all edits, staging writes, and deletions in .arch/.',
+  safe_write:
+    'Allows incremental modeling (upserting entities, relations, flows, ADRs), layout, repo scans, and rule edits (protected by Hard Error gates & atomic rollback); blocks high-risk delete and heal operations.',
+  full_access:
+    'Enables all active read, write, and high-risk tools (including controlled delete and workspace heal); still enforces Hard Error gates, symlink confinement, and Model/View isolation.',
+};
+
+const PERMISSION_LABEL_EN: Record<McpPermissionLevel, string> = {
+  deny: 'Denied',
+  read_only: 'Read Only',
+  safe_write: 'Safe Write',
+  full_access: 'Full Access',
 };
 
 export function McpPermissionsPane({
@@ -59,6 +79,7 @@ export function McpPermissionsPane({
   onUpdatePolicy,
   renderToggle,
 }: McpPermissionsPaneProps) {
+  const { tr } = useI18n();
   const isDesktop = isTauriDesktopRuntime();
 
   const [showLegend, setShowLegend] = useState(false);
@@ -174,18 +195,21 @@ export function McpPermissionsPane({
       {/* 1. MCP 全局默认权限（对齐参考图 3） */}
       <div className={`space-y-3 rounded-2xl border p-4 ${cardBg}`}>
         <div>
-          <div className="font-semibold">MCP 全局默认权限</div>
+          <div className="font-semibold">{tr('MCP 全局默认权限', 'Global Default MCP Permission')}</div>
           <div className={`mt-0.5 text-[11px] ${mutedText}`}>
-            未单独设置权限的项目使用此默认值；需要不同权限时，在下方访问控制中设置。
+            {tr(
+              '未单独设置权限的项目使用此默认值；需要不同权限时，在下方访问控制中设置。',
+              'Projects without an override inherit this level. Configure per-project exceptions below.',
+            )}
           </div>
         </div>
 
         <div className="grid grid-cols-3 gap-2">
           {(
             [
-              { id: 'read_only', label: '只读' },
-              { id: 'safe_write', label: '安全读写' },
-              { id: 'full_access', label: '完全访问' },
+              { id: 'read_only', label: tr('只读', 'Read Only') },
+              { id: 'safe_write', label: tr('安全读写', 'Safe Write') },
+              { id: 'full_access', label: tr('完全访问', 'Full Access') },
             ] as ReadonlyArray<{ id: Exclude<McpPermissionLevel, 'deny'>; label: string }>
           ).map(({ id, label }) => {
             const active = policy.globalPermission === id;
@@ -214,7 +238,10 @@ export function McpPermissionsPane({
         </div>
 
         <p className={`text-[11px] leading-relaxed ${mutedText}`}>
-          {GLOBAL_PERMISSION_DESCRIPTIONS[effectiveGlobalLevel]}
+          {tr(
+            GLOBAL_PERMISSION_DESCRIPTIONS_ZH[effectiveGlobalLevel],
+            GLOBAL_PERMISSION_DESCRIPTIONS_EN[effectiveGlobalLevel],
+          )}
         </p>
 
         <div>
@@ -228,7 +255,7 @@ export function McpPermissionsPane({
             ) : (
               <ChevronRight className="h-3.5 w-3.5" />
             )}
-            <span>权限说明</span>
+            <span>{tr('权限说明', 'Permission Matrix')}</span>
           </button>
 
           {showLegend && (
@@ -236,30 +263,34 @@ export function McpPermissionsPane({
               <table className="w-full border-collapse text-left">
                 <thead>
                   <tr className={isDark ? 'bg-white/[0.04]' : 'bg-slate-100/80'}>
-                    <th className="px-3 py-2 font-semibold">权限级别</th>
-                    <th className="px-3 py-2 font-semibold">读（查询/导出）</th>
-                    <th className="px-3 py-2 font-semibold">写（增量建模/布局/扫描）</th>
-                    <th className="px-3 py-2 font-semibold">高危（删除/自愈）</th>
+                    <th className="px-3 py-2 font-semibold">{tr('权限级别', 'Level')}</th>
+                    <th className="px-3 py-2 font-semibold">{tr('读（查询/导出）', 'Read (Query/Export)')}</th>
+                    <th className="px-3 py-2 font-semibold">{tr('写（增量建模/布局/扫描）', 'Write (Model/Layout/Scan)')}</th>
+                    <th className="px-3 py-2 font-semibold">{tr('高危（删除/自愈）', 'High Risk (Delete/Heal)')}</th>
                   </tr>
                 </thead>
                 <tbody className={`divide-y ${isDark ? 'divide-white/[0.06]' : 'divide-slate-200'}`}>
                   <tr>
-                    <td className="px-3 py-1.5 font-medium">只读</td>
-                    <td className="px-3 py-1.5 text-emerald-400">允许</td>
-                    <td className="px-3 py-1.5 text-rose-400">阻断</td>
-                    <td className="px-3 py-1.5 text-rose-400">阻断</td>
+                    <td className="px-3 py-1.5 font-medium">{tr('只读', 'Read Only')}</td>
+                    <td className="px-3 py-1.5 text-emerald-400">{tr('允许', 'Allowed')}</td>
+                    <td className="px-3 py-1.5 text-rose-400">{tr('阻断', 'Blocked')}</td>
+                    <td className="px-3 py-1.5 text-rose-400">{tr('阻断', 'Blocked')}</td>
                   </tr>
                   <tr>
-                    <td className="px-3 py-1.5 font-medium">安全读写</td>
-                    <td className="px-3 py-1.5 text-emerald-400">允许</td>
-                    <td className="px-3 py-1.5 text-emerald-400">允许（受 Hard Error 门禁保护）</td>
-                    <td className="px-3 py-1.5 text-rose-400">阻断</td>
+                    <td className="px-3 py-1.5 font-medium">{tr('安全读写', 'Safe Write')}</td>
+                    <td className="px-3 py-1.5 text-emerald-400">{tr('允许', 'Allowed')}</td>
+                    <td className="px-3 py-1.5 text-emerald-400">
+                      {tr('允许（受 Hard Error 门禁保护）', 'Allowed (Hard Error gated)')}
+                    </td>
+                    <td className="px-3 py-1.5 text-rose-400">{tr('阻断', 'Blocked')}</td>
                   </tr>
                   <tr>
-                    <td className="px-3 py-1.5 font-medium">完全访问</td>
-                    <td className="px-3 py-1.5 text-emerald-400">允许</td>
-                    <td className="px-3 py-1.5 text-emerald-400">允许</td>
-                    <td className="px-3 py-1.5 text-amber-400">允许（支持 dryRun 预检）</td>
+                    <td className="px-3 py-1.5 font-medium">{tr('完全访问', 'Full Access')}</td>
+                    <td className="px-3 py-1.5 text-emerald-400">{tr('允许', 'Allowed')}</td>
+                    <td className="px-3 py-1.5 text-emerald-400">{tr('允许', 'Allowed')}</td>
+                    <td className="px-3 py-1.5 text-amber-400">
+                      {tr('允许（支持 dryRun 预检）', 'Allowed (supports dryRun)')}
+                    </td>
                   </tr>
                 </tbody>
               </table>
@@ -272,13 +303,24 @@ export function McpPermissionsPane({
       <div className={`space-y-3 rounded-2xl border p-4 ${cardBg}`}>
         <div className="flex flex-wrap items-start justify-between gap-2">
           <div>
-            <div className="font-semibold">访问控制（按项目管控）</div>
+            <div className="font-semibold">{tr('访问控制（按项目管控）', 'Project Access Control')}</div>
             <div className={`mt-0.5 text-[11px] ${mutedText}`}>
-              为每个本地项目单独设置可见性与权限。选择「继承」时使用全局默认设置，「生效」列显示最终权限及来源。
+              {tr(
+                '为每个本地项目单独设置可见性与权限。选择「继承」时使用全局默认设置，「生效」列显示最终权限及来源。',
+                'Set visibility and permission per local project. "Inherit" follows the global default; "Effective" shows the final level and source.',
+              )}
             </div>
             <div className={`mt-1 font-mono text-[10.5px] ${mutedText}`}>
-              可见项目 {visibleCount}/{allRules.length} · 例外：{overrideCount} 个项目
-              {sandboxProjectCount > 0 ? ` · （${sandboxProjectCount} 个沙盒项目仅存浏览器缓存，不参与本地 MCP）` : ''}
+              {tr(
+                `可见项目 ${visibleCount}/${allRules.length} · 例外：${overrideCount} 个项目`,
+                `Visible ${visibleCount}/${allRules.length} · Overrides: ${overrideCount}`,
+              )}
+              {sandboxProjectCount > 0
+                ? tr(
+                    ` · （${sandboxProjectCount} 个沙盒项目仅存浏览器缓存，不参与本地 MCP）`,
+                    ` · (${sandboxProjectCount} sandbox ${sandboxProjectCount === 1 ? 'project is' : 'projects are'} browser-only and excluded from local MCP)`,
+                  )
+                : ''}
             </div>
           </div>
 
@@ -291,7 +333,7 @@ export function McpPermissionsPane({
                   filterScope === 'all' ? segActive : segIdle
                 }`}
               >
-                全部项目
+                {tr('全部项目', 'All Projects')}
               </button>
               <button
                 type="button"
@@ -300,7 +342,7 @@ export function McpPermissionsPane({
                   filterScope === 'visible' ? segActive : segIdle
                 }`}
               >
-                仅可见
+                {tr('仅可见', 'Visible Only')}
               </button>
             </div>
             <button
@@ -309,7 +351,7 @@ export function McpPermissionsPane({
               className="inline-flex items-center gap-1 rounded-xl border border-sky-500/35 bg-sky-500/15 px-2.5 py-1 text-[10.5px] font-medium text-sky-400 transition hover:bg-sky-500/25"
             >
               <FolderPlus className="h-3.5 w-3.5" />
-              <span>添加目录</span>
+              <span>{tr('添加目录', 'Add Directory')}</span>
             </button>
           </div>
         </div>
@@ -321,7 +363,7 @@ export function McpPermissionsPane({
               type="text"
               value={manualName}
               onChange={(e) => setManualName(e.target.value)}
-              placeholder="项目名称（可选）"
+              placeholder={tr('项目名称（可选）', 'Project name (optional)')}
               className={`rounded-lg border px-2.5 py-1.5 text-[11px] outline-none sm:col-span-3 ${borderClass} ${
                 isDark ? 'bg-[#090910] text-slate-100' : 'bg-slate-50 text-slate-900'
               }`}
@@ -331,7 +373,7 @@ export function McpPermissionsPane({
                 type="text"
                 value={manualPath}
                 onChange={(e) => setManualPath(e.target.value)}
-                placeholder="本地代码仓库路径（含 .arch/ 目录）"
+                placeholder={tr('本地代码仓库路径（含 .arch/ 目录）', 'Local repo path (containing .arch/)')}
                 className={`min-w-0 flex-1 rounded-lg border px-2.5 py-1.5 font-mono text-[11px] outline-none ${borderClass} ${
                   isDark ? 'bg-[#090910] text-slate-100' : 'bg-slate-50 text-slate-900'
                 }`}
@@ -342,7 +384,7 @@ export function McpPermissionsPane({
                   onClick={() => void handlePickManualDir()}
                   className={`rounded-lg border px-2 py-1.5 text-[10.5px] ${borderClass}`}
                 >
-                  浏览
+                  {tr('浏览', 'Browse')}
                 </button>
               )}
             </div>
@@ -353,14 +395,14 @@ export function McpPermissionsPane({
                 disabled={manualPath.trim() === ''}
                 className="rounded-lg bg-violet-600 px-3 py-1.5 text-[11px] font-semibold text-white hover:bg-violet-500 disabled:opacity-40"
               >
-                添加
+                {tr('添加', 'Add')}
               </button>
               <button
                 type="button"
                 onClick={() => setAddingManual(false)}
                 className={`rounded-lg px-2 py-1.5 text-[11px] ${mutedText}`}
               >
-                取消
+                {tr('取消', 'Cancel')}
               </button>
             </div>
           </div>
@@ -374,7 +416,7 @@ export function McpPermissionsPane({
               type="text"
               value={search}
               onChange={(e) => setSearch(e.target.value)}
-              placeholder="搜索项目名或本地路径..."
+              placeholder={tr('搜索项目名或本地路径...', 'Search project name or local path...')}
               className={`w-full rounded-xl border py-1.5 pl-8 pr-3 text-xs outline-none ${borderClass} ${
                 isDark
                   ? 'bg-[#090910] text-slate-100 placeholder:text-slate-500'
@@ -389,7 +431,7 @@ export function McpPermissionsPane({
               onChange={(e) => setOnlyOverrides(e.target.checked)}
               className="accent-violet-500"
             />
-            <span>仅显示单独设置</span>
+            <span>{tr('仅显示单独设置', 'Overrides only')}</span>
           </label>
         </div>
 
@@ -398,10 +440,10 @@ export function McpPermissionsPane({
           <table className="w-full border-collapse text-left text-[11.5px]">
             <thead>
               <tr className={`border-b ${borderClass} ${isDark ? 'bg-white/[0.03]' : 'bg-slate-100/80'}`}>
-                <th className="px-3 py-2 font-medium">项目 / 本地路径</th>
-                <th className="w-16 px-3 py-2 text-center font-medium">可见</th>
-                <th className="w-32 px-3 py-2 font-medium">权限</th>
-                <th className="w-36 px-3 py-2 font-medium">生效</th>
+                <th className="px-3 py-2 font-medium">{tr('项目 / 本地路径', 'Project / Local Path')}</th>
+                <th className="w-16 px-3 py-2 text-center font-medium">{tr('可见', 'Visible')}</th>
+                <th className="w-32 px-3 py-2 font-medium">{tr('权限', 'Permission')}</th>
+                <th className="w-36 px-3 py-2 font-medium">{tr('生效', 'Effective')}</th>
                 <th className="w-10 px-2 py-2" />
               </tr>
             </thead>
@@ -410,8 +452,11 @@ export function McpPermissionsPane({
                 <tr>
                   <td colSpan={5} className={`px-4 py-8 text-center text-[11px] ${mutedText}`}>
                     {allRules.length === 0
-                      ? '还没有已登记的本地仓库项目。可在项目主页打开本地仓库，或点击右上角「添加目录」手动授权。'
-                      : '当前筛选条件下没有匹配的项目'}
+                      ? tr(
+                          '还没有已登记的本地仓库项目。可在项目主页打开本地仓库，或点击右上角「添加目录」手动授权。',
+                          'No local repository projects registered yet. Open a local repo from Projects Hub or click "Add Directory" to authorize one.',
+                        )
+                      : tr('当前筛选条件下没有匹配的项目', 'No projects match the current filter')}
                   </td>
                 </tr>
               ) : (
@@ -430,10 +475,10 @@ export function McpPermissionsPane({
                           : 'bg-amber-500/15 text-amber-400';
                   const sourceText =
                     eff.source === 'project_hidden'
-                      ? '已隐藏'
+                      ? tr('已隐藏', 'Hidden')
                       : eff.source === 'project_override'
-                        ? '单独设置'
-                        : '继承';
+                        ? tr('单独设置', 'Override')
+                        : tr('继承', 'Inherited');
 
                   return (
                     <tr
@@ -453,7 +498,7 @@ export function McpPermissionsPane({
                         {renderToggle(
                           rule.visible,
                           () => updateProjectRule(rule.id, { visible: !rule.visible }),
-                          `项目 ${rule.name} 可见性`,
+                          tr(`项目 ${rule.name} 可见性`, `Visibility for ${rule.name}`),
                         )}
                       </td>
                       <td className="px-3 py-2.5">
@@ -469,16 +514,16 @@ export function McpPermissionsPane({
                             isDark ? 'bg-[#090910] text-slate-100' : 'bg-white text-slate-900'
                           }`}
                         >
-                          <option value="inherit">继承全局</option>
-                          <option value="read_only">只读</option>
-                          <option value="safe_write">安全读写</option>
-                          <option value="full_access">完全访问</option>
-                          <option value="deny">禁止访问</option>
+                          <option value="inherit">{tr('继承全局', 'Inherit Global')}</option>
+                          <option value="read_only">{tr('只读', 'Read Only')}</option>
+                          <option value="safe_write">{tr('安全读写', 'Safe Write')}</option>
+                          <option value="full_access">{tr('完全访问', 'Full Access')}</option>
+                          <option value="deny">{tr('禁止访问', 'Deny Access')}</option>
                         </select>
                       </td>
                       <td className="px-3 py-2.5">
                         <span className={`inline-flex items-center gap-1 rounded-md px-2 py-0.5 text-[10.5px] font-medium ${badgeCls}`}>
-                          <span>{formatPermissionLabel(eff.permission)}</span>
+                          <span>{tr(formatPermissionLabel(eff.permission), PERMISSION_LABEL_EN[eff.permission])}</span>
                           <span className="opacity-75">· {sourceText}</span>
                         </span>
                       </td>
@@ -487,7 +532,7 @@ export function McpPermissionsPane({
                           type="button"
                           onClick={() => removeProjectRule(rule.id)}
                           className={`rounded-lg p-1 opacity-50 transition hover:text-rose-400 hover:opacity-100`}
-                          title="从 MCP 访问列表移除该记录"
+                          title={tr('从 MCP 访问列表移除该记录', 'Remove from MCP access list')}
                         >
                           <Trash2 className="h-3.5 w-3.5" />
                         </button>
@@ -505,9 +550,12 @@ export function McpPermissionsPane({
           <div className="flex items-start gap-2">
             <Shield className="mt-0.5 h-3.5 w-3.5 shrink-0 text-emerald-400" />
             <div>
-              <div className="text-[11.5px] font-medium">未登记目录访问策略</div>
+              <div className="text-[11.5px] font-medium">{tr('未登记目录访问策略', 'Unregistered Directory Policy')}</div>
               <div className={`text-[10.5px] ${mutedText}`}>
-                当外部 AI 直接传入未列在上方表格的本地仓库路径时如何处理
+                {tr(
+                  '当外部 AI 直接传入未列在上方表格的本地仓库路径时如何处理',
+                  'How to handle local repo paths passed by external AI agents that are not listed above',
+                )}
               </div>
             </div>
           </div>
@@ -524,7 +572,7 @@ export function McpPermissionsPane({
                 policy.unknownProjectPolicy === 'inherit_global' ? segActive : segIdle
               }`}
             >
-              按全局默认放行
+              {tr('按全局默认放行', 'Use Global Default')}
             </button>
             <button
               type="button"
@@ -538,7 +586,7 @@ export function McpPermissionsPane({
                 policy.unknownProjectPolicy === 'deny' ? segActive : segIdle
               }`}
             >
-              严格白名单拦截
+              {tr('严格白名单拦截', 'Strict Whitelist (Deny)')}
             </button>
           </div>
         </div>

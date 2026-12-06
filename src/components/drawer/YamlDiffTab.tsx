@@ -1,6 +1,7 @@
 import { useEffect, useState } from 'react';
 import { FileText, GitCompare, History, RotateCcw } from 'lucide-react';
 import { useWorkspaceStore } from '../../store/useWorkspaceStore';
+import { useI18n } from '../../utils/i18n';
 
 export function YamlDiffTab() {
   const fileStatuses = useWorkspaceStore((s) => s.fileStatuses);
@@ -8,6 +9,7 @@ export function YamlDiffTab() {
   const resetVfsBaseline = useWorkspaceStore((s) => s.resetVfsBaseline);
   const flushPersistNow = useWorkspaceStore((s) => s.flushPersistNow);
   const openVersionHistory = useWorkspaceStore((s) => s.openVersionHistory);
+  const { tr } = useI18n();
 
   const [selectedPath, setSelectedPath] = useState<string>('model/entities.yaml');
   const [viewMode, setViewMode] = useState<'full' | 'diff'>('full');
@@ -91,7 +93,7 @@ export function YamlDiffTab() {
               }`}
             >
               <FileText className="h-3 w-3" />
-              <span>完整文件</span>
+              <span>{tr('完整文件', 'Full File')}</span>
             </button>
             <button
               type="button"
@@ -103,17 +105,20 @@ export function YamlDiffTab() {
               }`}
             >
               <GitCompare className="h-3 w-3" />
-              <span>行级 Diff</span>
+              <span>{tr('行级 Diff', 'Line Diff')}</span>
             </button>
 
             <button
               type="button"
               onClick={() => void openVersionHistory()}
               className="ml-1 flex items-center gap-1 rounded border border-sky-500/40 bg-sky-500/15 px-2 py-0.5 text-[10px] font-medium text-sky-400 transition hover:bg-sky-500/25"
-              title="打开架构版本管理：保存新版本 / 查看历史 / 画布对比 / 回退版本"
+              title={tr(
+                '打开架构版本管理：保存新版本 / 查看历史 / 画布对比 / 回退版本',
+                'Open Version History: save version / browse history / visual diff / rollback',
+              )}
             >
               <History className="h-3 w-3" />
-              <span>保存/版本</span>
+              <span>{tr('保存/版本', 'Save / Versions')}</span>
             </button>
 
             <button
@@ -121,22 +126,28 @@ export function YamlDiffTab() {
               onClick={() => void resetVfsBaseline()}
               disabled={dirtyCount === 0}
               className={`flex items-center gap-1 rounded border px-2 py-0.5 text-[10px] transition disabled:opacity-35 ${borderClass} hover:bg-slate-500/15`}
-              title="将当前虚拟文件树设为新的对比基线（清零 Dirty 标记）"
+              title={tr(
+                '将当前虚拟文件树设为新的对比基线（清零 Dirty 标记）',
+                'Set current virtual files as the new diff baseline (clears Dirty markers)',
+              )}
             >
               <RotateCcw className="h-3 w-3" />
-              <span>重置基线</span>
+              <span>{tr('重置基线', 'Reset Baseline')}</span>
             </button>
           </div>
         </div>
 
         <div className={`scroll-stable flex-1 overflow-auto py-3 pl-3 pr-1 font-mono text-[11px] leading-relaxed ${codeBg}`}>
           {activeFile === undefined ? (
-            <div className={mutedText}>暂无文件</div>
+            <div className={mutedText}>{tr('暂无文件', 'No files')}</div>
           ) : viewMode === 'full' ? (
             <pre className="whitespace-pre">{activeFile.currentContent}</pre>
           ) : !activeFile.dirty ? (
             <div className={mutedText}>
-              该文件与基线完全一致（0 行变更 · Clean）。
+              {tr(
+                '该文件与基线完全一致（0 行变更 · Clean）。',
+                'This file matches the baseline (0 line changes · Clean).',
+              )}
             </div>
           ) : (
             <div className="space-y-0.5">

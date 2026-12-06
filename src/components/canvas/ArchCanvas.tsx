@@ -15,7 +15,6 @@ import {
   FolderInput,
   FolderPlus,
   Radar,
-  SlidersHorizontal,
   Tag,
   X,
 } from 'lucide-react';
@@ -44,7 +43,22 @@ import { getViewDisplayModeMeta } from '../../core/engine/utils/cardMetrics';
 import { resolveViewContextKind } from '../../core/engine/viewRules';
 import { isDataSchemaEntityKind } from '../../core/schema/constants';
 import { CanvasContextMenus } from './CanvasContextMenus';
-import { getQuickRelationPresets } from './relationPresets';
+import {
+  buildSmoothFreehandPath,
+  isEditableEventTarget,
+  MAX_ZOOM,
+  MIN_ZOOM,
+  type ArchCanvasStats,
+  type CanvasContextMenuState,
+  type DragSession,
+  type EdgeContextMenuState,
+  type EdgeSegmentDragSession,
+  type EntityContextMenuState,
+  type FreehandDrawSession,
+  type MarqueeSession,
+  type PanSession,
+} from './archCanvasGeometry';
+import { ArchCanvasRecentRelationPicker } from './ArchCanvasRecentRelationPicker';
 import {
   computeVisualDiffOverlay,
   resolveRenderedEdgeDiffStatus,
@@ -66,7 +80,6 @@ import type {
   ViewportState,
   VisualGroup,
 } from '../../core/schema/types';
-import { shouldSilenceGlobalShortcut } from '../../store/commandSearch';
 import {
   useWorkspaceStore,
   type CanvasToolMode,
@@ -96,122 +109,7 @@ import {
   type GroupResizeCorner,
 } from './VisualGroupLayer';
 
-const MIN_ZOOM = 0.25;
-const MAX_ZOOM = 2.5;
-
-function isEditableEventTarget(target: EventTarget | null): boolean {
-  if (!(target instanceof HTMLElement)) return false;
-  return shouldSilenceGlobalShortcut({
-    tagName: target.tagName,
-    isContentEditable: target.isContentEditable,
-    insideContentEditable: target.closest('[contenteditable="true"]') !== null,
-  });
-}
-
-interface FreehandDrawSession {
-  pointerId: number;
-  strokeId: string;
-  color: string;
-  width: number;
-  points: Point[];
-}
-
-function buildSmoothFreehandPath(points: ReadonlyArray<Point>): string {
-  const first = points[0];
-  if (first === undefined) return '';
-  if (points.length === 1) {
-    return `M ${first.x} ${first.y} L ${first.x + 0.1} ${first.y + 0.1}`;
-  }
-  const second = points[1];
-  if (points.length === 2 && second !== undefined) {
-    return `M ${first.x} ${first.y} L ${second.x} ${second.y}`;
-  }
-  let d = `M ${first.x} ${first.y}`;
-  for (let i = 1; i < points.length - 1; i += 1) {
-    const curr = points[i];
-    const next = points[i + 1];
-    if (curr === undefined || next === undefined) continue;
-    const midX = (curr.x + next.x) / 2;
-    const midY = (curr.y + next.y) / 2;
-    d += ` Q ${curr.x} ${curr.y} ${midX} ${midY}`;
-  }
-  const last = points[points.length - 1];
-  if (last !== undefined) {
-    d += ` L ${last.x} ${last.y}`;
-  }
-  return d;
-}
-
-interface PanSession {
-  pointerId: number;
-  startClientX: number;
-  startClientY: number;
-  originX: number;
-  originY: number;
-  moved: boolean;
-}
-
-interface MarqueeSession {
-  pointerId: number;
-  startWorldX: number;
-  startWorldY: number;
-  currentWorldX: number;
-  currentWorldY: number;
-}
-
-interface DragSession {
-  pointerId: number;
-  entityId: string;
-  movingEntities: Array<{ entityId: string; originX: number; originY: number }>;
-  wasMultiSelection: boolean;
-  startClientX: number;
-  startClientY: number;
-  originNodeX: number;
-  originNodeY: number;
-  dragWidth: number;
-  dragHeight: number;
-  otherRects: Rect[];
-  zoomAtStart: number;
-  lastDx: number;
-  lastDy: number;
-}
-
-interface EdgeSegmentDragSession {
-  pointerId: number;
-  edgeId: string;
-  segIndex: number;
-  originalPoints: Point[];
-  startClientX: number;
-  startClientY: number;
-  zoomAtStart: number;
-  latestWaypoints: Point[];
-  moved: boolean;
-}
-
-interface EdgeContextMenuState {
-  edgeId: string;
-  clientX: number;
-  clientY: number;
-}
-
-interface EntityContextMenuState {
-  entityId: string;
-  clientX: number;
-  clientY: number;
-}
-
-interface CanvasContextMenuState {
-  clientX: number;
-  clientY: number;
-  worldX: number;
-  worldY: number;
-}
-
-export interface ArchCanvasStats {
-  entityCount: number;
-  visibleEdgeCount: number;
-  rawEdgeCount: number;
-}
+export type { ArchCanvasStats };
 
 interface ArchCanvasProps {
   onFitViewRef?: React.MutableRefObject<(() => void) | null>;
@@ -3776,193 +3674,15 @@ export function ArchCanvas({ onFitViewRef, onStatsChange }: ArchCanvasProps) {
       )}
 
       {/* 连线后即时快选浮层：常用协议快选 + 动作说明 + 目标接口/主题绑定 */}
-      {recentRelationPicker !== null && (() => {
-        const rel = workspace.model.relations[recentRelationPicker.relationId];
-        if (rel === undefined) return null;
-        const srcEnt = workspace.model.entities[recentRelationPicker.sourceEntityId];
-        const tgtEnt = workspace.model.entities[recentRelationPicker.targetEntityId];
-        const presets = getQuickRelationPresets(srcEnt?.kind, tgtEnt?.kind);
-        const members = (tgtEnt?.members ?? []).filter(
-          (m) => m.kind === 'endpoint' || m.kind === 'topic',
-        );
-        const vw = typeof window !== 'undefined' ? window.innerWidth : 1280;
-        const vh = typeof window !== 'undefined' ? window.innerHeight : 800;
-        const cardW = 288;
-        const estH = members.length > 0 ? 290 : 185;
-        const left = Math.min(recentRelationPicker.clientX + 12, vw - cardW - 16);
-        const top = Math.min(recentRelationPicker.clientY + 12, vh - estH - 40);
-
-        return (
-          <div
-            data-testid="arch-relation-endpoint-picker"
-            style={{ left: `${Math.max(56, left)}px`, top: `${Math.max(52, top)}px`, width: `${cardW}px` }}
-            onPointerDown={(e) => e.stopPropagation()}
-            className={`fixed z-40 space-y-2.5 rounded-2xl border p-3 text-xs shadow-2xl backdrop-blur-xl ${
-              isDark
-                ? 'border-sky-500/40 bg-[#0F1623]/95 text-slate-100'
-                : 'border-sky-400/50 bg-white/95 text-slate-800'
-            }`}
-          >
-            {/* 头部：起点 → 终点 */}
-            <div className="flex items-center justify-between gap-2">
-              <div className="min-w-0 truncate text-[11.5px] font-semibold text-sky-400">
-                {recentRelationPicker.sourceName} → {recentRelationPicker.targetName}
-              </div>
-              <button
-                type="button"
-                onClick={() => setRecentRelationPicker(null)}
-                className="shrink-0 rounded p-0.5 opacity-60 transition hover:bg-slate-500/20 hover:opacity-100"
-                title="关闭 (Esc)"
-              >
-                <X className="h-3.5 w-3.5" />
-              </button>
-            </div>
-
-            {/* 常用协议 / 类型快选胶囊 */}
-            <div>
-              <div className={`mb-1.5 text-[10px] font-medium ${isDark ? 'text-slate-400' : 'text-slate-500'}`}>
-                快速选择协议
-              </div>
-              <div className="flex flex-wrap gap-1.5">
-                {presets.map((preset) => {
-                  const isSelected =
-                    preset.cardinality !== undefined
-                      ? rel.kind === preset.kind && rel.cardinality === preset.cardinality
-                      : rel.kind === preset.kind &&
-                        (rel.protocol ?? '').toLowerCase() === (preset.protocol ?? '').toLowerCase();
-                  return (
-                    <button
-                      key={preset.label}
-                      type="button"
-                      data-testid={`quick-rel-preset-${preset.label}`}
-                      onClick={() => {
-                        updateRelation(
-                          rel.id,
-                          (prev) => {
-                            const next = { ...prev, kind: preset.kind };
-                            if (preset.protocol !== undefined) next.protocol = preset.protocol;
-                            if (preset.cardinality !== undefined) {
-                              next.cardinality = preset.cardinality;
-                            }
-                            return next;
-                          },
-                          `设置连线协议 ${preset.label}`,
-                        );
-                      }}
-                      className={`rounded-lg border px-2 py-1 font-mono text-[10.5px] font-medium transition ${
-                        isSelected
-                          ? 'border-sky-500/60 bg-sky-500/20 text-sky-300'
-                          : isDark
-                            ? 'border-white/10 bg-white/5 text-slate-300 hover:border-sky-500/40 hover:text-sky-300'
-                            : 'border-slate-200 bg-slate-50 text-slate-700 hover:border-sky-500/50 hover:text-sky-600'
-                      }`}
-                    >
-                      {preset.label}
-                    </button>
-                  );
-                })}
-              </div>
-            </div>
-
-            {/* 动作 / 标签快填 */}
-            <input
-              type="text"
-              data-testid="quick-rel-label-input"
-              value={rel.label ?? ''}
-              placeholder="调用动作，如 创建订单 / 查询库存（回车完成）"
-              onChange={(e) =>
-                updateRelation(rel.id, (prev) => {
-                  const next = { ...prev };
-                  if (e.target.value !== '') next.label = e.target.value;
-                  else delete next.label;
-                  return next;
-                })
-              }
-              onKeyDown={(e) => {
-                if (e.key === 'Enter' || e.key === 'Escape') {
-                  e.preventDefault();
-                  setRecentRelationPicker(null);
-                }
-              }}
-              className={`w-full rounded-lg border px-2.5 py-1.5 text-[11.5px] outline-none transition ${
-                isDark
-                  ? 'border-white/10 bg-[#090E18] text-slate-100 placeholder:text-slate-500 focus:border-sky-500/70'
-                  : 'border-slate-200 bg-slate-50 text-slate-900 placeholder:text-slate-400 focus:border-sky-500'
-              }`}
-            />
-
-            {/* 目标接口 / 主题一键绑定（若目标实体已定义成员） */}
-            {members.length > 0 && (
-              <div className={`border-t pt-2 ${isDark ? 'border-white/10' : 'border-slate-200'}`}>
-                <div className={`mb-1 text-[10px] font-medium ${isDark ? 'text-slate-400' : 'text-slate-500'}`}>
-                  绑定目标接口 / 主题
-                </div>
-                <div className="scroll-stable max-h-36 space-y-1 overflow-y-auto">
-                  {members.map((m) => {
-                    const bound = rel.target.memberId === m.id;
-                    return (
-                      <button
-                        key={m.id}
-                        type="button"
-                        data-testid={`arch-bind-endpoint-${m.id}`}
-                        onClick={() => {
-                          updateRelation(
-                            rel.id,
-                            (prev) => ({
-                              ...prev,
-                              target: { ...prev.target, memberId: m.id },
-                              label: m.name,
-                            }),
-                            `绑定调用接口 ${m.name}`,
-                          );
-                          setRecentRelationPicker(null);
-                        }}
-                        className={`flex w-full items-center justify-between rounded-lg px-2 py-1 text-left transition ${
-                          bound
-                            ? 'bg-sky-500/20 text-sky-300'
-                            : isDark
-                              ? 'hover:bg-sky-500/15'
-                              : 'hover:bg-sky-50'
-                        }`}
-                      >
-                        <span className="truncate font-mono text-[11px] font-medium">{m.name}</span>
-                        <span className="ml-1.5 shrink-0 rounded bg-slate-500/15 px-1.5 py-0.5 font-mono text-[9px] uppercase opacity-75">
-                          {m.kind}
-                        </span>
-                      </button>
-                    );
-                  })}
-                </div>
-              </div>
-            )}
-
-            {/* 底部操作：打开右侧详情抽屉 / 完成 */}
-            <div className={`flex items-center justify-between border-t pt-2 ${isDark ? 'border-white/10' : 'border-slate-200'}`}>
-              <button
-                type="button"
-                onClick={() => {
-                  const targetEdge =
-                    projection.edges.find((e) => e.underlyingRelationIds.includes(rel.id))?.id ??
-                    rel.id;
-                  setRecentRelationPicker(null);
-                  selectEdge(targetEdge, { openInspector: true });
-                }}
-                className="inline-flex items-center gap-1 rounded-md px-1.5 py-0.5 text-[10.5px] text-slate-400 transition hover:bg-slate-500/15 hover:text-sky-400"
-              >
-                <SlidersHorizontal className="h-3 w-3" />
-                <span>更多属性</span>
-              </button>
-              <button
-                type="button"
-                onClick={() => setRecentRelationPicker(null)}
-                className="rounded-lg bg-sky-500/20 px-2.5 py-1 text-[11px] font-medium text-sky-400 transition hover:bg-sky-500/30"
-              >
-                完成
-              </button>
-            </div>
-          </div>
-        );
-      })()}
+      <ArchCanvasRecentRelationPicker
+        picker={recentRelationPicker}
+        model={workspace.model}
+        projectedEdges={projection.edges}
+        isDark={isDark}
+        onUpdateRelation={updateRelation}
+        onSelectEdge={selectEdge}
+        onClose={() => setRecentRelationPicker(null)}
+      />
 
       {/* 空白项目 3 步快速 Onboarding 引导（仅当整个工作区尚未建模且非 L3 边界下钻视图时呈现） */}
       <EmptyCanvasOnboarding

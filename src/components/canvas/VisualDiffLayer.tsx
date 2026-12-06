@@ -15,6 +15,7 @@ import {
 } from 'lucide-react';
 import type { VisualDiffOverlay } from '../../core/engine/visualDiff';
 import type { ThemeMode, VisualDiffState } from '../../store/useWorkspaceStore';
+import { useI18n } from '../../utils/i18n';
 
 interface VisualDiffGhostsSvgProps {
   overlay: VisualDiffOverlay;
@@ -31,6 +32,7 @@ export const VisualDiffGhostsSvg = React.memo(function VisualDiffGhostsSvg({
   theme,
   showRemovedGhosts,
 }: VisualDiffGhostsSvgProps) {
+  const { tr } = useI18n();
   if (!showRemovedGhosts) return null;
   if (overlay.removedGhostNodes.length === 0 && overlay.removedGhostEdges.length === 0) {
     return null;
@@ -142,8 +144,8 @@ export const VisualDiffGhostsSvg = React.memo(function VisualDiffGhostsSvg({
                 className="font-mono"
               >
                 {ghost.reason === 'deleted_from_model'
-                  ? '已从语义模型删除'
-                  : '已从当前视图移除'}
+                  ? tr('已从语义模型删除', 'Deleted from semantic model')
+                  : tr('已从当前视图移除', 'Removed from current view')}
               </text>
             )}
             <g transform={`translate(${Math.max(4, ghost.width - 52)}, -10)`}>
@@ -214,6 +216,7 @@ export function VisualDiffFloatingBar({
   onFocusEntity,
   onSwitchView,
 }: VisualDiffFloatingBarProps) {
+  const { tr } = useI18n();
   const [detailsOpen, setDetailsOpen] = useState(false);
   const [customRefDraft, setCustomRefDraft] = useState('');
   const [confirmRollback, setConfirmRollback] = useState(false);
@@ -289,7 +292,7 @@ export function VisualDiffFloatingBar({
         {visualDiff.loading ? (
           <span className="inline-flex h-6 shrink-0 items-center gap-1 text-[11px] leading-none text-sky-400">
             <Loader2 className="h-3 w-3 shrink-0 animate-spin" />
-            <span className="leading-none">加载快照…</span>
+            <span className="leading-none">{tr('加载快照…', 'Loading snapshot…')}</span>
           </span>
         ) : visualDiff.error !== null ? (
           <span
@@ -308,7 +311,7 @@ export function VisualDiffFloatingBar({
                 ? 'border-sky-500/50 bg-sky-500/15 text-sky-300'
                 : `${borderClass} hover:bg-slate-500/15`
             }`}
-            title="展开/收起架构变更明细清单"
+            title={tr('展开/收起架构变更明细清单', 'Toggle architecture diff details')}
           >
             <span className="font-semibold leading-none text-emerald-400">+{totalAdded}</span>
             <span className="font-semibold leading-none text-amber-400">~{totalModified}</span>
@@ -331,14 +334,14 @@ export function VisualDiffFloatingBar({
               ? 'bg-sky-500/20 text-sky-400'
               : 'opacity-70 hover:bg-slate-500/15 hover:opacity-100'
           }`}
-          title="淡化未变更节点与连线以突出差异"
+          title={tr('淡化未变更节点与连线以突出差异', 'Dim unchanged nodes & edges to highlight changes')}
         >
           {visualDiff.dimUnchanged ? (
             <Eye className="h-3 w-3 shrink-0" />
           ) : (
             <EyeOff className="h-3 w-3 shrink-0" />
           )}
-          <span className="leading-none">聚焦差异</span>
+          <span className="leading-none">{tr('聚焦差异', 'Focus Diff')}</span>
         </button>
 
         <button
@@ -349,10 +352,10 @@ export function VisualDiffFloatingBar({
               ? 'bg-rose-500/20 text-rose-400'
               : 'opacity-70 hover:bg-slate-500/15 hover:opacity-100'
           }`}
-          title="显隐已删除实体与关系的红色虚线残影"
+          title={tr('显隐已删除实体与关系的红色虚线残影', 'Toggle dashed ghost outlines for removed items')}
         >
           <Ghost className="h-3 w-3 shrink-0" />
-          <span className="leading-none">删除残影</span>
+          <span className="leading-none">{tr('删除残影', 'Ghosts')}</span>
         </button>
 
         {!visualDiff.loading && visualDiff.error === null && visualDiff.baseWorkspace !== null && (
@@ -369,14 +372,14 @@ export function VisualDiffFloatingBar({
                   }}
                   className="inline-flex h-6 items-center gap-1 rounded-full bg-amber-500 px-2.5 text-[11px] font-semibold leading-none text-slate-950 transition hover:bg-amber-400"
                 >
-                  <span className="leading-none">确认回退</span>
+                  <span className="leading-none">{tr('确认回退', 'Confirm')}</span>
                 </button>
                 <button
                   type="button"
                   onClick={() => setConfirmRollback(false)}
                   className="inline-flex h-6 items-center rounded-full px-2 text-[11px] leading-none opacity-75 hover:bg-slate-500/20 hover:opacity-100"
                 >
-                  <span className="leading-none">取消</span>
+                  <span className="leading-none">{tr('取消', 'Cancel')}</span>
                 </button>
               </div>
             ) : (
@@ -385,10 +388,13 @@ export function VisualDiffFloatingBar({
                 data-testid="visual-diff-rollback-btn"
                 onClick={() => setConfirmRollback(true)}
                 className="inline-flex h-6 shrink-0 items-center gap-1 rounded-full px-2.5 text-[11px] leading-none text-amber-400 transition hover:bg-amber-500/15"
-                title={`安全回退 .arch/ 至当前对比基线 (${visualDiff.baseLabel})，不改动业务代码`}
+                title={tr(
+                  `安全回退 .arch/ 至当前对比基线 (${visualDiff.baseLabel})，不改动业务代码`,
+                  `Safely rollback .arch/ to baseline (${visualDiff.baseLabel}) without touching app code`,
+                )}
               >
                 <RotateCcw className="h-3 w-3 shrink-0" />
-                <span className="leading-none">回退此版</span>
+                <span className="leading-none">{tr('回退此版', 'Rollback')}</span>
               </button>
             )}
           </>
@@ -398,17 +404,17 @@ export function VisualDiffFloatingBar({
           type="button"
           onClick={onOpenVersionHistory}
           className="inline-flex h-6 shrink-0 items-center gap-1 rounded-full px-2.5 text-[11px] leading-none text-sky-400 transition hover:bg-sky-500/15"
-          title="打开架构版本管理（保存新版本 / 查看历史）"
+          title={tr('打开架构版本管理（保存新版本 / 查看历史）', 'Open Version History (save / browse)')}
         >
           <History className="h-3 w-3 shrink-0" />
-          <span className="leading-none">版本</span>
+          <span className="leading-none">{tr('版本', 'Versions')}</span>
         </button>
 
         <button
           type="button"
           onClick={onRefresh}
           className="inline-flex h-6 w-6 shrink-0 items-center justify-center rounded-full opacity-70 transition hover:bg-slate-500/20 hover:opacity-100"
-          title="刷新当前对比快照"
+          title={tr('刷新当前对比快照', 'Refresh diff baseline')}
         >
           <RefreshCw className="h-3 w-3 shrink-0" />
         </button>
@@ -418,7 +424,7 @@ export function VisualDiffFloatingBar({
           data-testid="visual-diff-close-btn"
           onClick={onClose}
           className="inline-flex h-6 w-6 shrink-0 items-center justify-center rounded-full opacity-70 transition hover:bg-rose-500/20 hover:text-rose-400 hover:opacity-100"
-          title="退出画布 Diff 模式 (Esc)"
+          title={tr('退出画布 Diff 模式 (Esc)', 'Exit Visual Diff (Esc)')}
         >
           <X className="h-3.5 w-3.5 shrink-0" />
         </button>
@@ -430,7 +436,10 @@ export function VisualDiffFloatingBar({
           className={`pointer-events-auto max-w-[560px] rounded-xl border px-3 py-1.5 font-mono text-[10.5px] backdrop-blur-xl ${panelClass}`}
         >
           <span className="mr-2 font-semibold text-amber-400">
-            变更详情 ({selectedEntityId ?? selectedEdgeId}):
+            {tr(
+              `变更详情 (${selectedEntityId ?? selectedEdgeId}):`,
+              `Changes (${selectedEntityId ?? selectedEdgeId}):`,
+            )}
           </span>
           <span className="opacity-90">{selectedChanges.join(' · ')}</span>
         </div>
@@ -459,7 +468,10 @@ export function VisualDiffFloatingBar({
                 type="text"
                 value={customRefDraft}
                 onChange={(e) => setCustomRefDraft(e.target.value)}
-                placeholder="输入任意 Git 分支 / Tag / Commit SHA 回车对比…"
+                placeholder={tr(
+                  '输入任意 Git 分支 / Tag / Commit SHA 回车对比…',
+                  'Enter any Git branch / tag / commit SHA and press Enter…',
+                )}
                 className={`flex-1 rounded-lg border px-2.5 py-1 text-[10.5px] outline-none ${borderClass} ${
                   isDark ? 'bg-[#0B0F17] text-slate-100' : 'bg-slate-50 text-slate-900'
                 }`}
@@ -468,7 +480,7 @@ export function VisualDiffFloatingBar({
                 type="submit"
                 className="rounded-lg border border-sky-500/40 bg-sky-500/15 px-2.5 py-1 text-[10.5px] font-semibold text-sky-400 hover:bg-sky-500/25"
               >
-                对比
+                {tr('对比', 'Diff')}
               </button>
             </form>
           )}
@@ -476,7 +488,7 @@ export function VisualDiffFloatingBar({
           {/* 其他存在变更的视图跳转胶囊 */}
           {overlay.otherViewsWithChanges.length > 0 && (
             <div className="mb-2.5 flex flex-wrap items-center gap-1.5">
-              <span className="text-[10px] opacity-60">其他变更视图:</span>
+              <span className="text-[10px] opacity-60">{tr('其他变更视图:', 'Other changed views:')}</span>
               {overlay.otherViewsWithChanges.map((v) => (
                 <button
                   key={v.viewId}
@@ -495,7 +507,10 @@ export function VisualDiffFloatingBar({
           <div className="scroll-stable max-h-64 space-y-1.5 overflow-y-auto">
             {overlay.entries.length === 0 ? (
               <div className="py-4 text-center text-[11px] opacity-65">
-                与「{visualDiff.baseLabel}」相比，当前模型无语义变更。
+                {tr(
+                  `与「${visualDiff.baseLabel}」相比，当前模型无语义变更。`,
+                  `No semantic changes compared to "${visualDiff.baseLabel}".`,
+                )}
               </div>
             ) : (
               overlay.entries.map((entry) => {
@@ -529,7 +544,7 @@ export function VisualDiffFloatingBar({
                           className="inline-flex shrink-0 items-center gap-1 rounded border border-sky-500/35 px-1.5 py-0.5 text-[9.5px] text-sky-400 hover:bg-sky-500/15"
                         >
                           <Crosshair className="h-2.5 w-2.5" />
-                          <span>定位</span>
+                          <span>{tr('定位', 'Locate')}</span>
                         </button>
                       )}
                     </div>

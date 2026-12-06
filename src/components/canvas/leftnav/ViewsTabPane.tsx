@@ -38,6 +38,7 @@ import type {
   ViewKind,
 } from '../../../core/schema/types';
 import { useWorkspaceStore } from '../../../store/useWorkspaceStore';
+import { useI18n } from '../../../utils/i18n';
 import { isImeComposing } from '../../../utils/ime';
 import type { LeftNavPaneProps } from './navIcons';
 
@@ -123,6 +124,7 @@ export function ViewsTabPane({
   const openOrCreateEndpointFlow = useWorkspaceStore((s) => s.openOrCreateEndpointFlow);
   const createFlow = useWorkspaceStore((s) => s.createFlow);
   const deleteFlow = useWorkspaceStore((s) => s.deleteFlow);
+  const { tr } = useI18n();
 
   const [newViewName, setNewViewName] = useState('');
   const [newViewTemplate, setNewViewTemplate] = useState<NewViewTemplateId>('architecture');
@@ -272,15 +274,15 @@ export function ViewsTabPane({
 
     const nodeCount = Object.keys(view.nodes).length;
     const badgeLabel = isSeq
-      ? `SEQ · ${boundFlow?.steps.length ?? 0}步`
+      ? tr(`SEQ · ${boundFlow?.steps.length ?? 0}步`, `SEQ · ${boundFlow?.steps.length ?? 0}`)
       : dataKind === 'cache'
-        ? `CACHE · ${nodeCount}键`
+        ? tr(`CACHE · ${nodeCount}键`, `CACHE · ${nodeCount}`)
         : dataKind === 'event'
-          ? `EVENT · ${nodeCount}契约`
+          ? tr(`EVENT · ${nodeCount}契约`, `EVENT · ${nodeCount}`)
           : dataKind === 'lineage'
             ? `LINEAGE · ${nodeCount}`
             : isData
-              ? `ER · ${nodeCount}表`
+              ? tr(`ER · ${nodeCount}表`, `ER · ${nodeCount}`)
               : isL3
                 ? `L3 · ${nodeCount}`
                 : isL2
@@ -410,7 +412,7 @@ export function ViewsTabPane({
                 onMouseDown={(e) => e.preventDefault()}
                 onClick={commitRename}
                 className="rounded p-1 text-sky-400 transition hover:bg-sky-500/20"
-                title="确认重命名 (Enter)"
+                title={tr('确认重命名 (Enter)', 'Confirm Rename (Enter)')}
               >
                 <Check className="h-3 w-3" />
               </button>
@@ -423,7 +425,7 @@ export function ViewsTabPane({
                     ? 'text-slate-400 hover:bg-white/[0.08] hover:text-slate-200'
                     : 'text-slate-500 hover:bg-slate-200/80 hover:text-slate-800'
                 }`}
-                title="取消 (Esc)"
+                title={tr('取消 (Esc)', 'Cancel (Esc)')}
               >
                 <X className="h-3 w-3" />
               </button>
@@ -449,7 +451,10 @@ export function ViewsTabPane({
                 <span className="font-mono text-[10px] opacity-40">↳</span>
               )}
               {rowIcon}
-              <span className="truncate text-[11.5px] font-medium" title={`${displayName}（双击重命名）`}>
+              <span
+                className="truncate text-[11.5px] font-medium"
+                title={tr(`${displayName}（双击重命名）`, `${displayName} (Double-click to rename)`)}
+              >
                 {displayName}
               </span>
               {isData && view.rootEntityId !== undefined && (() => {
@@ -462,7 +467,7 @@ export function ViewsTabPane({
                         ? 'bg-purple-500/15 text-purple-300/85'
                         : 'bg-purple-100 text-purple-700'
                     }`}
-                    title={`所属业务域：${dom.domainName}`}
+                    title={tr(`所属业务域：${dom.domainName}`, `Domain: ${dom.domainName}`)}
                   >
                     {dom.domainName}
                   </span>
@@ -478,7 +483,7 @@ export function ViewsTabPane({
                   startRename();
                 }}
                 className="rounded p-1 opacity-0 transition group-hover:opacity-60 hover:!bg-sky-500/15 hover:!text-sky-400 hover:!opacity-100"
-                title={`重命名 ${displayName}`}
+                title={tr(`重命名 ${displayName}`, `Rename ${displayName}`)}
               >
                 <Pencil className="h-3 w-3" />
               </button>
@@ -491,20 +496,22 @@ export function ViewsTabPane({
                   pendingDelete.kind === 'view' &&
                   pendingDelete.id === view.id ? (
                     <div className="flex shrink-0 items-center gap-0.5 rounded bg-rose-500/10 px-1 py-0.5">
-                      <span className="text-[8.5px] font-medium text-rose-300">不可撤销</span>
+                      <span className="text-[8.5px] font-medium text-rose-300">
+                        {tr('不可撤销', 'Irreversible')}
+                      </span>
                       <button
                         type="button"
                         onClick={confirmPendingDelete}
                         className="rounded bg-rose-500/25 px-1 py-0.5 text-[9px] font-semibold text-rose-200 hover:bg-rose-500/35"
                       >
-                        确认
+                        {tr('确认', 'Confirm')}
                       </button>
                       <button
                         type="button"
                         onClick={() => setPendingDelete(null)}
                         className="rounded px-1 py-0.5 text-[9px] opacity-70 hover:bg-white/10"
                       >
-                        取消
+                        {tr('取消', 'Cancel')}
                       </button>
                     </div>
                   ) : (
@@ -514,7 +521,10 @@ export function ViewsTabPane({
                         setPendingDelete({ kind: 'view', id: view.id, label: displayName })
                       }
                       className="rounded p-1 opacity-0 transition group-hover:opacity-60 hover:!bg-rose-500/15 hover:!text-rose-400 hover:!opacity-100"
-                      title={`删除视图 ${displayName}（需二次确认，删除后不可撤销）`}
+                      title={tr(
+                        `删除视图 ${displayName}（需二次确认，删除后不可撤销）`,
+                        `Delete view ${displayName} (irreversible, requires confirmation)`,
+                      )}
                     >
                       <Trash2 className="h-3 w-3" />
                     </button>
@@ -590,8 +600,8 @@ export function ViewsTabPane({
         trimmedName !== ''
           ? trimmedName
           : archRows.length === 0
-            ? 'L1 系统上下文'
-            : `专题架构图 ${archRows.length + 1}`;
+            ? tr('L1 系统上下文', 'L1 System Context')
+            : tr(`专题架构图 ${archRows.length + 1}`, `Architecture View ${archRows.length + 1}`);
       createView({
         name: resolvedName,
         kind: 'architecture',
@@ -612,7 +622,10 @@ export function ViewsTabPane({
         }
       }
       if (domId === undefined) {
-        resolvedName = resolvedName !== '' ? resolvedName : `业务域 ${domainEntities.length + 1}`;
+        resolvedName =
+          resolvedName !== ''
+            ? resolvedName
+            : tr(`业务域 ${domainEntities.length + 1}`, `Domain ${domainEntities.length + 1}`);
         const createdDomId = createModelEntity({ kind: 'domain', name: resolvedName });
         if (createdDomId !== null) domId = createdDomId;
       }
@@ -622,7 +635,7 @@ export function ViewsTabPane({
         rootEntityId?: string;
         autoPopulate: boolean;
       } = {
-        name: resolvedName || 'L2 域架构',
+        name: resolvedName || tr('L2 域架构', 'L2 Domain Architecture'),
         kind: 'architecture',
         autoPopulate: true,
       };
@@ -651,10 +664,10 @@ export function ViewsTabPane({
             : 'database';
       const suffix =
         newViewTemplate === 'er_cache'
-          ? 'Cache 键空间'
+          ? tr('Cache 键空间', 'Cache Key-Space')
           : newViewTemplate === 'er_event'
-            ? 'Event 契约'
-            : 'ER 模型';
+            ? tr('Event 契约', 'Event Schema')
+            : tr('ER 模型', 'ER Model');
       const defaultBase =
         newViewTemplate === 'er_cache'
           ? `Cache ${cacheEntities.length + 1}`
@@ -706,7 +719,7 @@ export function ViewsTabPane({
 
     if (newViewTemplate === 'er_lineage') {
       createView({
-        name: trimmedName !== '' ? trimmedName : '跨存储数据血缘',
+        name: trimmedName !== '' ? trimmedName : tr('跨存储数据血缘', 'Cross-Store Data Lineage'),
         kind: 'er',
         dataModelKind: 'lineage',
         autoPopulate: true,
@@ -722,11 +735,14 @@ export function ViewsTabPane({
     if (effectiveSeqFlowId !== '__new__' && workspace.model.flows[effectiveSeqFlowId] !== undefined) {
       targetFlowId = effectiveSeqFlowId;
       if (resolvedName === '') {
-        resolvedName = workspace.model.flows[effectiveSeqFlowId]?.name ?? '业务时序图';
+        resolvedName =
+          workspace.model.flows[effectiveSeqFlowId]?.name ?? tr('业务时序图', 'Sequence Diagram');
       }
     } else {
       resolvedName =
-        resolvedName !== '' ? resolvedName : `业务时序 ${allFlowsList.length + 1}`;
+        resolvedName !== ''
+          ? resolvedName
+          : tr(`业务时序 ${allFlowsList.length + 1}`, `Sequence ${allFlowsList.length + 1}`);
       targetFlowId = createFlow({ name: resolvedName });
       createdNewFlow = true;
     }
@@ -747,7 +763,7 @@ export function ViewsTabPane({
       {archRows.length > 0 && (
         <div className="space-y-1">
           <div className={`px-1 font-mono text-[10px] uppercase tracking-wider ${mutedText}`}>
-            架构 ({archRows.length})
+            {tr(`架构 (${archRows.length})`, `Architecture (${archRows.length})`)}
           </div>
           <div className="space-y-0.5">{archRows.map((row) => renderViewRow(row, true))}</div>
         </div>
@@ -758,11 +774,11 @@ export function ViewsTabPane({
         <div className="space-y-1">
           <div className="flex items-center justify-between px-1">
             <span className={`font-mono text-[10px] uppercase tracking-wider ${mutedText}`}>
-              数据 ({dataRows.length})
+              {tr(`数据 (${dataRows.length})`, `Data (${dataRows.length})`)}
             </span>
             {filteredDataPlaceholders.length > 0 && (
               <span className={`font-mono text-[9.5px] ${mutedText}`}>
-                +{filteredDataPlaceholders.length} 待建模
+                {tr(`+${filteredDataPlaceholders.length} 待建模`, `+${filteredDataPlaceholders.length} unmodeled`)}
               </span>
             )}
           </div>
@@ -808,7 +824,10 @@ export function ViewsTabPane({
                       ? 'border-slate-700/80 text-slate-400 hover:border-sky-500/50 hover:bg-slate-800/60 hover:text-slate-200'
                       : 'border-slate-300 text-slate-500 hover:border-sky-400 hover:bg-slate-100 hover:text-slate-800'
                   }`}
-                  title={`点击为「${ph.entityName}」创建 ${ph.badgeLabel} 数据建模视图（未点击前不写入空文件）`}
+                  title={tr(
+                    `点击为「${ph.entityName}」创建 ${ph.badgeLabel} 数据建模视图（未点击前不写入空文件）`,
+                    `Click to create ${ph.badgeLabel} data view for "${ph.entityName}" (no file created until clicked)`,
+                  )}
                 >
                   <span className="flex min-w-0 items-center gap-1.5">
                     {phIcon}
@@ -820,7 +839,7 @@ export function ViewsTabPane({
                             ? 'bg-purple-500/15 text-purple-300/85'
                             : 'bg-purple-100 text-purple-700'
                         }`}
-                        title={`所属业务域：${ph.domainName}`}
+                        title={tr(`所属业务域：${ph.domainName}`, `Domain: ${ph.domainName}`)}
                       >
                         {ph.domainName}
                       </span>
@@ -845,7 +864,7 @@ export function ViewsTabPane({
         filteredGlobalFlows.length > 0) && (
         <div className="space-y-1">
           <div className={`px-1 font-mono text-[10px] uppercase tracking-wider ${mutedText}`}>
-            时序 ({totalSeqCount})
+            {tr(`时序 (${totalSeqCount})`, `Sequences (${totalSeqCount})`)}
           </div>
 
           <div className="space-y-1">
@@ -941,7 +960,10 @@ export function ViewsTabPane({
                               ? 'bg-sky-500/20 text-sky-400'
                               : 'opacity-55 hover:bg-sky-500/15 hover:text-sky-400 hover:opacity-100'
                           }`}
-                          title={`在「${scopedTitle}」下新增接口时序图`}
+                          title={tr(
+                            `在「${scopedTitle}」下新增接口时序图`,
+                            `Add endpoint sequence under "${scopedTitle}"`,
+                          )}
                         >
                           <Plus className="h-3 w-3" />
                         </button>
@@ -997,7 +1019,7 @@ export function ViewsTabPane({
                                       : 'bg-violet-100 text-violet-700'
                                   }`}
                                 >
-                                  {item.stepCount}步
+                                  {tr(`${item.stepCount}步`, `${item.stepCount}s`)}
                                 </span>
                                 {pendingDelete !== null &&
                                 (pendingDelete.kind === 'view'
@@ -1005,21 +1027,21 @@ export function ViewsTabPane({
                                   : pendingDelete.id === item.flowId) ? (
                                   <div className="flex shrink-0 items-center gap-0.5 rounded bg-rose-500/10 px-1 py-0.5">
                                     <span className="text-[8.5px] font-medium text-rose-300">
-                                      不可撤销
+                                      {tr('不可撤销', 'Irreversible')}
                                     </span>
                                     <button
                                       type="button"
                                       onClick={confirmPendingDelete}
                                       className="rounded bg-rose-500/25 px-1 py-0.5 text-[9px] font-semibold text-rose-200 hover:bg-rose-500/35"
                                     >
-                                      确认
+                                      {tr('确认', 'Confirm')}
                                     </button>
                                     <button
                                       type="button"
                                       onClick={() => setPendingDelete(null)}
                                       className="rounded px-1 py-0.5 text-[9px] opacity-70 hover:bg-white/10"
                                     >
-                                      取消
+                                      {tr('取消', 'Cancel')}
                                     </button>
                                   </div>
                                 ) : (
@@ -1044,7 +1066,10 @@ export function ViewsTabPane({
                                       }
                                     }}
                                     className="rounded p-0.5 opacity-0 transition group-hover:opacity-60 hover:!bg-rose-500/15 hover:!text-rose-400 hover:!opacity-100"
-                                    title={`删除时序 ${item.label}（需二次确认，删除后不可撤销）`}
+                                    title={tr(
+                                      `删除时序 ${item.label}（需二次确认，删除后不可撤销）`,
+                                      `Delete sequence ${item.label} (irreversible, requires confirmation)`,
+                                    )}
                                   >
                                     <Trash2 className="h-3 w-3" />
                                   </button>
@@ -1068,7 +1093,10 @@ export function ViewsTabPane({
                                 ? 'border-slate-700/75 text-slate-400 hover:border-violet-500/50 hover:bg-slate-800/60 hover:text-slate-200'
                                 : 'border-slate-300 text-slate-500 hover:border-violet-400 hover:bg-slate-100 hover:text-slate-800'
                             }`}
-                            title={`点击为「${scopedTitle}」接口「${ep.name}」自动生成并打开交互时序图`}
+                            title={tr(
+                              `点击为「${scopedTitle}」接口「${ep.name}」自动生成并打开交互时序图`,
+                              `Click to generate and open sequence diagram for "${scopedTitle}" endpoint "${ep.name}"`,
+                            )}
                           >
                             <span className="flex min-w-0 items-center gap-1.5">
                               <span className="font-mono text-[10px] opacity-40">↳</span>
@@ -1081,7 +1109,7 @@ export function ViewsTabPane({
                                   : 'border-violet-300 text-violet-600'
                               }`}
                             >
-                              + 时序
+                              {tr('+ 时序', '+ Seq')}
                             </span>
                           </button>
                         ))}
@@ -1117,7 +1145,7 @@ export function ViewsTabPane({
                                   setAddingSeqServiceId(null);
                                 }
                               }}
-                              placeholder="接口/时序名，如 POST /pay"
+                              placeholder={tr('接口/时序名，如 POST /pay', 'Endpoint / sequence, e.g. POST /pay')}
                               className={`min-w-0 flex-1 rounded border px-1.5 py-1 text-[10.5px] outline-none ${inputClass}`}
                             />
                             <button
@@ -1125,7 +1153,7 @@ export function ViewsTabPane({
                               disabled={newSvcSeqName.trim() === ''}
                               className="shrink-0 rounded bg-violet-500 px-2 py-1 text-[10px] font-semibold text-white hover:bg-violet-400 disabled:opacity-40"
                             >
-                              创建
+                              {tr('创建', 'Create')}
                             </button>
                           </form>
                         )}
@@ -1186,7 +1214,7 @@ export function ViewsTabPane({
                           </span>
                         </span>
                         <span className={`shrink-0 font-mono text-[9px] tabular-nums ${mutedText}`}>
-                          {bucket.groups.length} 服务
+                          {tr(`${bucket.groups.length} 服务`, `${bucket.groups.length} svc`)}
                           {bucketSeqCount > 0 ? ` · ${bucketSeqCount}` : ''}
                         </span>
                       </button>
@@ -1209,7 +1237,7 @@ export function ViewsTabPane({
             <div className="space-y-0.5 pt-1">
               {filteredServiceSeqGroups.length > 0 && (
                 <div className={`px-1 font-mono text-[9.5px] opacity-65 ${mutedText}`}>
-                  全局时序
+                  {tr('全局时序', 'Global Sequences')}
                 </div>
               )}
               {filteredGlobalSeqViews.map((gv) => renderViewRow({ view: gv, depth: 0 }, false))}
@@ -1247,7 +1275,7 @@ export function ViewsTabPane({
                           : 'bg-violet-100 text-violet-700'
                       }`}
                     >
-                      SEQ · {fl.steps.length}步
+                      {tr(`SEQ · ${fl.steps.length}步`, `SEQ · ${fl.steps.length}`)}
                     </span>
                   </div>
                 );
@@ -1259,7 +1287,9 @@ export function ViewsTabPane({
 
       {/* 内联新建视图（自动挂载底层模型实体并建立跨视图联动） */}
       <div className={`space-y-1.5 border-t pt-2.5 ${borderClass}`}>
-        <div className={`font-mono text-[10px] uppercase tracking-wider ${mutedText}`}>新建视图</div>
+        <div className={`font-mono text-[10px] uppercase tracking-wider ${mutedText}`}>
+          {tr('新建视图', 'New View')}
+        </div>
         <input
           type="text"
           value={newViewName}
@@ -1271,7 +1301,7 @@ export function ViewsTabPane({
               handleCreateNewView();
             }
           }}
-          placeholder="视图名称（可留空自动命名）…"
+          placeholder={tr('视图名称（可留空自动命名）…', 'View name (optional, auto-named)…')}
           className={`w-full rounded border px-2 py-1 text-[11px] outline-none ${inputClass}`}
         />
         {newViewTemplate === 'arch_l2' && (
@@ -1281,10 +1311,10 @@ export function ViewsTabPane({
             onChange={(e) => setNewL2DomainId(e.target.value)}
             className={`w-full rounded border px-1.5 py-1 font-mono text-[10.5px] outline-none ${inputClass}`}
           >
-            <option value="__auto__">+ 自动新建业务域并挂载</option>
+            <option value="__auto__">{tr('+ 自动新建业务域并挂载', '+ Auto-create & bind new domain')}</option>
             {domainEntities.map((dom) => (
               <option key={dom.id} value={dom.id}>
-                关联业务域：{dom.name}
+                {tr(`关联业务域：${dom.name}`, `Bind domain: ${dom.name}`)}
               </option>
             ))}
           </select>
@@ -1300,14 +1330,14 @@ export function ViewsTabPane({
           >
             <option value="__auto__">
               {newViewTemplate === 'er_cache'
-                ? '+ 自动新建缓存容器并联动架构'
+                ? tr('+ 自动新建缓存容器并联动架构', '+ Auto-create cache & link to arch')
                 : newViewTemplate === 'er_event'
-                  ? '+ 自动新建消息队列并联动架构'
-                  : '+ 自动新建数据库并联动架构'}
+                  ? tr('+ 自动新建消息队列并联动架构', '+ Auto-create queue & link to arch')
+                  : tr('+ 自动新建数据库并联动架构', '+ Auto-create database & link to arch')}
             </option>
             {dataContainerCandidates.map((ent) => (
               <option key={ent.id} value={ent.id}>
-                关联容器：{ent.name}
+                {tr(`关联容器：${ent.name}`, `Bind store: ${ent.name}`)}
               </option>
             ))}
           </select>
@@ -1319,10 +1349,13 @@ export function ViewsTabPane({
             onChange={(e) => setNewSeqFlowId(e.target.value)}
             className={`w-full rounded border px-1.5 py-1 font-mono text-[10.5px] outline-none ${inputClass}`}
           >
-            <option value="__new__">+ 新建同名业务链路</option>
+            <option value="__new__">{tr('+ 新建同名业务链路', '+ Create matching business flow')}</option>
             {allFlowsList.map((fl) => (
               <option key={fl.id} value={fl.id}>
-                绑定已有链路：{fl.name} ({fl.steps.length}步)
+                {tr(
+                  `绑定已有链路：${fl.name} (${fl.steps.length}步)`,
+                  `Bind flow: ${fl.name} (${fl.steps.length} steps)`,
+                )}
               </option>
             ))}
           </select>
@@ -1330,8 +1363,14 @@ export function ViewsTabPane({
         {(newViewTemplate === 'architecture' || newViewTemplate === 'er_lineage') && (
           <div className={`px-0.5 text-[10px] leading-snug ${mutedText}`}>
             {newViewTemplate === 'architecture'
-              ? '创建后自动挂载模型中已有服务、网关与存储并排版'
-              : '创建后自动挂载全部关系表、缓存键与事件契约'}
+              ? tr(
+                  '创建后自动挂载模型中已有服务、网关与存储并排版',
+                  'Auto-populates existing services, gateways & stores with layout',
+                )
+              : tr(
+                  '创建后自动挂载全部关系表、缓存键与事件契约',
+                  'Auto-populates all tables, cache keys & event schemas',
+                )}
           </div>
         )}
         <div className="flex items-center gap-1">
@@ -1345,13 +1384,13 @@ export function ViewsTabPane({
             }}
             className={`min-w-0 flex-1 rounded border px-1.5 py-1 font-mono text-[10.5px] outline-none ${inputClass}`}
           >
-            <option value="architecture">L1 / 专题架构图 (Arch)</option>
-            <option value="arch_l2">L2 域架构视图 (Domain)</option>
-            <option value="er_relational">ER 关系表模型</option>
-            <option value="er_cache">Cache Key-Space 模型</option>
-            <option value="er_event">Event Topic 契约模型</option>
-            <option value="er_lineage">Data Lineage 跨存储数据流</option>
-            <option value="flow">Sequence 时序图</option>
+            <option value="architecture">{tr('L1 / 专题架构图 (Arch)', 'L1 / System Architecture (Arch)')}</option>
+            <option value="arch_l2">{tr('L2 域架构视图 (Domain)', 'L2 Domain Architecture (Domain)')}</option>
+            <option value="er_relational">{tr('ER 关系表模型', 'ER Relational Schema')}</option>
+            <option value="er_cache">{tr('Cache Key-Space 模型', 'Cache Key-Space Model')}</option>
+            <option value="er_event">{tr('Event Topic 契约模型', 'Event Topic Schema Model')}</option>
+            <option value="er_lineage">{tr('Data Lineage 跨存储数据流', 'Data Lineage (Cross-Store)')}</option>
+            <option value="flow">{tr('Sequence 时序图', 'Sequence Diagram')}</option>
           </select>
           <button
             type="button"
@@ -1360,7 +1399,7 @@ export function ViewsTabPane({
             className="inline-flex shrink-0 items-center gap-1 rounded border border-sky-500/40 bg-sky-500/15 px-2.5 py-1 font-mono text-[10.5px] text-sky-400 hover:bg-sky-500/25"
           >
             <Plus className="h-3 w-3" />
-            <span>创建</span>
+            <span>{tr('创建', 'Create')}</span>
           </button>
         </div>
       </div>

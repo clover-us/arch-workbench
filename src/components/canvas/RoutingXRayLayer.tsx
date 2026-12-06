@@ -2,6 +2,7 @@ import React from 'react';
 import { Radar, RotateCcw, X } from 'lucide-react';
 import type { RoutingResult } from '../../core/schema/types';
 import { useWorkspaceStore } from '../../store/useWorkspaceStore';
+import { useI18n } from '../../utils/i18n';
 import { getCanvasOverlayLeftInsetPx } from './canvasHelpers';
 
 interface RoutingXRayLayerProps {
@@ -155,6 +156,7 @@ export function RoutingXRayTunerCard({
   const setRouterOptions = useWorkspaceStore((s) => s.setRouterOptions);
   const resetRouterOptions = useWorkspaceStore((s) => s.resetRouterOptions);
   const setRoutingXRay = useWorkspaceStore((s) => s.setRoutingXRay);
+  const { tr } = useI18n();
 
   if (!routingXRayEnabled) return null;
 
@@ -184,7 +186,7 @@ export function RoutingXRayTunerCard({
             type="button"
             onClick={resetRouterOptions}
             className="rounded p-1 opacity-60 hover:bg-slate-500/20 hover:opacity-100"
-            title="重置路由默认参数"
+            title={tr('重置路由默认参数', 'Reset default routing options')}
           >
             <RotateCcw className="h-3 w-3" />
           </button>
@@ -192,7 +194,7 @@ export function RoutingXRayTunerCard({
             type="button"
             onClick={() => setRoutingXRay(false)}
             className="rounded p-1 opacity-60 hover:bg-slate-500/20 hover:opacity-100"
-            title="隐藏透视层 (Shift+X)"
+            title={tr('隐藏透视层 (Shift+X)', 'Hide X-Ray overlay (Shift+X)')}
           >
             <X className="h-3.5 w-3.5" />
           </button>
@@ -253,7 +255,7 @@ export function RoutingXRayTunerCard({
                   : `${mutedText} hover:bg-slate-500/15`
               }`}
             >
-              Arc 微弧桥
+              {tr('Arc 微弧桥', 'Arc Bridge')}
             </button>
             <button
               type="button"
@@ -264,7 +266,7 @@ export function RoutingXRayTunerCard({
                   : `${mutedText} hover:bg-slate-500/15`
               }`}
             >
-              Gap 断口
+              {tr('Gap 断口', 'Gap Break')}
             </button>
           </div>
         </div>

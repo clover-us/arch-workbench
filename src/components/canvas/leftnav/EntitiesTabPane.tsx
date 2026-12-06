@@ -4,8 +4,23 @@ import { canPlaceEntityInView } from '../../../core/engine/viewRules';
 import { ENTITY_ACCENT_COLORS } from '../../../core/schema/constants';
 import type { Entity, EntityKind } from '../../../core/schema/types';
 import { useWorkspaceStore } from '../../../store/useWorkspaceStore';
+import { useI18n } from '../../../utils/i18n';
 import { ENTITY_KIND_LABELS } from '../palettePresets';
 import { DND_EXISTING_ENTITY_MIME, type LeftNavPaneProps } from './navIcons';
+
+const ENTITY_KIND_LABELS_EN: Record<EntityKind, string> = {
+  domain: 'Domain',
+  gateway: 'Gateway',
+  service: 'Service',
+  component: 'Component',
+  database: 'Database',
+  cache: 'Cache',
+  queue: 'Queue',
+  table: 'Table',
+  cache_key: 'Cache Key',
+  event_schema: 'Event Schema',
+  external: 'External',
+};
 
 interface EntityTreeRow {
   entity: Entity;
@@ -63,6 +78,7 @@ export function EntitiesTabPane({
   const focusEntityInWorkspace = useWorkspaceStore((s) => s.focusEntityInWorkspace);
   const addEntityToActiveView = useWorkspaceStore((s) => s.addEntityToActiveView);
   const removeEntityFromActiveView = useWorkspaceStore((s) => s.removeEntityFromActiveView);
+  const { tr } = useI18n();
 
   const [entityDisplayMode, setEntityDisplayMode] = useState<'kind' | 'tree'>('kind');
 
@@ -99,8 +115,10 @@ export function EntitiesTabPane({
     <div className="space-y-2">
       <div className={`flex items-center justify-between text-[10px] ${mutedText}`}>
         <span>
-          视图内 {Object.keys(activeView?.nodes ?? {}).length} / 模型{' '}
-          {Object.keys(workspace.model.entities).length}
+          {tr(
+            `视图内 ${Object.keys(activeView?.nodes ?? {}).length} / 模型 ${Object.keys(workspace.model.entities).length}`,
+            `In view ${Object.keys(activeView?.nodes ?? {}).length} / Model ${Object.keys(workspace.model.entities).length}`,
+          )}
         </span>
         <div className={`inline-flex rounded border p-0.5 font-mono ${borderClass}`}>
           <button
@@ -110,7 +128,7 @@ export function EntitiesTabPane({
               entityDisplayMode === 'kind' ? 'bg-sky-500/20 text-sky-400' : ''
             }`}
           >
-            类型
+            {tr('类型', 'Type')}
           </button>
           <button
             type="button"
@@ -119,7 +137,7 @@ export function EntitiesTabPane({
               entityDisplayMode === 'tree' ? 'bg-sky-500/20 text-sky-400' : ''
             }`}
           >
-            层级
+            {tr('层级', 'Tree')}
           </button>
         </div>
       </div>
@@ -135,7 +153,7 @@ export function EntitiesTabPane({
                   className="h-2 w-2 rounded-full"
                   style={{ backgroundColor: ENTITY_ACCENT_COLORS[kind] }}
                 />
-                <span>{ENTITY_KIND_LABELS[kind]}</span>
+                <span>{tr(ENTITY_KIND_LABELS[kind], ENTITY_KIND_LABELS_EN[kind])}</span>
                 <span className="opacity-60">({ents.length})</span>
               </div>
               <div className="space-y-0.5">
@@ -145,7 +163,7 @@ export function EntitiesTabPane({
                   const placement =
                     activeView !== undefined
                       ? canPlaceEntityInView(workspace.model, activeView, ent.kind, ent)
-                      : { allowed: false, reason: '未选择有效视图' };
+                      : { allowed: false, reason: tr('未选择有效视图', 'No active view selected') };
                   const canPlace = inView || placement.allowed;
                   return (
                     <div
@@ -184,10 +202,16 @@ export function EntitiesTabPane({
                         }`}
                         title={
                           inView
-                            ? `点击聚焦 ${ent.name} (${ent.id})`
+                            ? tr(`点击聚焦 ${ent.name} (${ent.id})`, `Click to focus ${ent.name} (${ent.id})`)
                             : placement.allowed
-                              ? `当前视图已隐藏，点击取消隐藏 (${ent.id})`
-                              : `${placement.reason ?? '受当前视图规则限制'}（点击将跳转至对应视图）`
+                              ? tr(
+                                  `当前视图已隐藏，点击取消隐藏 (${ent.id})`,
+                                  `Hidden in current view, click to show (${ent.id})`,
+                                )
+                              : tr(
+                                  `${placement.reason ?? '受当前视图规则限制'}（点击将跳转至对应视图）`,
+                                  `${placement.reason ?? 'Restricted by current view rules'} (click to jump to matching view)`,
+                                )
                         }
                       >
                         <span
@@ -201,10 +225,13 @@ export function EntitiesTabPane({
                           <button
                             type="button"
                             data-testid={`entity-visibility-toggle-${ent.id}`}
-                            aria-label="隐藏"
+                            aria-label={tr('隐藏', 'Hide')}
                             onClick={() => removeEntityFromActiveView(ent.id)}
                             className="rounded p-1 opacity-0 transition group-hover:opacity-70 hover:!bg-amber-500/15 hover:!text-amber-400 hover:!opacity-100"
-                            title="当前视图已显示（点击隐藏，保留原位且不删除模型实体）"
+                            title={tr(
+                              '当前视图已显示（点击隐藏，保留原位且不删除模型实体）',
+                              'Visible in current view (click to hide without deleting model entity)',
+                            )}
                           >
                             <Eye className="h-3.5 w-3.5" />
                           </button>
@@ -212,14 +239,17 @@ export function EntitiesTabPane({
                           <button
                             type="button"
                             data-testid={`entity-visibility-toggle-${ent.id}`}
-                            aria-label="取消隐藏"
+                            aria-label={tr('取消隐藏', 'Unhide')}
                             onClick={() => addEntityToActiveView(ent.id)}
                             className={`rounded p-1 transition ${
                               isDark
                                 ? 'text-slate-500 hover:bg-sky-500/15 hover:text-sky-400'
                                 : 'text-slate-400 hover:bg-sky-100 hover:text-sky-600'
                             }`}
-                            title="当前视图已隐藏（点击取消隐藏并恢复原位）"
+                            title={tr(
+                              '当前视图已隐藏（点击取消隐藏并恢复原位）',
+                              'Hidden in current view (click to unhide and restore position)',
+                            )}
                           >
                             <EyeOff className="h-3.5 w-3.5" />
                           </button>
@@ -247,7 +277,7 @@ export function EntitiesTabPane({
             const placement =
               activeView !== undefined
                 ? canPlaceEntityInView(workspace.model, activeView, ent.kind, ent)
-                : { allowed: false, reason: '未选择有效视图' };
+                : { allowed: false, reason: tr('未选择有效视图', 'No active view selected') };
             const canPlace = inView || placement.allowed;
             return (
               <div
@@ -287,10 +317,13 @@ export function EntitiesTabPane({
                   }`}
                   title={
                     inView
-                      ? `点击聚焦 ${ent.name}`
+                      ? tr(`点击聚焦 ${ent.name}`, `Click to focus ${ent.name}`)
                       : placement.allowed
-                        ? `当前视图已隐藏，点击取消隐藏`
-                        : `${placement.reason ?? '受当前视图规则限制'}（点击将跳转至对应视图）`
+                        ? tr('当前视图已隐藏，点击取消隐藏', 'Hidden in current view, click to show')
+                        : tr(
+                            `${placement.reason ?? '受当前视图规则限制'}（点击将跳转至对应视图）`,
+                            `${placement.reason ?? 'Restricted by current view rules'} (click to jump to matching view)`,
+                          )
                   }
                 >
                   <span
@@ -303,10 +336,13 @@ export function EntitiesTabPane({
                   <button
                     type="button"
                     data-testid={`entity-visibility-toggle-${ent.id}`}
-                    aria-label="隐藏"
+                    aria-label={tr('隐藏', 'Hide')}
                     onClick={() => removeEntityFromActiveView(ent.id)}
                     className="rounded p-1 opacity-0 transition group-hover:opacity-70 hover:!bg-amber-500/15 hover:!text-amber-400 hover:!opacity-100"
-                    title="当前视图已显示（点击隐藏，保留原位且不删除模型实体）"
+                    title={tr(
+                      '当前视图已显示（点击隐藏，保留原位且不删除模型实体）',
+                      'Visible in current view (click to hide without deleting model entity)',
+                    )}
                   >
                     <Eye className="h-3.5 w-3.5" />
                   </button>
@@ -314,14 +350,17 @@ export function EntitiesTabPane({
                   <button
                     type="button"
                     data-testid={`entity-visibility-toggle-${ent.id}`}
-                    aria-label="取消隐藏"
+                    aria-label={tr('取消隐藏', 'Unhide')}
                     onClick={() => addEntityToActiveView(ent.id)}
                     className={`rounded p-1 transition ${
                       isDark
                         ? 'text-slate-500 hover:bg-sky-500/15 hover:text-sky-400'
                         : 'text-slate-400 hover:bg-sky-100 hover:text-sky-600'
                     }`}
-                    title="当前视图已隐藏（点击取消隐藏并恢复原位）"
+                    title={tr(
+                      '当前视图已隐藏（点击取消隐藏并恢复原位）',
+                      'Hidden in current view (click to unhide and restore position)',
+                    )}
                   >
                     <EyeOff className="h-3.5 w-3.5" />
                   </button>

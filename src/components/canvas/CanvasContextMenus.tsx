@@ -58,6 +58,7 @@ import {
   useWorkspaceStore,
   type EntityCreationPreset,
 } from '../../store/useWorkspaceStore';
+import { useI18n } from '../../utils/i18n';
 import {
   CACHE_KEY_PRESETS,
   ER_TABLE_PRESETS,
@@ -314,6 +315,7 @@ export function CanvasContextMenus({
   const selectEdge = useWorkspaceStore((s) => s.selectEdge);
   const toggleEdgeHidden = useWorkspaceStore((s) => s.toggleEdgeHidden);
   const deleteRelationsFromModel = useWorkspaceStore((s) => s.deleteRelationsFromModel);
+  const { tr } = useI18n();
 
   // 永久删除实体需二次确认；菜单关闭/切换到其他实体时清除确认态
   const [confirmPermanentEntityId, setConfirmPermanentEntityId] = useState<string | null>(null);
@@ -354,8 +356,8 @@ export function CanvasContextMenus({
             <div className="flex items-center justify-between px-2 py-1 text-[10px] text-sky-400">
               <span>
                 {quickSpawnMenu.connectFromEntityId !== undefined
-                  ? '新建并连线至下游节点'
-                  : '快捷新建节点 (N)'}
+                  ? tr('新建并连线至下游节点', 'Create & Connect Downstream')
+                  : tr('快捷新建节点 (N)', 'Quick Create Node (N)')}
               </span>
               <button
                 type="button"
@@ -418,7 +420,9 @@ export function CanvasContextMenus({
             style={{ left: `${left}px`, top: `${top}px`, width: '212px' }}
             className={`fixed z-50 rounded-xl border p-1.5 font-mono text-[11px] backdrop-blur-xl shadow-2xl ${menuPanelClass}`}
           >
-            <div className="truncate px-2 py-1 text-[10px] opacity-60">分组 · {grp.title}</div>
+            <div className="truncate px-2 py-1 text-[10px] opacity-60">
+              {tr('分组', 'Group')} · {grp.title}
+            </div>
             <button
               type="button"
               onClick={() => {
@@ -430,7 +434,7 @@ export function CanvasContextMenus({
               }`}
             >
               <ArrowDownRight className="h-3.5 w-3.5 text-violet-400" />
-              <span>进入 / 创建 L2 域架构视图</span>
+              <span>{tr('进入 / 创建 L2 域架构视图', 'Open / Create L2 Domain View')}</span>
             </button>
             <button
               type="button"
@@ -441,10 +445,10 @@ export function CanvasContextMenus({
               className={`flex w-full items-center gap-2 rounded-lg px-2.5 py-1.5 text-left transition ${itemClass}`}
             >
               <Pencil className="h-3.5 w-3.5 text-sky-400" />
-              <span>重命名分组</span>
+              <span>{tr('重命名分组', 'Rename Group')}</span>
             </button>
             <div className="px-2 py-1.5">
-              <div className="mb-1 text-[9.5px] opacity-55">边界配色</div>
+              <div className="mb-1 text-[9.5px] opacity-55">{tr('边界配色', 'Border Color')}</div>
               <div className="flex items-center gap-1.5">
                 {tones.map((t) => (
                   <button
@@ -477,7 +481,7 @@ export function CanvasContextMenus({
               className="flex w-full items-center gap-2 rounded-lg px-2.5 py-1.5 text-left text-rose-400 transition hover:bg-rose-500/15"
             >
               <Trash2 className="h-3.5 w-3.5" />
-              <span>删除分组框（保留节点）</span>
+              <span>{tr('删除分组框（保留节点）', 'Ungroup (Keep Nodes)')}</span>
             </button>
           </div>
         );
@@ -502,7 +506,7 @@ export function CanvasContextMenus({
           >
             <div className="flex items-center gap-1 px-2 py-1 text-[10px] uppercase tracking-wider opacity-50">
               <Plus className="h-3 w-3" />
-              <span>在此处新建</span>
+              <span>{tr('在此处新建', 'Create Here')}</span>
             </div>
             {createOptions.map((opt) => (
               <button
@@ -529,9 +533,9 @@ export function CanvasContextMenus({
             <div className="flex items-center justify-between px-2 py-1 text-[10px] uppercase tracking-wider opacity-55">
               <span className="inline-flex items-center gap-1">
                 <Sliders className="h-3 w-3 text-sky-400" />
-                <span>视图显示模式</span>
+                <span>{tr('视图显示模式', 'Display Mode')}</span>
               </span>
-              <span className="text-[9px] normal-case opacity-75">随视图保存</span>
+              <span className="text-[9px] normal-case opacity-75">{tr('随视图保存', 'Saved per view')}</span>
             </div>
             <div className="space-y-0.5 pb-0.5">
               {displayModeOptions.map((opt) => {
@@ -589,9 +593,9 @@ export function CanvasContextMenus({
             >
               <span className="flex items-center gap-2">
                 <LayoutGrid className="h-3.5 w-3.5 text-sky-400" />
-                <span>自动合理布局</span>
+                <span>{tr('自动合理布局', 'Smart Auto Layout')}</span>
               </span>
-              <span className="text-[9.5px] opacity-45">智能</span>
+              <span className="text-[9.5px] opacity-45">{tr('智能', 'Auto')}</span>
             </button>
 
             <div className="grid grid-cols-2 gap-1 px-1 pb-0.5">
@@ -604,9 +608,9 @@ export function CanvasContextMenus({
                   setCanvasContextMenu(null);
                 }}
                 className={`rounded-md px-2 py-1 text-center text-[10px] opacity-80 transition hover:opacity-100 ${itemClass}`}
-                title="按左→右分层自动排布"
+                title={tr('按左→右分层自动排布', 'Auto layout left to right')}
               >
-                左右分层 (LR)
+                {tr('左右分层 (LR)', 'Left-Right (LR)')}
               </button>
               <button
                 type="button"
@@ -617,9 +621,9 @@ export function CanvasContextMenus({
                   setCanvasContextMenu(null);
                 }}
                 className={`rounded-md px-2 py-1 text-center text-[10px] opacity-80 transition hover:opacity-100 ${itemClass}`}
-                title="按上→下分层自动排布"
+                title={tr('按上→下分层自动排布', 'Auto layout top to bottom')}
               >
-                上下分层 (TB)
+                {tr('上下分层 (TB)', 'Top-Bottom (TB)')}
               </button>
             </div>
 
@@ -633,7 +637,7 @@ export function CanvasContextMenus({
             >
               <span className="flex items-center gap-2">
                 <Scan className="h-3.5 w-3.5 opacity-75" />
-                <span>自适应画布</span>
+                <span>{tr('自适应画布', 'Fit to View')}</span>
               </span>
               <span className="text-[10px] opacity-45">0</span>
             </button>
@@ -648,7 +652,7 @@ export function CanvasContextMenus({
               className={`flex w-full items-center gap-2 rounded-lg px-2.5 py-1.5 text-left transition disabled:opacity-35 ${itemClass}`}
             >
               <RotateCcw className="h-3.5 w-3.5 opacity-75" />
-              <span>重置全部手动拐点</span>
+              <span>{tr('重置全部手动拐点', 'Reset All Manual Routes')}</span>
             </button>
 
             <div className="grid grid-cols-2 gap-1 pt-0.5">
@@ -662,7 +666,7 @@ export function CanvasContextMenus({
                 className={`flex items-center justify-center gap-1 rounded-lg px-2 py-1.5 transition disabled:opacity-35 ${itemClass}`}
               >
                 <Undo2 className="h-3 w-3" />
-                <span>撤销</span>
+                <span>{tr('撤销', 'Undo')}</span>
               </button>
               <button
                 type="button"
@@ -674,7 +678,7 @@ export function CanvasContextMenus({
                 className={`flex items-center justify-center gap-1 rounded-lg px-2 py-1.5 transition disabled:opacity-35 ${itemClass}`}
               >
                 <Redo2 className="h-3 w-3" />
-                <span>重做</span>
+                <span>{tr('重做', 'Redo')}</span>
               </button>
             </div>
 
@@ -690,7 +694,7 @@ export function CanvasContextMenus({
             >
               <span className="flex items-center gap-2">
                 <Command className="h-3.5 w-3.5 opacity-75" />
-                <span>打开命令面板</span>
+                <span>{tr('打开命令面板', 'Command Palette')}</span>
               </span>
               <span className="text-[10px] opacity-45">⌘K</span>
             </button>
@@ -704,7 +708,7 @@ export function CanvasContextMenus({
               className={`flex w-full items-center gap-2 rounded-lg px-2.5 py-1.5 text-left transition ${itemClass}`}
             >
               <Download className="h-3.5 w-3.5 opacity-75" />
-              <span>导出图片 / 文档…</span>
+              <span>{tr('导出图片 / 文档…', 'Export Image / Docs…')}</span>
             </button>
 
             <button
@@ -717,7 +721,7 @@ export function CanvasContextMenus({
             >
               <span className="flex items-center gap-2">
                 <Maximize2 className="h-3.5 w-3.5 opacity-75" />
-                <span>切换 Zen 模式</span>
+                <span>{tr('切换 Zen 模式', 'Toggle Zen Mode')}</span>
               </span>
               <span className="text-[10px] opacity-45">Z</span>
             </button>
@@ -737,16 +741,16 @@ export function CanvasContextMenus({
         >
           <Link2 className="h-3.5 w-3.5" />
           <span>
-            正在从{' '}
+            {tr('正在从', 'Connecting from')}{' '}
             <strong>{workspace.model.entities[connectSourceId]?.name ?? connectSourceId}</strong>{' '}
-            建立连线 — 点击目标卡片完成连接
+            {tr('建立连线 — 点击目标卡片完成连接', '— click target card to connect')}
           </span>
           <button
             type="button"
             onClick={() => setConnectSourceId(null)}
             className="rounded-full px-1.5 py-0.5 text-[10px] hover:bg-slate-500/20"
           >
-            取消 (Esc)
+            {tr('取消 (Esc)', 'Cancel (Esc)')}
           </button>
         </div>
       )}
@@ -804,9 +808,9 @@ export function CanvasContextMenus({
             >
               <span className="flex items-center gap-2">
                 <Sliders className="h-3.5 w-3.5 text-sky-400" />
-                <span>查看详情与属性</span>
+                <span>{tr('查看详情与属性', 'Inspect Properties')}</span>
               </span>
-              <span className="text-[10px] opacity-45">双击</span>
+              <span className="text-[10px] opacity-45">{tr('双击', 'Dbl-click')}</span>
             </button>
 
             <button
@@ -819,7 +823,7 @@ export function CanvasContextMenus({
             >
               <span className="flex items-center gap-2">
                 <GitBranchPlus className="h-3.5 w-3.5 text-sky-400" />
-                <span>派生下游节点并连线</span>
+                <span>{tr('派生下游节点并连线', 'Spawn Downstream Node')}</span>
               </span>
               <span className="text-[10px] opacity-45">Tab</span>
             </button>
@@ -833,7 +837,7 @@ export function CanvasContextMenus({
               className={`flex w-full items-center gap-2 rounded-lg px-2.5 py-1.5 text-left transition ${itemClass}`}
             >
               <Link2 className="h-3.5 w-3.5 text-emerald-400" />
-              <span>连线至其他节点…</span>
+              <span>{tr('连线至其他节点…', 'Connect to Node…')}</span>
             </button>
 
             {canDrill && (
@@ -846,7 +850,7 @@ export function CanvasContextMenus({
                 className="flex w-full items-center gap-2 rounded-lg px-2.5 py-1.5 text-left text-sky-400 transition hover:bg-sky-500/15"
               >
                 <ArrowDownRight className="h-3.5 w-3.5" />
-                <span>进入下钻子视图</span>
+                <span>{tr('进入下钻子视图', 'Drill Down Sub-View')}</span>
               </button>
             )}
 
@@ -861,7 +865,7 @@ export function CanvasContextMenus({
               className={`flex w-full items-center gap-2 rounded-lg px-2.5 py-1.5 text-left transition ${itemClass}`}
             >
               <Crosshair className="h-3.5 w-3.5 opacity-75" />
-              <span>{isEgo ? '取消 1-Hop 聚焦' : '1-Hop 邻域聚焦'}</span>
+              <span>{isEgo ? tr('取消 1-Hop 聚焦', 'Exit 1-Hop Focus') : tr('1-Hop 邻域聚焦', '1-Hop Ego Focus')}</span>
             </button>
 
             <button
@@ -876,7 +880,7 @@ export function CanvasContextMenus({
               className={`flex w-full items-center gap-2 rounded-lg px-2.5 py-1.5 text-left transition ${itemClass}`}
             >
               <Radar className="h-3.5 w-3.5 text-rose-400" />
-              <span>{isImpact ? '退出变更影响面分析' : '变更影响面分析 (Blast Radius)'}</span>
+              <span>{isImpact ? tr('退出变更影响面分析', 'Exit Blast Radius') : tr('变更影响面分析 (Blast Radius)', 'Blast Radius Analysis')}</span>
             </button>
 
             <button
@@ -892,17 +896,17 @@ export function CanvasContextMenus({
               ) : (
                 <FoldVertical className="h-3.5 w-3.5 opacity-75" />
               )}
-              <span>{isCollapsed ? '展开卡片详情' : '折叠卡片'}</span>
+              <span>{isCollapsed ? tr('展开卡片详情', 'Expand Card') : tr('折叠卡片', 'Collapse Card')}</span>
             </button>
 
             <div className="px-2 py-1">
-              <div className="mb-1 text-[9.5px] opacity-55">单卡片显示粒度</div>
+              <div className="mb-1 text-[9.5px] opacity-55">{tr('单卡片显示粒度', 'Card Detail Override')}</div>
               <div className="grid grid-cols-3 gap-1">
                 {(
                   [
-                    { id: 'compact', label: activeView.kind === 'er' ? '仅表名' : '精简' },
-                    { id: 'auto', label: '跟随视图' },
-                    { id: 'detail', label: activeView.kind === 'er' ? '完整字段' : '完整' },
+                    { id: 'compact', label: activeView.kind === 'er' ? tr('仅表名', 'Title') : tr('精简', 'Compact') },
+                    { id: 'auto', label: tr('跟随视图', 'Auto') },
+                    { id: 'detail', label: activeView.kind === 'er' ? tr('完整字段', 'All Cols') : tr('完整', 'Detail') },
                   ] as ReadonlyArray<{ id: NodeLodOverride; label: string }>
                 ).map((item) => {
                   const curOverride: NodeLodOverride =
@@ -947,7 +951,7 @@ export function CanvasContextMenus({
               ) : (
                 <Lock className="h-3.5 w-3.5 opacity-75" />
               )}
-              <span>{isLocked ? '解锁节点位置' : '锁定节点位置'}</span>
+              <span>{isLocked ? tr('解锁节点位置', 'Unlock Position') : tr('锁定节点位置', 'Lock Position')}</span>
             </button>
 
             {domainList.length > 0 && (
@@ -1019,7 +1023,7 @@ export function CanvasContextMenus({
               className="flex w-full items-center gap-2 rounded-lg px-2.5 py-1.5 text-left text-amber-400 transition hover:bg-amber-500/15"
             >
               <EyeOff className="h-3.5 w-3.5" />
-              <span>仅从当前视图移除</span>
+              <span>{tr('仅从当前视图移除', 'Remove from View Only')}</span>
             </button>
 
             <button
@@ -1036,15 +1040,15 @@ export function CanvasContextMenus({
               className="flex w-full items-center gap-2 rounded-lg px-2.5 py-1.5 text-left text-rose-400 transition hover:bg-rose-500/15"
               title={
                 confirmPermanentEntityId === entity.id
-                  ? '再次点击确认：从模型永久删除，删除后不可撤销'
-                  : '从模型永久删除（需二次确认）'
+                  ? tr('再次点击确认：从模型永久删除，删除后不可撤销', 'Click again to permanently delete from model (irreversible)')
+                  : tr('从模型永久删除（需二次确认）', 'Delete permanently from model (requires confirmation)')
               }
             >
               <Trash2 className="h-3.5 w-3.5" />
               <span>
                 {confirmPermanentEntityId === entity.id
-                  ? '确认永久删除（不可撤销）'
-                  : '从模型永久删除'}
+                  ? tr('确认永久删除（不可撤销）', 'Confirm Permanent Delete')
+                  : tr('从模型永久删除', 'Delete from Model')}
               </span>
             </button>
           </div>
@@ -1099,7 +1103,7 @@ export function CanvasContextMenus({
               className="flex w-full items-center gap-2 rounded-lg px-2.5 py-1.5 text-left transition hover:bg-sky-500/15 hover:text-sky-400 disabled:opacity-35"
             >
               <RotateCcw className="h-3.5 w-3.5" />
-              <span>重置为自动路由</span>
+              <span>{tr('重置为自动路由', 'Reset to Auto Route')}</span>
             </button>
 
             {singleDirectRelId !== null && (
@@ -1112,7 +1116,7 @@ export function CanvasContextMenus({
                 className="flex w-full items-center gap-2 rounded-lg px-2.5 py-1.5 text-left transition hover:bg-slate-500/15"
               >
                 <ArrowLeftRight className="h-3.5 w-3.5" />
-                <span>反转连线方向</span>
+                <span>{tr('反转连线方向', 'Reverse Direction')}</span>
               </button>
             )}
 
@@ -1126,9 +1130,9 @@ export function CanvasContextMenus({
             >
               <span className="flex items-center gap-2">
                 <Sliders className="h-3.5 w-3.5" />
-                <span>打开边属性检查器</span>
+                <span>{tr('打开边属性检查器', 'Inspect Edge Properties')}</span>
               </span>
-              <span className="text-[10px] opacity-45">双击</span>
+              <span className="text-[10px] opacity-45">{tr('双击', 'Dbl-click')}</span>
             </button>
 
             <div className={`my-1.5 border-t ${divider}`} />
@@ -1142,7 +1146,7 @@ export function CanvasContextMenus({
               className="flex w-full items-center gap-2 rounded-lg px-2.5 py-1.5 text-left text-amber-400 transition hover:bg-amber-500/15"
             >
               <EyeOff className="h-3.5 w-3.5" />
-              <span>仅在当前视图隐藏</span>
+              <span>{tr('仅在当前视图隐藏', 'Hide in This View')}</span>
             </button>
 
             {edgeObj !== undefined && edgeObj.underlyingRelationIds.length > 0 && (
@@ -1156,9 +1160,9 @@ export function CanvasContextMenus({
               >
                 <Trash2 className="h-3.5 w-3.5" />
                 <span>
-                  从模型删除连线
+                  {tr('从模型删除连线', 'Delete Edge from Model')}
                   {edgeObj.underlyingRelationIds.length > 1
-                    ? ` (${edgeObj.underlyingRelationIds.length} 条)`
+                    ? tr(` (${edgeObj.underlyingRelationIds.length} 条)`, ` (${edgeObj.underlyingRelationIds.length})`)
                     : ''}
                 </span>
               </button>

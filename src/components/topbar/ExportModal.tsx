@@ -46,6 +46,7 @@ import {
   type ExportScale,
   type ExportThemeChoice,
 } from '../../utils/exportDownload';
+import { useI18n } from '../../utils/i18n';
 import { isTauriDesktopRuntime } from '../../utils/tauriBridge';
 
 const CHECKERBOARD_DARK: React.CSSProperties = {
@@ -138,6 +139,7 @@ export function ExportModal() {
   const setActiveTab = useWorkspaceStore((s) => s.setExportModalTab);
   const closeExportModal = useWorkspaceStore((s) => s.closeExportModal);
   const showExportToast = useWorkspaceStore((s) => s.showExportToast);
+  const { tr } = useI18n();
 
   const activeView = workspace.views[activeViewId];
   const isSequenceView = activeView?.kind === 'flow';
@@ -351,7 +353,7 @@ export function ExportModal() {
               scale,
               currentSvgOptions,
             )
-          : await copyTextToClipboard(previewDoc.svg, 'SVG 矢量源码');
+          : await copyTextToClipboard(previewDoc.svg, tr('SVG 矢量源码', 'SVG source'));
       reportResult(res);
       if (res.ok) {
         setCopiedKey('image');
@@ -407,7 +409,10 @@ export function ExportModal() {
         svgMode: 'mermaid',
         routerOptions,
       });
-      const res = await copyTextToClipboard(bundle.markdown, 'Markdown RFC 文档');
+      const res = await copyTextToClipboard(
+        bundle.markdown,
+        tr('Markdown RFC 文档', 'Markdown RFC document'),
+      );
       reportResult(res);
       if (res.ok) {
         setCopiedKey('md');
@@ -419,7 +424,7 @@ export function ExportModal() {
   };
 
   const handleCopyMermaid = async (): Promise<void> => {
-    const res = await copyTextToClipboard(mermaidDoc.code, 'Mermaid 代码');
+    const res = await copyTextToClipboard(mermaidDoc.code, tr('Mermaid 代码', 'Mermaid code'));
     reportResult(res);
     if (res.ok) {
       setCopiedKey('mermaid');
@@ -494,11 +499,11 @@ export function ExportModal() {
     : 'border-transparent text-slate-600 hover:text-slate-900';
 
   const tabs: Array<{ id: ExportModalTabId; label: string; icon: React.ReactNode }> = [
-    { id: 'image', label: '图片与矢量', icon: <ImageIcon className="h-3.5 w-3.5" /> },
-    { id: 'doc', label: '文档与 Mermaid', icon: <FileText className="h-3.5 w-3.5" /> },
+    { id: 'image', label: tr('图片与矢量', 'Image & Vector'), icon: <ImageIcon className="h-3.5 w-3.5" /> },
+    { id: 'doc', label: tr('文档与 Mermaid', 'Docs & Mermaid'), icon: <FileText className="h-3.5 w-3.5" /> },
     {
       id: 'batch',
-      label: `批量切图 (${allViews.length})`,
+      label: tr(`批量切图 (${allViews.length})`, `Batch Export (${allViews.length})`),
       icon: <FolderDown className="h-3.5 w-3.5" />,
     },
   ];
@@ -527,7 +532,9 @@ export function ExportModal() {
               <Download className="h-4 w-4" />
             </span>
             <div className="min-w-0">
-              <h2 className="truncate text-[14px] font-semibold leading-tight">导出工作台</h2>
+              <h2 className="truncate text-[14px] font-semibold leading-tight">
+                {tr('导出工作台', 'Export Workbench')}
+              </h2>
               <p className={`mt-0.5 truncate font-mono text-[10.5px] ${mutedText}`}>
                 {workspace.config.name} · {exportBaseName}
               </p>
@@ -563,7 +570,7 @@ export function ExportModal() {
             type="button"
             onClick={closeExportModal}
             className="shrink-0 rounded-lg p-1.5 opacity-60 transition hover:bg-slate-500/15 hover:opacity-100"
-            title="关闭 (Esc)"
+            title={tr('关闭 (Esc)', 'Close (Esc)')}
           >
             <X className="h-4 w-4" />
           </button>
@@ -576,10 +583,12 @@ export function ExportModal() {
             <div className="flex min-h-0 flex-1 flex-col p-4">
               <div className="mb-2 flex items-center justify-between gap-2 text-[11px]">
                 <div className="flex items-center gap-2">
-                  <span className={`font-medium ${mutedText}`}>实时导出预览</span>
+                  <span className={`font-medium ${mutedText}`}>
+                    {tr('实时导出预览', 'Live Export Preview')}
+                  </span>
                   <span className="rounded-md bg-sky-500/15 px-1.5 py-0.5 font-mono text-[10px] text-sky-400">
                     {displayWidthPx} × {displayHeightPx} px
-                    {format === 'png' ? ` @${scale}x` : ' (矢量)'}
+                    {format === 'png' ? ` @${scale}x` : tr(' (矢量)', ' (Vector)')}
                   </span>
                 </div>
                 {themeChoice === 'dual' && (
@@ -591,7 +600,7 @@ export function ExportModal() {
                         dualPreviewTheme === 'dark' ? segActive : segIdle
                       }`}
                     >
-                      预览暗色
+                      {tr('预览暗色', 'Dark')}
                     </button>
                     <button
                       type="button"
@@ -600,7 +609,7 @@ export function ExportModal() {
                         dualPreviewTheme === 'light' ? segActive : segIdle
                       }`}
                     >
-                      预览亮色
+                      {tr('预览亮色', 'Light')}
                     </button>
                   </div>
                 )}
@@ -632,14 +641,15 @@ export function ExportModal() {
 
               <div className={`mt-2 flex items-center justify-between gap-2 font-mono text-[10.5px] ${mutedText}`}>
                 <span className="truncate" title={previewFilename}>
-                  文件名：{previewFilename}
+                  {tr('文件名：', 'Filename: ')}
+                  {previewFilename}
                 </span>
                 <span className="shrink-0">
                   {isDesktop
                     ? themeChoice === 'dual'
-                      ? '桌面端原生目录导出'
-                      : '桌面端原生另存为'
-                    : '浏览器下载'}
+                      ? tr('桌面端原生目录导出', 'Desktop folder export')
+                      : tr('桌面端原生另存为', 'Desktop Save As')
+                    : tr('浏览器下载', 'Browser download')}
                 </span>
               </div>
             </div>
@@ -649,12 +659,14 @@ export function ExportModal() {
               <div className="scroll-stable flex-1 space-y-4 overflow-y-auto py-4 pl-4 pr-2 text-xs">
                 {/* 格式 */}
                 <div>
-                  <div className={`mb-1.5 text-[11px] font-medium ${mutedText}`}>导出格式</div>
+                  <div className={`mb-1.5 text-[11px] font-medium ${mutedText}`}>
+                    {tr('导出格式', 'Format')}
+                  </div>
                   <div className={`grid grid-cols-2 gap-1 rounded-xl border p-1 ${segWrap}`}>
                     {(
                       [
-                        { id: 'png', label: 'PNG 高清图' },
-                        { id: 'svg', label: 'SVG 矢量图' },
+                        { id: 'png', label: tr('PNG 高清图', 'PNG Image') },
+                        { id: 'svg', label: tr('SVG 矢量图', 'SVG Vector') },
                       ] as const
                     ).map((item) => (
                       <button
@@ -674,13 +686,15 @@ export function ExportModal() {
 
                 {/* 主题 */}
                 <div>
-                  <div className={`mb-1.5 text-[11px] font-medium ${mutedText}`}>配色主题</div>
+                  <div className={`mb-1.5 text-[11px] font-medium ${mutedText}`}>
+                    {tr('配色主题', 'Color Theme')}
+                  </div>
                   <div className={`grid grid-cols-3 gap-1 rounded-xl border p-1 ${segWrap}`}>
                     {(
                       [
-                        { id: 'dark', label: '暗色' },
-                        { id: 'light', label: '亮色' },
-                        { id: 'dual', label: '暗+亮双份' },
+                        { id: 'dark', label: tr('暗色', 'Dark') },
+                        { id: 'light', label: tr('亮色', 'Light') },
+                        { id: 'dual', label: tr('暗+亮双份', 'Dark + Light') },
                       ] as const
                     ).map((item) => (
                       <button
@@ -700,12 +714,14 @@ export function ExportModal() {
 
                 {/* 绘制风格 */}
                 <div>
-                  <div className={`mb-1.5 text-[11px] font-medium ${mutedText}`}>绘制风格</div>
+                  <div className={`mb-1.5 text-[11px] font-medium ${mutedText}`}>
+                    {tr('绘制风格', 'Render Style')}
+                  </div>
                   <div className={`grid grid-cols-2 gap-1 rounded-xl border p-1 ${segWrap}`}>
                     {(
                       [
-                        { id: 'engineering', label: '精密工程风' },
-                        { id: 'sketch', label: '手绘草图风' },
+                        { id: 'engineering', label: tr('精密工程风', 'Engineering') },
+                        { id: 'sketch', label: tr('手绘草图风', 'Sketch') },
                       ] as const
                     ).map((item) => (
                       <button
@@ -726,7 +742,9 @@ export function ExportModal() {
                 {/* 分辨率倍率（PNG 模式） */}
                 {format === 'png' && (
                   <div>
-                    <div className={`mb-1.5 text-[11px] font-medium ${mutedText}`}>清晰度倍率</div>
+                    <div className={`mb-1.5 text-[11px] font-medium ${mutedText}`}>
+                      {tr('清晰度倍率', 'Resolution Scale')}
+                    </div>
                     <div className={`grid grid-cols-3 gap-1 rounded-xl border p-1 font-mono ${segWrap}`}>
                       {([1, 2, 3] as const).map((s) => (
                         <button
@@ -748,7 +766,9 @@ export function ExportModal() {
                 {/* 选区范围（架构/数据视图且存在选中节点时） */}
                 {selectionCount > 0 && (
                   <div>
-                    <div className={`mb-1.5 text-[11px] font-medium ${mutedText}`}>导出范围</div>
+                    <div className={`mb-1.5 text-[11px] font-medium ${mutedText}`}>
+                      {tr('导出范围', 'Export Scope')}
+                    </div>
                     <div className={`grid grid-cols-2 gap-1 rounded-xl border p-1 ${segWrap}`}>
                       <button
                         type="button"
@@ -757,7 +777,7 @@ export function ExportModal() {
                           scope === 'full' ? segActive : segIdle
                         }`}
                       >
-                        完整视图
+                        {tr('完整视图', 'Full View')}
                       </button>
                       <button
                         type="button"
@@ -767,7 +787,7 @@ export function ExportModal() {
                           scope === 'selection' ? segActive : segIdle
                         }`}
                       >
-                        仅选中 ({selectionCount})
+                        {tr(`仅选中 (${selectionCount})`, `Selection (${selectionCount})`)}
                       </button>
                     </div>
                   </div>
@@ -775,40 +795,54 @@ export function ExportModal() {
 
                 {/* 视觉与所见即所得选项 */}
                 <div className="space-y-2">
-                  <div className={`text-[11px] font-medium ${mutedText}`}>画面选项</div>
+                  <div className={`text-[11px] font-medium ${mutedText}`}>
+                    {tr('画面选项', 'Canvas Options')}
+                  </div>
                   <OptionSwitch
                     checked={transparentBg}
                     onChange={setTransparentBg}
-                    label="透明背景"
-                    hint="去底色与点阵，直贴 PPT / 白板无边框"
+                    label={tr('透明背景', 'Transparent Background')}
+                    hint={tr(
+                      '去底色与点阵，直贴 PPT / 白板无边框',
+                      'Remove backdrop & grid for slides and whiteboards',
+                    )}
                     isDark={isDark}
                   />
                   <OptionSwitch
                     checked={!transparentBg && includeGrid}
                     disabled={transparentBg}
                     onChange={setIncludeGrid}
-                    label="显示背景点阵网格"
+                    label={tr('显示背景点阵网格', 'Include Dot Grid')}
                     isDark={isDark}
                   />
                   <OptionSwitch
                     checked={includeFooter}
                     onChange={setIncludeFooter}
-                    label="显示右下角标信息"
-                    hint="展示项目名、视图名与主题标识"
+                    label={tr('显示右下角标信息', 'Include Footer Stamp')}
+                    hint={tr(
+                      '展示项目名、视图名与主题标识',
+                      'Show project name, view name & theme badge',
+                    )}
                     isDark={isDark}
                   />
                   <OptionSwitch
                     checked={wysiwygFilter}
                     onChange={setWysiwygFilter}
-                    label="保持画布筛选与样式"
-                    hint="同步通道过滤、Flow 高亮、环境覆写、手绘风与泳道"
+                    label={tr('保持画布筛选与样式', 'Match Canvas Filters & Style')}
+                    hint={tr(
+                      '同步通道过滤、Flow 高亮、环境覆写、手绘风与泳道',
+                      'Sync channel filters, flow lens, env overlay, sketch mode & lanes',
+                    )}
                     isDark={isDark}
                   />
                   {!isSequenceContext && freehandStrokes.length > 0 && (
                     <OptionSwitch
                       checked={includeFreehand}
                       onChange={setIncludeFreehand}
-                      label={`包含自由落绘批注 (${freehandStrokes.length} 笔)`}
+                      label={tr(
+                        `包含自由落绘批注 (${freehandStrokes.length} 笔)`,
+                        `Include Freehand Ink (${freehandStrokes.length} strokes)`,
+                      )}
                       isDark={isDark}
                     />
                   )}
@@ -831,12 +865,12 @@ export function ExportModal() {
                   {copiedKey === 'image' ? (
                     <>
                       <Check className="h-3.5 w-3.5 text-emerald-400" />
-                      <span>已复制</span>
+                      <span>{tr('已复制', 'Copied')}</span>
                     </>
                   ) : (
                     <>
                       <Copy className="h-3.5 w-3.5" />
-                      <span>{format === 'png' ? '复制 PNG' : '复制 SVG'}</span>
+                      <span>{format === 'png' ? tr('复制 PNG', 'Copy PNG') : tr('复制 SVG', 'Copy SVG')}</span>
                     </>
                   )}
                 </button>
@@ -852,7 +886,9 @@ export function ExportModal() {
                   ) : (
                     <Download className="h-3.5 w-3.5" />
                   )}
-                  <span>{themeChoice === 'dual' ? '导出双份…' : '导出保存…'}</span>
+                  <span>
+                    {themeChoice === 'dual' ? tr('导出双份…', 'Export Dual…') : tr('导出保存…', 'Export…')}
+                  </span>
                 </button>
               </div>
             </div>
@@ -865,7 +901,9 @@ export function ExportModal() {
             {/* 左侧：全项目架构文档包 */}
             <div className={`scroll-stable flex-1 space-y-3.5 overflow-y-auto py-4 pl-5 pr-3 text-xs md:border-r ${dividerClass}`}>
               <div className="flex items-center justify-between">
-                <span className="text-[12.5px] font-semibold">全项目架构评审文档</span>
+                <span className="text-[12.5px] font-semibold">
+                  {tr('全项目架构评审文档', 'Project Architecture Review Docs')}
+                </span>
                 <div className={`inline-flex items-center gap-1 rounded-lg border p-0.5 text-[10.5px] ${segWrap}`}>
                   <button
                     type="button"
@@ -874,7 +912,7 @@ export function ExportModal() {
                       docTheme === 'light' ? segActive : segIdle
                     }`}
                   >
-                    亮色（适合打印）
+                    {tr('亮色（适合打印）', 'Light (Print)')}
                   </button>
                   <button
                     type="button"
@@ -883,7 +921,7 @@ export function ExportModal() {
                       docTheme === 'dark' ? segActive : segIdle
                     }`}
                   >
-                    暗色
+                    {tr('暗色', 'Dark')}
                   </button>
                 </div>
               </div>
@@ -894,10 +932,13 @@ export function ExportModal() {
                   <div>
                     <div className="flex items-center gap-1.5 text-[12.5px] font-semibold">
                       <Sparkles className="h-3.5 w-3.5 text-violet-400" />
-                      <span>交互式架构评审报告 (HTML)</span>
+                      <span>{tr('交互式架构评审报告 (HTML)', 'Interactive Architecture Report (HTML)')}</span>
                     </div>
                     <p className={`mt-1 text-[11px] leading-relaxed ${mutedText}`}>
-                      单文件自包含全套 L1/L2/L3 架构图、数据模型、时序图、接口契约与 ADR 台账，发给同事双击即看，亦支持浏览器打印为 PDF。
+                      {tr(
+                        '单文件自包含全套 L1/L2/L3 架构图、数据模型、时序图、接口契约与 ADR 台账，发给同事双击即看，亦支持浏览器打印为 PDF。',
+                        'Self-contained HTML bundle with L1/L2/L3 diagrams, ER schemas, sequences, contracts & ADRs. Open in any browser or print to PDF.',
+                      )}
                     </p>
                   </div>
                 </div>
@@ -910,7 +951,7 @@ export function ExportModal() {
                     className="inline-flex items-center gap-1.5 rounded-lg border border-violet-500/40 bg-violet-500/15 px-3 py-1.5 text-[11.5px] font-medium text-violet-300 transition hover:bg-violet-500/25 disabled:opacity-50"
                   >
                     <Download className="h-3.5 w-3.5" />
-                    <span>导出评审 HTML…</span>
+                    <span>{tr('导出评审 HTML…', 'Export HTML Report…')}</span>
                   </button>
                 </div>
               </div>
@@ -920,10 +961,13 @@ export function ExportModal() {
                 <div>
                   <div className="flex items-center gap-1.5 text-[12.5px] font-semibold">
                     <FileText className="h-3.5 w-3.5 text-amber-400" />
-                    <span>Markdown RFC 文档</span>
+                    <span>{tr('Markdown RFC 文档', 'Markdown RFC Document')}</span>
                   </div>
                   <p className={`mt-1 text-[11px] leading-relaxed ${mutedText}`}>
-                    告别 data-URI 裂图问题：按使用场景选择内嵌 Mermaid 单文件，或含 `assets/*.svg` 的 Git 仓库文档包。
+                    {tr(
+                      '告别 data-URI 裂图问题：按使用场景选择内嵌 Mermaid 单文件，或含 `assets/*.svg` 的 Git 仓库文档包。',
+                      'Zero broken data-URI images: export a single Mermaid-embedded Markdown file or a Git-ready folder bundle with `assets/*.svg`.',
+                    )}
                   </p>
                 </div>
 
@@ -936,7 +980,7 @@ export function ExportModal() {
                       mdMode === 'mermaid' ? segActive : segIdle
                     }`}
                   >
-                    单文件 (内嵌 Mermaid)
+                    {tr('单文件 (内嵌 Mermaid)', 'Single File (Mermaid)')}
                   </button>
                   <button
                     type="button"
@@ -946,14 +990,20 @@ export function ExportModal() {
                       mdMode === 'files' ? segActive : segIdle
                     }`}
                   >
-                    目录包 (MD + SVG)
+                    {tr('目录包 (MD + SVG)', 'Folder Bundle (MD + SVG)')}
                   </button>
                 </div>
 
                 <div className={`text-[10.5px] ${mutedText}`}>
                   {mdMode === 'mermaid'
-                    ? '推荐贴入 GitHub PR、飞书文档、Notion、语雀：单文件自带全部架构 / ER / 时序 Mermaid 代码块。'
-                    : '推荐归档至代码仓库：输出 ARCHITECTURE.md 与 assets/*.svg 矢量资源目录。'}
+                    ? tr(
+                        '推荐贴入 GitHub PR、飞书文档、Notion、语雀：单文件自带全部架构 / ER / 时序 Mermaid 代码块。',
+                        'Best for GitHub PRs, Notion, and wikis: single file containing Mermaid blocks for all architecture, ER, and sequence views.',
+                      )
+                    : tr(
+                        '推荐归档至代码仓库：输出 ARCHITECTURE.md 与 assets/*.svg 矢量资源目录。',
+                        'Best for Git repositories: outputs ARCHITECTURE.md alongside an assets/*.svg vector directory.',
+                      )}
                 </div>
 
                 <div className="flex items-center justify-end gap-2">
@@ -973,7 +1023,9 @@ export function ExportModal() {
                       ) : (
                         <Copy className="h-3.5 w-3.5" />
                       )}
-                      <span>{copiedKey === 'md' ? '已复制' : '复制 Markdown'}</span>
+                      <span>
+                        {copiedKey === 'md' ? tr('已复制', 'Copied') : tr('复制 Markdown', 'Copy Markdown')}
+                      </span>
                     </button>
                   )}
                   <button
@@ -984,7 +1036,11 @@ export function ExportModal() {
                     className="inline-flex items-center gap-1.5 rounded-lg border border-amber-500/40 bg-amber-500/15 px-3 py-1.5 text-[11.5px] font-medium text-amber-300 transition hover:bg-amber-500/25 disabled:opacity-50"
                   >
                     <Download className="h-3.5 w-3.5" />
-                    <span>{mdMode === 'files' ? '导出文档目录…' : '导出 .md 文件…'}</span>
+                    <span>
+                      {mdMode === 'files'
+                        ? tr('导出文档目录…', 'Export Folder…')
+                        : tr('导出 .md 文件…', 'Export .md File…')}
+                    </span>
                   </button>
                 </div>
               </div>
@@ -995,7 +1051,9 @@ export function ExportModal() {
               <div className="mb-2 flex items-center justify-between gap-2">
                 <div className="flex items-center gap-2">
                   <Code2 className="h-4 w-4 text-emerald-400" />
-                  <span className="text-[12.5px] font-semibold">当前视图 Mermaid 源码</span>
+                  <span className="text-[12.5px] font-semibold">
+                    {tr('当前视图 Mermaid 源码', 'Current View Mermaid Source')}
+                  </span>
                   <span className="rounded-md bg-emerald-500/15 px-1.5 py-0.5 font-mono text-[10px] text-emerald-400">
                     {mermaidDoc.diagramType}
                   </span>
@@ -1045,12 +1103,12 @@ export function ExportModal() {
                   {copiedKey === 'mermaid' ? (
                     <>
                       <Check className="h-3.5 w-3.5" />
-                      <span>已复制代码</span>
+                      <span>{tr('已复制代码', 'Copied')}</span>
                     </>
                   ) : (
                     <>
                       <Copy className="h-3.5 w-3.5" />
-                      <span>复制 Mermaid</span>
+                      <span>{tr('复制 Mermaid', 'Copy Mermaid')}</span>
                     </>
                   )}
                 </button>
@@ -1066,7 +1124,7 @@ export function ExportModal() {
                   }`}
                 >
                   <FileCode2 className="h-3.5 w-3.5" />
-                  <span>保存 .mmd…</span>
+                  <span>{tr('保存 .mmd…', 'Save .mmd…')}</span>
                 </button>
               </div>
             </div>
@@ -1081,9 +1139,12 @@ export function ExportModal() {
               <div className="mb-2.5 flex flex-wrap items-center justify-between gap-2">
                 <div className="flex items-center gap-1.5 text-[12px] font-semibold">
                   <Layers className="h-3.5 w-3.5 text-sky-400" />
-                  <span>选择要导出的视图</span>
+                  <span>{tr('选择要导出的视图', 'Select Views to Export')}</span>
                   <span className={`font-mono text-[11px] font-normal ${mutedText}`}>
-                    已选 {selectedBatchViewIds.size} / {allViews.length}
+                    {tr(
+                      `已选 ${selectedBatchViewIds.size} / ${allViews.length}`,
+                      `Selected ${selectedBatchViewIds.size} / ${allViews.length}`,
+                    )}
                   </span>
                 </div>
                 <div className="flex flex-wrap items-center gap-1 text-[10.5px]">
@@ -1092,14 +1153,14 @@ export function ExportModal() {
                     onClick={() => setSelectedBatchViewIds(new Set(allViews.map((v) => v.id)))}
                     className={`rounded-md border px-2 py-0.5 transition ${dividerClass} hover:bg-sky-500/15 hover:text-sky-400`}
                   >
-                    全选
+                    {tr('全选', 'All')}
                   </button>
                   <button
                     type="button"
                     onClick={() => setSelectedBatchViewIds(new Set())}
                     className={`rounded-md border px-2 py-0.5 transition ${dividerClass} hover:bg-slate-500/15`}
                   >
-                    清空
+                    {tr('清空', 'None')}
                   </button>
                   <button
                     type="button"
@@ -1108,7 +1169,7 @@ export function ExportModal() {
                     }
                     className={`rounded-md border px-2 py-0.5 transition ${dividerClass} hover:bg-sky-500/15 hover:text-sky-400`}
                   >
-                    仅架构
+                    {tr('仅架构', 'Arch')}
                   </button>
                   <button
                     type="button"
@@ -1117,7 +1178,7 @@ export function ExportModal() {
                     }
                     className={`rounded-md border px-2 py-0.5 transition ${dividerClass} hover:bg-amber-500/15 hover:text-amber-400`}
                   >
-                    仅数据
+                    {tr('仅数据', 'Data')}
                   </button>
                   <button
                     type="button"
@@ -1126,7 +1187,7 @@ export function ExportModal() {
                     }
                     className={`rounded-md border px-2 py-0.5 transition ${dividerClass} hover:bg-teal-500/15 hover:text-teal-400`}
                   >
-                    仅时序
+                    {tr('仅时序', 'Seq')}
                   </button>
                 </div>
               </div>
@@ -1134,13 +1195,13 @@ export function ExportModal() {
               <div className={`scroll-stable min-h-0 flex-1 space-y-3 overflow-y-auto rounded-xl border py-3 pl-3 pr-1 ${cardSurface}`}>
                 {(
                   [
-                    { label: '架构视图', items: groupedBatchViews.arch, badgeCls: 'bg-sky-500/15 text-sky-400' },
-                    { label: '数据模型视图', items: groupedBatchViews.data, badgeCls: 'bg-amber-500/15 text-amber-400' },
-                    { label: '时序视图', items: groupedBatchViews.seq, badgeCls: 'bg-teal-500/15 text-teal-400' },
+                    { key: 'arch', label: tr('架构视图', 'Architecture Views'), items: groupedBatchViews.arch, badgeCls: 'bg-sky-500/15 text-sky-400' },
+                    { key: 'data', label: tr('数据模型视图', 'Data Model Views'), items: groupedBatchViews.data, badgeCls: 'bg-amber-500/15 text-amber-400' },
+                    { key: 'seq', label: tr('时序视图', 'Sequence Views'), items: groupedBatchViews.seq, badgeCls: 'bg-teal-500/15 text-teal-400' },
                   ] as const
                 ).map((group) =>
                   group.items.length === 0 ? null : (
-                    <div key={group.label} className="space-y-1">
+                    <div key={group.key} className="space-y-1">
                       <div className={`px-1 font-mono text-[10px] uppercase tracking-wider ${mutedText}`}>
                         {group.label} ({group.items.length})
                       </div>
@@ -1199,12 +1260,14 @@ export function ExportModal() {
             <div className={`flex w-full shrink-0 flex-col border-t md:w-[320px] md:border-l md:border-t-0 ${dividerClass}`}>
               <div className="scroll-stable flex-1 space-y-4 overflow-y-auto py-4 pl-4 pr-2 text-xs">
                 <div>
-                  <div className={`mb-1.5 text-[11px] font-medium ${mutedText}`}>统一格式</div>
+                  <div className={`mb-1.5 text-[11px] font-medium ${mutedText}`}>
+                    {tr('统一格式', 'Format')}
+                  </div>
                   <div className={`grid grid-cols-2 gap-1 rounded-xl border p-1 ${segWrap}`}>
                     {(
                       [
-                        { id: 'png', label: 'PNG 高清图' },
-                        { id: 'svg', label: 'SVG 矢量图' },
+                        { id: 'png', label: tr('PNG 高清图', 'PNG Image') },
+                        { id: 'svg', label: tr('SVG 矢量图', 'SVG Vector') },
                       ] as const
                     ).map((item) => (
                       <button
@@ -1222,13 +1285,15 @@ export function ExportModal() {
                 </div>
 
                 <div>
-                  <div className={`mb-1.5 text-[11px] font-medium ${mutedText}`}>统一配色主题</div>
+                  <div className={`mb-1.5 text-[11px] font-medium ${mutedText}`}>
+                    {tr('统一配色主题', 'Color Theme')}
+                  </div>
                   <div className={`grid grid-cols-3 gap-1 rounded-xl border p-1 ${segWrap}`}>
                     {(
                       [
-                        { id: 'dark', label: '暗色' },
-                        { id: 'light', label: '亮色' },
-                        { id: 'dual', label: '暗+亮双份' },
+                        { id: 'dark', label: tr('暗色', 'Dark') },
+                        { id: 'light', label: tr('亮色', 'Light') },
+                        { id: 'dual', label: tr('暗+亮双份', 'Dark + Light') },
                       ] as const
                     ).map((item) => (
                       <button
@@ -1246,12 +1311,14 @@ export function ExportModal() {
                 </div>
 
                 <div>
-                  <div className={`mb-1.5 text-[11px] font-medium ${mutedText}`}>统一绘制风格</div>
+                  <div className={`mb-1.5 text-[11px] font-medium ${mutedText}`}>
+                    {tr('统一绘制风格', 'Render Style')}
+                  </div>
                   <div className={`grid grid-cols-2 gap-1 rounded-xl border p-1 ${segWrap}`}>
                     {(
                       [
-                        { id: 'engineering', label: '精密工程风' },
-                        { id: 'sketch', label: '手绘草图风' },
+                        { id: 'engineering', label: tr('精密工程风', 'Engineering') },
+                        { id: 'sketch', label: tr('手绘草图风', 'Sketch') },
                       ] as const
                     ).map((item) => (
                       <button
@@ -1270,7 +1337,9 @@ export function ExportModal() {
 
                 {batchFormat === 'png' && (
                   <div>
-                    <div className={`mb-1.5 text-[11px] font-medium ${mutedText}`}>清晰度倍率</div>
+                    <div className={`mb-1.5 text-[11px] font-medium ${mutedText}`}>
+                      {tr('清晰度倍率', 'Resolution Scale')}
+                    </div>
                     <div className={`grid grid-cols-3 gap-1 rounded-xl border p-1 font-mono ${segWrap}`}>
                       {([1, 2, 3] as const).map((s) => (
                         <button
@@ -1289,24 +1358,26 @@ export function ExportModal() {
                 )}
 
                 <div className="space-y-2">
-                  <div className={`text-[11px] font-medium ${mutedText}`}>画面选项</div>
+                  <div className={`text-[11px] font-medium ${mutedText}`}>
+                    {tr('画面选项', 'Canvas Options')}
+                  </div>
                   <OptionSwitch
                     checked={batchTransparent}
                     onChange={setBatchTransparent}
-                    label="透明背景"
+                    label={tr('透明背景', 'Transparent Background')}
                     isDark={isDark}
                   />
                   <OptionSwitch
                     checked={!batchTransparent && batchIncludeGrid}
                     disabled={batchTransparent}
                     onChange={setBatchIncludeGrid}
-                    label="显示背景点阵网格"
+                    label={tr('显示背景点阵网格', 'Include Dot Grid')}
                     isDark={isDark}
                   />
                   <OptionSwitch
                     checked={batchIncludeFooter}
                     onChange={setBatchIncludeFooter}
-                    label="显示右下角标信息"
+                    label={tr('显示右下角标信息', 'Include Footer Stamp')}
                     isDark={isDark}
                   />
                 </div>
@@ -1314,8 +1385,13 @@ export function ExportModal() {
 
               <div className={`space-y-2 border-t px-4 py-3 ${dividerClass}`}>
                 <div className={`flex items-center justify-between font-mono text-[11px] ${mutedText}`}>
-                  <span>预计生成文件</span>
-                  <span className="font-semibold text-sky-400">{batchOutputCount} 个</span>
+                  <span>{tr('预计生成文件', 'Files to generate')}</span>
+                  <span className="font-semibold text-sky-400">
+                    {tr(
+                      `${batchOutputCount} 个`,
+                      `${batchOutputCount} file${batchOutputCount === 1 ? '' : 's'}`,
+                    )}
+                  </span>
                 </div>
                 <button
                   type="button"
@@ -1329,7 +1405,11 @@ export function ExportModal() {
                   ) : (
                     <FolderDown className="h-3.5 w-3.5" />
                   )}
-                  <span>{isDesktop ? '选择目录并批量导出…' : '开始批量导出…'}</span>
+                  <span>
+                    {isDesktop
+                      ? tr('选择目录并批量导出…', 'Choose Folder & Export…')
+                      : tr('开始批量导出…', 'Start Batch Export…')}
+                  </span>
                 </button>
               </div>
             </div>

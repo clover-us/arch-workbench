@@ -2,6 +2,7 @@ import { useMemo, useState } from 'react';
 import { GripVertical, Route, UserPlus } from 'lucide-react';
 import { getViewRuleProfile } from '../../../core/engine/viewRules';
 import type { EntityKind } from '../../../core/schema/types';
+import { useI18n } from '../../../utils/i18n';
 import { isImeComposing } from '../../../utils/ime';
 import {
   useWorkspaceStore,
@@ -24,6 +25,78 @@ import {
   type LeftNavPaneProps,
 } from './navIcons';
 
+const PRESET_TITLES_EN: Record<string, string> = {
+  preset_handler: 'API Handler',
+  preset_domain: 'Domain Service',
+  preset_worker: 'Async Worker',
+  preset_repo: 'Repository',
+  preset_er_entity: 'Entity Table',
+  preset_er_junction: 'Junction Table (M:N)',
+  preset_er_log: 'Audit / Event Log Table',
+  preset_cache_string: 'String Cache Key',
+  preset_cache_hash: 'Hash Object Key',
+  preset_cache_zset: 'Sorted Set (ZSet) Key',
+  preset_cache_lock: 'Distributed Lock Key',
+  preset_event_domain: 'Domain Event',
+  preset_event_command: 'Async Command',
+  preset_event_dlq: 'Dead-Letter (DLQ) Schema',
+};
+
+const PRESET_RESPONSIBILITY_EN: Record<string, string> = {
+  preset_handler: 'HTTP / gRPC ingress validation & routing',
+  preset_domain: 'Core business rules & orchestration',
+  preset_worker: 'Message consumption & background jobs',
+  preset_repo: 'Persistence queries & transaction boundary',
+};
+
+const TEMPLATE_EN: Partial<Record<EntityKind, { title: string; description: string }>> = {
+  service: {
+    title: 'Service',
+    description:
+      'Independent business service (microservice / worker); declare endpoints and drill down into L3 internal modules.',
+  },
+  gateway: {
+    title: 'API Gateway',
+    description:
+      'Unified ingress entry point handling routing, authentication (JWT / mTLS), and rate limiting.',
+  },
+  database: {
+    title: 'PostgreSQL Database',
+    description:
+      'Relational persistence container; double-click or open its Data View for ER modeling and bidirectional SQL DDL sync.',
+  },
+  component: {
+    title: 'Internal Component',
+    description:
+      'Service-internal code module (Handler / Domain / Worker / Repository) for L3 responsibility decomposition.',
+  },
+  cache: {
+    title: 'Redis Cache',
+    description:
+      'Low-latency in-memory cache and distributed lock store; open Cache Key-Space view to model key patterns, types, and TTL.',
+  },
+  queue: {
+    title: 'Message Queue (MQ)',
+    description:
+      'Async decoupling, load leveling, and event bus; open Event view to model topic schemas, partition keys, and DLQ.',
+  },
+  table: {
+    title: 'ER Table',
+    description:
+      'Relational table schema entity for modeling column types, PK/FK constraints, and inter-table relationships.',
+  },
+  domain: {
+    title: 'Domain Boundary',
+    description:
+      'Bounded context, VPC, or K8s namespace; supports L2 domain drill-down and automatic sequence swimlanes.',
+  },
+  external: {
+    title: 'External Dependency',
+    description:
+      'Third-party payment, SMS, or SaaS system for explicit cross-org boundaries, SLA risks, and fallback policies.',
+  },
+};
+
 export function PaletteTabPane({
   query,
   isDark,
@@ -39,6 +112,7 @@ export function PaletteTabPane({
   const setSequenceParticipantPickerOpen = useWorkspaceStore(
     (s) => s.setSequenceParticipantPickerOpen,
   );
+  const { tr } = useI18n();
 
   interface PaletteDetailInfo {
     key: string;
@@ -81,36 +155,48 @@ export function PaletteTabPane({
   const presetGroups: Array<{ label: string; items: ContextualPresetItem[] }> = isServiceL3
     ? [
         {
-          label: `服务内部模块 · ${ruleProfile?.rootEntityName ?? ''}`,
+          label: tr(
+            `服务内部模块 · ${ruleProfile?.rootEntityName ?? ''}`,
+            `Service Modules · ${ruleProfile?.rootEntityName ?? ''}`,
+          ),
           items: SERVICE_COMPONENT_PRESETS.filter(matchPreset),
         },
       ]
     : isErContext
       ? [
           {
-            label: `ER 关系表原语${ruleProfile?.rootEntityName !== undefined ? ` · ${ruleProfile.rootEntityName}` : ''}`,
+            label: tr(
+              `ER 关系表原语${ruleProfile?.rootEntityName !== undefined ? ` · ${ruleProfile.rootEntityName}` : ''}`,
+              `ER Table Primitives${ruleProfile?.rootEntityName !== undefined ? ` · ${ruleProfile.rootEntityName}` : ''}`,
+            ),
             items: ER_TABLE_PRESETS.filter(matchPreset),
           },
         ]
       : isCacheContext
         ? [
             {
-              label: `Cache 键空间原语${ruleProfile?.rootEntityName !== undefined ? ` · ${ruleProfile.rootEntityName}` : ''}`,
+              label: tr(
+                `Cache 键空间原语${ruleProfile?.rootEntityName !== undefined ? ` · ${ruleProfile.rootEntityName}` : ''}`,
+                `Cache Key Primitives${ruleProfile?.rootEntityName !== undefined ? ` · ${ruleProfile.rootEntityName}` : ''}`,
+              ),
               items: CACHE_KEY_PRESETS.filter(matchPreset),
             },
           ]
         : isEventContext
           ? [
               {
-                label: `Event Topic 契约${ruleProfile?.rootEntityName !== undefined ? ` · ${ruleProfile.rootEntityName}` : ''}`,
+                label: tr(
+                  `Event Topic 契约${ruleProfile?.rootEntityName !== undefined ? ` · ${ruleProfile.rootEntityName}` : ''}`,
+                  `Event Topic Schemas${ruleProfile?.rootEntityName !== undefined ? ` · ${ruleProfile.rootEntityName}` : ''}`,
+                ),
                 items: EVENT_SCHEMA_PRESETS.filter(matchPreset),
               },
             ]
           : isLineageContext
             ? [
-                { label: '关系表 (Table)', items: ER_TABLE_PRESETS.filter(matchPreset) },
-                { label: '缓存键空间 (Cache Key)', items: CACHE_KEY_PRESETS.filter(matchPreset) },
-                { label: '事件契约 (Event Schema)', items: EVENT_SCHEMA_PRESETS.filter(matchPreset) },
+                { label: tr('关系表 (Table)', 'Tables'), items: ER_TABLE_PRESETS.filter(matchPreset) },
+                { label: tr('缓存键空间 (Cache Key)', 'Cache Keys'), items: CACHE_KEY_PRESETS.filter(matchPreset) },
+                { label: tr('事件契约 (Event Schema)', 'Event Schemas'), items: EVENT_SCHEMA_PRESETS.filter(matchPreset) },
               ]
             : [];
   const hasContextPresets = presetGroups.some((g) => g.items.length > 0);
@@ -178,38 +264,77 @@ export function PaletteTabPane({
 
   const describePreset = (preset: ContextualPresetItem): string => {
     if (preset.responsibility !== undefined) {
-      return `${preset.responsibility}，创建后自动归属当前服务内部模块。`;
+      return tr(
+        `${preset.responsibility}，创建后自动归属当前服务内部模块。`,
+        `${PRESET_RESPONSIBILITY_EN[preset.id] ?? preset.responsibility}. Automatically scoped to the current service.`,
+      );
     }
     if (preset.kind === 'table') {
       if (preset.tableKind === 'junction') {
-        return '用于解耦多对多关系的关联映射表，自动归属当前数据库并支持外键连线。';
+        return tr(
+          '用于解耦多对多关系的关联映射表，自动归属当前数据库并支持外键连线。',
+          'Junction table for M:N relationships, auto-bound to the current database with FK edge support.',
+        );
       }
       if (preset.tableKind === 'log') {
-        return '记录业务流水、状态变更或审计日志的追加型数据表，自动归属当前数据库。';
+        return tr(
+          '记录业务流水、状态变更或审计日志的追加型数据表，自动归属当前数据库。',
+          'Append-only table for business transactions, state transitions, or audit logs.',
+        );
       }
-      return '核心业务实体主表，预置主键与时间戳字段，支持在检查器或 SQL DDL 双向编辑。';
+      return tr(
+        '核心业务实体主表，预置主键与时间戳字段，支持在检查器或 SQL DDL 双向编辑。',
+        'Core entity table with preset primary key & timestamps; editable via Inspector or bidirectional SQL DDL.',
+      );
     }
     if (preset.kind === 'cache_key') {
-      const parts: string[] = [];
-      if (preset.dataStructure !== undefined) parts.push(`结构 ${preset.dataStructure.toUpperCase()}`);
-      if (preset.keyPattern !== undefined) parts.push(`Key: ${preset.keyPattern}`);
-      if (preset.ttl !== undefined) parts.push(`TTL ${preset.ttl}`);
-      return `缓存键空间原语（${parts.join(' · ')}），自动归属当前缓存容器。`;
+      const partsZh: string[] = [];
+      const partsEn: string[] = [];
+      if (preset.dataStructure !== undefined) {
+        partsZh.push(`结构 ${preset.dataStructure.toUpperCase()}`);
+        partsEn.push(`Type ${preset.dataStructure.toUpperCase()}`);
+      }
+      if (preset.keyPattern !== undefined) {
+        partsZh.push(`Key: ${preset.keyPattern}`);
+        partsEn.push(`Key: ${preset.keyPattern}`);
+      }
+      if (preset.ttl !== undefined) {
+        partsZh.push(`TTL ${preset.ttl}`);
+        partsEn.push(`TTL ${preset.ttl}`);
+      }
+      return tr(
+        `缓存键空间原语（${partsZh.join(' · ')}），自动归属当前缓存容器。`,
+        `Cache key primitive (${partsEn.join(' · ')}), auto-bound to the current cache store.`,
+      );
     }
-    const evtParts: string[] = [];
-    if (preset.topicName !== undefined) evtParts.push(`Topic: ${preset.topicName}`);
-    if (preset.format !== undefined) evtParts.push(`格式 ${preset.format.toUpperCase()}`);
-    return `事件契约原语（${evtParts.join(' · ')}），自动归属当前消息队列容器。`;
+    const evtPartsZh: string[] = [];
+    const evtPartsEn: string[] = [];
+    if (preset.topicName !== undefined) {
+      evtPartsZh.push(`Topic: ${preset.topicName}`);
+      evtPartsEn.push(`Topic: ${preset.topicName}`);
+    }
+    if (preset.format !== undefined) {
+      evtPartsZh.push(`格式 ${preset.format.toUpperCase()}`);
+      evtPartsEn.push(`Format ${preset.format.toUpperCase()}`);
+    }
+    return tr(
+      `事件契约原语（${evtPartsZh.join(' · ')}），自动归属当前消息队列容器。`,
+      `Event schema primitive (${evtPartsEn.join(' · ')}), auto-bound to the current message queue.`,
+    );
   };
 
   const toTemplateDetail = (tpl: PaletteTemplateItem): PaletteDetailInfo => {
     const tone = isDark ? tpl.toneDark : tpl.toneLight;
+    const enMeta = TEMPLATE_EN[tpl.kind];
     return {
       key: `tpl-${tpl.kind}`,
-      title: tpl.title,
+      title: tr(tpl.title, enMeta?.title ?? tpl.title),
       badge: tpl.badge,
-      description: tpl.description,
-      hint: '拖拽至画布任意位置，或单击在视口中心创建',
+      description: tr(tpl.description, enMeta?.description ?? tpl.description),
+      hint: tr(
+        '拖拽至画布任意位置，或单击在视口中心创建',
+        'Drag onto canvas or click to create at viewport center',
+      ),
       badgeBg: tone.badgeBg,
       badgeText: tone.badgeText,
     };
@@ -219,10 +344,13 @@ export function PaletteTabPane({
     const tone = isDark ? preset.toneDark : preset.toneLight;
     return {
       key: `preset-${preset.id}`,
-      title: preset.title,
+      title: tr(preset.title, PRESET_TITLES_EN[preset.id] ?? preset.title),
       badge: preset.badge,
       description: describePreset(preset),
-      hint: '拖拽至画布放置，或单击自动归属当前上下文创建',
+      hint: tr(
+        '拖拽至画布放置，或单击自动归属当前上下文创建',
+        'Drag onto canvas or click to create in current context',
+      ),
       badgeBg: tone.badgeBg,
       badgeText: tone.badgeText,
     };
@@ -235,16 +363,17 @@ export function PaletteTabPane({
     const matchedTpl = PALETTE_TEMPLATES.find((t) => t.kind === ent.kind);
     if (matchedTpl === undefined) return null;
     const tone = isDark ? matchedTpl.toneDark : matchedTpl.toneLight;
+    const enMeta = TEMPLATE_EN[matchedTpl.kind];
     return {
       key: `canvas-${ent.id}`,
-      title: matchedTpl.title,
+      title: tr(matchedTpl.title, enMeta?.title ?? matchedTpl.title),
       badge: matchedTpl.badge,
-      description: matchedTpl.description,
-      hint: `当前画布已选中：${ent.name}`,
+      description: tr(matchedTpl.description, enMeta?.description ?? matchedTpl.description),
+      hint: tr(`当前画布已选中：${ent.name}`, `Selected on canvas: ${ent.name}`),
       badgeBg: tone.badgeBg,
       badgeText: tone.badgeText,
     };
-  }, [isDark, selectedEntityId, workspace.model.entities]);
+  }, [isDark, selectedEntityId, tr, workspace.model.entities]);
 
   const activeDetail = hoveredDetail ?? focusedDetail ?? canvasSelectedDetail;
 
@@ -258,7 +387,10 @@ export function PaletteTabPane({
         {isSequenceContext ? (
           <div className={`space-y-2 rounded-xl border border-dashed p-3 text-center ${borderClass}`}>
             <div className={`text-[11px] ${mutedText}`}>
-              直接添加 / 新建参与者生命线，或切换至「业务链路」管理时序步骤
+              {tr(
+                '直接添加 / 新建参与者生命线，或切换至「业务链路」管理时序步骤',
+                'Add or create participant lifelines, or switch to Business Flows to manage sequence steps',
+              )}
             </div>
             <div className="flex flex-wrap items-center justify-center gap-1.5">
               <button
@@ -267,7 +399,7 @@ export function PaletteTabPane({
                 className="inline-flex items-center gap-1 rounded-lg bg-sky-500 px-2.5 py-1 font-mono text-[10.5px] font-semibold text-slate-950 hover:bg-sky-400"
               >
                 <UserPlus className="h-3 w-3" />
-                <span>添加 / 新建参与者</span>
+                <span>{tr('添加 / 新建参与者', 'Add / New Participant')}</span>
               </button>
               <button
                 type="button"
@@ -275,7 +407,7 @@ export function PaletteTabPane({
                 className="inline-flex items-center gap-1 rounded-lg border border-sky-500/40 bg-sky-500/15 px-2.5 py-1 font-mono text-[10.5px] text-sky-400 hover:bg-sky-500/25"
               >
                 <Route className="h-3 w-3" />
-                <span>业务链路</span>
+                <span>{tr('业务链路', 'Business Flows')}</span>
               </button>
             </div>
           </div>
@@ -305,7 +437,10 @@ export function PaletteTabPane({
                             data-testid={`palette-preset-${preset.id}`}
                             role="button"
                             tabIndex={0}
-                            aria-label={`创建 ${preset.title}`}
+                            aria-label={tr(
+                              `创建 ${preset.title}`,
+                              `Create ${PRESET_TITLES_EN[preset.id] ?? preset.title}`,
+                            )}
                             draggable
                             onMouseEnter={() => setHoveredDetail(detail)}
                             onFocus={() => setFocusedDetail(detail)}
@@ -349,7 +484,9 @@ export function PaletteTabPane({
                               >
                                 {renderPresetIcon(preset)}
                               </span>
-                              <span className="truncate text-[12px] font-medium">{preset.title}</span>
+                              <span className="truncate text-[12px] font-medium">
+                                {tr(preset.title, PRESET_TITLES_EN[preset.id] ?? preset.title)}
+                              </span>
                             </div>
                             <span
                               className={`shrink-0 rounded-md px-1.5 py-0.5 font-mono text-[10px] font-medium ${tone.badgeBg} ${tone.badgeText}`}
@@ -369,7 +506,7 @@ export function PaletteTabPane({
                 {hasContextPresets && (
                   <div className={`border-t pt-1.5 ${borderClass}`}>
                     <span className={`px-1 font-mono text-[10px] uppercase tracking-wider ${mutedText}`}>
-                      通用允许实体
+                      {tr('通用允许实体', 'Allowed General Entities')}
                     </span>
                   </div>
                 )}
@@ -410,7 +547,9 @@ export function PaletteTabPane({
                         >
                           {renderKindIcon(tpl.kind)}
                         </span>
-                        <span className="truncate text-[12px] font-medium">{tpl.title}</span>
+                        <span className="truncate text-[12px] font-medium">
+                          {tr(tpl.title, TEMPLATE_EN[tpl.kind]?.title ?? tpl.title)}
+                        </span>
                       </div>
                       <span
                         className={`shrink-0 rounded-md px-1.5 py-0.5 font-mono text-[10px] font-medium ${tone.badgeBg} ${tone.badgeText}`}
@@ -425,7 +564,7 @@ export function PaletteTabPane({
 
             {filteredTemplates.length === 0 && !hasContextPresets && (
               <div className={`py-6 text-center text-[11px] ${mutedText}`}>
-                未找到当前视图允许的实体原语
+                {tr('未找到当前视图允许的实体原语', 'No matching primitives allowed in this view')}
               </div>
             )}
           </>

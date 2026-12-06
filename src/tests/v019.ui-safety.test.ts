@@ -102,7 +102,9 @@ describe('v0.19 · 交互入口源码防线', () => {
     expect(settings).toContain("window.addEventListener('keydown', onKeyDown, true)");
     expect(settings).toContain('e.stopPropagation();');
     expect(settings).toContain('isImeComposing(e)');
-    expect(settings).toContain('parseBooleanFlag(appPreferences.showGrid');
+
+    const canvasPrefs = readSource('src/components/settings/CanvasPrefsTab.tsx');
+    expect(canvasPrefs).toContain('parseBooleanFlag(appPreferences.showGrid');
 
     const auditModal = readSource('src/components/settings/mcp/McpAuditLogModal.tsx');
     expect(auditModal).toContain("window.addEventListener('keydown', onKeyDown, true)");

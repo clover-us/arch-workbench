@@ -28,6 +28,7 @@ import { syncSqlDdlToWorkspace } from '../../core/engine/ddlSync';
 import { ID_PATTERN } from '../../core/schema/constants';
 import type { WorkspaceState } from '../../core/schema/types';
 import { useWorkspaceStore } from '../../store/useWorkspaceStore';
+import { useI18n } from '../../utils/i18n';
 import { isTauriDesktopRuntime } from '../../utils/tauriBridge';
 import { joinWorkspacePreviewPath } from '../../utils/workspacePaths';
 
@@ -74,7 +75,9 @@ function buildImportedWorkspace(
   kind: ImportSourceKind,
   projectName: string,
   rawContent: string,
+  locale: 'zh' | 'en' = 'zh',
 ): WorkspaceState {
+  const tr = (zh: string, en: string): string => (locale === 'en' ? en : zh);
   const wsId = toValidWorkspaceId(projectName);
 
   if (kind === 'compose') {
@@ -96,7 +99,7 @@ function buildImportedWorkspace(
         view_l1_system: {
           schemaVersion: '0.2',
           id: 'view_l1_system',
-          name: 'L1 系统拓扑',
+          name: tr('L1 系统拓扑', 'L1 System Topology'),
           kind: 'architecture',
           consolidateEdges: true,
           nodes: {},
@@ -105,7 +108,12 @@ function buildImportedWorkspace(
     };
     const imported = importDockerComposeToWorkspace(base, 'view_l1_system', rawContent);
     if (imported.parsedServices.length === 0) {
-      throw new Error('未解析到任何 Docker Compose 服务，请检查 services: 字段');
+      throw new Error(
+        tr(
+          '未解析到任何 Docker Compose 服务，请检查 services: 字段',
+          'No Docker Compose services parsed. Please check the services: section',
+        ),
+      );
     }
     return imported.workspace;
   }
@@ -126,7 +134,10 @@ function buildImportedWorkspace(
             id: 'db_primary',
             kind: 'database',
             name: 'Primary Database',
-            summary: '从 PostgreSQL DDL 导入的关系型数据库',
+            summary: tr(
+              '从 PostgreSQL DDL 导入的关系型数据库',
+              'Relational database imported from PostgreSQL DDL',
+            ),
             tech: ['PostgreSQL'],
             spec: { engine: 'PostgreSQL', topology: 'Primary-Replica' },
           },
@@ -138,7 +149,7 @@ function buildImportedWorkspace(
         view_l1_system: {
           schemaVersion: '0.2',
           id: 'view_l1_system',
-          name: 'L1 系统上下文',
+          name: tr('L1 系统上下文', 'L1 System Context'),
           kind: 'architecture',
           consolidateEdges: true,
           nodes: {
@@ -148,7 +159,7 @@ function buildImportedWorkspace(
         view_l3_er: {
           schemaVersion: '0.2',
           id: 'view_l3_er',
-          name: 'Primary Database · ER 模型',
+          name: tr('Primary Database · ER 模型', 'Primary Database · ER Model'),
           kind: 'er',
           rootEntityId: 'db_primary',
           consolidateEdges: false,
@@ -158,7 +169,12 @@ function buildImportedWorkspace(
     };
     const synced = syncSqlDdlToWorkspace(base, 'db_primary', 'view_l3_er', rawContent);
     if (synced.addedTables.length === 0 && synced.updatedTables.length === 0) {
-      throw new Error('未解析到任何 CREATE TABLE 语句，请检查 SQL 内容');
+      throw new Error(
+        tr(
+          '未解析到任何 CREATE TABLE 语句，请检查 SQL 内容',
+          'No CREATE TABLE statements parsed. Please check the SQL content',
+        ),
+      );
     }
     return synced.workspace;
   }
@@ -180,7 +196,10 @@ function buildImportedWorkspace(
           id: 'svc_api',
           kind: 'service',
           name: projectName,
-          summary: `从 ${format.toUpperCase()} 契约导入的服务接口清单`,
+          summary: tr(
+            `从 ${format.toUpperCase()} 契约导入的服务接口清单`,
+            `Service endpoints imported from ${format.toUpperCase()} contract`,
+          ),
           tech: [format === 'protobuf' ? 'gRPC / Protobuf' : 'OpenAPI 3.x'],
           spec: { deployKind: 'Stateless', tier: 'P1' },
           members: [],
@@ -193,7 +212,7 @@ function buildImportedWorkspace(
       view_l1_system: {
         schemaVersion: '0.2',
         id: 'view_l1_system',
-        name: 'L1 服务契约视图',
+        name: tr('L1 服务契约视图', 'L1 Service Contract View'),
         kind: 'architecture',
         consolidateEdges: true,
         nodes: {
@@ -204,7 +223,12 @@ function buildImportedWorkspace(
   };
   const imported = importApiContractToEntity(base, 'svc_api', rawContent);
   if (imported.addedMembers.length === 0 && imported.updatedMembers.length === 0) {
-    throw new Error('未在契约中解析到任何 API / RPC 接口定义');
+    throw new Error(
+      tr(
+        '未在契约中解析到任何 API / RPC 接口定义',
+        'No API / RPC endpoints parsed from the contract',
+      ),
+    );
   }
   return imported.workspace;
 }
@@ -224,6 +248,7 @@ export function HomeImportModal({ open, onClose }: HomeImportModalProps) {
   const createProjectFromImportedWorkspace = useWorkspaceStore(
     (s) => s.createProjectFromImportedWorkspace,
   );
+  const { tr, locale } = useI18n();
   const isDesktop = isTauriDesktopRuntime();
 
   const [sourceKind, setSourceKind] = useState<ImportSourceKind>('compose');
@@ -264,37 +289,46 @@ export function HomeImportModal({ open, onClose }: HomeImportModalProps) {
 
   const preview = useMemo<{ ok: boolean; summary: string }>(() => {
     if (content.trim() === '') {
-      return { ok: false, summary: '请粘贴或选择工程文件' };
+      return { ok: false, summary: tr('请粘贴或选择工程文件', 'Paste or select an engineering file') };
     }
     try {
       if (sourceKind === 'compose') {
         const services = parseDockerComposeServices(content);
         const deps = services.reduce((acc, s) => acc + s.dependencies.length, 0);
         if (services.length === 0) {
-          return { ok: false, summary: '未识别到 services 定义' };
+          return { ok: false, summary: tr('未识别到 services 定义', 'No services definition detected') };
         }
         return {
           ok: true,
-          summary: `实时解析：识别 ${services.length} 个服务/中间件 · ${deps} 条依赖关系`,
+          summary: tr(
+            `实时解析：识别 ${services.length} 个服务/中间件 · ${deps} 条依赖关系`,
+            `Live parse: ${services.length} services/middleware · ${deps} dependencies`,
+          ),
         };
       }
       if (sourceKind === 'sql') {
-        const ws = buildImportedWorkspace('sql', 'Preview', content);
+        const ws = buildImportedWorkspace('sql', 'Preview', content, locale);
         const tableCount = Object.values(ws.model.entities).filter((e) => e.kind === 'table').length;
         const fkCount = Object.values(ws.model.relations).filter((r) => r.kind === 'foreign_key').length;
         return {
           ok: true,
-          summary: `实时解析：识别 ${tableCount} 张数据表 · ${fkCount} 条外键关联`,
+          summary: tr(
+            `实时解析：识别 ${tableCount} 张数据表 · ${fkCount} 条外键关联`,
+            `Live parse: ${tableCount} tables · ${fkCount} foreign keys`,
+          ),
         };
       }
       const fmt = detectApiContractFormat(content);
       const eps = fmt === 'protobuf' ? parseProtobufEndpoints(content) : parseOpenApiEndpoints(content);
       if (eps.length === 0) {
-        return { ok: false, summary: '未识别到有效接口定义' };
+        return { ok: false, summary: tr('未识别到有效接口定义', 'No valid endpoint definitions detected') };
       }
       return {
         ok: true,
-        summary: `实时解析 (${fmt.toUpperCase()})：识别 ${eps.length} 个接口端点`,
+        summary: tr(
+          `实时解析 (${fmt.toUpperCase()})：识别 ${eps.length} 个接口端点`,
+          `Live parse (${fmt.toUpperCase()}): ${eps.length} endpoints`,
+        ),
       };
     } catch (err) {
       return {
@@ -302,7 +336,7 @@ export function HomeImportModal({ open, onClose }: HomeImportModalProps) {
         summary: err instanceof Error ? err.message : String(err),
       };
     }
-  }, [content, sourceKind]);
+  }, [content, locale, sourceKind, tr]);
 
   if (!open) return null;
 
@@ -358,14 +392,16 @@ export function HomeImportModal({ open, onClose }: HomeImportModalProps) {
     setSubmitting(true);
     try {
       const name = projectName.trim() || 'Imported Architecture';
-      const ws = buildImportedWorkspace(sourceKind, name, content);
+      const ws = buildImportedWorkspace(sourceKind, name, content, locale);
       const useDefaultWs =
         storageMode === 'local' &&
         localTargetMode === 'default_workspace' &&
         effectiveWorkspaceRoot !== '';
       const res = await createProjectFromImportedWorkspace({
         name,
-        description: preview.ok ? preview.summary.replace(/^实时解析[^：]*：/, '') : '导入生成的架构项目',
+        description: preview.ok
+          ? preview.summary.replace(/^(实时解析[^：]*：|Live parse[^:]*:\s*)/, '')
+          : tr('导入生成的架构项目', 'Imported architecture project'),
         workspace: ws,
         storageMode,
         tags: ['imported', sourceKind],
@@ -411,13 +447,15 @@ export function HomeImportModal({ open, onClose }: HomeImportModalProps) {
         <div className={`flex items-center justify-between border-b px-5 py-3.5 ${borderSubtle}`}>
           <div className="flex items-center gap-2">
             <Upload className="h-4 w-4 text-sky-400" />
-            <span className="text-sm font-semibold">导入工程资产并创建项目</span>
+            <span className="text-sm font-semibold">
+              {tr('导入工程资产并创建项目', 'Import Engineering Assets & Create Project')}
+            </span>
           </div>
           <button
             type="button"
             onClick={onClose}
             className="rounded p-1 opacity-60 hover:bg-white/[0.08] hover:opacity-100"
-            title="关闭 (Esc)"
+            title={tr('关闭 (Esc)', 'Close (Esc)')}
           >
             <X className="h-4 w-4" />
           </button>
@@ -480,7 +518,7 @@ export function HomeImportModal({ open, onClose }: HomeImportModalProps) {
                 className={`inline-flex items-center gap-1.5 rounded-lg border px-2.5 py-1 text-[11px] leading-none transition ${borderSubtle} hover:bg-white/[0.06]`}
               >
                 <Upload className="h-3 w-3 text-sky-400" />
-                <span>选择文件</span>
+                <span>{tr('选择文件', 'Choose File')}</span>
               </button>
               {sourceKind === 'api' && (
                 <button
@@ -489,7 +527,7 @@ export function HomeImportModal({ open, onClose }: HomeImportModalProps) {
                   className={`inline-flex items-center gap-1 rounded-lg border px-2 py-1 text-[11px] leading-none transition ${borderSubtle} hover:bg-white/[0.06]`}
                 >
                   <Sparkles className="h-3 w-3 text-amber-400" />
-                  <span>OpenAPI 示例</span>
+                  <span>{tr('OpenAPI 示例', 'OpenAPI Sample')}</span>
                 </button>
               )}
             </div>
@@ -498,13 +536,13 @@ export function HomeImportModal({ open, onClose }: HomeImportModalProps) {
           {/* 项目名称 */}
           <div>
             <label className={`mb-1 block text-[11px] font-medium ${mutedText}`}>
-              生成项目名称
+              {tr('生成项目名称', 'Project Name')}
             </label>
             <input
               type="text"
               value={projectName}
               onChange={(e) => setProjectName(e.target.value)}
-              placeholder="例如：Order System Architecture"
+              placeholder={tr('例如：Order System Architecture', 'e.g. Order System Architecture')}
               className={`h-9 w-full rounded-xl border px-3 text-xs outline-none ${inputSurface}`}
             />
           </div>
@@ -514,10 +552,10 @@ export function HomeImportModal({ open, onClose }: HomeImportModalProps) {
             <div className="mb-1 flex items-center justify-between">
               <label className={`text-[11px] font-medium ${mutedText}`}>
                 {sourceKind === 'compose'
-                  ? 'docker-compose.yml 内容'
+                  ? tr('docker-compose.yml 内容', 'docker-compose.yml Content')
                   : sourceKind === 'sql'
                     ? 'PostgreSQL DDL (CREATE TABLE / CREATE INDEX)'
-                    : 'OpenAPI 3.x (YAML/JSON) 或 Protobuf (.proto)'}
+                    : tr('OpenAPI 3.x (YAML/JSON) 或 Protobuf (.proto)', 'OpenAPI 3.x (YAML/JSON) or Protobuf (.proto)')}
               </label>
               <span
                 className={`inline-flex items-center gap-1 font-mono text-[10.5px] ${
@@ -555,12 +593,12 @@ export function HomeImportModal({ open, onClose }: HomeImportModalProps) {
             >
               <div className="flex items-center gap-1.5 font-semibold text-emerald-400">
                 <HardDrive className="h-3.5 w-3.5" />
-                <span>落盘到本地目录 (.arch/)</span>
+                <span>{tr('落盘到本地目录 (.arch/)', 'Save to Local Directory (.arch/)')}</span>
               </div>
               <span className={`mt-1 text-[10.5px] ${mutedText}`}>
                 {isDesktop
-                  ? '选择空白目录自动生成 .arch/ YAML 文件'
-                  : '仅桌面端可用（当前为浏览器模式）'}
+                  ? tr('选择空白目录自动生成 .arch/ YAML 文件', 'Pick an empty folder to generate .arch/ YAML files')
+                  : tr('仅桌面端可用（当前为浏览器模式）', 'Desktop only (currently in browser mode)')}
               </span>
             </button>
 
@@ -575,10 +613,10 @@ export function HomeImportModal({ open, onClose }: HomeImportModalProps) {
             >
               <div className="flex items-center gap-1.5 font-semibold text-sky-400">
                 <Boxes className="h-3.5 w-3.5" />
-                <span>保存为工作台沙盒项目</span>
+                <span>{tr('保存为工作台沙盒项目', 'Save as Workbench Sandbox')}</span>
               </div>
               <span className={`mt-1 text-[10.5px] ${mutedText}`}>
-                立即渲染架构图 / ER 图并自动本地持久化
+                {tr('立即渲染架构图 / ER 图并自动本地持久化', 'Render architecture / ER diagrams immediately with local persistence')}
               </span>
             </button>
           </div>
@@ -600,7 +638,7 @@ export function HomeImportModal({ open, onClose }: HomeImportModalProps) {
                         : `${mutedText} hover:text-slate-200`
                     }`}
                   >
-                    默认工作空间（推荐）
+                    {tr('默认工作空间（推荐）', 'Default Workspace (Recommended)')}
                   </button>
                   <button
                     type="button"
@@ -611,7 +649,7 @@ export function HomeImportModal({ open, onClose }: HomeImportModalProps) {
                         : `${mutedText} hover:text-slate-200`
                     }`}
                   >
-                    手动指定目录…
+                    {tr('手动指定目录…', 'Choose Directory…')}
                   </button>
                 </div>
                 <button
@@ -622,13 +660,13 @@ export function HomeImportModal({ open, onClose }: HomeImportModalProps) {
                   }}
                   className="text-[11px] font-medium text-sky-400 hover:underline"
                 >
-                  更改默认目录
+                  {tr('更改默认目录', 'Change Default')}
                 </button>
               </div>
               <div className={`mt-2 font-mono text-[10.5px] leading-relaxed ${mutedText}`}>
                 {localTargetMode === 'default_workspace' && effectiveWorkspaceRoot !== '' ? (
                   <span className="break-all">
-                    将自动导入至：
+                    {tr('将自动导入至：', 'Will import to: ')}
                     <span className="text-emerald-400">
                       {joinWorkspacePreviewPath(
                         effectiveWorkspaceRoot,
@@ -637,7 +675,12 @@ export function HomeImportModal({ open, onClose }: HomeImportModalProps) {
                     </span>
                   </span>
                 ) : (
-                  <span>点击下方按钮后手动选择空白目标目录。</span>
+                  <span>
+                    {tr(
+                      '点击下方按钮后手动选择空白目标目录。',
+                      'Click below to choose an empty target directory.',
+                    )}
+                  </span>
                 )}
               </div>
             </div>
@@ -657,7 +700,7 @@ export function HomeImportModal({ open, onClose }: HomeImportModalProps) {
             onClick={onClose}
             className={`rounded-xl px-3.5 py-1.5 text-xs ${mutedText} hover:bg-white/[0.06]`}
           >
-            取消
+            {tr('取消', 'Cancel')}
           </button>
           <button
             type="button"
@@ -667,12 +710,12 @@ export function HomeImportModal({ open, onClose }: HomeImportModalProps) {
           >
             <span>
               {submitting
-                ? '导入中…'
+                ? tr('导入中…', 'Importing…')
                 : storageMode === 'local'
                   ? localTargetMode === 'default_workspace' && effectiveWorkspaceRoot !== ''
-                    ? '导入至工作空间'
-                    : '选择目录并导入'
-                  : '导入并进入画布'}
+                    ? tr('导入至工作空间', 'Import to Workspace')
+                    : tr('选择目录并导入', 'Choose Folder & Import')
+                  : tr('导入并进入画布', 'Import & Open Canvas')}
             </span>
           </button>
         </div>

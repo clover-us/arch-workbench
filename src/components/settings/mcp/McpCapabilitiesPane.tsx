@@ -19,9 +19,11 @@ import {
   getToolsByToolset,
   getToolsetsByCategory,
   type McpCategoryId,
+  type McpPermissionLevel,
   type McpToolRisk,
 } from '../../../core/mcp/toolCatalog';
 import { RESOURCE_DEFINITIONS } from '../../../core/mcp/toolDefinitions';
+import { useI18n } from '../../../utils/i18n';
 
 interface McpCapabilitiesPaneProps {
   isDark: boolean;
@@ -36,7 +38,145 @@ interface McpCapabilitiesPaneProps {
   renderToggle: (checked: boolean, onToggle: () => void, label: string) => JSX.Element;
 }
 
+const RISK_LABEL_EN: Record<McpToolRisk, string> = {
+  read: 'Read',
+  write: 'Write',
+  high: 'High Risk',
+};
+
+const PERMISSION_LABEL_EN: Record<McpPermissionLevel, string> = {
+  deny: 'Denied',
+  read_only: 'Read Only',
+  safe_write: 'Safe Write',
+  full_access: 'Full Access',
+};
+
+const EN_CATEGORY_COPY: Record<McpCategoryId, { label: string; description: string }> = {
+  workspace: {
+    label: 'Workspace & Projects',
+    description: 'Discover authorized local projects, topology summary, and canvas view catalog.',
+  },
+  discovery: {
+    label: 'Model Search & Context',
+    description: 'Query entities, 1-hop upstream/downstream context, pre-change briefs, and business flows.',
+  },
+  data_models: {
+    label: 'Multi-Model Data Contracts',
+    description: 'Inspect ER schemas, Redis cache keys, MQ event contracts, and sync SQL DDL.',
+  },
+  modeling: {
+    label: 'Architecture Modeling',
+    description: 'Create, update, batch-commit, or delete semantic entities, relations, flows, and ADRs.',
+  },
+  views_layout: {
+    label: 'Views & Canvas Layout',
+    description: 'Manage view projections, deterministic auto-layout, and canvas readability lint.',
+  },
+  governance: {
+    label: 'Governance, Drift & Audit',
+    description: 'Evaluate fitness rules, detect drift, analyze blast radius, semantic Git diff, and heal workspace.',
+  },
+  export: {
+    label: 'Docs & Diagram Export',
+    description: 'Generate complete architecture RFC packages and standalone SVG / Mermaid diagrams.',
+  },
+};
+
+const EN_TOOLSET_COPY: Record<string, { label: string; description: string }> = {
+  ts_workspace_overview: {
+    label: 'Projects & Workspace Summary',
+    description: 'List visible local projects, topology counts, view catalog, and health summary.',
+  },
+  ts_entity_search: {
+    label: 'Entity & Context Search',
+    description: 'Filter entities by kind, parent domain, or keyword, and inspect 1-hop dependencies.',
+  },
+  ts_brief_and_flows: {
+    label: 'Pre-Change Brief & Flows',
+    description: 'Fetch entity contracts, blast radius, and rules in one call, plus end-to-end flows.',
+  },
+  ts_data_query: {
+    label: 'Multi-Model Data Query',
+    description: 'Read table constraints (PK/FK/UQ), Redis cache key specs, and MQ event schemas.',
+  },
+  ts_ddl_sync: {
+    label: 'Incremental SQL DDL Sync',
+    description: 'Losslessly sync PostgreSQL DDL into schemas.yaml / relations.yaml (preserving IDs).',
+  },
+  ts_entity_relation_write: {
+    label: 'Entities, Relations & Batch',
+    description: 'Create/update semantic entities & relations, or atomically commit multi-file batches.',
+  },
+  ts_flow_adr_write: {
+    label: 'Business Flows & ADRs',
+    description: 'Maintain business call flows (flows.yaml) and architecture decision records (adrs.yaml).',
+  },
+  ts_destructive_delete: {
+    label: 'Controlled Delete (High Risk)',
+    description: 'Delete entities or relations with impact pre-check, dryRun preview, and cascade guard.',
+  },
+  ts_view_lint: {
+    label: 'Canvas Readability Lint',
+    description: 'Detect overlapping cards, crossing edges, label collisions, and outlier coordinates.',
+  },
+  ts_view_layout_write: {
+    label: 'View Projection & Auto Layout',
+    description: 'Manage view projections and run deterministic layered layout using real card bounds.',
+  },
+  ts_governance_read: {
+    label: 'Rules, Impact & Semantic Diff',
+    description: 'Run contract lint, drift check, rule evaluation, blast radius, and Git semantic diff.',
+  },
+  ts_repo_scan_and_rules: {
+    label: 'Repo Scan, Staging & Rules',
+    description: 'Scan K8s/Compose/OpenAPI/Proto/DDL, review staging candidates, and manage rules.',
+  },
+  ts_workspace_heal: {
+    label: 'One-Click Workspace Heal (High Risk)',
+    description: 'Clean dangling references and fix partition mismatches; directly rewrites model & view files.',
+  },
+  ts_doc_export: {
+    label: 'RFC Docs & Diagram Export',
+    description: 'Generate architecture RFC design docs and single-view SVG / Mermaid exports.',
+  },
+};
+
+const EN_TOOL_DESC: Record<string, string> = {
+  arch_list_projects: 'List local architecture workspaces visible to MCP, with paths and effective permission levels',
+  arch_get_summary: 'Read topology overview, entity counts, views/flows catalog, rules, and lint health',
+  arch_list_views: 'Read all views with kinds, data model subtypes, drilldown roots, and projected nodes',
+  arch_query_entities: 'Search services, databases, caches, queues, tables, and members by kind, parent, or keyword',
+  arch_get_entity_context: "Read an entity's ancestor chain, children, upstream/downstream relations, and flows",
+  arch_pre_change_brief: 'Aggregate entity contracts, data constraints, blast radius, ADRs, and fitness rules in one call',
+  arch_get_flow_trace: 'Read end-to-end business flow steps, branches, loops, protocols, and notes',
+  arch_get_er_schema: 'Read table schemas, column types, constraints (PK/FK/NN/UQ/IDX), and foreign keys',
+  arch_get_data_models: 'Read relational tables, Redis cache keys, MQ event schemas, and cross-store lineage',
+  arch_sync_sql_ddl: 'Losslessly sync PostgreSQL DDL to schemas.yaml / relations.yaml',
+  arch_upsert_entity: 'Safely write model/entities.yaml or schemas.yaml with Hard Error gating',
+  arch_upsert_relation: 'Safely write model/relations.yaml, blocking dangling refs while preserving existing fields',
+  arch_apply_batch: 'Atomically commit entities, relations, flows, and ADRs in one transaction (all-or-nothing)',
+  arch_upsert_flow: 'Maintain business sequence flows in model/flows.yaml without touching view files',
+  arch_upsert_adr: 'Maintain architecture decision records and linked entities in model/adrs.yaml',
+  arch_delete_entity: 'Delete a semantic entity (supports dryRun impact preview & cascade flag)',
+  arch_delete_relation: 'Delete a semantic relation (validates flow refs, supports dryRun & cascade cleanup)',
+  arch_lint_canvas: 'Pre-render check for node overlaps, edge crossings, label collisions, and outliers',
+  arch_manage_view: 'Edit views/*.view.yaml only, enforcing view governance and node projections',
+  arch_auto_layout: 'Deterministically re-layout view coordinates using real card bounds (strict Model/View isolation)',
+  arch_validate_and_drift: 'Run Hard/Soft lint and compare against Docker Compose / OpenAPI / Protobuf',
+  arch_check_rules: 'Evaluate declarative fitness rules in .arch/rules.yaml and report violations',
+  arch_analyze_impact: 'Compute blast radius, impacted P0/P1 flows, ADRs, and risk rating for an entity change',
+  arch_get_semantic_diff: 'Compare current workspace against a Git baseline (default HEAD) for semantic changes',
+  arch_scan_repo: 'Scan K8s/Compose/OpenAPI/Proto/DDL and stage reviewable architecture candidates',
+  arch_review_candidates: 'Accept or dismiss pending candidates in .arch/staging/candidates.yaml',
+  arch_import_docker_compose: 'Losslessly import docker-compose.yml services & dependencies (reusing existing Entity.id)',
+  arch_upsert_rule: 'Edit .arch/rules.yaml only: create/update/delete fitness rules or load presets',
+  arch_heal_workspace: 'Auto-fix dangling references and partition mismatches (preview with dryRun first)',
+  arch_export_rfc: 'Export deterministic architecture RFC docs covering views, APIs, data models, flows, and ADRs',
+  arch_export_diagram: 'Deterministically export a view to Mermaid code or standalone SVG',
+};
+
 function RiskBadge({ risk }: { risk: McpToolRisk }) {
+  const { tr } = useI18n();
   const cls =
     risk === 'read'
       ? 'border-emerald-500/30 bg-emerald-500/12 text-emerald-400'
@@ -45,7 +185,7 @@ function RiskBadge({ risk }: { risk: McpToolRisk }) {
         : 'border-rose-500/35 bg-rose-500/12 text-rose-400';
   return (
     <span className={`inline-flex items-center rounded-md border px-1.5 py-0.5 text-[9.5px] font-medium ${cls}`}>
-      {formatRiskLabel(risk)}
+      {tr(formatRiskLabel(risk), RISK_LABEL_EN[risk])}
     </span>
   );
 }
@@ -62,6 +202,7 @@ export function McpCapabilitiesPane({
   onUpdatePolicy,
   renderToggle,
 }: McpCapabilitiesPaneProps) {
+  const { tr } = useI18n();
   const [search, setSearch] = useState('');
   const [viewMode, setViewMode] = useState<'category' | 'overview'>('category');
   const [onlyEnabled, setOnlyEnabled] = useState(false);
@@ -153,7 +294,8 @@ export function McpCapabilitiesPane({
       const on = isToolEnabled(tool.name, tool.toolsetId);
       if (onlyEnabled && !on) return false;
       if (query === '') return true;
-      const hay = `${tool.name} ${tool.label} ${tool.description} ${tool.categoryId}`.toLowerCase();
+      const enDesc = EN_TOOL_DESC[tool.name] ?? '';
+      const hay = `${tool.name} ${tool.label} ${tool.description} ${enDesc} ${tool.categoryId}`.toLowerCase();
       return hay.includes(query);
     });
   }, [onlyEnabled, policy.disabledTools, policy.disabledToolsets, query]);
@@ -170,10 +312,13 @@ export function McpCapabilitiesPane({
       const anyOn = tools.some((t) => isToolEnabled(t.name, ts.id));
       if (onlyEnabled && !anyOn) return false;
       if (query === '') return true;
+      const enTs = EN_TOOLSET_COPY[ts.id];
       const hay = [
         ts.label,
         ts.description,
-        ...tools.map((t) => `${t.name} ${t.label} ${t.description}`),
+        enTs?.label ?? '',
+        enTs?.description ?? '',
+        ...tools.map((t) => `${t.name} ${t.label} ${t.description} ${EN_TOOL_DESC[t.name] ?? ''}`),
       ]
         .join(' ')
         .toLowerCase();
@@ -207,7 +352,7 @@ export function McpCapabilitiesPane({
             type="text"
             value={search}
             onChange={(e) => setSearch(e.target.value)}
-            placeholder="搜索分类、能力或工具..."
+            placeholder={tr('搜索分类、能力或工具...', 'Search categories, capabilities, or tools...')}
             className={`w-full rounded-xl border py-1.5 pl-8 pr-3 text-xs outline-none ${borderClass} ${
               isDark
                 ? 'bg-[#090910] text-slate-100 placeholder:text-slate-500 focus:border-violet-500/60'
@@ -224,7 +369,7 @@ export function McpCapabilitiesPane({
               viewMode === 'category' ? segActive : segIdle
             }`}
           >
-            分类管理
+            {tr('分类管理', 'By Category')}
           </button>
           <button
             type="button"
@@ -233,7 +378,7 @@ export function McpCapabilitiesPane({
               viewMode === 'overview' ? segActive : segIdle
             }`}
           >
-            全局总览
+            {tr('全局总览', 'All Tools')}
           </button>
         </div>
 
@@ -244,7 +389,7 @@ export function McpCapabilitiesPane({
             onChange={(e) => setOnlyEnabled(e.target.checked)}
             className="accent-violet-500"
           />
-          <span>仅显示已开启</span>
+          <span>{tr('仅显示已开启', 'Enabled only')}</span>
         </label>
       </div>
 
@@ -252,11 +397,17 @@ export function McpCapabilitiesPane({
       {viewMode === 'overview' ? (
         <div className="space-y-2">
           <div className={`text-[11px] ${mutedText}`}>
-            共匹配 {overviewTools.length} / {MCP_TOOLS_META.length} 个 MCP 工具（当前全局默认权限：
+            {tr(
+              `共匹配 ${overviewTools.length} / ${MCP_TOOLS_META.length} 个 MCP 工具（当前全局默认权限：`,
+              `Showing ${overviewTools.length} / ${MCP_TOOLS_META.length} MCP tools (global default permission: `,
+            )}
             <strong className="font-medium text-sky-400">
-              {formatPermissionLabel(policy.globalPermission)}
+              {tr(
+                formatPermissionLabel(policy.globalPermission),
+                PERMISSION_LABEL_EN[policy.globalPermission],
+              )}
             </strong>
-            ）
+            {tr('）', ')')}
           </div>
           <div className="grid grid-cols-1 gap-2 sm:grid-cols-2">
             {overviewTools.map((tool) => {
@@ -280,12 +431,12 @@ export function McpCapabilitiesPane({
                       <RiskBadge risk={tool.risk} />
                       {blockedByGlobal && on && (
                         <span className="rounded bg-amber-500/15 px-1.5 py-0.5 text-[9.5px] text-amber-400">
-                          受全局权限限制
+                          {tr('受全局权限限制', 'Restricted by global permission')}
                         </span>
                       )}
                     </div>
                     <div className={`mt-1 text-[10.5px] leading-snug ${mutedText}`}>
-                      {tool.description}
+                      {tr(tool.description, EN_TOOL_DESC[tool.name] ?? tool.description)}
                     </div>
                   </div>
                   {renderToggle(on, () => toggleSingleTool(tool.name, tool.toolsetId), tool.name)}
@@ -301,7 +452,7 @@ export function McpCapabilitiesPane({
           <div className={`flex w-full shrink-0 flex-col justify-between rounded-2xl border p-2.5 sm:w-44 ${cardBg}`}>
             <div>
               <div className={`mb-1.5 flex items-center justify-between px-2 text-[10.5px] font-semibold ${mutedText}`}>
-                <span>内置能力</span>
+                <span>{tr('内置能力', 'Built-in')}</span>
                 <span className="font-mono">{MCP_CATEGORIES.length}</span>
               </div>
               <div className="space-y-0.5">
@@ -321,7 +472,7 @@ export function McpCapabilitiesPane({
                           : `${mutedText} ${isDark ? 'hover:bg-white/[0.04] hover:text-slate-200' : 'hover:bg-white/70 hover:text-slate-900'}`
                       }`}
                     >
-                      <span className="truncate">{cat.label}</span>
+                      <span className="truncate">{tr(cat.label, EN_CATEGORY_COPY[cat.id].label)}</span>
                       <span className="ml-1.5 shrink-0 font-mono text-[10px] opacity-70">
                         {tsCount}
                       </span>
@@ -344,7 +495,7 @@ export function McpCapabilitiesPane({
                 }`}
               >
                 <SlidersHorizontal className="h-3.5 w-3.5 shrink-0" />
-                <span>高级配置</span>
+                <span>{tr('高级配置', 'Advanced')}</span>
               </button>
             </div>
           </div>
@@ -354,18 +505,29 @@ export function McpCapabilitiesPane({
             {selectedNav === 'advanced' ? (
               <div className="space-y-3">
                 <div>
-                  <div className="text-sm font-semibold">高级能力与协议配置</div>
+                  <div className="text-sm font-semibold">{tr('高级能力与协议配置', 'Advanced Capabilities & Protocol')}</div>
                   <div className={`mt-0.5 text-[11px] ${mutedText}`}>
-                    控制 MCP Prompts 原语、只读资源 URI 开放范围与写入安全引导。
+                    {tr(
+                      '控制 MCP Prompts 原语、只读资源 URI 开放范围与写入安全引导。',
+                      'Control MCP Prompts, read-only resource URIs, and write safety guidance.',
+                    )}
                   </div>
                 </div>
 
                 <div className={`divide-y rounded-2xl border ${subCardBg} ${isDark ? 'divide-white/[0.06]' : 'divide-slate-200/80'}`}>
                   <div className="flex items-center justify-between gap-4 p-3.5">
                     <div>
-                      <div className="font-semibold">开放内置 MCP Prompts（{MCP_PROMPTS_DEFINITIONS.length} 个）</div>
+                      <div className="font-semibold">
+                        {tr(
+                          `开放内置 MCP Prompts（${MCP_PROMPTS_DEFINITIONS.length} 个）`,
+                          `Enable Built-in MCP Prompts (${MCP_PROMPTS_DEFINITIONS.length})`,
+                        )}
+                      </div>
                       <div className={`mt-0.5 text-[11px] ${mutedText}`}>
-                        暴露变更前审查、漂移巡检、起草 ADR 与 ER 变更引导模板
+                        {tr(
+                          '暴露变更前审查、漂移巡检、起草 ADR 与 ER 变更引导模板',
+                          'Expose pre-change review, drift audit, ADR drafting, and ER change templates',
+                        )}
                       </div>
                     </div>
                     {renderToggle(
@@ -378,15 +540,23 @@ export function McpCapabilitiesPane({
                             promptsEnabled: !prev.runtime.promptsEnabled,
                           },
                         })),
-                      '开放 MCP Prompts',
+                      tr('开放 MCP Prompts', 'Enable MCP Prompts'),
                     )}
                   </div>
 
                   <div className="flex items-center justify-between gap-4 p-3.5">
                     <div>
-                      <div className="font-semibold">开放 arch:// 只读资源 URI（{RESOURCE_DEFINITIONS.length}+）</div>
+                      <div className="font-semibold">
+                        {tr(
+                          `开放 arch:// 只读资源 URI（${RESOURCE_DEFINITIONS.length}+）`,
+                          `Enable arch:// Read-Only Resource URIs (${RESOURCE_DEFINITIONS.length}+)`,
+                        )}
+                      </div>
                       <div className={`mt-0.5 text-[11px] ${mutedText}`}>
-                        允许 AI 通过 resources/read 直接拉取模型、规则、Overlay 与视图 YAML
+                        {tr(
+                          '允许 AI 通过 resources/read 直接拉取模型、规则、Overlay 与视图 YAML',
+                          'Allow AI agents to read model, rules, overlays, and view YAML via resources/read',
+                        )}
                       </div>
                     </div>
                     {renderToggle(
@@ -399,15 +569,20 @@ export function McpCapabilitiesPane({
                             resourcesEnabled: !prev.runtime.resourcesEnabled,
                           },
                         })),
-                      '开放 arch:// 资源',
+                      tr('开放 arch:// 资源', 'Enable arch:// resources'),
                     )}
                   </div>
 
                   <div className="flex items-center justify-between gap-4 p-3.5">
                     <div>
-                      <div className="font-semibold">写工具描述追加 dryRun 预览建议</div>
+                      <div className="font-semibold">
+                        {tr('写工具描述追加 dryRun 预览建议', 'Hint dryRun Preview on Write Tools')}
+                      </div>
                       <div className={`mt-0.5 text-[11px] ${mutedText}`}>
-                        在支持 dryRun 的工具定义中主动提示 AI 先执行 Diff 预览再落盘
+                        {tr(
+                          '在支持 dryRun 的工具定义中主动提示 AI 先执行 Diff 预览再落盘',
+                          'Suggest previewing diffs via dryRun before committing changes in tool descriptions',
+                        )}
                       </div>
                     </div>
                     {renderToggle(
@@ -420,15 +595,20 @@ export function McpCapabilitiesPane({
                             preferDryRunHint: !prev.runtime.preferDryRunHint,
                           },
                         })),
-                      '提示优先 dryRun 预览',
+                      tr('提示优先 dryRun 预览', 'Hint dryRun preview first'),
                     )}
                   </div>
 
                   <div className="flex items-center justify-between gap-4 p-3.5">
                     <div>
-                      <div className="font-semibold">自动遮蔽 PII 敏感字段默认值</div>
+                      <div className="font-semibold">
+                        {tr('自动遮蔽 PII 敏感字段默认值', 'Auto-Mask Sensitive (PII) Field Defaults')}
+                      </div>
                       <div className={`mt-0.5 text-[11px] ${mutedText}`}>
-                        将标有 sensitive: true 的字段默认值替换为 [REDACTED_PII]
+                        {tr(
+                          '将标有 sensitive: true 的字段默认值替换为 [REDACTED_PII]',
+                          'Replace default values of fields marked sensitive: true with [REDACTED_PII]',
+                        )}
                       </div>
                     </div>
                     {renderToggle(
@@ -441,7 +621,7 @@ export function McpCapabilitiesPane({
                             maskSensitiveFields: !prev.runtime.maskSensitiveFields,
                           },
                         })),
-                      '遮蔽 PII 默认值',
+                      tr('遮蔽 PII 默认值', 'Mask PII defaults'),
                     )}
                   </div>
                 </div>
@@ -451,13 +631,17 @@ export function McpCapabilitiesPane({
               activeCategoryStats !== null && (
                 <>
                   <div>
-                    <div className="text-sm font-semibold">{activeCategory.label}</div>
+                    <div className="text-sm font-semibold">
+                      {tr(activeCategory.label, EN_CATEGORY_COPY[activeCategory.id].label)}
+                    </div>
                     <div className={`mt-0.5 text-[11px] ${mutedText}`}>
-                      {activeCategory.description}
+                      {tr(activeCategory.description, EN_CATEGORY_COPY[activeCategory.id].description)}
                     </div>
                     <div className={`mt-1.5 font-mono text-[10.5px] ${mutedText}`}>
-                      {activeCategoryStats.toolsetCount} 个工具集 · {activeCategoryStats.toolCount} 个工具 · 已开启{' '}
-                      {activeCategoryStats.enabledCount} 个
+                      {tr(
+                        `${activeCategoryStats.toolsetCount} 个工具集 · ${activeCategoryStats.toolCount} 个工具 · 已开启 ${activeCategoryStats.enabledCount} 个`,
+                        `${activeCategoryStats.toolsetCount} toolsets · ${activeCategoryStats.toolCount} tools · ${activeCategoryStats.enabledCount} enabled`,
+                      )}
                     </div>
                     <div className="mt-2.5 flex items-center gap-2">
                       <button
@@ -467,7 +651,7 @@ export function McpCapabilitiesPane({
                           isDark ? 'hover:bg-white/[0.06]' : 'hover:bg-white'
                         }`}
                       >
-                        本分类全部开启
+                        {tr('本分类全部开启', 'Enable All in Category')}
                       </button>
                       <button
                         type="button"
@@ -476,7 +660,7 @@ export function McpCapabilitiesPane({
                           isDark ? 'hover:bg-white/[0.06]' : 'hover:bg-white'
                         }`}
                       >
-                        本分类全部关闭
+                        {tr('本分类全部关闭', 'Disable All in Category')}
                       </button>
                     </div>
                   </div>
@@ -484,7 +668,7 @@ export function McpCapabilitiesPane({
                   <div className="space-y-2.5">
                     {activeToolsets.length === 0 ? (
                       <div className={`rounded-xl border p-6 text-center text-[11px] ${borderClass} ${mutedText}`}>
-                        当前筛选条件下无匹配工具集
+                        {tr('当前筛选条件下无匹配工具集', 'No matching toolsets for current filter')}
                       </div>
                     ) : (
                       activeToolsets.map((ts) => {
@@ -497,21 +681,31 @@ export function McpCapabilitiesPane({
                             isToolEnabled(t.name, ts.id) &&
                             !isRiskAllowedByPermission(t.risk, policy.globalPermission),
                         );
+                        const tsEn = EN_TOOLSET_COPY[ts.id];
+                        const tsLabel = tr(ts.label, tsEn?.label ?? ts.label);
+                        const tsDesc = tr(ts.description, tsEn?.description ?? ts.description);
+                        const globalPermText = tr(
+                          formatPermissionLabel(policy.globalPermission),
+                          PERMISSION_LABEL_EN[policy.globalPermission],
+                        );
                         return (
                           <div key={ts.id} className={`rounded-2xl border p-3.5 ${subCardBg}`}>
                             <div className="flex items-start justify-between gap-3">
                               <div className="min-w-0 flex-1">
                                 <div className="flex flex-wrap items-center gap-2">
-                                  <span className="font-semibold">{ts.label}</span>
+                                  <span className="font-semibold">{tsLabel}</span>
                                   <span className={`font-mono text-[10.5px] ${mutedText}`}>
-                                    已开启 {enabledTools.length}/{tools.length}
+                                    {tr(
+                                      `已开启 ${enabledTools.length}/${tools.length}`,
+                                      `Enabled ${enabledTools.length}/${tools.length}`,
+                                    )}
                                   </span>
                                   {ts.risks.map((r) => (
                                     <RiskBadge key={r} risk={r} />
                                   ))}
                                 </div>
                                 <div className={`mt-1 text-[11px] ${mutedText}`}>
-                                  {ts.description}
+                                  {tsDesc}
                                 </div>
                                 <div className="mt-2 flex flex-wrap items-center gap-3">
                                   <button
@@ -530,17 +724,22 @@ export function McpCapabilitiesPane({
                                       <ChevronRight className="h-3 w-3" />
                                     )}
                                     <span>
-                                      {expanded ? '收起工具明细' : `展开 ${tools.length} 个工具`}
+                                      {expanded
+                                        ? tr('收起工具明细', 'Hide tools')
+                                        : tr(`展开 ${tools.length} 个工具`, `Show ${tools.length} tools`)}
                                     </span>
                                   </button>
                                   {anyRestrictedByGlobal && (
                                     <span className="text-[10.5px] text-amber-400">
-                                      当前全局权限为「{formatPermissionLabel(policy.globalPermission)}」，部分写入/高危工具需在权限管理中放行
+                                      {tr(
+                                        `当前全局权限为「${globalPermText}」，部分写入/高危工具需在权限管理中放行`,
+                                        `Global permission is "${globalPermText}"; some write/high-risk tools require elevating permissions`,
+                                      )}
                                     </span>
                                   )}
                                 </div>
                               </div>
-                              {renderToggle(allOn, () => toggleToolset(ts.id), ts.label)}
+                              {renderToggle(allOn, () => toggleToolset(ts.id), tsLabel)}
                             </div>
 
                             {expanded && (
@@ -575,7 +774,7 @@ export function McpCapabilitiesPane({
                                           )}
                                         </div>
                                         <div className={`mt-0.5 text-[10.5px] ${mutedText}`}>
-                                          {tool.description}
+                                          {tr(tool.description, EN_TOOL_DESC[tool.name] ?? tool.description)}
                                         </div>
                                       </div>
                                       {renderToggle(

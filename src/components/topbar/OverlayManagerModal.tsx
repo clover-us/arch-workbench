@@ -66,7 +66,7 @@ function OverlayManagerDialog() {
   const setActiveEnvOverlay = useWorkspaceStore((s) => s.setActiveEnvOverlay);
   const upsertEnvironmentOverlay = useWorkspaceStore((s) => s.upsertEnvironmentOverlay);
   const deleteEnvironmentOverlay = useWorkspaceStore((s) => s.deleteEnvironmentOverlay);
-  const { t } = useI18n();
+  const { t, tr } = useI18n();
 
   const overlays = useMemo(
     () =>
@@ -88,7 +88,9 @@ function OverlayManagerDialog() {
     initialSelected?.id ?? '__new__',
   );
   const [id, setId] = useState(initialSelected?.id ?? 'prod');
-  const [name, setName] = useState(initialSelected?.name ?? '生产环境 (Prod)');
+  const [name, setName] = useState(
+    initialSelected?.name ?? tr('生产环境 (Prod)', 'Production (Prod)'),
+  );
   const [description, setDescription] = useState(initialSelected?.description ?? '');
   const [drafts, setDrafts] = useState<OverrideDraft[]>(() => toDrafts(initialSelected));
   const [pickEntityId, setPickEntityId] = useState<string>(allEntities[0]?.id ?? '');
@@ -120,10 +122,10 @@ function OverlayManagerDialog() {
       setId(suggestedId);
       setName(
         suggestedId === 'prod'
-          ? '生产环境 (Prod)'
+          ? tr('生产环境 (Prod)', 'Production (Prod)')
           : suggestedId === 'staging'
-            ? '预发环境 (Staging)'
-            : `自定义环境 ${overlays.length + 1}`,
+            ? tr('预发环境 (Staging)', 'Staging')
+            : tr(`自定义环境 ${overlays.length + 1}`, `Custom Env ${overlays.length + 1}`),
       );
       setDescription('');
       setDrafts([]);
@@ -151,12 +153,18 @@ function OverlayManagerDialog() {
     if (!ID_PATTERN.test(cleanId)) {
       setNotice({
         ok: false,
-        text: '叠加层 ID 需为 snake_case（2–64 位小写字母/数字/下划线，如 prod、staging、dr_cn）。',
+        text: tr(
+          '叠加层 ID 需为 snake_case（2–64 位小写字母/数字/下划线，如 prod、staging、dr_cn）。',
+          'Overlay ID must be snake_case (2–64 lowercase letters, digits, or underscores, e.g. prod, staging, dr_cn).',
+        ),
       });
       return;
     }
     if (name.trim() === '') {
-      setNotice({ ok: false, text: '请填写叠加层显示名称。' });
+      setNotice({
+        ok: false,
+        text: tr('请填写叠加层显示名称。', 'Please enter an overlay display name.'),
+      });
       return;
     }
 
@@ -188,7 +196,10 @@ function OverlayManagerDialog() {
     setSelectedId(cleanId);
     setNotice({
       ok: true,
-      text: `已保存环境叠加层「${nextOverlay.name}」至 model/overlays/${cleanId}.yaml。`,
+      text: tr(
+        `已保存环境叠加层「${nextOverlay.name}」至 model/overlays/${cleanId}.yaml。`,
+        `Saved environment overlay "${nextOverlay.name}" to model/overlays/${cleanId}.yaml.`,
+      ),
     });
   };
 
@@ -197,7 +208,13 @@ function OverlayManagerDialog() {
     deleteEnvironmentOverlay(selectedId);
     const remaining = overlays.filter((o) => o.id !== selectedId);
     loadIntoForm(remaining[0] ?? null);
-    setNotice({ ok: true, text: `已删除环境叠加层 ${selectedId}（可按 Ctrl+Z 撤销）。` });
+    setNotice({
+      ok: true,
+      text: tr(
+        `已删除环境叠加层 ${selectedId}（可按 Ctrl+Z 撤销）。`,
+        `Deleted environment overlay ${selectedId} (press Ctrl+Z to undo).`,
+      ),
+    });
   };
 
   const isDark = theme === 'dark';
@@ -229,7 +246,7 @@ function OverlayManagerDialog() {
           <div className="mb-3 flex items-center justify-between px-1">
             <span className="inline-flex items-center gap-1.5 text-xs font-semibold">
               <Layers className="h-3.5 w-3.5 text-violet-400" />
-              <span>环境叠加层</span>
+              <span>{tr('环境叠加层', 'Overlays')}</span>
             </span>
             <button
               type="button"
@@ -238,14 +255,17 @@ function OverlayManagerDialog() {
               className="inline-flex items-center gap-0.5 rounded-lg border border-violet-500/40 bg-violet-500/15 px-2 py-0.5 text-[10.5px] font-medium text-violet-300 hover:bg-violet-500/25"
             >
               <Plus className="h-3 w-3" />
-              <span>新建</span>
+              <span>{tr('新建', 'New')}</span>
             </button>
           </div>
 
           <div className="scroll-stable flex-1 space-y-1 overflow-y-auto text-xs">
             {overlays.length === 0 ? (
               <div className={`rounded-xl border border-dashed p-3 text-center text-[11px] ${borderClass} ${mutedText}`}>
-                暂无叠加层，填写右侧表单即可创建 prod / staging 覆写
+                {tr(
+                  '暂无叠加层，填写右侧表单即可创建 prod / staging 覆写',
+                  'No overlays yet. Fill out the form to create prod / staging overrides.',
+                )}
               </div>
             ) : (
               overlays.map((ov) => {
@@ -268,12 +288,16 @@ function OverlayManagerDialog() {
                       <span className="truncate font-medium">{ov.name}</span>
                       {previewing && (
                         <span className="rounded bg-emerald-500/15 px-1 py-0.5 text-[9px] text-emerald-400">
-                          预览中
+                          {tr('预览中', 'Preview')}
                         </span>
                       )}
                     </div>
                     <span className="mt-0.5 font-mono text-[10px] opacity-70">
-                      {ov.id} · {Object.keys(ov.entityOverrides).length} 覆写
+                      {ov.id} ·{' '}
+                      {tr(
+                        `${Object.keys(ov.entityOverrides).length} 覆写`,
+                        `${Object.keys(ov.entityOverrides).length} overrides`,
+                      )}
                     </span>
                   </button>
                 );
@@ -288,13 +312,17 @@ function OverlayManagerDialog() {
             <div>
               <h2 className="text-sm font-semibold">{t('overlays.title')}</h2>
               <p className={`mt-0.5 text-[11px] ${mutedText}`}>
-                为不同部署环境声明副本数、技术栈或 Spec 差异（严守 Model/View 隔离，绝不改动基础实体与视图坐标）。
+                {tr(
+                  '为不同部署环境声明副本数、技术栈或 Spec 差异（严守 Model/View 隔离，绝不改动基础实体与视图坐标）。',
+                  'Declare replicas, tech stack, or spec overrides per environment (preserves Model/View isolation without touching base entities or coordinates).',
+                )}
               </p>
             </div>
             <button
               type="button"
               onClick={closeOverlayManager}
               className="rounded-lg p-1 opacity-60 hover:opacity-100"
+              title={tr('关闭 (Esc)', 'Close (Esc)')}
             >
               <X className="h-4 w-4" />
             </button>
@@ -304,7 +332,7 @@ function OverlayManagerDialog() {
             <div className="grid grid-cols-1 gap-3 sm:grid-cols-3">
               <div>
                 <label className={`mb-1 block text-[11px] font-medium ${mutedText}`}>
-                  环境 ID（文件名）
+                  {tr('环境 ID（文件名）', 'Overlay ID (filename)')}
                 </label>
                 <input
                   type="text"
@@ -317,25 +345,25 @@ function OverlayManagerDialog() {
               </div>
               <div>
                 <label className={`mb-1 block text-[11px] font-medium ${mutedText}`}>
-                  环境名称
+                  {tr('环境名称', 'Display Name')}
                 </label>
                 <input
                   type="text"
                   value={name}
                   onChange={(e) => setName(e.target.value)}
-                  placeholder="生产环境 (Prod)"
+                  placeholder={tr('生产环境 (Prod)', 'Production (Prod)')}
                   className={inputClass}
                 />
               </div>
               <div>
                 <label className={`mb-1 block text-[11px] font-medium ${mutedText}`}>
-                  环境说明（可选）
+                  {tr('环境说明（可选）', 'Description (optional)')}
                 </label>
                 <input
                   type="text"
                   value={description}
                   onChange={(e) => setDescription(e.target.value)}
-                  placeholder="多可用区高可用部署"
+                  placeholder={tr('多可用区高可用部署', 'Multi-AZ high availability deployment')}
                   className={inputClass}
                 />
               </div>
@@ -344,7 +372,9 @@ function OverlayManagerDialog() {
             {/* 添加实体覆写条 */}
             <div className={`rounded-2xl border p-3.5 ${borderClass}`}>
               <div className="mb-2.5 flex flex-wrap items-center justify-between gap-2">
-                <span className="font-semibold">实体差异覆写 ({drafts.length})</span>
+                <span className="font-semibold">
+                  {tr(`实体差异覆写 (${drafts.length})`, `Entity Overrides (${drafts.length})`)}
+                </span>
                 <div className="flex items-center gap-1.5">
                   <select
                     value={availableToAdd.some((e) => e.id === pickEntityId) ? pickEntityId : (availableToAdd[0]?.id ?? '')}
@@ -384,14 +414,17 @@ function OverlayManagerDialog() {
                     className="inline-flex items-center gap-1 rounded-lg border border-sky-500/40 bg-sky-500/15 px-2.5 py-1 text-[11px] font-medium text-sky-400 hover:bg-sky-500/25 disabled:opacity-40"
                   >
                     <Plus className="h-3 w-3" />
-                    <span>添加实体覆写</span>
+                    <span>{tr('添加实体覆写', 'Add Override')}</span>
                   </button>
                 </div>
               </div>
 
               {drafts.length === 0 ? (
                 <div className={`py-6 text-center text-[11px] ${mutedText}`}>
-                  尚未添加实体覆写。选择上方实体即可覆盖其副本数、技术栈或 Spec 属性。
+                  {tr(
+                    '尚未添加实体覆写。选择上方实体即可覆盖其副本数、技术栈或 Spec 属性。',
+                    'No entity overrides yet. Pick an entity above to override its replicas, tech stack, or spec.',
+                  )}
                 </div>
               ) : (
                 <div className="space-y-3">
@@ -421,13 +454,13 @@ function OverlayManagerDialog() {
                                 }
                                 className="accent-rose-500"
                               />
-                              <span className={mutedText}>此环境停用</span>
+                              <span className={mutedText}>{tr('此环境停用', 'Disabled in env')}</span>
                             </label>
                             <button
                               type="button"
                               onClick={() => removeDraft(d.entityId)}
                               className="rounded p-1 text-rose-400 opacity-70 hover:opacity-100"
-                              title="移除该实体覆写"
+                              title={tr('移除该实体覆写', 'Remove entity override')}
                             >
                               <Trash2 className="h-3.5 w-3.5" />
                             </button>
@@ -437,7 +470,7 @@ function OverlayManagerDialog() {
                         <div className="grid grid-cols-1 gap-2 sm:grid-cols-3">
                           <div>
                             <label className={`mb-0.5 block text-[10px] ${mutedText}`}>
-                              副本数 (replicas)
+                              {tr('副本数 (replicas)', 'Replicas')}
                             </label>
                             <input
                               type="number"
@@ -446,13 +479,13 @@ function OverlayManagerDialog() {
                               onChange={(e) =>
                                 updateDraft(d.entityId, { replicas: e.target.value })
                               }
-                              placeholder="例如 6"
+                              placeholder={tr('例如 6', 'e.g. 6')}
                               className={`${inputClass} font-mono`}
                             />
                           </div>
                           <div className="sm:col-span-2">
                             <label className={`mb-0.5 block text-[10px] ${mutedText}`}>
-                              技术栈覆写 (tech，逗号分隔)
+                              {tr('技术栈覆写 (tech，逗号分隔)', 'Tech Stack Override (comma-separated)')}
                             </label>
                             <input
                               type="text"
@@ -460,7 +493,7 @@ function OverlayManagerDialog() {
                               onChange={(e) =>
                                 updateDraft(d.entityId, { techCsv: e.target.value })
                               }
-                              placeholder="例如 PostgreSQL 16, Multi-AZ"
+                              placeholder={tr('例如 PostgreSQL 16, Multi-AZ', 'e.g. PostgreSQL 16, Multi-AZ')}
                               className={inputClass}
                             />
                           </div>
@@ -469,7 +502,7 @@ function OverlayManagerDialog() {
                         <div className="grid grid-cols-1 gap-2 sm:grid-cols-2">
                           <div>
                             <label className={`mb-0.5 block text-[10px] ${mutedText}`}>
-                              简介覆写 (summary，可选)
+                              {tr('简介覆写 (summary，可选)', 'Summary Override (optional)')}
                             </label>
                             <input
                               type="text"
@@ -477,13 +510,13 @@ function OverlayManagerDialog() {
                               onChange={(e) =>
                                 updateDraft(d.entityId, { summary: e.target.value })
                               }
-                              placeholder="留空继承基础模型简介"
+                              placeholder={tr('留空继承基础模型简介', 'Leave blank to inherit base summary')}
                               className={inputClass}
                             />
                           </div>
                           <div>
                             <label className={`mb-0.5 block text-[10px] ${mutedText}`}>
-                              Spec 键值覆写（每行 key: value）
+                              {tr('Spec 键值覆写（每行 key: value）', 'Spec Key-Value Overrides (one key: value per line)')}
                             </label>
                             <textarea
                               rows={2}
@@ -529,7 +562,9 @@ function OverlayManagerDialog() {
                   >
                     <Eye className="h-3.5 w-3.5" />
                     <span>
-                      {activeEnvOverlayId === selectedId ? '退出环境预览' : '在画布预览此环境'}
+                      {activeEnvOverlayId === selectedId
+                        ? tr('退出环境预览', 'Exit Preview')
+                        : tr('在画布预览此环境', 'Preview on Canvas')}
                     </span>
                   </button>
                   <button
@@ -538,7 +573,7 @@ function OverlayManagerDialog() {
                     className="inline-flex items-center gap-1 rounded-xl border border-rose-500/35 bg-rose-500/10 px-3 py-1.5 text-[11px] font-medium text-rose-400 hover:bg-rose-500/20"
                   >
                     <Trash2 className="h-3.5 w-3.5" />
-                    <span>删除叠加层</span>
+                    <span>{tr('删除叠加层', 'Delete Overlay')}</span>
                   </button>
                 </>
               )}
@@ -550,7 +585,7 @@ function OverlayManagerDialog() {
                 onClick={closeOverlayManager}
                 className={`rounded-xl border px-3.5 py-1.5 text-xs font-medium ${borderClass} ${mutedText}`}
               >
-                关闭
+                {tr('关闭', 'Close')}
               </button>
               <button
                 type="button"

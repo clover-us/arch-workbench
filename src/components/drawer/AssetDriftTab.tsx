@@ -24,15 +24,16 @@ import {
 import { SAMPLE_K8S_MANIFEST } from '../../core/engine/k8sImport';
 import type { AssetSourceKind, CandidateConfidence } from '../../core/engine/staging';
 import { useWorkspaceStore } from '../../store/useWorkspaceStore';
+import { useI18n } from '../../utils/i18n';
 import { isTauriDesktopRuntime } from '../../utils/tauriBridge';
 
 type AssetSubMode = 'compose' | 'k8s' | 'api';
 type RightPaneTab = 'drift' | 'staging';
 
-const CONFIDENCE_STYLE: Record<CandidateConfidence, { label: string; badge: string }> = {
-  high: { label: '高置信', badge: 'bg-emerald-500/15 text-emerald-400 border-emerald-500/30' },
-  medium: { label: '中置信', badge: 'bg-amber-500/15 text-amber-400 border-amber-500/30' },
-  low: { label: '待核实', badge: 'bg-slate-500/15 text-slate-400 border-slate-500/30' },
+const CONFIDENCE_STYLE: Record<CandidateConfidence, { label: string; labelEn: string; badge: string }> = {
+  high: { label: '高置信', labelEn: 'High', badge: 'bg-emerald-500/15 text-emerald-400 border-emerald-500/30' },
+  medium: { label: '中置信', labelEn: 'Medium', badge: 'bg-amber-500/15 text-amber-400 border-amber-500/30' },
+  low: { label: '待核实', labelEn: 'Verify', badge: 'bg-slate-500/15 text-slate-400 border-slate-500/30' },
 };
 
 export function AssetDriftTab() {
@@ -53,6 +54,7 @@ export function AssetDriftTab() {
   const autoLayoutActiveView = useWorkspaceStore((s) => s.autoLayoutActiveView);
   const focusEntityInWorkspace = useWorkspaceStore((s) => s.focusEntityInWorkspace);
   const openMcpConfig = useWorkspaceStore((s) => s.openMcpConfig);
+  const { tr } = useI18n();
 
   const archViews = useMemo(
     () => Object.values(workspace.views).filter((v) => v.kind === 'architecture'),
@@ -149,7 +151,10 @@ export function AssetDriftTab() {
       setRightTab('staging');
       setBanner({
         type: 'ok',
-        text: `候选扫描完成（不修改正式 model/）：生成 ${res.summary.pendingCount} 条待审候选（高置信 ${res.summary.highConfidenceCount} · 中置信 ${res.summary.mediumConfidenceCount}）。`,
+        text: tr(
+          `候选扫描完成（不修改正式 model/）：生成 ${res.summary.pendingCount} 条待审候选（高置信 ${res.summary.highConfidenceCount} · 中置信 ${res.summary.mediumConfidenceCount}）。`,
+          `Candidate scan complete (model/ untouched): ${res.summary.pendingCount} pending (${res.summary.highConfidenceCount} high · ${res.summary.mediumConfidenceCount} medium).`,
+        ),
       });
     } catch (err) {
       setBanner({
@@ -175,8 +180,14 @@ export function AssetDriftTab() {
         type: 'ok',
         text:
           report.driftCount === 0
-            ? `漂移检测完成：0 项漂移，${report.inSyncCount} 项与真实工程资产完全对齐。`
-            : `漂移检测完成：发现 ${report.driftCount} 项架构漂移（${report.inSyncCount} 项已对齐）。`,
+            ? tr(
+                `漂移检测完成：0 项漂移，${report.inSyncCount} 项与真实工程资产完全对齐。`,
+                `Drift check complete: 0 drifts, ${report.inSyncCount} items fully in sync.`,
+              )
+            : tr(
+                `漂移检测完成：发现 ${report.driftCount} 项架构漂移（${report.inSyncCount} 项已对齐）。`,
+                `Drift check complete: ${report.driftCount} drifts detected (${report.inSyncCount} in sync).`,
+              ),
       });
     } catch (err) {
       setBanner({
@@ -197,7 +208,10 @@ export function AssetDriftTab() {
         runArchitectureDriftCheck({ composeYaml: composeText });
         setBanner({
           type: 'ok',
-          text: `Compose 增量导入完成：新增 ${res.addedEntities.length} 个组件（${res.addedEntities.join(', ') || '无'}），更新 ${res.updatedEntities.length} 个组件，新增 ${res.addedRelations} 条依赖关系。`,
+          text: tr(
+            `Compose 增量导入完成：新增 ${res.addedEntities.length} 个组件（${res.addedEntities.join(', ') || '无'}），更新 ${res.updatedEntities.length} 个组件，新增 ${res.addedRelations} 条依赖关系。`,
+            `Compose import done: added ${res.addedEntities.length} entities (${res.addedEntities.join(', ') || 'none'}), updated ${res.updatedEntities.length}, added ${res.addedRelations} relations.`,
+          ),
         });
       } else {
         const res = await applyApiContractImport(targetEntityId, apiText);
@@ -206,7 +220,10 @@ export function AssetDriftTab() {
         });
         setBanner({
           type: 'ok',
-          text: `${res.format.toUpperCase()} 契约导入完成：新增 ${res.addedMembers.length} 个接口（${res.addedMembers.join(', ') || '无'}），更新 ${res.updatedMembers.length} 个接口。`,
+          text: tr(
+            `${res.format.toUpperCase()} 契约导入完成：新增 ${res.addedMembers.length} 个接口（${res.addedMembers.join(', ') || '无'}），更新 ${res.updatedMembers.length} 个接口。`,
+            `${res.format.toUpperCase()} contract import done: added ${res.addedMembers.length} endpoints (${res.addedMembers.join(', ') || 'none'}), updated ${res.updatedMembers.length}.`,
+          ),
         });
       }
     } catch (err) {
@@ -224,8 +241,14 @@ export function AssetDriftTab() {
         type: 'ok',
         text:
           decision === 'accept'
-            ? `已采纳候选 ${candidateId} 并写入正式模型。`
-            : `已忽略候选 ${candidateId}（后续重复扫描不会再次提示）。`,
+            ? tr(
+                `已采纳候选 ${candidateId} 并写入正式模型。`,
+                `Accepted candidate ${candidateId} into the semantic model.`,
+              )
+            : tr(
+                `已忽略候选 ${candidateId}（后续重复扫描不会再次提示）。`,
+                `Dismissed candidate ${candidateId} (suppressed in future scans).`,
+              ),
       });
     }
   };
@@ -239,7 +262,10 @@ export function AssetDriftTab() {
     if (res !== null) {
       setBanner({
         type: 'ok',
-        text: `已批量采纳 ${res.acceptedCount} 条高置信候选到正式模型（实体 ${res.appliedEntityIds.length}，关系 ${res.appliedRelationIds.length}）。`,
+        text: tr(
+          `已批量采纳 ${res.acceptedCount} 条高置信候选到正式模型（实体 ${res.appliedEntityIds.length}，关系 ${res.appliedRelationIds.length}）。`,
+          `Accepted ${res.acceptedCount} high-confidence candidates (${res.appliedEntityIds.length} entities, ${res.appliedRelationIds.length} relations).`,
+        ),
         suggestLayout: res.appliedEntityIds.length > 0,
       });
     }
@@ -258,8 +284,14 @@ export function AssetDriftTab() {
         type: 'ok',
         text:
           res.scannedAssetCount === 0
-            ? '整仓扫描完成：未在当前仓库发现 K8s / Compose / OpenAPI / Proto / SQL 工程资产（可在 .arch/sources.yaml 自定义路径）。'
-            : `整仓扫描完成（命中 ${res.scannedAssetCount} 份资产${kindSummary !== '' ? ` · ${kindSummary}` : ''}）：产出 ${res.summary.pendingCount} 条待审候选（高置信 ${res.summary.highConfidenceCount} · 中置信 ${res.summary.mediumConfidenceCount}）。`,
+            ? tr(
+                '整仓扫描完成：未在当前仓库发现 K8s / Compose / OpenAPI / Proto / SQL 工程资产（可在 .arch/sources.yaml 自定义路径）。',
+                'Repo scan complete: no K8s / Compose / OpenAPI / Proto / SQL assets found (configure custom paths in .arch/sources.yaml).',
+              )
+            : tr(
+                `整仓扫描完成（命中 ${res.scannedAssetCount} 份资产${kindSummary !== '' ? ` · ${kindSummary}` : ''}）：产出 ${res.summary.pendingCount} 条待审候选（高置信 ${res.summary.highConfidenceCount} · 中置信 ${res.summary.mediumConfidenceCount}）。`,
+                `Repo scan complete (${res.scannedAssetCount} assets${kindSummary !== '' ? ` · ${kindSummary}` : ''}): ${res.summary.pendingCount} pending candidates (${res.summary.highConfidenceCount} high · ${res.summary.mediumConfidenceCount} medium).`,
+              ),
       });
     } catch (err) {
       setBanner({
@@ -290,11 +322,14 @@ export function AssetDriftTab() {
         >
           <div className="flex min-w-0 items-center gap-2">
             <FolderSearch className="h-3.5 w-3.5 shrink-0 text-violet-400" />
-            <span className="shrink-0 font-semibold">本地仓库一键扫描</span>
+            <span className="shrink-0 font-semibold">{tr('本地仓库一键扫描', 'One-Click Repo Scan')}</span>
             <span className={`truncate font-mono text-[10px] ${mutedText}`} title={nativeRootDir ?? ''}>
               {isDesktopNative
                 ? nativeRootDir
-                : '当前为沙盒/浏览器模式（打开本地仓库后可直扫 K8s/Compose/OpenAPI/Proto/SQL）'}
+                : tr(
+                    '当前为沙盒/浏览器模式（打开本地仓库后可直扫 K8s/Compose/OpenAPI/Proto/SQL）',
+                    'Sandbox / Browser mode (open a local repo to scan K8s/Compose/OpenAPI/Proto/SQL)',
+                  )}
             </span>
           </div>
           <div className="flex shrink-0 items-center gap-1.5">
@@ -303,12 +338,15 @@ export function AssetDriftTab() {
                 type="button"
                 onClick={() => {
                   autoLayoutActiveView('auto');
-                  setBanner({ type: 'ok', text: '已对当前视图执行智能自动排版。' });
+                  setBanner({
+                    type: 'ok',
+                    text: tr('已对当前视图执行智能自动排版。', 'Auto-layout applied to current view.'),
+                  });
                 }}
                 className="inline-flex items-center gap-1 rounded-lg border border-sky-500/40 bg-sky-500/15 px-2 py-0.5 text-[10.5px] font-medium text-sky-400 transition hover:bg-sky-500/25"
               >
                 <LayoutGrid className="h-3 w-3" />
-                <span>自动排版</span>
+                <span>{tr('自动排版', 'Auto Layout')}</span>
               </button>
             )}
             <button
@@ -317,14 +355,17 @@ export function AssetDriftTab() {
               disabled={!isDesktopNative || scanningRepo}
               onClick={() => void handleScanMountedRepo()}
               className="inline-flex items-center gap-1 rounded-lg bg-gradient-to-r from-violet-600 to-indigo-500 px-2.5 py-1 text-[10.5px] font-semibold text-white shadow-sm transition hover:brightness-110 disabled:cursor-not-allowed disabled:opacity-45"
-              title="自动遍历当前本地仓库中的 K8s / Docker Compose / OpenAPI / Protobuf / SQL 资产并写入待审 Staging 候选层"
+              title={tr(
+                '自动遍历当前本地仓库中的 K8s / Docker Compose / OpenAPI / Protobuf / SQL 资产并写入待审 Staging 候选层',
+                'Scan local repo for K8s / Docker Compose / OpenAPI / Protobuf / SQL assets into Staging candidates',
+              )}
             >
               {scanningRepo ? (
                 <Loader2 className="h-3 w-3 animate-spin" />
               ) : (
                 <Radar className="h-3 w-3" />
               )}
-              <span>{scanningRepo ? '扫描中…' : '一键扫描当前仓库'}</span>
+              <span>{scanningRepo ? tr('扫描中…', 'Scanning…') : tr('一键扫描当前仓库', 'Scan Local Repo')}</span>
             </button>
           </div>
         </div>
@@ -374,11 +415,11 @@ export function AssetDriftTab() {
                 value={targetViewId}
                 onChange={(e) => setTargetViewId(e.target.value)}
                 className={`ml-1 rounded border px-1.5 py-0.5 text-[10.5px] outline-none ${borderClass} ${inputBg}`}
-                title="新发现的组件自动排布到的目标视图"
+                title={tr('新发现的组件自动排布到的目标视图', 'Target view for newly discovered components')}
               >
                 {archViews.map((v) => (
                   <option key={v.id} value={v.id}>
-                    视图: {v.name}
+                    {tr(`视图: ${v.name}`, `View: ${v.name}`)}
                   </option>
                 ))}
               </select>
@@ -387,11 +428,11 @@ export function AssetDriftTab() {
                 value={targetEntityId}
                 onChange={(e) => setTargetEntityId(e.target.value)}
                 className={`ml-1 rounded border px-1.5 py-0.5 text-[10.5px] outline-none ${borderClass} ${inputBg}`}
-                title="将接口清单同步到的目标实体"
+                title={tr('将接口清单同步到的目标实体', 'Target entity to sync API endpoints into')}
               >
                 {apiEntities.map((ent) => (
                   <option key={ent.id} value={ent.id}>
-                    目标: {ent.name} ({ent.id})
+                    {tr(`目标: ${ent.name} (${ent.id})`, `Target: ${ent.name} (${ent.id})`)}
                   </option>
                 ))}
               </select>
@@ -406,7 +447,7 @@ export function AssetDriftTab() {
                 className={`flex items-center gap-1 rounded border px-2 py-0.5 text-[10px] ${borderClass} hover:bg-slate-500/15`}
               >
                 <Sparkles className="h-3 w-3 text-amber-400" />
-                <span>示例 Compose</span>
+                <span>{tr('示例 Compose', 'Sample Compose')}</span>
               </button>
             ) : subMode === 'k8s' ? (
               <button
@@ -415,7 +456,7 @@ export function AssetDriftTab() {
                 className={`flex items-center gap-1 rounded border px-2 py-0.5 text-[10px] ${borderClass} hover:bg-slate-500/15`}
               >
                 <Sparkles className="h-3 w-3 text-amber-400" />
-                <span>示例 K8s</span>
+                <span>{tr('示例 K8s', 'Sample K8s')}</span>
               </button>
             ) : (
               <>
@@ -432,7 +473,7 @@ export function AssetDriftTab() {
                   }}
                   className={`rounded border px-2 py-0.5 text-[10px] ${borderClass} hover:bg-slate-500/15`}
                 >
-                  示例 .proto
+                  {tr('示例 .proto', 'Sample .proto')}
                 </button>
                 <button
                   type="button"
@@ -447,7 +488,7 @@ export function AssetDriftTab() {
                   }}
                   className={`rounded border px-2 py-0.5 text-[10px] ${borderClass} hover:bg-slate-500/15`}
                 >
-                  示例 OpenAPI
+                  {tr('示例 OpenAPI', 'Sample OpenAPI')}
                 </button>
               </>
             )}
@@ -456,10 +497,13 @@ export function AssetDriftTab() {
               type="button"
               onClick={() => void handleStageCandidates()}
               className="flex items-center gap-1 rounded border border-violet-500/50 bg-violet-500/15 px-2 py-0.5 text-[10.5px] font-medium text-violet-300 hover:bg-violet-500/25"
-              title="解析为带置信度的待确认候选层（不直接改动正式 model/*.yaml）"
+              title={tr(
+                '解析为带置信度的待确认候选层（不直接改动正式 model/*.yaml）',
+                'Parse into reviewable staging candidates with confidence (does not edit model/*.yaml)',
+              )}
             >
               <GitPullRequestDraft className="h-3 w-3" />
-              <span>生成候选</span>
+              <span>{tr('生成候选', 'Stage Candidates')}</span>
             </button>
 
             {subMode !== 'k8s' && (
@@ -469,7 +513,7 @@ export function AssetDriftTab() {
                 className="flex items-center gap-1 rounded border border-amber-500/50 bg-amber-500/15 px-2 py-0.5 text-[10.5px] font-medium text-amber-400 hover:bg-amber-500/25"
               >
                 <Radar className="h-3 w-3" />
-                <span>检测漂移</span>
+                <span>{tr('检测漂移', 'Check Drift')}</span>
               </button>
             )}
 
@@ -477,7 +521,10 @@ export function AssetDriftTab() {
               type="button"
               onClick={openMcpConfig}
               className={`flex items-center gap-1 rounded border px-2 py-0.5 text-[10.5px] ${borderClass} text-sky-400 hover:bg-sky-500/15`}
-              title="查看并复制本地 MCP Server 配置（Claude Code / Cursor / Antigravity）"
+              title={tr(
+                '查看并复制本地 MCP Server 配置（Claude Code / Cursor / Antigravity）',
+                'View & copy local MCP Server config (Claude Code / Cursor / Antigravity)',
+              )}
             >
               <Cpu className="h-3 w-3" />
               <span>MCP</span>
@@ -490,7 +537,7 @@ export function AssetDriftTab() {
                 className="flex items-center gap-1 rounded bg-sky-500 px-2.5 py-0.5 text-[10.5px] font-semibold text-slate-950 hover:bg-sky-400"
               >
                 <Zap className="h-3 w-3" />
-                <span>直接导入</span>
+                <span>{tr('直接导入', 'Import Now')}</span>
               </button>
             )}
           </div>
@@ -529,7 +576,7 @@ export function AssetDriftTab() {
                   : `${mutedText} hover:bg-slate-500/15`
               }`}
             >
-              <span>待审候选</span>
+              <span>{tr('待审候选', 'Staging')}</span>
               <span className="rounded bg-violet-500/20 px-1 text-[9.5px] tabular-nums">
                 {pendingCandidates.length}
               </span>
@@ -543,7 +590,7 @@ export function AssetDriftTab() {
                   : `${mutedText} hover:bg-slate-500/15`
               }`}
             >
-              <span>漂移报告</span>
+              <span>{tr('漂移报告', 'Drift Report')}</span>
               {driftReport !== null && (
                 <span className="rounded bg-amber-500/20 px-1 text-[9.5px] tabular-nums">
                   {driftReport.driftCount}
@@ -557,9 +604,9 @@ export function AssetDriftTab() {
               type="button"
               onClick={() => void handleAcceptAllHigh()}
               className="rounded border border-emerald-500/40 bg-emerald-500/15 px-1.5 py-0.5 text-[9.5px] font-semibold text-emerald-300 hover:bg-emerald-500/25"
-              title="一键采纳全部高置信度候选并写入正式模型"
+              title={tr('一键采纳全部高置信度候选并写入正式模型', 'Accept all high-confidence candidates into the model')}
             >
-              采纳高置信 ({highPendingCount})
+              {tr(`采纳高置信 (${highPendingCount})`, `Accept High (${highPendingCount})`)}
             </button>
           )}
         </div>
@@ -568,9 +615,14 @@ export function AssetDriftTab() {
           {rightTab === 'staging' ? (
             pendingCandidates.length === 0 ? (
               <div className={`p-2 leading-relaxed ${mutedText}`}>
-                当前没有待审候选。可点击左侧「生成候选」解析 K8s / Compose / OpenAPI / Proto，或在终端运行{' '}
-                <code className="text-sky-400">arch scan</code> 整仓扫描并自动写入{' '}
-                <code>.arch/staging/candidates.yaml</code>。
+                {tr(
+                  '当前没有待审候选。可点击左侧「生成候选」解析 K8s / Compose / OpenAPI / Proto，或在终端运行 ',
+                  'No pending candidates. Click "Stage Candidates" on the left to parse K8s / Compose / OpenAPI / Proto, or run ',
+                )}
+                <code className="text-sky-400">arch scan</code>
+                {tr(' 整仓扫描并自动写入 ', ' in your terminal to scan the repo into ')}
+                <code>.arch/staging/candidates.yaml</code>
+                {tr('。', '.')}
               </div>
             ) : (
               <div className="space-y-2">
@@ -589,7 +641,7 @@ export function AssetDriftTab() {
                             <span
                               className={`rounded border px-1 py-0.5 text-[9px] font-semibold ${conf.badge}`}
                             >
-                              {conf.label}
+                              {tr(conf.label, conf.labelEn)}
                             </span>
                             <span className="font-semibold">{cand.title}</span>
                           </div>
@@ -605,7 +657,7 @@ export function AssetDriftTab() {
                             type="button"
                             onClick={() => void handleReviewOne(cand.id, 'accept')}
                             className="rounded border border-emerald-500/40 bg-emerald-500/15 p-1 text-emerald-400 hover:bg-emerald-500/25"
-                            title="采纳并写入正式模型"
+                            title={tr('采纳并写入正式模型', 'Accept into semantic model')}
                           >
                             <Check className="h-3 w-3" />
                           </button>
@@ -613,7 +665,7 @@ export function AssetDriftTab() {
                             type="button"
                             onClick={() => void handleReviewOne(cand.id, 'reject')}
                             className="rounded border border-rose-500/35 bg-rose-500/10 p-1 text-rose-400 hover:bg-rose-500/20"
-                            title="忽略此候选"
+                            title={tr('忽略此候选', 'Dismiss candidate')}
                           >
                             <X className="h-3 w-3" />
                           </button>
@@ -626,14 +678,21 @@ export function AssetDriftTab() {
             )
           ) : driftReport === null ? (
             <div className={`p-2 leading-relaxed ${mutedText}`}>
-              点击左侧「检测漂移」比对当前资产，或在终端运行{' '}
-              <code className="text-sky-400">arch drift --to-staging</code> 基于{' '}
-              <code>.arch/sources.yaml</code> 执行全仓持续漂移检测。
+              {tr('点击左侧「检测漂移」比对当前资产，或在终端运行 ', 'Click "Check Drift" on the left to compare assets, or run ')}
+              <code className="text-sky-400">arch drift --to-staging</code>
+              {tr(' 基于 ', ' using ')}
+              <code>.arch/sources.yaml</code>
+              {tr(' 执行全仓持续漂移检测。', ' for continuous repo-wide drift detection.')}
             </div>
           ) : driftReport.items.length === 0 ? (
             <div className="flex items-center gap-2 rounded-lg border border-emerald-500/30 bg-emerald-500/10 p-2.5 text-emerald-400">
               <CheckCircle2 className="h-4 w-4 shrink-0" />
-              <span>零架构漂移！{driftReport.inSyncCount} 项拓扑与接口契约完全对齐。</span>
+              <span>
+                {tr(
+                  `零架构漂移！${driftReport.inSyncCount} 项拓扑与接口契约完全对齐。`,
+                  `Zero architecture drift! All ${driftReport.inSyncCount} topology & contract items are in sync.`,
+                )}
+              </span>
             </div>
           ) : (
             <div className="space-y-2">
@@ -663,7 +722,7 @@ export function AssetDriftTab() {
                           onClick={() => focusEntityInWorkspace(item.entityId ?? '', false)}
                           className="shrink-0 rounded bg-slate-500/20 px-1.5 py-0.5 text-[9.5px] hover:bg-sky-500/30"
                         >
-                          定位
+                          {tr('定位', 'Locate')}
                         </button>
                       )}
                     </div>

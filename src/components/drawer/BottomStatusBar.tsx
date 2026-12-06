@@ -3,10 +3,35 @@ import { AlertCircle, AlertTriangle, Check, CheckCircle2, Code2, Container, Data
 import { evaluateArchitectureRules } from '../../core/engine/fitnessRules';
 import { applyEnvironmentOverlayToModel } from '../../core/engine/overlays';
 import { getViewDisplayModeMeta } from '../../core/engine/utils/cardMetrics';
-import type { ViewDisplayMode } from '../../core/schema/types';
+import type { ViewDisplayMode, ViewKind } from '../../core/schema/types';
 import { useWorkspaceStore, type DrawerTab } from '../../store/useWorkspaceStore';
 import { getCachedViewCanvasLint } from '../../utils/canvasLintCache';
+import { useI18n } from '../../utils/i18n';
 import type { ArchCanvasStats } from '../canvas/ArchCanvas';
+
+const DISPLAY_MODE_EN: Record<
+  ViewKind,
+  Record<ViewDisplayMode, { label: string; shortLabel: string; description: string }>
+> = {
+  er: {
+    compact: { label: 'Names Only', shortLabel: 'Names', description: 'Overview topology' },
+    standard: { label: 'Key Fields', shortLabel: 'Key Fields', description: 'Related fields only' },
+    detail: { label: 'All Fields', shortLabel: 'All Fields', description: 'Show all columns' },
+    auto: { label: 'Auto (Zoom)', shortLabel: 'Auto', description: 'Follow zoom level' },
+  },
+  flow: {
+    compact: { label: 'Compact', shortLabel: 'Compact', description: 'Participants & core actions' },
+    standard: { label: 'Standard', shortLabel: 'Standard', description: 'Actions, protocols & frames' },
+    detail: { label: 'Full Contract', shortLabel: 'Contract', description: 'Expand paths, guards & notes' },
+    auto: { label: 'Auto (Zoom)', shortLabel: 'Auto', description: 'Follow zoom level' },
+  },
+  architecture: {
+    compact: { label: 'Compact', shortLabel: 'Compact', description: 'Icons & names only' },
+    standard: { label: 'Standard', shortLabel: 'Standard', description: 'Name, stack & badges' },
+    detail: { label: 'Full Spec', shortLabel: 'Full Spec', description: 'Responsibilities, contracts & protocols' },
+    auto: { label: 'Auto (Zoom)', shortLabel: 'Auto', description: 'Follow zoom level' },
+  },
+};
 
 interface BottomStatusBarProps {
   stats: ArchCanvasStats;
@@ -31,6 +56,7 @@ export function BottomStatusBar({ stats }: BottomStatusBarProps) {
   const theme = useWorkspaceStore((s) => s.theme);
   const toggleDrawerTab = useWorkspaceStore((s) => s.toggleDrawerTab);
   const setActiveViewDisplayMode = useWorkspaceStore((s) => s.setActiveViewDisplayMode);
+  const { tr } = useI18n();
   const [copiedPath, setCopiedPath] = useState(false);
 
   const activeView = workspace.views[activeViewId];
@@ -117,14 +143,17 @@ export function BottomStatusBar({ stats }: BottomStatusBarProps) {
                 ? 'bg-slate-800/70 text-slate-300 hover:bg-slate-700/80'
                 : 'bg-slate-200/80 text-slate-700 hover:bg-slate-300/80'
             }`}
-            title={`当前挂载工作区路径（点击复制）：${nativeRootDir}`}
+            title={tr(
+              `当前挂载工作区路径（点击复制）：${nativeRootDir}`,
+              `Mounted workspace path (click to copy): ${nativeRootDir}`,
+            )}
           >
             {copiedPath ? (
               <Check className="h-3 w-3 shrink-0 text-emerald-400" />
             ) : (
               <FolderOpen className="h-3 w-3 shrink-0 opacity-65" />
             )}
-            <span className="truncate">{copiedPath ? '已复制路径' : nativeRootDir}</span>
+            <span className="truncate">{copiedPath ? tr('已复制路径', 'Path copied') : nativeRootDir}</span>
           </button>
         )}
         {gitBranch !== null && (
@@ -147,11 +176,14 @@ export function BottomStatusBar({ stats }: BottomStatusBarProps) {
                 <span className="hidden min-w-0 truncate font-medium leading-none sm:inline">
                   {activeView?.kind === 'flow'
                     ? activeView.name
-                    : `时序预览 · ${seqFlow?.name ?? '未选择链路'}`}
+                    : tr(
+                        `时序预览 · ${seqFlow?.name ?? '未选择链路'}`,
+                        `Sequence Preview · ${seqFlow?.name ?? 'No flow selected'}`,
+                      )}
                 </span>
                 <span className="hidden shrink-0 opacity-40 leading-none lg:inline">·</span>
                 <span className="hidden shrink-0 whitespace-nowrap tabular-nums leading-none lg:inline">
-                  {stageCount} 阶段 / {stepCount} 消息
+                  {tr(`${stageCount} 阶段 / ${stepCount} 消息`, `${stageCount} stages / ${stepCount} msgs`)}
                 </span>
               </>
             );
@@ -163,11 +195,14 @@ export function BottomStatusBar({ stats }: BottomStatusBarProps) {
               </span>
               <span className="hidden shrink-0 opacity-40 leading-none lg:inline">·</span>
               <span className="hidden shrink-0 whitespace-nowrap tabular-nums leading-none lg:inline">
-                {stats.entityCount} 实体
+                {tr(`${stats.entityCount} 实体`, `${stats.entityCount} entities`)}
               </span>
               <span className="hidden shrink-0 opacity-40 leading-none lg:inline">·</span>
               <span className="hidden shrink-0 whitespace-nowrap tabular-nums leading-none lg:inline">
-                {stats.visibleEdgeCount}/{stats.rawEdgeCount} 边
+                {tr(
+                  `${stats.visibleEdgeCount}/${stats.rawEdgeCount} 边`,
+                  `${stats.visibleEdgeCount}/${stats.rawEdgeCount} edges`,
+                )}
                 {noiseReductionPct > 0 ? ` (-${noiseReductionPct}%)` : ''}
               </span>
             </>
@@ -178,6 +213,7 @@ export function BottomStatusBar({ stats }: BottomStatusBarProps) {
           !(sequencePreviewMode && activeFlowId !== null && activeView.kind !== 'flow') && (() => {
             const curMode: ViewDisplayMode = activeView.displayMode ?? 'standard';
             const meta = getViewDisplayModeMeta(activeView.kind, curMode);
+            const metaEn = DISPLAY_MODE_EN[activeView.kind][curMode];
             const cycleOrder: readonly ViewDisplayMode[] = ['compact', 'standard', 'detail', 'auto'];
             const nextMode =
               cycleOrder[(cycleOrder.indexOf(curMode) + 1) % cycleOrder.length] ?? 'standard';
@@ -186,7 +222,10 @@ export function BottomStatusBar({ stats }: BottomStatusBarProps) {
                 type="button"
                 data-testid="status-display-mode-btn"
                 onClick={() => setActiveViewDisplayMode(nextMode)}
-                title={`当前视图显示模式：${meta.label}（${meta.description}）· 点击循环切换，或在画布右键菜单中精确选择`}
+                title={tr(
+                  `当前视图显示模式：${meta.label}（${meta.description}）· 点击循环切换，或在画布右键菜单中精确选择`,
+                  `View display mode: ${metaEn.label} (${metaEn.description}) · Click to cycle, or right-click canvas to choose`,
+                )}
                 className={`hidden shrink-0 items-center whitespace-nowrap rounded px-1.5 py-0.5 text-[10px] leading-none transition md:inline-flex ${
                   curMode === 'standard'
                     ? isDark
@@ -197,7 +236,7 @@ export function BottomStatusBar({ stats }: BottomStatusBarProps) {
                       : 'bg-sky-50 text-sky-700 hover:bg-sky-100'
                 }`}
               >
-                {meta.shortLabel}
+                {tr(meta.shortLabel, metaEn.shortLabel)}
               </button>
             );
           })()}
@@ -217,17 +256,23 @@ export function BottomStatusBar({ stats }: BottomStatusBarProps) {
             <>
               <AlertCircle className="h-3.5 w-3.5 shrink-0 text-rose-400" />
               <span className="font-medium leading-none text-rose-400">
-                写盘失败
-                {errorCount > 0 ? ` (${errorCount} 错误)` : ''}
+                {tr('写盘失败', 'Persist Failed')}
+                {errorCount > 0 ? tr(` (${errorCount} 错误)`, ` (${errorCount} errors)`) : ''}
               </span>
             </>
           ) : errorCount > 0 || fitnessReport.errorCount > 0 ? (
             <>
               <AlertCircle className="h-3.5 w-3.5 shrink-0 text-rose-400" />
               <span className="tabular-nums leading-none text-rose-400">
-                {errorCount + fitnessReport.errorCount} 错误
+                {tr(
+                  `${errorCount + fitnessReport.errorCount} 错误`,
+                  `${errorCount + fitnessReport.errorCount} errors`,
+                )}
                 {warningCount + fitnessReport.warningCount > 0
-                  ? ` / ${warningCount + fitnessReport.warningCount} 警告`
+                  ? tr(
+                      ` / ${warningCount + fitnessReport.warningCount} 警告`,
+                      ` / ${warningCount + fitnessReport.warningCount} warnings`,
+                    )
                   : ''}
               </span>
             </>
@@ -235,15 +280,20 @@ export function BottomStatusBar({ stats }: BottomStatusBarProps) {
             <>
               <AlertTriangle className="h-3.5 w-3.5 shrink-0 text-amber-400" />
               <span className="tabular-nums leading-none text-amber-400">
-                {warningCount + fitnessReport.warningCount} 警告
-                {canvasLintCount > 0 ? ` · ${canvasLintCount} 排版` : ''}
+                {tr(
+                  `${warningCount + fitnessReport.warningCount} 警告`,
+                  `${warningCount + fitnessReport.warningCount} warnings`,
+                )}
+                {canvasLintCount > 0
+                  ? tr(` · ${canvasLintCount} 排版`, ` · ${canvasLintCount} layout`)
+                  : ''}
               </span>
             </>
           ) : canvasLintCount > 0 ? (
             <>
               <AlertTriangle className="h-3.5 w-3.5 shrink-0 text-sky-400" />
               <span className="tabular-nums leading-none text-sky-400">
-                {canvasLintCount} 排版建议
+                {tr(`${canvasLintCount} 排版建议`, `${canvasLintCount} layout hints`)}
               </span>
             </>
           ) : (
@@ -274,10 +324,10 @@ export function BottomStatusBar({ stats }: BottomStatusBarProps) {
           <FileCode2 className="h-3.5 w-3.5" />,
           dirtyCount > 0 ? `${dirtyCount}M` : undefined,
         )}
-        {tabBtn('sql', 'SQL DDL 同步', <Database className="h-3.5 w-3.5" />)}
+        {tabBtn('sql', tr('SQL DDL 同步', 'SQL DDL Sync'), <Database className="h-3.5 w-3.5" />)}
         {tabBtn(
           'assets',
-          '工程资产 & 漂移',
+          tr('工程资产 & 漂移', 'Assets & Drift'),
           <Container className="h-3.5 w-3.5" />,
           driftReport !== null && driftReport.driftCount > 0
             ? `${driftReport.driftCount}D`
@@ -285,7 +335,7 @@ export function BottomStatusBar({ stats }: BottomStatusBarProps) {
         )}
         {tabBtn(
           'lint',
-          '契约校验',
+          tr('契约校验', 'Contract Lint'),
           errorCount > 0 || lastPersistError !== null ? (
             <Code2 className="h-3.5 w-3.5 text-rose-400" />
           ) : (
