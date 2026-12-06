@@ -6,7 +6,9 @@ import {
   Container,
   Database,
   FileCode2,
+  GitBranch,
   HardDrive,
+  Layers,
   Sparkles,
   Upload,
   X,
@@ -25,16 +27,50 @@ import {
   SAMPLE_PROTOBUF_CONTRACT,
 } from '../../core/engine/assetSamples';
 import { syncSqlDdlToWorkspace } from '../../core/engine/ddlSync';
+import {
+  detectMermaidDiagramKind,
+  importMermaidToWorkspace,
+  SAMPLE_MERMAID_ER,
+  SAMPLE_MERMAID_FLOWCHART,
+  SAMPLE_MERMAID_SEQUENCE,
+} from '../../core/engine/mermaidImport';
+import {
+  importPrismaSchemaToWorkspace,
+  parsePrismaSchema,
+  SAMPLE_PRISMA_SCHEMA,
+} from '../../core/engine/prismaImport';
 import { ID_PATTERN } from '../../core/schema/constants';
 import type { WorkspaceState } from '../../core/schema/types';
 import { useWorkspaceStore } from '../../store/useWorkspaceStore';
+import type { AppLocale } from '../../utils/appPreferences';
 import { useI18n } from '../../utils/i18n';
+import { trLocale } from '../../utils/localeRuntime';
 import { isTauriDesktopRuntime } from '../../utils/tauriBridge';
 import { joinWorkspacePreviewPath } from '../../utils/workspacePaths';
 
-type ImportSourceKind = 'compose' | 'sql' | 'api';
+type ImportSourceKind = 'compose' | 'sql' | 'prisma' | 'mermaid' | 'api';
 
-const SAMPLE_STANDALONE_DDL = `-- 电商订单与物流 PostgreSQL Schema 示例
+const CANCEL_DIR_PICK_MESSAGE = {
+  zh: '已取消选择目录',
+  en: 'Directory selection cancelled',
+} as const;
+
+function isDirectoryPickCancelled(message: string): boolean {
+  const trimmed = message.trim();
+  return (
+    trimmed === CANCEL_DIR_PICK_MESSAGE.zh ||
+    trimmed === CANCEL_DIR_PICK_MESSAGE.en ||
+    /^((directory|folder)\s+selection\s+cancel|cancelled?\s+(directory|folder))/i.test(trimmed)
+  );
+}
+
+function getSampleStandaloneDdl(locale: AppLocale): string {
+  const header = trLocale(
+    locale,
+    '-- 电商订单与物流 PostgreSQL Schema 示例',
+    '-- E-commerce Orders & Shipments PostgreSQL Schema Sample',
+  );
+  return `${header}
 CREATE TABLE users (
   id uuid PRIMARY KEY,
   email varchar(120) UNIQUE NOT NULL,
@@ -60,6 +96,7 @@ CREATE TABLE shipments (
   shipped_at timestamptz
 );
 `;
+}
 
 function toValidWorkspaceId(name: string): string {
   const slug = name
@@ -181,6 +218,53 @@ function buildImportedWorkspace(
 
   // OpenAPI / Protobuf
   const format = detectApiContractFormat(rawContent);
+  if (kind === 'prisma') {
+    const base: WorkspaceState = {
+      config: {
+        schemaVersion: '0.2',
+        id: wsId,
+        name: projectName,
+        defaultViewId: 'view_er_prisma',
+        preferences: { theme: 'dark', styleMode: 'engineering', gridSize: 20 },
+      },
+      model: {
+        schemaVersion: '0.2',
+        entities: {},
+        relations: {},
+        flows: {},
+      },
+      views: {},
+    };
+    const imported = importPrismaSchemaToWorkspace(base, rawContent, {
+      autoLayout: true,
+      erViewName: tr('Prisma 数据模型 ER', 'Prisma Data Model ER'),
+    });
+    imported.workspace.config.defaultViewId = imported.erViewId;
+    return imported.workspace;
+  }
+
+  if (kind === 'mermaid') {
+    const base: WorkspaceState = {
+      config: {
+        schemaVersion: '0.2',
+        id: wsId,
+        name: projectName,
+        defaultViewId: 'view_l1_system',
+        preferences: { theme: 'dark', styleMode: 'engineering', gridSize: 20 },
+      },
+      model: {
+        schemaVersion: '0.2',
+        entities: {},
+        relations: {},
+        flows: {},
+      },
+      views: {},
+    };
+    const imported = importMermaidToWorkspace(base, rawContent, { flowName: projectName });
+    imported.workspace.config.defaultViewId = imported.targetViewId;
+    return imported.workspace;
+  }
+
   const base: WorkspaceState = {
     config: {
       schemaVersion: '0.2',
@@ -318,6 +402,46 @@ export function HomeImportModal({ open, onClose }: HomeImportModalProps) {
           ),
         };
       }
+      if (sourceKind === 'prisma') {
+        const parsed = parsePrismaSchema(content);
+        if (parsed.models.length === 0) {
+          return {
+            ok: false,
+            summary: tr('未识别到 Prisma model 定义', 'No Prisma model definitions detected'),
+          };
+        }
+        const ws = buildImportedWorkspace('prisma', 'Preview', content, locale);
+        const fkCount = Object.values(ws.model.relations).filter((r) => r.kind === 'foreign_key').length;
+        return {
+          ok: true,
+          summary: tr(
+            `实时解析 (Prisma)：识别 ${parsed.models.length} 个模型表 · ${fkCount} 条外键关联`,
+            `Live parse (Prisma): ${parsed.models.length} models · ${fkCount} foreign keys`,
+          ),
+        };
+      }
+      if (sourceKind === 'mermaid') {
+        const kindDetected = detectMermaidDiagramKind(content);
+        if (kindDetected === 'unknown') {
+          return {
+            ok: false,
+            summary: tr(
+              '请粘贴 Mermaid flowchart / graph / erDiagram / sequenceDiagram',
+              'Paste a Mermaid flowchart / graph / erDiagram / sequenceDiagram',
+            ),
+          };
+        }
+        const ws = buildImportedWorkspace('mermaid', 'Preview', content, locale);
+        const entCount = Object.keys(ws.model.entities).length;
+        const relCount = Object.keys(ws.model.relations).length;
+        return {
+          ok: true,
+          summary: tr(
+            `实时解析 (Mermaid ${kindDetected})：识别 ${entCount} 个实体 · ${relCount} 条关联`,
+            `Live parse (Mermaid ${kindDetected}): ${entCount} entities · ${relCount} relations`,
+          ),
+        };
+      }
       const fmt = detectApiContractFormat(content);
       const eps = fmt === 'protobuf' ? parseProtobufEndpoints(content) : parseOpenApiEndpoints(content);
       if (eps.length === 0) {
@@ -355,7 +479,13 @@ export function HomeImportModal({ open, onClose }: HomeImportModalProps) {
       setContent(SAMPLE_DOCKER_COMPOSE);
     } else if (nextKind === 'sql') {
       setProjectName('PostgreSQL ER Schema');
-      setContent(SAMPLE_STANDALONE_DDL);
+      setContent(getSampleStandaloneDdl(locale));
+    } else if (nextKind === 'prisma') {
+      setProjectName('Prisma Billing Schema');
+      setContent(SAMPLE_PRISMA_SCHEMA);
+    } else if (nextKind === 'mermaid') {
+      setProjectName('Migrated Mermaid Architecture');
+      setContent(SAMPLE_MERMAID_FLOWCHART);
     } else {
       setProjectName('Service API Contract');
       setContent(SAMPLE_PROTOBUF_CONTRACT);
@@ -373,6 +503,10 @@ export function HomeImportModal({ open, onClose }: HomeImportModalProps) {
       const lower = file.name.toLowerCase();
       if (lower.endsWith('.sql')) {
         setSourceKind('sql');
+      } else if (lower.endsWith('.prisma')) {
+        setSourceKind('prisma');
+      } else if (lower.endsWith('.mmd') || lower.endsWith('.mermaid') || lower.endsWith('.md')) {
+        setSourceKind('mermaid');
       } else if (lower.endsWith('.proto') || lower.endsWith('.json')) {
         setSourceKind('api');
       } else if (lower.includes('compose')) {
@@ -413,7 +547,7 @@ export function HomeImportModal({ open, onClose }: HomeImportModalProps) {
           : {}),
       });
       if (!res.ok) {
-        if (res.message !== '已取消选择目录') {
+        if (!isDirectoryPickCancelled(res.message)) {
           setSubmitError(res.message);
         }
         return;
@@ -480,6 +614,7 @@ export function HomeImportModal({ open, onClose }: HomeImportModalProps) {
               </button>
               <button
                 type="button"
+                data-testid="import-tab-sql"
                 onClick={() => switchSourceKind('sql')}
                 className={`inline-flex items-center gap-1.5 rounded-lg px-2.5 py-1 text-[11px] font-medium leading-none transition ${
                   sourceKind === 'sql'
@@ -488,10 +623,37 @@ export function HomeImportModal({ open, onClose }: HomeImportModalProps) {
                 }`}
               >
                 <Database className="h-3.5 w-3.5" />
-                <span>PostgreSQL SQL</span>
+                <span>SQL DDL</span>
               </button>
               <button
                 type="button"
+                data-testid="import-tab-prisma"
+                onClick={() => switchSourceKind('prisma')}
+                className={`inline-flex items-center gap-1.5 rounded-lg px-2.5 py-1 text-[11px] font-medium leading-none transition ${
+                  sourceKind === 'prisma'
+                    ? 'bg-gradient-to-r from-violet-600 to-indigo-500 text-white'
+                    : `${mutedText} hover:text-slate-200`
+                }`}
+              >
+                <Layers className="h-3.5 w-3.5" />
+                <span>Prisma</span>
+              </button>
+              <button
+                type="button"
+                data-testid="import-tab-mermaid"
+                onClick={() => switchSourceKind('mermaid')}
+                className={`inline-flex items-center gap-1.5 rounded-lg px-2.5 py-1 text-[11px] font-medium leading-none transition ${
+                  sourceKind === 'mermaid'
+                    ? 'bg-gradient-to-r from-violet-600 to-indigo-500 text-white'
+                    : `${mutedText} hover:text-slate-200`
+                }`}
+              >
+                <GitBranch className="h-3.5 w-3.5" />
+                <span>Mermaid</span>
+              </button>
+              <button
+                type="button"
+                data-testid="import-tab-api"
                 onClick={() => switchSourceKind('api')}
                 className={`inline-flex items-center gap-1.5 rounded-lg px-2.5 py-1 text-[11px] font-medium leading-none transition ${
                   sourceKind === 'api'
@@ -500,18 +662,43 @@ export function HomeImportModal({ open, onClose }: HomeImportModalProps) {
                 }`}
               >
                 <FileCode2 className="h-3.5 w-3.5" />
-                <span>OpenAPI / Protobuf</span>
+                <span>OpenAPI / Proto</span>
               </button>
             </div>
 
-            <div className="flex items-center gap-1.5">
+            <div className="flex flex-wrap items-center gap-1.5">
               <input
                 ref={fileInputRef}
                 type="file"
-                accept=".yml,.yaml,.sql,.proto,.json,.txt"
+                accept=".yml,.yaml,.sql,.prisma,.mmd,.mermaid,.md,.proto,.json,.txt"
                 onChange={handleFileChange}
                 className="hidden"
               />
+              {sourceKind === 'mermaid' && (
+                <>
+                  <button
+                    type="button"
+                    onClick={() => setContent(SAMPLE_MERMAID_FLOWCHART)}
+                    className={`rounded-lg border px-2 py-1 text-[10.5px] leading-none transition ${borderSubtle} hover:bg-white/[0.06]`}
+                  >
+                    Flowchart
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => setContent(SAMPLE_MERMAID_ER)}
+                    className={`rounded-lg border px-2 py-1 text-[10.5px] leading-none transition ${borderSubtle} hover:bg-white/[0.06]`}
+                  >
+                    ER
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => setContent(SAMPLE_MERMAID_SEQUENCE)}
+                    className={`rounded-lg border px-2 py-1 text-[10.5px] leading-none transition ${borderSubtle} hover:bg-white/[0.06]`}
+                  >
+                    Sequence
+                  </button>
+                </>
+              )}
               <button
                 type="button"
                 onClick={() => fileInputRef.current?.click()}
@@ -555,7 +742,14 @@ export function HomeImportModal({ open, onClose }: HomeImportModalProps) {
                   ? tr('docker-compose.yml 内容', 'docker-compose.yml Content')
                   : sourceKind === 'sql'
                     ? 'PostgreSQL DDL (CREATE TABLE / CREATE INDEX)'
-                    : tr('OpenAPI 3.x (YAML/JSON) 或 Protobuf (.proto)', 'OpenAPI 3.x (YAML/JSON) or Protobuf (.proto)')}
+                    : sourceKind === 'prisma'
+                      ? 'Prisma Schema (schema.prisma)'
+                      : sourceKind === 'mermaid'
+                        ? tr(
+                            'Mermaid 图源码（支持 flowchart / erDiagram / sequenceDiagram 或 Markdown 代码块）',
+                            'Mermaid source (flowchart / erDiagram / sequenceDiagram or Markdown code fence)',
+                          )
+                        : tr('OpenAPI 3.x (YAML/JSON) 或 Protobuf (.proto)', 'OpenAPI 3.x (YAML/JSON) or Protobuf (.proto)')}
               </label>
               <span
                 className={`inline-flex items-center gap-1 font-mono text-[10.5px] ${

@@ -40,7 +40,7 @@ export default defineConfig({
     port: 5173,
     strictPort: true,
     watch: {
-      ignored: ['**/src-tauri/**', '**/dist-mcp/**', '**/dist-cli/**'],
+      ignored: ['**/src-tauri/**', '**/dist-mcp/**', '**/dist-cli/**', '**/dist-npm/**'],
     },
   },
   test: {

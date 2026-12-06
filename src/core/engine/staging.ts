@@ -32,6 +32,8 @@ import {
 } from './assetImport';
 import { syncSqlDdlToWorkspace } from './ddlSync';
 import { parseK8sManifests } from './k8sImport';
+import { parseAppManifest } from './manifestScanner';
+import { importPrismaSchemaToWorkspace } from './prismaImport';
 import { measureCardBounds } from './router';
 import { canPlaceEntityInView } from './viewRules';
 
@@ -40,7 +42,9 @@ export type AssetSourceKind =
   | 'kubernetes'
   | 'openapi'
   | 'protobuf'
-  | 'sql_ddl';
+  | 'sql_ddl'
+  | 'prisma_schema'
+  | 'app_manifest';
 
 export type CandidateConfidence = 'high' | 'medium' | 'low';
 export type CandidateStatus = 'pending' | 'accepted' | 'rejected';
@@ -390,6 +394,20 @@ export function classifyRepoAssetFile(
     return /create\s+table\b/i.test(content) ? 'sql_ddl' : null;
   }
 
+  if (base.endsWith('.prisma')) {
+    return /^\s*model\s+[A-Za-z_][A-Za-z0-9_]*\s*\{/m.test(content) ? 'prisma_schema' : null;
+  }
+
+  if (
+    base === 'package.json' ||
+    base === 'go.mod' ||
+    base === 'pom.xml' ||
+    base === 'pyproject.toml' ||
+    base === 'requirements.txt'
+  ) {
+    return parseAppManifest(relPath, content) !== null ? 'app_manifest' : null;
+  }
+
   if (
     /^docker-compose(\.[a-z0-9_-]+)?\.ya?ml$/.test(base) ||
     /^compose(\.[a-z0-9_-]+)?\.ya?ml$/.test(base)
@@ -429,6 +447,8 @@ export function parseSourcesConfig(rawYaml: string): SourcesConfig {
     'openapi',
     'protobuf',
     'sql_ddl',
+    'prisma_schema',
+    'app_manifest',
   ]);
   const rules: WorkspaceSourceRule[] = [];
   for (const item of loaded['sources']) {
@@ -1155,6 +1175,220 @@ export function scanAssetsToStaging(
         },
         relation: rel,
       });
+    }
+  }
+
+  // 4b. Prisma Schema 扫描 -> 高置信生成数据表与外键候选（支持复用既有 database 实体）
+  for (const asset of assets.filter((a) => a.kind === 'prisma_schema')) {
+    const dbEnt =
+      (asset.targetDatabaseId !== undefined
+        ? workspace.model.entities[asset.targetDatabaseId]
+        : undefined) ??
+      Object.values(workspace.model.entities).find((e) => e.kind === 'database');
+    const beforeEntityIds = new Set(Object.keys(workspace.model.entities));
+    const beforeRelationIds = new Set(Object.keys(workspace.model.relations));
+
+    let imported;
+    try {
+      imported = importPrismaSchemaToWorkspace(workspace, asset.content, {
+        ...(dbEnt !== undefined ? { databaseEntityId: dbEnt.id } : {}),
+        autoLayout: false,
+      });
+    } catch {
+      continue;
+    }
+
+    for (const [entId, ent] of Object.entries(imported.workspace.model.entities)) {
+      if (beforeEntityIds.has(entId)) continue;
+      if (ent.kind !== 'table' && ent.kind !== 'database') continue;
+      const candId = makeBoundedId(`cand_ent_${entId}`, 64, `cand_ent_${shortStableHash(entId)}`);
+      registerCandidate({
+        id: candId,
+        itemKind: 'entity',
+        action: 'create',
+        confidence: 'high',
+        title:
+          ent.kind === 'database'
+            ? `新增数据库 ${ent.name} (${entId})`
+            : `新增数据表 ${ent.name} (${entId})`,
+        summary:
+          ent.kind === 'database'
+            ? `从 Prisma datasource (${asset.filePath}) 解析出的数据库实体`
+            : `从 Prisma Schema (${asset.filePath}) 解析出 ${ent.members?.length ?? 0} 个字段`,
+        evidence: {
+          sourceKind: 'prisma_schema',
+          filePath: asset.filePath,
+          rule: ent.kind === 'database' ? 'prisma.datasource' : 'prisma.model',
+          snippet: ent.name,
+        },
+        entity: ent,
+      });
+      if (ent.kind === 'table') {
+        driftItems.push({
+          code: 'DRIFT_MISSING_TABLE',
+          severity: 'warning',
+          title: `未登记 Prisma 模型表：${ent.name}`,
+          detail: `${asset.filePath} 定义了 Prisma 模型 ${ent.name}，尚未同步至 model/schemas.yaml。`,
+          sourceKind: 'prisma_schema',
+          filePath: asset.filePath,
+          candidateId: candId,
+        });
+      }
+    }
+
+    for (const [relId, rel] of Object.entries(imported.workspace.model.relations)) {
+      if (beforeRelationIds.has(relId) || rel.kind !== 'foreign_key') continue;
+      const candId = makeBoundedId(`cand_rel_${relId}`, 64, `cand_rel_${shortStableHash(relId)}`);
+      registerCandidate({
+        id: candId,
+        itemKind: 'relation',
+        action: 'create',
+        confidence: 'high',
+        title: `新增外键 ${rel.source.entityId} → ${rel.target.entityId}`,
+        summary: `从 Prisma @relation (${asset.filePath}) 解析出的外键约束`,
+        evidence: {
+          sourceKind: 'prisma_schema',
+          filePath: asset.filePath,
+          rule: 'prisma.relation',
+        },
+        relation: rel,
+      });
+    }
+  }
+
+  // 4c. 主流后端应用清单扫描（package.json / go.mod / pom.xml / pyproject.toml / requirements.txt）
+  for (const asset of assets.filter((a) => a.kind === 'app_manifest')) {
+    const manifest = parseAppManifest(asset.filePath, asset.content);
+    if (manifest === null) continue;
+
+    const existingSvc =
+      findEntityByNameOrMeta(manifest.serviceName, 'service', workspace.model.entities) ??
+      findEntityByNameOrMeta(manifest.serviceName, 'gateway', workspace.model.entities);
+    const svcId =
+      existingSvc?.id ??
+      makeBoundedId(`svc_${manifest.serviceSlug}`, 56, `svc_${shortStableHash(manifest.serviceName)}`);
+    discoveredEntityIds.add(svcId);
+
+    if (existingSvc === undefined) {
+      const svcEntity: Entity = {
+        id: svcId,
+        kind: 'service',
+        name: manifest.serviceName,
+        tech: manifest.tech,
+        summary: `Inferred from ${asset.filePath} (${manifest.ecosystem})`,
+      };
+      const candId = makeBoundedId(`cand_ent_${svcId}`, 64, `cand_ent_${shortStableHash(svcId)}`);
+      registerCandidate({
+        id: candId,
+        itemKind: 'entity',
+        action: 'create',
+        confidence: manifest.frameworks.length > 0 ? 'high' : 'medium',
+        title: `新增后端服务 ${manifest.serviceName} (${svcId})`,
+        summary: `从 ${asset.filePath} 识别技术栈：${manifest.tech.join(', ')}`,
+        evidence: {
+          sourceKind: 'app_manifest',
+          filePath: asset.filePath,
+          rule: `manifest.${manifest.ecosystem}`,
+          snippet: manifest.tech.join(', '),
+        },
+        entity: svcEntity,
+      });
+      driftItems.push({
+        code: 'DRIFT_MISSING_ENTITY',
+        severity: 'info',
+        title: `应用清单服务未登记：${manifest.serviceName}`,
+        detail: `${asset.filePath} 声明了后端服务 ${manifest.serviceName}（${manifest.tech.join(' / ')}），尚未登记至架构模型。`,
+        sourceKind: 'app_manifest',
+        filePath: asset.filePath,
+        candidateId: candId,
+      });
+    }
+
+    for (const dep of manifest.dependencies) {
+      const existingInfra =
+        Object.values(workspace.model.entities).find(
+          (e) =>
+            e.kind === dep.kind &&
+            (e.id === dep.id ||
+              e.name.toLowerCase().includes(dep.name.toLowerCase()) ||
+              (e.tech ?? []).some((t) => t.toLowerCase() === dep.name.toLowerCase())),
+        ) ?? Object.values(workspace.model.entities).find((e) => e.kind === dep.kind);
+
+      const targetInfraId = existingInfra?.id ?? dep.id;
+      if (existingInfra === undefined) {
+        const infraEntity: Entity = {
+          id: targetInfraId,
+          kind: dep.kind,
+          name: dep.name,
+          tech: dep.tech,
+          summary: `Inferred from ${asset.filePath} (${dep.matchedPackage})`,
+        };
+        const infraCandId = makeBoundedId(
+          `cand_ent_${targetInfraId}`,
+          64,
+          `cand_ent_${shortStableHash(targetInfraId)}`,
+        );
+        registerCandidate({
+          id: infraCandId,
+          itemKind: 'entity',
+          action: 'create',
+          confidence: 'medium',
+          title: `推断基础设施 ${dep.name} (${targetInfraId})`,
+          summary: `根据 ${asset.filePath} 依赖包 "${dep.matchedPackage}" 推断`,
+          evidence: {
+            sourceKind: 'app_manifest',
+            filePath: asset.filePath,
+            rule: `manifest.infra.${dep.kind}`,
+            snippet: dep.matchedPackage,
+          },
+          entity: infraEntity,
+        });
+      }
+
+      const relExists = Object.values(workspace.model.relations).some(
+        (r) => r.source.entityId === svcId && r.target.entityId === targetInfraId,
+      );
+      if (!relExists) {
+        const relId = makeBoundedId(
+          `rel_${sanitizeSlug(svcId)}_${sanitizeSlug(targetInfraId)}`,
+          60,
+          `rel_${shortStableHash(`${svcId}_${targetInfraId}`)}`,
+        );
+        const relCandId = makeBoundedId(`cand_rel_${relId}`, 64, `cand_rel_${shortStableHash(relId)}`);
+        const rel: Relation = {
+          id: relId,
+          kind: dep.relationKind,
+          source: { entityId: svcId },
+          target: { entityId: targetInfraId },
+          protocol: dep.protocol,
+          label: dep.matchedPackage,
+        };
+        registerCandidate({
+          id: relCandId,
+          itemKind: 'relation',
+          action: 'create',
+          confidence: 'medium',
+          title: `推断依赖 ${svcId} → ${targetInfraId} (${dep.protocol})`,
+          summary: `根据 ${asset.filePath} 中的 "${dep.matchedPackage}" 推断连接`,
+          evidence: {
+            sourceKind: 'app_manifest',
+            filePath: asset.filePath,
+            rule: 'manifest.dependency',
+            snippet: dep.matchedPackage,
+          },
+          relation: rel,
+        });
+        driftItems.push({
+          code: 'DRIFT_UNDOCUMENTED_DEPENDENCY',
+          severity: 'info',
+          title: `未登记依赖：${manifest.serviceName} → ${dep.name}`,
+          detail: `${asset.filePath} 引入了 ${dep.matchedPackage}，但模型中尚未记录 ${svcId} → ${targetInfraId} 的关联。`,
+          sourceKind: 'app_manifest',
+          filePath: asset.filePath,
+          candidateId: relCandId,
+          entityId: svcId,
+        });
+      }
     }
   }
 

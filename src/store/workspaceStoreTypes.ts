@@ -33,6 +33,8 @@ import type {
   DriftCheckInput,
 } from '../core/engine/assetImport';
 import type { DdlSyncResult } from '../core/engine/ddlSync';
+import type { MermaidImportResult } from '../core/engine/mermaidImport';
+import type { PrismaImportResult } from '../core/engine/prismaImport';
 import type { ImpactDirection } from '../core/engine/impactAnalysis';
 import type {
   ApplyCandidateDecisionsResult,
@@ -456,6 +458,14 @@ export interface WorkspaceStoreState {
     targetEntityId: string,
     rawContent: string,
   ) => Promise<ApiContractImportResult>;
+  applyPrismaImport: (
+    rawPrisma: string,
+    options?: { databaseEntityId?: string; erViewId?: string },
+  ) => Promise<PrismaImportResult>;
+  applyMermaidImport: (
+    rawMermaid: string,
+    options?: { targetViewId?: string; flowName?: string },
+  ) => Promise<MermaidImportResult>;
   runArchitectureDriftCheck: (input: DriftCheckInput) => ArchitectureDriftReport;
   scanInlineAssetsToStaging: (assets: RepoAssetInput[]) => Promise<RepoScanResult>;
   scanMountedLocalRepoToStaging: () => Promise<

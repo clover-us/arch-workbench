@@ -515,7 +515,14 @@ export class NodeMcpWorkspaceHost implements McpWorkspaceHost {
       'charts',
     ]);
     const IGNORED_REL_PREFIXES = ['kustomize/components', 'kustomize/overlays'];
-    const ALLOWED_EXTS = ['.yaml', '.yml', '.json', '.proto', '.sql'];
+    const ALLOWED_EXTS = ['.yaml', '.yml', '.json', '.proto', '.sql', '.prisma'];
+    const ALLOWED_EXACT_NAMES = new Set([
+      'package.json',
+      'go.mod',
+      'pom.xml',
+      'pyproject.toml',
+      'requirements.txt',
+    ]);
 
     // 读取仓库根目录 .archignore（每行一个 glob 或目录前缀，# 开头为注释）
     const ignorePatterns: string[] = [];
@@ -583,8 +590,13 @@ export class NodeMcpWorkspaceHost implements McpWorkspaceHost {
           continue;
         }
         const lower = entry.name.toLowerCase();
-        if (!ALLOWED_EXTS.some((ext) => lower.endsWith(ext))) continue;
-        if (lower === 'package-lock.json' || lower === 'tsconfig.json' || lower === 'package.json') {
+        if (
+          !ALLOWED_EXTS.some((ext) => lower.endsWith(ext)) &&
+          !ALLOWED_EXACT_NAMES.has(lower)
+        ) {
+          continue;
+        }
+        if (lower === 'package-lock.json' || lower === 'tsconfig.json') {
           continue;
         }
         if (isIgnoredByArchIgnore(rel, false)) continue;

@@ -5,6 +5,8 @@ import {
   importDockerComposeToWorkspace,
 } from '../../core/engine/assetImport';
 import { syncSqlDdlToWorkspace } from '../../core/engine/ddlSync';
+import { importMermaidToWorkspace } from '../../core/engine/mermaidImport';
+import { importPrismaSchemaToWorkspace } from '../../core/engine/prismaImport';
 import {
   applyCandidateDecisions,
   collectRepoAssets,
@@ -17,6 +19,7 @@ import {
   type ValidateOptions,
 } from '../../core/engine/validator';
 import { WORKSPACE_FILE_PATHS } from '../../core/schema/constants';
+import { trNow } from '../../utils/localeRuntime';
 import { isTauriDesktopRuntime, TauriNativeFsTransport } from '../../utils/tauriBridge';
 import type { CommandDispatcher } from '../commandBus';
 import type { WorkspaceStoreState } from '../workspaceStoreTypes';
@@ -26,6 +29,8 @@ export type ImportAndStagingActions = Pick<
   | 'applySqlDdlSync'
   | 'applyComposeImport'
   | 'applyApiContractImport'
+  | 'applyPrismaImport'
+  | 'applyMermaidImport'
   | 'runArchitectureDriftCheck'
   | 'scanInlineAssetsToStaging'
   | 'scanMountedLocalRepoToStaging'
@@ -114,6 +119,48 @@ export function createImportAndStagingActions(
       return result;
     },
 
+    applyPrismaImport: async (rawPrisma, options) => {
+      const state = get();
+      const result = importPrismaSchemaToWorkspace(state.workspace, rawPrisma, {
+        ...options,
+        erViewName: trNow('Prisma 数据模型 ER', 'Prisma Data Model ER'),
+      });
+      const report = validateWorkspace(
+        result.workspace,
+        buildValidateOptions(state.rawEntityFileSource),
+      );
+      dispatcher.clear();
+      set({
+        workspace: result.workspace,
+        activeViewId: result.erViewId,
+        validationReport: report,
+        history: dispatcher.getSnapshot(result.erViewId),
+      });
+      await get().flushPersistNow();
+      return result;
+    },
+
+    applyMermaidImport: async (rawMermaid, options) => {
+      const state = get();
+      const result = importMermaidToWorkspace(state.workspace, rawMermaid, {
+        targetViewId: options?.targetViewId ?? state.activeViewId,
+        ...(options?.flowName !== undefined ? { flowName: options.flowName } : {}),
+      });
+      const report = validateWorkspace(
+        result.workspace,
+        buildValidateOptions(state.rawEntityFileSource),
+      );
+      dispatcher.clear();
+      set({
+        workspace: result.workspace,
+        activeViewId: result.targetViewId,
+        validationReport: report,
+        history: dispatcher.getSnapshot(result.targetViewId),
+      });
+      await get().flushPersistNow();
+      return result;
+    },
+
     runArchitectureDriftCheck: (input) => {
       const report = detectArchitectureDrift(get().workspace, input);
       set({ driftReport: report });
@@ -139,10 +186,20 @@ export function createImportAndStagingActions(
     scanMountedLocalRepoToStaging: async () => {
       const state = get();
       if (!isTauriDesktopRuntime()) {
-        throw new Error('整仓一键扫描仅在桌面端原生环境可用；浏览器模式可在下方粘贴 YAML/Proto 体验扫描。');
+        throw new Error(
+          trNow(
+            '整仓一键扫描仅在桌面端原生环境可用；浏览器模式可在下方粘贴 YAML/Proto 体验扫描。',
+            'One-click full-repo scanning is only available in the desktop app; in browser mode you can paste YAML/Proto below to try scanning.',
+          ),
+        );
       }
       if (state.storageMode !== 'native' || state.nativeFs === null) {
-        throw new Error('当前为沙盒项目，请先在项目主页打开本地磁盘代码仓库后再执行整仓扫描。');
+        throw new Error(
+          trNow(
+            '当前为沙盒项目，请先在项目主页打开本地磁盘代码仓库后再执行整仓扫描。',
+            'Current project is a sandbox workspace. Open a local repository from Projects Hub before scanning.',
+          ),
+        );
       }
       const transport = new TauriNativeFsTransport();
       const rawSourcesYaml = (await state.nativeFs.readFile(WORKSPACE_FILE_PATHS.SOURCES)) ?? undefined;
@@ -187,7 +244,10 @@ export function createImportAndStagingActions(
       if (report.errors.length > 0) {
         set({
           validationReport: report,
-          lastPersistError: `候选合入被 Hard Error 阻断：${report.errors[0]?.message ?? ''}`,
+          lastPersistError: trNow(
+            `候选合入被 Hard Error 阻断：${report.errors[0]?.message ?? ''}`,
+            `Candidate merge blocked by Hard Error: ${report.errors[0]?.message ?? ''}`,
+          ),
         });
         return null;
       }

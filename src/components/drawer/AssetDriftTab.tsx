@@ -8,7 +8,9 @@ import {
   Cpu,
   FileJson,
   FolderSearch,
+  GitBranch,
   GitPullRequestDraft,
+  Layers,
   LayoutGrid,
   Loader2,
   Radar,
@@ -22,18 +24,32 @@ import {
   SAMPLE_PROTOBUF_CONTRACT,
 } from '../../core/engine/assetSamples';
 import { SAMPLE_K8S_MANIFEST } from '../../core/engine/k8sImport';
+import { SAMPLE_MERMAID_FLOWCHART } from '../../core/engine/mermaidImport';
+import { SAMPLE_PRISMA_SCHEMA } from '../../core/engine/prismaImport';
 import type { AssetSourceKind, CandidateConfidence } from '../../core/engine/staging';
 import { useWorkspaceStore } from '../../store/useWorkspaceStore';
 import { useI18n } from '../../utils/i18n';
 import { isTauriDesktopRuntime } from '../../utils/tauriBridge';
 
-type AssetSubMode = 'compose' | 'k8s' | 'api';
+type AssetSubMode = 'compose' | 'k8s' | 'prisma' | 'mermaid' | 'api';
 type RightPaneTab = 'drift' | 'staging';
 
-const CONFIDENCE_STYLE: Record<CandidateConfidence, { label: string; labelEn: string; badge: string }> = {
-  high: { label: '高置信', labelEn: 'High', badge: 'bg-emerald-500/15 text-emerald-400 border-emerald-500/30' },
-  medium: { label: '中置信', labelEn: 'Medium', badge: 'bg-amber-500/15 text-amber-400 border-amber-500/30' },
-  low: { label: '待核实', labelEn: 'Verify', badge: 'bg-slate-500/15 text-slate-400 border-slate-500/30' },
+const CONFIDENCE_STYLE: Record<
+  CandidateConfidence,
+  { label: { zh: string; en: string }; badge: string }
+> = {
+  high: {
+    label: { zh: '高置信', en: 'High' },
+    badge: 'bg-emerald-500/15 text-emerald-400 border-emerald-500/30',
+  },
+  medium: {
+    label: { zh: '中置信', en: 'Medium' },
+    badge: 'bg-amber-500/15 text-amber-400 border-amber-500/30',
+  },
+  low: {
+    label: { zh: '待核实', en: 'Verify' },
+    badge: 'bg-slate-500/15 text-slate-400 border-slate-500/30',
+  },
 };
 
 export function AssetDriftTab() {
@@ -47,6 +63,8 @@ export function AssetDriftTab() {
 
   const applyComposeImport = useWorkspaceStore((s) => s.applyComposeImport);
   const applyApiContractImport = useWorkspaceStore((s) => s.applyApiContractImport);
+  const applyPrismaImport = useWorkspaceStore((s) => s.applyPrismaImport);
+  const applyMermaidImport = useWorkspaceStore((s) => s.applyMermaidImport);
   const runArchitectureDriftCheck = useWorkspaceStore((s) => s.runArchitectureDriftCheck);
   const scanInlineAssetsToStaging = useWorkspaceStore((s) => s.scanInlineAssetsToStaging);
   const scanMountedLocalRepoToStaging = useWorkspaceStore((s) => s.scanMountedLocalRepoToStaging);
@@ -78,6 +96,8 @@ export function AssetDriftTab() {
   );
   const [composeText, setComposeText] = useState<string>(SAMPLE_DOCKER_COMPOSE);
   const [k8sText, setK8sText] = useState<string>(SAMPLE_K8S_MANIFEST);
+  const [prismaText, setPrismaText] = useState<string>(SAMPLE_PRISMA_SCHEMA);
+  const [mermaidText, setMermaidText] = useState<string>(SAMPLE_MERMAID_FLOWCHART);
   const [apiText, setApiText] = useState<string>(SAMPLE_PROTOBUF_CONTRACT);
   const [scanningRepo, setScanningRepo] = useState(false);
   const [banner, setBanner] = useState<{ type: 'ok' | 'err'; text: string; suggestLayout?: boolean } | null>(null);
@@ -133,6 +153,19 @@ export function AssetDriftTab() {
         kind = 'kubernetes';
         filePath = 'deploy/k8s/manifests.yaml';
         content = k8sText;
+      } else if (subMode === 'prisma') {
+        kind = 'prisma_schema';
+        filePath = 'prisma/schema.prisma';
+        content = prismaText;
+      } else if (subMode === 'mermaid') {
+        setBanner({
+          type: 'ok',
+          text: tr(
+            'Mermaid 图可直接点击右侧「导入并同步」一次性转换为架构图 / ER 图 / 时序图。',
+            'Click "Import & Sync" to migrate this Mermaid diagram directly into Architecture / ER / Sequence views.',
+          ),
+        });
+        return;
       } else {
         const isProto = /\bservice\s+[A-Za-z0-9_]+\s*\{/.test(apiText);
         kind = isProto ? 'protobuf' : 'openapi';
@@ -201,6 +234,29 @@ export function AssetDriftTab() {
     try {
       if (subMode === 'k8s') {
         await handleStageCandidates();
+        return;
+      }
+      if (subMode === 'prisma') {
+        const res = await applyPrismaImport(prismaText);
+        setBanner({
+          type: 'ok',
+          text: tr(
+            `Prisma 导入完成：新增 ${res.createdTables.length} 张表，更新 ${res.updatedTables.length} 张表，新增 ${res.addedRelations.length} 条外键。`,
+            `Prisma import done: created ${res.createdTables.length} tables, updated ${res.updatedTables.length}, added ${res.addedRelations.length} foreign keys.`,
+          ),
+        });
+        return;
+      }
+      if (subMode === 'mermaid') {
+        const res = await applyMermaidImport(mermaidText, { targetViewId });
+        setBanner({
+          type: 'ok',
+          text: tr(
+            `Mermaid (${res.diagramKind}) 迁移完成：新增 ${res.createdEntities.length} 个实体，${res.createdRelations.length} 条关联。`,
+            `Mermaid (${res.diagramKind}) migrated: ${res.createdEntities.length} entities, ${res.createdRelations.length} relations.`,
+          ),
+          suggestLayout: res.diagramKind === 'flowchart',
+        });
         return;
       }
       if (subMode === 'compose') {
@@ -304,17 +360,27 @@ export function AssetDriftTab() {
   };
 
   const editorValue =
-    subMode === 'compose' ? composeText : subMode === 'k8s' ? k8sText : apiText;
+    subMode === 'compose'
+      ? composeText
+      : subMode === 'k8s'
+        ? k8sText
+        : subMode === 'prisma'
+          ? prismaText
+          : subMode === 'mermaid'
+            ? mermaidText
+            : apiText;
   const setEditorValue = (next: string): void => {
     if (subMode === 'compose') setComposeText(next);
     else if (subMode === 'k8s') setK8sText(next);
+    else if (subMode === 'prisma') setPrismaText(next);
+    else if (subMode === 'mermaid') setMermaidText(next);
     else setApiText(next);
   };
 
   return (
     <div className="flex h-full w-full overflow-hidden">
       {/* 左侧：一键整仓扫描横条 + 工程资产编辑器 + 导入/检测/候选扫描操作 */}
-      <div className={`flex min-w-0 flex-1 flex-col border-r ${borderClass}`}>
+      <div className={`flex min-w-0 flex-1 flex-col overflow-hidden border-r ${borderClass}`}>
         <div
           className={`flex flex-wrap items-center justify-between gap-2 border-b px-3 py-1.5 text-[11px] ${borderClass} ${
             isDark ? 'bg-violet-500/[0.06]' : 'bg-violet-50/70'
@@ -327,8 +393,8 @@ export function AssetDriftTab() {
               {isDesktopNative
                 ? nativeRootDir
                 : tr(
-                    '当前为沙盒/浏览器模式（打开本地仓库后可直扫 K8s/Compose/OpenAPI/Proto/SQL）',
-                    'Sandbox / Browser mode (open a local repo to scan K8s/Compose/OpenAPI/Proto/SQL)',
+                    '当前为沙盒/浏览器模式（打开本地仓库后可直扫 K8s/Compose/Prisma/OpenAPI/Proto/SQL/包清单）',
+                    'Sandbox / Browser mode (open a local repo to scan K8s/Compose/Prisma/OpenAPI/Proto/SQL/Manifests)',
                   )}
             </span>
           </div>
@@ -372,7 +438,7 @@ export function AssetDriftTab() {
         <div
           className={`flex flex-wrap items-center justify-between gap-2 border-b px-3 py-1.5 font-mono text-[11px] ${borderClass}`}
         >
-          <div className="flex items-center gap-1.5">
+          <div className="flex min-w-0 flex-wrap items-center gap-1.5">
             <button
               type="button"
               onClick={() => setSubMode('compose')}
@@ -399,6 +465,30 @@ export function AssetDriftTab() {
             </button>
             <button
               type="button"
+              onClick={() => setSubMode('prisma')}
+              className={`flex items-center gap-1 rounded px-2 py-0.5 text-[10.5px] transition ${
+                subMode === 'prisma'
+                  ? 'bg-sky-500/20 text-sky-400 font-semibold'
+                  : `${mutedText} hover:bg-slate-500/15`
+              }`}
+            >
+              <Layers className="h-3 w-3" />
+              <span>Prisma</span>
+            </button>
+            <button
+              type="button"
+              onClick={() => setSubMode('mermaid')}
+              className={`flex items-center gap-1 rounded px-2 py-0.5 text-[10.5px] transition ${
+                subMode === 'mermaid'
+                  ? 'bg-sky-500/20 text-sky-400 font-semibold'
+                  : `${mutedText} hover:bg-slate-500/15`
+              }`}
+            >
+              <GitBranch className="h-3 w-3" />
+              <span>Mermaid</span>
+            </button>
+            <button
+              type="button"
               onClick={() => setSubMode('api')}
               className={`flex items-center gap-1 rounded px-2 py-0.5 text-[10.5px] transition ${
                 subMode === 'api'
@@ -414,7 +504,7 @@ export function AssetDriftTab() {
               <select
                 value={targetViewId}
                 onChange={(e) => setTargetViewId(e.target.value)}
-                className={`ml-1 rounded border px-1.5 py-0.5 text-[10.5px] outline-none ${borderClass} ${inputBg}`}
+                className={`ml-1 max-w-[160px] truncate rounded border px-1.5 py-0.5 text-[10.5px] outline-none ${borderClass} ${inputBg}`}
                 title={tr('新发现的组件自动排布到的目标视图', 'Target view for newly discovered components')}
               >
                 {archViews.map((v) => (
@@ -427,7 +517,7 @@ export function AssetDriftTab() {
               <select
                 value={targetEntityId}
                 onChange={(e) => setTargetEntityId(e.target.value)}
-                className={`ml-1 rounded border px-1.5 py-0.5 text-[10.5px] outline-none ${borderClass} ${inputBg}`}
+                className={`ml-1 max-w-[160px] truncate rounded border px-1.5 py-0.5 text-[10.5px] outline-none ${borderClass} ${inputBg}`}
                 title={tr('将接口清单同步到的目标实体', 'Target entity to sync API endpoints into')}
               >
                 {apiEntities.map((ent) => (
@@ -439,7 +529,7 @@ export function AssetDriftTab() {
             )}
           </div>
 
-          <div className="flex items-center gap-1.5">
+          <div className="flex flex-wrap items-center gap-1.5">
             {subMode === 'compose' ? (
               <button
                 type="button"
@@ -457,6 +547,24 @@ export function AssetDriftTab() {
               >
                 <Sparkles className="h-3 w-3 text-amber-400" />
                 <span>{tr('示例 K8s', 'Sample K8s')}</span>
+              </button>
+            ) : subMode === 'prisma' ? (
+              <button
+                type="button"
+                onClick={() => setPrismaText(SAMPLE_PRISMA_SCHEMA)}
+                className={`flex items-center gap-1 rounded border px-2 py-0.5 text-[10px] ${borderClass} hover:bg-slate-500/15`}
+              >
+                <Sparkles className="h-3 w-3 text-amber-400" />
+                <span>{tr('示例 Prisma', 'Sample Prisma')}</span>
+              </button>
+            ) : subMode === 'mermaid' ? (
+              <button
+                type="button"
+                onClick={() => setMermaidText(SAMPLE_MERMAID_FLOWCHART)}
+                className={`flex items-center gap-1 rounded border px-2 py-0.5 text-[10px] ${borderClass} hover:bg-slate-500/15`}
+              >
+                <Sparkles className="h-3 w-3 text-amber-400" />
+                <span>{tr('示例 Mermaid', 'Sample Mermaid')}</span>
               </button>
             ) : (
               <>
@@ -506,7 +614,7 @@ export function AssetDriftTab() {
               <span>{tr('生成候选', 'Stage Candidates')}</span>
             </button>
 
-            {subMode !== 'k8s' && (
+            {subMode !== 'k8s' && subMode !== 'prisma' && subMode !== 'mermaid' && (
               <button
                 type="button"
                 onClick={handleRunDrift}
@@ -530,7 +638,7 @@ export function AssetDriftTab() {
               <span>MCP</span>
             </button>
 
-            {subMode !== 'k8s' && (
+            {subMode !== 'k8s' && subMode !== 'prisma' && subMode !== 'mermaid' && (
               <button
                 type="button"
                 onClick={() => void handleImport()}
@@ -641,7 +749,7 @@ export function AssetDriftTab() {
                             <span
                               className={`rounded border px-1 py-0.5 text-[9px] font-semibold ${conf.badge}`}
                             >
-                              {tr(conf.label, conf.labelEn)}
+                              {tr(conf.label.zh, conf.label.en)}
                             </span>
                             <span className="font-semibold">{cand.title}</span>
                           </div>

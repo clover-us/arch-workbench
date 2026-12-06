@@ -1350,7 +1350,14 @@ fn collect_repo_asset_paths(
         "helm-charts",
         "charts",
     ];
-    const ALLOWED_EXTS: &[&str] = &[".yaml", ".yml", ".json", ".proto", ".sql"];
+    const ALLOWED_EXTS: &[&str] = &[".yaml", ".yml", ".json", ".proto", ".sql", ".prisma"];
+    const ALLOWED_EXACT_NAMES: &[&str] = &[
+        "package.json",
+        "go.mod",
+        "pom.xml",
+        "pyproject.toml",
+        "requirements.txt",
+    ];
 
     let Ok(entries) = fs::read_dir(dir) else {
         return;
@@ -1391,13 +1398,12 @@ fn collect_repo_asset_paths(
         if !ft.is_file() {
             continue;
         }
-        if !ALLOWED_EXTS.iter().any(|ext| lower_name.ends_with(ext)) {
+        if !ALLOWED_EXTS.iter().any(|ext| lower_name.ends_with(ext))
+            && !ALLOWED_EXACT_NAMES.contains(&lower_name.as_str())
+        {
             continue;
         }
-        if matches!(
-            lower_name.as_str(),
-            "package.json" | "package-lock.json" | "tsconfig.json"
-        ) {
+        if matches!(lower_name.as_str(), "package-lock.json" | "tsconfig.json") {
             continue;
         }
         if is_ignored_by_archignore(&rel, ignore_patterns) {
@@ -2355,6 +2361,14 @@ mod tests {
         fs::write(tmp_repo.join("deploy/fake.mock.yaml"), "mock: true\n").unwrap();
         fs::write(tmp_repo.join("ignored_dir/db.sql"), "CREATE TABLE t(id int);\n").unwrap();
         fs::write(tmp_repo.join("node_modules/pkg/a.yaml"), "skip: true\n").unwrap();
+        fs::create_dir_all(tmp_repo.join("prisma")).unwrap();
+        fs::write(
+            tmp_repo.join("prisma/schema.prisma"),
+            "model User {\n  id String @id\n}\n",
+        )
+        .unwrap();
+        fs::write(tmp_repo.join("go.mod"), "module example.com/orders\n").unwrap();
+        fs::write(tmp_repo.join("package-lock.json"), "{}\n").unwrap();
 
         let engine = FsEngine::new();
         engine
@@ -2364,6 +2378,9 @@ mod tests {
         let files = engine.list_repo_asset_files().unwrap();
         assert!(files.contains(&"docker-compose.yml".to_string()));
         assert!(files.contains(&"deploy/service.yaml".to_string()));
+        assert!(files.contains(&"prisma/schema.prisma".to_string()));
+        assert!(files.contains(&"go.mod".to_string()));
+        assert!(!files.contains(&"package-lock.json".to_string()));
         assert!(!files.contains(&"deploy/fake.mock.yaml".to_string()));
         assert!(!files.contains(&"ignored_dir/db.sql".to_string()));
         assert!(!files.iter().any(|p| p.contains("node_modules")));
