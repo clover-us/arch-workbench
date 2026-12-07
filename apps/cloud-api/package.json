@@ -1,6 +1,6 @@
 {
   "name": "archweft-cloud-api",
-  "version": "0.20.5",
+  "version": "0.21.0",
   "private": true,
   "description": "ArchWeft Cloud M1 Backend (Auth, Personal Cloud Sync & Read-Only Shares)",
   "scripts": {
