@@ -317,7 +317,7 @@ function lintSequenceViewCanvas(
       warnings.push({
         code: 'W_CANVAS_SEQ_FRAGMENTED_DOMAIN_LANE',
         severity: 'warning',
-        message: `时序视图 "${view.id}" 中业务域 "${info.domainName}" (${domainId}) 被切分成了 ${info.count} 段重复泳道；建议在 arch_manage_view 中设置 lifelineOrder 使同域参与者连续相邻`,
+        message: `时序视图 "${view.id}" 中业务域 "${info.domainName}" (${domainId}) 被切分成了 ${info.count} 段重复泳道；建议执行 arch_auto_layout(viewId: "${view.id}") 或在 arch_manage_view 中调整 lifelineOrder 使同域参与者连续相邻`,
         filePath,
         targetId: domainId,
       });
@@ -341,8 +341,8 @@ function lintSequenceViewCanvas(
       code: 'W_CANVAS_SEQ_BACKWARD_FLOW',
       severity: 'warning',
       message: firstIsBackward
-        ? `时序视图 "${view.id}" 起始调用方向倒置（${sample} 从右向左折返）；建议在 arch_manage_view 中调整 lifelineOrder，将入口调用方放在最左侧`
-        : `时序视图 "${view.id}" 存在过多逆向折返调用（${backwardMessages.length}/${nonSelfMessages.length} 条从右向左：${sample}）；建议在 arch_manage_view 中按调用顺序重排 lifelineOrder`,
+        ? `时序视图 "${view.id}" 起始调用方向倒置（${sample} 从右向左折返）；建议执行 arch_auto_layout(viewId: "${view.id}") 或在 arch_manage_view 中调整 lifelineOrder，将入口调用方放在最左侧`
+        : `时序视图 "${view.id}" 存在过多逆向折返调用（${backwardMessages.length}/${nonSelfMessages.length} 条从右向左：${sample}）；建议执行 arch_auto_layout(viewId: "${view.id}") 或在 arch_manage_view 中按调用顺序重排 lifelineOrder`,
       filePath,
       targetId: flow.id,
     });

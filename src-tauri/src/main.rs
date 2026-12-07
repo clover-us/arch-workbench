@@ -506,7 +506,7 @@ async fn arch_download_and_run_installer(
         return Err("非法安装包文件名".to_string());
     }
     let final_name = if trimmed_name.is_empty() {
-        "Arch Workbench-update-setup.exe".to_string()
+        "ArchWeft-update-setup.exe".to_string()
     } else {
         trimmed_name.to_string()
     };
@@ -1117,7 +1117,7 @@ fn main() {
             arch_write_repo_ai_file,
         ])
         .build(tauri::generate_context!())
-        .expect("error while building Arch Workbench Tauri application")
+        .expect("error while building ArchWeft Tauri application")
         .run(move |_app_handle, event| {
             if matches!(event, tauri::RunEvent::Exit | tauri::RunEvent::ExitRequested { .. }) {
                 let _ = mcp_http_for_exit.stop();

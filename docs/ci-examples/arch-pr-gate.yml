@@ -1,8 +1,9 @@
 # ArchWeft CI / PR Gate Example
-# 将本文件复制到你的代码仓库 `.github/workflows/arch-pr-gate.yml` 即可启用：
-# 1. 硬阻断任何 `.arch/` 契约错误（Hard Error）
-# 2. 自动计算本次 PR 的架构语义 Diff（实体/字段/关系/链路变更）并写入 Job Summary
-# 3. Headless 导出全部架构与 ER 视图 SVG（及可选 PNG）作为构建产物供审阅
+# 将本文件复制到你的代码仓库 `.github/workflows/arch-pr-gate.yml` 即可启用完整 PR 架构门禁闭环：
+# 1. 单命令 `arch pr-report` 聚合契约校验（Hard Error 硬阻断）、治理规则（.arch/rules.yaml）、
+#    画布与时序图可读性检查、架构语义 Diff、Top 变更实体 Blast Radius 风险评估与完整度提示
+# 2. 自动在 PR 下创建/更新单条 Sticky Comment（<!-- archweft:pr-gate-report -->）并写入 Job Summary
+# 3. Headless 导出全部架构、ER 与时序视图 SVG 作为构建产物供审阅
 
 name: Arch PR Gate
 
@@ -16,9 +17,13 @@ on:
     paths:
       - '.arch/**'
 
+permissions:
+  contents: read
+  pull-requests: write
+
 jobs:
   arch-gate:
-    name: Validate, Semantic Diff & Export Diagrams
+    name: Architecture PR Gate, Blast Radius & Diagram Export
     runs-on: ubuntu-latest
     steps:
       - name: Checkout repository (with history for semantic diff)
@@ -36,17 +41,59 @@ jobs:
           curl -fsSL -o arch-cli.mjs \
             https://github.com/clover-us/arch-workbench/releases/latest/download/arch-cli.mjs
 
-      - name: Validate .arch/ contract (CI gate)
-        run: node arch-cli.mjs validate .
-
-      - name: Generate architecture semantic diff (Markdown)
-        if: github.event_name == 'pull_request'
+      - name: Run ArchWeft PR Architecture Gate (contract + rules + canvas/sequence + diff + blast radius)
+        id: arch_gate
         run: |
-          node arch-cli.mjs diff . \
-            --base "origin/${{ github.base_ref }}" \
-            --format markdown >> "$GITHUB_STEP_SUMMARY"
+          BASE_REF="HEAD~1"
+          if [ "${{ github.event_name }}" = "pull_request" ]; then
+            BASE_REF="origin/${{ github.base_ref }}"
+          fi
+          set +e
+          node arch-cli.mjs pr-report . \
+            --base "$BASE_REF" \
+            --canvas-lint \
+            --out ./arch-pr-report.md
+          GATE_EXIT=$?
+          set -e
+          echo "exit_code=${GATE_EXIT}" >> "$GITHUB_OUTPUT"
+          cat ./arch-pr-report.md >> "$GITHUB_STEP_SUMMARY"
+
+      - name: Upsert sticky PR architecture gate comment
+        if: github.event_name == 'pull_request' && always()
+        uses: actions/github-script@v7
+        with:
+          script: |
+            const fs = require('node:fs');
+            const marker = '<!-- archweft:pr-gate-report -->';
+            if (!fs.existsSync('./arch-pr-report.md')) return;
+            const body = fs.readFileSync('./arch-pr-report.md', 'utf8');
+            const { owner, repo } = context.repo;
+            const issue_number = context.issue.number;
+            const comments = await github.paginate(github.rest.issues.listComments, {
+              owner,
+              repo,
+              issue_number,
+              per_page: 100,
+            });
+            const existing = comments.find((c) => typeof c.body === 'string' && c.body.includes(marker));
+            if (existing) {
+              await github.rest.issues.updateComment({
+                owner,
+                repo,
+                comment_id: existing.id,
+                body,
+              });
+            } else {
+              await github.rest.issues.createComment({
+                owner,
+                repo,
+                issue_number,
+                body,
+              });
+            }
 
       - name: Export headless SVG architecture diagrams
+        if: always()
         run: |
           node arch-cli.mjs export . \
             --view all \
@@ -54,9 +101,19 @@ jobs:
             --theme dark \
             --out ./arch-exports
 
-      - name: Upload exported diagrams
+      - name: Upload exported diagrams & PR report
+        if: always()
         uses: actions/upload-artifact@v4
         with:
-          name: arch-diagrams
-          path: ./arch-exports/*.svg
+          name: arch-gate-artifacts
+          path: |
+            ./arch-pr-report.md
+            ./arch-exports/*.svg
           retention-days: 14
+
+      - name: Enforce architecture gate result
+        run: |
+          if [ "${{ steps.arch_gate.outputs.exit_code }}" != "0" ]; then
+            echo "ArchWeft PR Gate failed (exit code ${{ steps.arch_gate.outputs.exit_code }}). See PR comment / Job Summary."
+            exit "${{ steps.arch_gate.outputs.exit_code }}"
+          fi

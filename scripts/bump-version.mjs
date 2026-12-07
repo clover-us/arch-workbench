@@ -101,8 +101,8 @@ const TARGETS = [
     replace: (txt, next) =>
       txt
         .replace(/^(# ArchWeft · 织构 \(v)[^)]+(\))/m, `$1${next}$2`)
-        .replace(/(Arch\.Workbench_)\d+\.\d+\.\d+(?:-[0-9A-Za-z.-]+)?(_x64-setup\.exe)/g, `$1${next}$2`)
-        .replace(/(Arch\.Workbench_)\d+\.\d+\.\d+(?:-[0-9A-Za-z.-]+)?(_x64_en-US\.msi)/g, `$1${next}$2`),
+        .replace(/(ArchWeft_)\d+\.\d+\.\d+(?:-[0-9A-Za-z.-]+)?(_x64-setup\.exe)/g, `$1${next}$2`)
+        .replace(/(ArchWeft_)\d+\.\d+\.\d+(?:-[0-9A-Za-z.-]+)?(_x64_en-US\.msi)/g, `$1${next}$2`),
   },
 ];
 

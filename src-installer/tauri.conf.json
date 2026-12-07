@@ -1,6 +1,6 @@
 {
   "$schema": "https://schema.tauri.app/config/2",
-  "productName": "Arch Workbench Setup",
+  "productName": "ArchWeft Setup",
   "version": "0.20.3",
   "identifier": "dev.archworkbench.setup",
   "build": {

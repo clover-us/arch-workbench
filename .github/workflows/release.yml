@@ -208,7 +208,7 @@ jobs:
           $tag = $env:RELEASE_TAG
           $ver = $tag.TrimStart('v')
           cargo build --release --features custom-protocol --manifest-path src-installer/Cargo.toml
-          $outExe = "src-installer/target/release/Arch.Workbench_${ver}_x64-setup.exe"
+          $outExe = "src-installer/target/release/ArchWeft_${ver}_x64-setup.exe"
           Copy-Item "src-installer/target/release/arch-workbench-setup.exe" $outExe -Force
           gh release upload "$tag" "$outExe" --repo "$env:GITHUB_REPO" --clobber
 

@@ -3,6 +3,7 @@ import {
   AlertCircle,
   AlertTriangle,
   CheckCircle2,
+  Compass,
   Crosshair,
   FlaskConical,
   LayoutGrid,
@@ -14,6 +15,11 @@ import {
   Trash2,
   Undo2,
 } from 'lucide-react';
+import {
+  analyzeArchitectureCompleteness,
+  type ArchitectureModelingDepth,
+  type CompletenessHintCode,
+} from '../../core/engine/completenessHints';
 import { evaluateArchitectureRules } from '../../core/engine/fitnessRules';
 import { applyEnvironmentOverlayToModel } from '../../core/engine/overlays';
 import type { ArchitectureRule } from '../../core/schema/types';
@@ -68,7 +74,7 @@ function formatPersistErrorText(raw: string, isEn: boolean): string {
   return raw;
 }
 
-type LintFilterTab = 'all' | 'contract' | 'rules' | 'canvas';
+type LintFilterTab = 'all' | 'contract' | 'rules' | 'canvas' | 'completeness';
 
 export function LintDiagnosticsTab() {
   const workspace = useWorkspaceStore((s) => s.workspace);
@@ -83,6 +89,7 @@ export function LintDiagnosticsTab() {
   const deleteArchitectureRule = useWorkspaceStore((s) => s.deleteArchitectureRule);
   const toggleArchitectureRule = useWorkspaceStore((s) => s.toggleArchitectureRule);
   const focusCanvasTarget = useWorkspaceStore((s) => s.focusCanvasTarget);
+  const setActiveView = useWorkspaceStore((s) => s.setActiveView);
   const setSelectedEntityIds = useWorkspaceStore((s) => s.setSelectedEntityIds);
   const autoLayoutActiveView = useWorkspaceStore((s) => s.autoLayoutActiveView);
   const injectSoftWarningTest = useWorkspaceStore((s) => s.injectSoftWarningTest);
@@ -94,10 +101,12 @@ export function LintDiagnosticsTab() {
 
   const [actionBanner, setActionBanner] = useState<string | null>(null);
   const [filterTab, setFilterTab] = useState<LintFilterTab>('all');
+  const [completenessDepth, setCompletenessDepth] = useState<ArchitectureModelingDepth>('standard');
   const [ruleModalOpen, setRuleModalOpen] = useState(false);
   const [editingRule, setEditingRule] = useState<ArchitectureRule | null>(null);
 
   const activeView = workspace.views[activeViewId];
+  const isSequenceView = activeView?.kind === 'flow';
   const effectiveModel = useMemo(
     () => applyEnvironmentOverlayToModel(workspace.model, activeEnvOverlayId),
     [workspace.model, activeEnvOverlayId],
@@ -111,11 +120,39 @@ export function LintDiagnosticsTab() {
     () => evaluateArchitectureRules(workspace, { envOverlayId: activeEnvOverlayId }),
     [workspace, activeEnvOverlayId],
   );
+  const completenessReport = useMemo(
+    () => analyzeArchitectureCompleteness(workspace, { depth: completenessDepth }),
+    [workspace, completenessDepth],
+  );
 
   const canvasWarnings = canvasLint?.warnings ?? [];
   const contractCount = validationReport.errors.length + validationReport.warnings.length;
   const rulesCount = fitnessReport.violations.length;
   const canvasCount = canvasWarnings.length;
+  const completenessCount = completenessReport.hints.length;
+
+  const formatCompletenessHintTitle = (code: CompletenessHintCode, fallbackEn: string): string => {
+    switch (code) {
+      case 'HINT_L1_MIXED_OR_OVERCROWDED':
+        return tr('L1 系统总览视图过密或混入域内服务', fallbackEn);
+      case 'HINT_DOMAIN_MISSING_L2_VIEW':
+        return tr('存在业务域尚未拆分独立 L2 域内视图', fallbackEn);
+      case 'HINT_CORE_SERVICE_MISSING_L3_VIEW':
+        return tr('存在核心服务尚未展开 L3 内部模块视图', fallbackEn);
+      case 'HINT_NO_FLOWS_DEFINED':
+        return tr('尚未定义端到端核心业务链路（Flow）', fallbackEn);
+      case 'HINT_FLOW_MISSING_SEQUENCE_VIEW':
+        return tr('存在业务链路缺少独立时序视图', fallbackEn);
+      case 'HINT_ENDPOINTS_UNCOVERED_BY_FLOWS':
+        return tr('存在已声明 API 端点尚未被任何业务链路覆盖', fallbackEn);
+      case 'HINT_STORAGE_MISSING_DATA_VIEW':
+        return tr('存在存储/缓存/消息中间件缺少专属数据视图', fallbackEn);
+      case 'HINT_FLOWS_MISSING_CONTROL_DETAIL':
+        return tr('部分核心链路缺少循环/分支/载荷细节标注', fallbackEn);
+      case 'HINT_NO_GOVERNANCE_RULES':
+        return tr('尚未配置架构治理规则（.arch/rules.yaml）', fallbackEn);
+    }
+  };
 
   const isDark = theme === 'dark';
   const borderClass = isDark ? 'border-[#1F2937]' : 'border-slate-200';
@@ -171,6 +208,20 @@ export function LintDiagnosticsTab() {
 
   const handleAutoLayoutFix = (): void => {
     const res = autoLayoutActiveView('auto');
+    if (isSequenceView) {
+      setActionBanner(
+        res.movedCount > 0
+          ? tr(
+              `已优化时序图生命线顺序（调整 ${res.movedCount} 列 / 聚合 ${res.layerCount} 个域块），仅更新当前视图。`,
+              `Optimized sequence lifeline order (${res.movedCount} columns / ${res.layerCount} domain blocks); only current view updated.`,
+            )
+          : tr(
+              '当前时序图生命线顺序已处于最优状态。',
+              'Current sequence lifeline order is already optimal.',
+            ),
+      );
+      return;
+    }
     setActionBanner(
       tr(
         `已自动选择最佳布局（${res.direction}，重排 ${res.movedCount} 个节点 / ${res.layerCount} 层），仅更新当前视图坐标。`,
@@ -182,6 +233,7 @@ export function LintDiagnosticsTab() {
   const showContract = filterTab === 'all' || filterTab === 'contract';
   const showRules = filterTab === 'all' || filterTab === 'rules';
   const showCanvas = filterTab === 'all' || filterTab === 'canvas';
+  const showCompleteness = filterTab === 'completeness';
 
   return (
     <div className="flex h-full w-full flex-col overflow-hidden">
@@ -212,6 +264,10 @@ export function LintDiagnosticsTab() {
                 {
                   id: 'canvas',
                   label: tr(`画布可读性 (${canvasCount})`, `Canvas (${canvasCount})`),
+                },
+                {
+                  id: 'completeness',
+                  label: tr(`完整度 (${completenessCount})`, `Completeness (${completenessCount})`),
                 },
               ] as const
             ).map((tab) => (
@@ -282,13 +338,24 @@ export function LintDiagnosticsTab() {
               type="button"
               onClick={handleAutoLayoutFix}
               className="flex items-center gap-1 rounded border border-sky-500/40 bg-sky-500/15 px-2.5 py-1 text-[10.5px] text-sky-400 transition hover:bg-sky-500/25"
-              title={tr(
-                '智能评估重叠/穿卡/交叉线与画幅比例，自动选择最佳分层布局',
-                'Evaluate overlaps, card crossings & aspect ratio to apply optimal layered layout',
-              )}
+              title={
+                isSequenceView
+                  ? tr(
+                      '自动聚合同一业务域泳道并按左→右调用顺序重排生命线（仅修改当前视图 lifelineOrder）',
+                      'Group same-domain lanes contiguously and order lifelines left-to-right (updates only current view lifelineOrder)',
+                    )
+                  : tr(
+                      '智能评估重叠/穿卡/交叉线与画幅比例，自动选择最佳分层布局',
+                      'Evaluate overlaps, card crossings & aspect ratio to apply optimal layered layout',
+                    )
+              }
             >
               <LayoutGrid className="h-3 w-3" />
-              <span>{tr('一键自动布局', 'Auto Layout')}</span>
+              <span>
+                {isSequenceView
+                  ? tr('一键优化生命线顺序', 'Optimize Lifelines')
+                  : tr('一键自动布局', 'Auto Layout')}
+              </span>
             </button>
           )}
 
@@ -463,34 +530,216 @@ export function LintDiagnosticsTab() {
         </div>
       )}
 
+      {/* 完整度页签：顶部建模深度档位切换 + 架构覆盖率概览 */}
+      {filterTab === 'completeness' && (
+        <div className={`flex flex-wrap items-center justify-between gap-2 border-b px-3 py-2 font-mono text-[10.5px] ${borderClass}`}>
+          <div className="flex flex-wrap items-center gap-2">
+            <span className={mutedText}>{tr('建模深度档位：', 'Depth profile:')}</span>
+            <div className={`inline-flex items-center rounded border p-0.5 text-[10px] ${borderClass}`}>
+              {(
+                [
+                  { id: 'compact', label: tr('精简', 'Compact') },
+                  { id: 'standard', label: tr('完整', 'Standard') },
+                  { id: 'detailed', label: tr('详细', 'Detailed') },
+                ] as const
+              ).map((opt) => (
+                <button
+                  key={opt.id}
+                  type="button"
+                  onClick={() => setCompletenessDepth(opt.id)}
+                  className={`rounded px-2 py-0.5 transition ${
+                    completenessDepth === opt.id
+                      ? 'bg-teal-500/20 text-teal-400 font-semibold'
+                      : `${mutedText} hover:text-slate-200`
+                  }`}
+                >
+                  {opt.label}
+                </button>
+              ))}
+            </div>
+          </div>
+          <div className={`flex flex-wrap items-center gap-2 text-[10px] ${mutedText}`}>
+            <span>
+              {tr(
+                `L2 域视图 ${completenessReport.metrics.domainsWithL2View}/${completenessReport.metrics.domainCount}`,
+                `L2 Views ${completenessReport.metrics.domainsWithL2View}/${completenessReport.metrics.domainCount}`,
+              )}
+            </span>
+            <span>·</span>
+            <span>
+              {tr(
+                `L3 服务视图 ${completenessReport.metrics.coreServicesWithL3View}/${completenessReport.metrics.coreServiceCount}`,
+                `L3 Views ${completenessReport.metrics.coreServicesWithL3View}/${completenessReport.metrics.coreServiceCount}`,
+              )}
+            </span>
+            <span>·</span>
+            <span>
+              {tr(
+                `时序视图 ${completenessReport.metrics.flowsWithSequenceView}/${completenessReport.metrics.flowCount}`,
+                `Sequence ${completenessReport.metrics.flowsWithSequenceView}/${completenessReport.metrics.flowCount}`,
+              )}
+            </span>
+            <span>·</span>
+            <span>
+              {tr(
+                `接口覆盖 ${completenessReport.metrics.coveredEndpoints}/${completenessReport.metrics.totalEndpoints}`,
+                `Endpoints ${completenessReport.metrics.coveredEndpoints}/${completenessReport.metrics.totalEndpoints}`,
+              )}
+            </span>
+          </div>
+        </div>
+      )}
+
       {/* 诊断清单 */}
       <div className="scroll-stable flex-1 overflow-y-auto py-3 pl-3 pr-1 font-mono text-[11px]">
-        {((showContract ? contractCount : 0) +
+        {showCompleteness ? (
+          completenessCount === 0 ? (
+            <div className="flex items-center gap-2 text-emerald-400">
+              <CheckCircle2 className="h-4 w-4" />
+              <span>
+                {tr(
+                  `当前工作区已满足「${completenessDepth === 'compact' ? '精简' : completenessDepth === 'detailed' ? '详细' : '完整'}」档位架构完整度目标（0 项缺口）。`,
+                  `Workspace meets the "${completenessDepth}" architecture completeness profile (0 gaps).`,
+                )}
+              </span>
+            </div>
+          ) : (
+            <div className="space-y-2">
+              {completenessReport.hints.map((hint, idx) => {
+                const isRec = hint.severity === 'recommended';
+                const firstTarget = hint.targetIds[0];
+                const isViewTarget =
+                  firstTarget !== undefined && workspace.views[firstTarget] !== undefined;
+                return (
+                  <div
+                    key={`hint-${hint.code}-${idx}`}
+                    className={`rounded-lg border p-2.5 ${
+                      isRec
+                        ? 'border-teal-500/35 bg-teal-500/10'
+                        : isDark
+                          ? 'border-slate-700/80 bg-slate-800/40'
+                          : 'border-slate-200 bg-slate-50'
+                    }`}
+                  >
+                    <div className="flex items-center justify-between gap-2">
+                      <div
+                        className={`flex items-center gap-2 ${
+                          isRec ? 'text-teal-400' : mutedText
+                        }`}
+                      >
+                        <Compass className="h-3.5 w-3.5 shrink-0" />
+                        <span className="font-semibold">
+                          {formatCompletenessHintTitle(hint.code, hint.title)}
+                        </span>
+                        <span className="rounded bg-slate-500/20 px-1 py-0.5 text-[9.5px] uppercase">
+                          {hint.severity}
+                        </span>
+                        <span className="opacity-60">{hint.code}</span>
+                      </div>
+                      <div className="flex items-center gap-1.5">
+                        {hint.code === 'HINT_NO_GOVERNANCE_RULES' && (
+                          <button
+                            type="button"
+                            onClick={handleLoadPresetRules}
+                            className="inline-flex items-center gap-1 rounded border border-violet-500/40 px-1.5 py-0.5 text-[10px] text-violet-300 hover:bg-violet-500/20"
+                          >
+                            <ShieldCheck className="h-3 w-3" />
+                            <span>{tr('载入预设规则', 'Load Presets')}</span>
+                          </button>
+                        )}
+                        {firstTarget !== undefined && (
+                          <button
+                            type="button"
+                            onClick={() => {
+                              if (isViewTarget) {
+                                setActiveView(firstTarget);
+                              } else {
+                                const ok = focusCanvasTarget(firstTarget);
+                                if (!ok) {
+                                  setActionBanner(
+                                    tr(
+                                      `目标 "${firstTarget}" 不在当前视图中。`,
+                                      `Target "${firstTarget}" is not in the current view.`,
+                                    ),
+                                  );
+                                }
+                              }
+                            }}
+                            className="inline-flex items-center gap-1 rounded border border-teal-500/40 px-1.5 py-0.5 text-[10px] text-teal-300 hover:bg-teal-500/20"
+                          >
+                            <Crosshair className="h-3 w-3" />
+                            <span>
+                              {isViewTarget ? tr('切换视图', 'Open View') : tr('定位', 'Locate')}
+                            </span>
+                          </button>
+                        )}
+                      </div>
+                    </div>
+                    <div className="mt-1 text-[11px] opacity-90">{hint.detail}</div>
+                    {hint.targetIds.length > 0 && (
+                      <div className={`mt-1 text-[10px] ${mutedText}`}>
+                        {tr(
+                          `涉及目标：${hint.targetIds.slice(0, 8).join(', ')}${hint.targetIds.length > 8 ? ` (+${hint.targetIds.length - 8})` : ''}`,
+                          `Targets: ${hint.targetIds.slice(0, 8).join(', ')}${hint.targetIds.length > 8 ? ` (+${hint.targetIds.length - 8})` : ''}`,
+                        )}
+                      </div>
+                    )}
+                    <div className="mt-1 text-[10.5px] opacity-75">
+                      {tr(`建议操作：${hint.suggestedAction}`, `Suggested: ${hint.suggestedAction}`)}
+                    </div>
+                  </div>
+                );
+              })}
+            </div>
+          )
+        ) : ((showContract ? contractCount : 0) +
           (showRules ? rulesCount : 0) +
           (showCanvas ? canvasCount : 0)) === 0 ? (
-          <div className="flex items-center gap-2 text-emerald-400">
-            <CheckCircle2 className="h-4 w-4" />
-            <span>
-              {filterTab === 'canvas'
-                ? tr(
-                    `当前视图 "${activeView?.name ?? activeViewId}" 0 重叠 · 0 穿卡 · 0 标签碰撞 · 0 离群节点。`,
-                    `View "${activeView?.name ?? activeViewId}": 0 overlaps · 0 card crossings · 0 label collisions · 0 outliers.`,
-                  )
-                : filterTab === 'rules'
-                  ? fitnessReport.ruleCount === 0
+          <div className="space-y-2">
+            <div className="flex items-center gap-2 text-emerald-400">
+              <CheckCircle2 className="h-4 w-4" />
+              <span>
+                {filterTab === 'canvas'
+                  ? isSequenceView
                     ? tr(
-                        '当前工作区尚未配置 .arch/rules.yaml（可点击上方「载入推荐治理规则」一键初始化）。',
-                        'No .arch/rules.yaml rules yet. Click "Load Preset Rules" above to initialize.',
+                        `当前时序视图 "${activeView?.name ?? activeViewId}" 0 碎片泳道 · 0 倒序折返 · 宽度健康（${canvasLint?.sequenceMetrics?.lifelineCount ?? 0} 条生命线 / ${canvasLint?.sequenceMetrics?.messageCount ?? 0} 条消息）。`,
+                        `Sequence view "${activeView?.name ?? activeViewId}": 0 fragmented lanes · 0 backward flows · healthy width (${canvasLint?.sequenceMetrics?.lifelineCount ?? 0} lifelines / ${canvasLint?.sequenceMetrics?.messageCount ?? 0} messages).`,
                       )
                     : tr(
-                        `全部 ${fitnessReport.enabledRuleCount} 条架构治理规则 100% 通过。`,
-                        `All ${fitnessReport.enabledRuleCount} architecture fitness rules passed.`,
+                        `当前视图 "${activeView?.name ?? activeViewId}" 0 重叠 · 0 穿卡 · 0 标签碰撞 · 0 离群节点。`,
+                        `View "${activeView?.name ?? activeViewId}": 0 overlaps · 0 card crossings · 0 label collisions · 0 outliers.`,
                       )
-                  : tr(
-                      '0 Hard Errors · 0 Soft Warnings · 0 规则违规 · 0 画布可读性告警 — 契约与排版均健康。',
-                      '0 Hard Errors · 0 Soft Warnings · 0 Rule Violations · 0 Canvas Warnings — All checks healthy.',
-                    )}
-            </span>
+                  : filterTab === 'rules'
+                    ? fitnessReport.ruleCount === 0
+                      ? tr(
+                          '当前工作区尚未配置 .arch/rules.yaml（可点击上方「载入推荐治理规则」一键初始化）。',
+                          'No .arch/rules.yaml rules yet. Click "Load Preset Rules" above to initialize.',
+                        )
+                      : tr(
+                          `全部 ${fitnessReport.enabledRuleCount} 条架构治理规则 100% 通过。`,
+                          `All ${fitnessReport.enabledRuleCount} architecture fitness rules passed.`,
+                        )
+                    : tr(
+                        '0 Hard Errors · 0 Soft Warnings · 0 规则违规 · 0 画布可读性告警 — 契约与排版均健康。',
+                        '0 Hard Errors · 0 Soft Warnings · 0 Rule Violations · 0 Canvas Warnings — All checks healthy.',
+                      )}
+              </span>
+            </div>
+            {filterTab === 'all' && completenessCount > 0 && (
+              <button
+                type="button"
+                onClick={() => setFilterTab('completeness')}
+                className="inline-flex items-center gap-1.5 rounded-lg border border-teal-500/35 bg-teal-500/10 px-2.5 py-1.5 text-[10.5px] text-teal-400 transition hover:bg-teal-500/20"
+              >
+                <Compass className="h-3.5 w-3.5 shrink-0" />
+                <span>
+                  {tr(
+                    `另有 ${completenessCount} 条建模完整度建议（L2/L3 拆分、时序覆盖等）→ 点击查看`,
+                    `${completenessCount} advisory completeness hint(s) available (L2/L3 depth, sequence coverage) -> View`,
+                  )}
+                </span>
+              </button>
+            )}
           </div>
         ) : (
           <div className="space-y-2">
@@ -657,19 +906,29 @@ export function LintDiagnosticsTab() {
 
             {showCanvas && canvasCount > 0 && (
               <div className="space-y-2 pt-1">
-                {filterTab === 'all' && (
+                {(filterTab === 'all' || canvasLint?.sequenceMetrics !== undefined) && (
                   <div className={`flex items-center justify-between text-[10px] uppercase tracking-wider ${mutedText}`}>
                     <span>
-                      {tr(
-                        `画布可读性诊断 (${canvasLint?.viewName ?? activeViewId}) · 交叉线 ${canvasLint?.crossingCount ?? 0}`,
-                        `Canvas Readability (${canvasLint?.viewName ?? activeViewId}) · Crossings ${canvasLint?.crossingCount ?? 0}`,
-                      )}
+                      {canvasLint?.sequenceMetrics !== undefined
+                        ? tr(
+                            `时序图可读性诊断 (${canvasLint.viewName}) · ${canvasLint.sequenceMetrics.lifelineCount} 生命线 / ${canvasLint.sequenceMetrics.messageCount} 消息`,
+                            `Sequence Readability (${canvasLint.viewName}) · ${canvasLint.sequenceMetrics.lifelineCount} Lifelines / ${canvasLint.sequenceMetrics.messageCount} Messages`,
+                          )
+                        : tr(
+                            `画布可读性诊断 (${canvasLint?.viewName ?? activeViewId}) · 交叉线 ${canvasLint?.crossingCount ?? 0}`,
+                            `Canvas Readability (${canvasLint?.viewName ?? activeViewId}) · Crossings ${canvasLint?.crossingCount ?? 0}`,
+                          )}
                     </span>
                     <span>
-                      {tr(
-                        `重叠 ${canvasLint?.overlapCount ?? 0} · 穿卡 ${canvasLint?.cardPenetrationCount ?? 0} · 标签压卡 ${canvasLint?.labelCollisionCount ?? 0} · 离群 ${canvasLint?.outlierCount ?? 0}`,
-                        `Overlaps ${canvasLint?.overlapCount ?? 0} · Penetrations ${canvasLint?.cardPenetrationCount ?? 0} · Label Collisions ${canvasLint?.labelCollisionCount ?? 0} · Outliers ${canvasLint?.outlierCount ?? 0}`,
-                      )}
+                      {canvasLint?.sequenceMetrics !== undefined
+                        ? tr(
+                            `宽 ${canvasLint.sequenceMetrics.width}px · 逆向 ${canvasLint.sequenceMetrics.backwardMessageCount} · 碎片域 ${canvasLint.sequenceMetrics.fragmentedDomains.length}`,
+                            `Width ${canvasLint.sequenceMetrics.width}px · Backward ${canvasLint.sequenceMetrics.backwardMessageCount} · Fragmented Domains ${canvasLint.sequenceMetrics.fragmentedDomains.length}`,
+                          )
+                        : tr(
+                            `重叠 ${canvasLint?.overlapCount ?? 0} · 穿卡 ${canvasLint?.cardPenetrationCount ?? 0} · 标签压卡 ${canvasLint?.labelCollisionCount ?? 0} · 离群 ${canvasLint?.outlierCount ?? 0}`,
+                            `Overlaps ${canvasLint?.overlapCount ?? 0} · Penetrations ${canvasLint?.cardPenetrationCount ?? 0} · Label Collisions ${canvasLint?.labelCollisionCount ?? 0} · Outliers ${canvasLint?.outlierCount ?? 0}`,
+                          )}
                     </span>
                   </div>
                 )}

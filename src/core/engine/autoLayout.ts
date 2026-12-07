@@ -11,6 +11,7 @@ import type {
   EdgeProjection,
   Entity,
   EntityKind,
+  Flow,
   LodLevel,
   NodeProjection,
   Rect,
@@ -22,6 +23,7 @@ import type {
 } from '../schema/types';
 import { lintViewCanvas } from './canvasLint';
 import { projectView } from './projection';
+import { computeSequenceLayout } from './sequenceLayout';
 import {
   collectViewRelatedMemberIds,
   findNonOverlappingNodePosition,
@@ -30,6 +32,7 @@ import {
   resolveViewLayoutLod,
 } from './utils/cardMetrics';
 import { canPlaceEntityInView } from './viewRules';
+import { resolveEntityDomain } from './viewSyncTree';
 
 export type LayoutDirection = 'LR' | 'TB';
 export type SmartLayoutDirection = LayoutDirection | 'auto';
@@ -2740,9 +2743,314 @@ function maybeRefineWithBreathingSpace(
   return airyDetail.score < bestDetail.score ? airyCand : best;
 }
 
+const SEQUENCE_STORAGE_KINDS: ReadonlySet<EntityKind> = new Set<EntityKind>([
+  'database',
+  'cache',
+  'queue',
+  'table',
+  'cache_key',
+  'event_schema',
+]);
+
+export interface SequenceLifelineOrderResult {
+  lifelineOrder: string[];
+  blockCount: number;
+}
+
+/**
+ * 纯函数：为时序图（kind: "flow"）计算确定性最优生命线列序：
+ * 1. 同业务域（domainId）的参与者严格聚合成连续原子块，从根源消除 W_CANVAS_SEQ_FRAGMENTED_DOMAIN_LANE；
+ * 2. 入口首调方置左，结合调用先后顺序与纯存储节点后置策略，辅以局部相邻块/块内交换优化，
+ *    消除 W_CANVAS_SEQ_BACKWARD_FLOW 并缩短总消息跨度。
+ */
+export function optimizeSequenceLifelineOrder(
+  model: SemanticModel,
+  flow: Flow,
+): SequenceLifelineOrderResult {
+  const baseLayout = computeSequenceLayout(model, flow, { includeDomainLanes: true });
+  const participantIds = baseLayout.lifelines.map((lf) => lf.entityId);
+  if (participantIds.length <= 1) {
+    return { lifelineOrder: participantIds, blockCount: participantIds.length };
+  }
+
+  const nonSelfMessages = baseLayout.messages.filter((m) => !m.isSelfCall);
+  const firstNonSelf = nonSelfMessages[0];
+
+  const outCount = new Map<string, number>();
+  const firstRank = new Map<string, number>();
+  let nextRank = 0;
+  const assignRank = (id: string): void => {
+    if (!firstRank.has(id)) {
+      firstRank.set(id, nextRank);
+      nextRank += 1;
+    }
+  };
+
+  if (firstNonSelf !== undefined) {
+    assignRank(firstNonSelf.fromEntityId);
+    assignRank(firstNonSelf.toEntityId);
+  } else if (
+    flow.entryPoint !== undefined &&
+    participantIds.includes(flow.entryPoint.entityId)
+  ) {
+    assignRank(flow.entryPoint.entityId);
+  }
+
+  for (const msg of nonSelfMessages) {
+    outCount.set(msg.fromEntityId, (outCount.get(msg.fromEntityId) ?? 0) + 1);
+    assignRank(msg.fromEntityId);
+    assignRank(msg.toEntityId);
+  }
+  for (const id of participantIds) {
+    assignRank(id);
+  }
+
+  const entryCallerId =
+    firstNonSelf?.fromEntityId ??
+    (flow.entryPoint !== undefined && participantIds.includes(flow.entryPoint.entityId)
+      ? flow.entryPoint.entityId
+      : participantIds[0]);
+
+  const isPureStorage = (entityId: string): boolean => {
+    const ent = model.entities[entityId];
+    if (ent === undefined) return false;
+    return SEQUENCE_STORAGE_KINDS.has(ent.kind) && (outCount.get(entityId) ?? 0) === 0;
+  };
+
+  interface SequenceBlock {
+    key: string;
+    domainId?: string;
+    members: string[];
+    containsEntryCaller: boolean;
+    isPureStorageBlock: boolean;
+    minRank: number;
+  }
+
+  const domainGroups = new Map<string, string[]>();
+  const ungroupedIds: string[] = [];
+
+  for (const id of participantIds) {
+    const domain = resolveEntityDomain(model, id);
+    if (domain !== null && domain.domainId !== '') {
+      const list = domainGroups.get(domain.domainId) ?? [];
+      list.push(id);
+      domainGroups.set(domain.domainId, list);
+    } else {
+      ungroupedIds.push(id);
+    }
+  }
+
+  const sortMembersInitial = (ids: string[]): string[] =>
+    [...ids].sort((a, b) => {
+      const aEntry = a === entryCallerId ? 0 : 1;
+      const bEntry = b === entryCallerId ? 0 : 1;
+      if (aEntry !== bEntry) return aEntry - bEntry;
+      const aStor = isPureStorage(a) ? 1 : 0;
+      const bStor = isPureStorage(b) ? 1 : 0;
+      if (aStor !== bStor) return aStor - bStor;
+      const aRank = firstRank.get(a) ?? Number.MAX_SAFE_INTEGER;
+      const bRank = firstRank.get(b) ?? Number.MAX_SAFE_INTEGER;
+      if (aRank !== bRank) return aRank - bRank;
+      return compareAscii(a, b);
+    });
+
+  const blocks: SequenceBlock[] = [];
+  for (const [domainId, members] of domainGroups.entries()) {
+    const sortedMembers = sortMembersInitial(members);
+    const minRank = Math.min(
+      ...sortedMembers.map((id) => firstRank.get(id) ?? Number.MAX_SAFE_INTEGER),
+    );
+    blocks.push({
+      key: `domain:${domainId}`,
+      domainId,
+      members: sortedMembers,
+      containsEntryCaller: entryCallerId !== undefined && sortedMembers.includes(entryCallerId),
+      isPureStorageBlock: sortedMembers.every((id) => isPureStorage(id)),
+      minRank,
+    });
+  }
+  for (const id of ungroupedIds) {
+    blocks.push({
+      key: `single:${id}`,
+      members: [id],
+      containsEntryCaller: id === entryCallerId,
+      isPureStorageBlock: isPureStorage(id),
+      minRank: firstRank.get(id) ?? Number.MAX_SAFE_INTEGER,
+    });
+  }
+
+  blocks.sort((a, b) => {
+    const aEntry = a.containsEntryCaller ? 0 : 1;
+    const bEntry = b.containsEntryCaller ? 0 : 1;
+    if (aEntry !== bEntry) return aEntry - bEntry;
+    const aStor = a.isPureStorageBlock ? 1 : 0;
+    const bStor = b.isPureStorageBlock ? 1 : 0;
+    if (aStor !== bStor) return aStor - bStor;
+    if (a.minRank !== b.minRank) return a.minRank - b.minRank;
+    return compareAscii(a.key, b.key);
+  });
+
+  const evaluateOrderCost = (order: readonly string[]): number => {
+    const pos = new Map<string, number>();
+    for (let i = 0; i < order.length; i += 1) {
+      const id = order[i];
+      if (id !== undefined) pos.set(id, i);
+    }
+    let cost = 0;
+    if (firstNonSelf !== undefined) {
+      const fromPos = pos.get(firstNonSelf.fromEntityId) ?? 0;
+      const toPos = pos.get(firstNonSelf.toEntityId) ?? 0;
+      if (toPos < fromPos) {
+        cost += 100_000;
+      }
+    }
+    for (const msg of nonSelfMessages) {
+      const fromPos = pos.get(msg.fromEntityId);
+      const toPos = pos.get(msg.toEntityId);
+      if (fromPos === undefined || toPos === undefined) continue;
+      if (toPos < fromPos) {
+        cost += 1_000;
+      }
+      cost += Math.abs(toPos - fromPos);
+    }
+    return cost;
+  };
+
+  const flattenBlocks = (curBlocks: readonly SequenceBlock[]): string[] =>
+    curBlocks.flatMap((b) => b.members);
+
+  // 局部交换优化：先对块间相邻交换，再对每个多成员域块内部相邻交换，严格保证同域连续不碎片化
+  let bestCost = evaluateOrderCost(flattenBlocks(blocks));
+  for (let pass = 0; pass < 8; pass += 1) {
+    let improved = false;
+
+    for (let i = 0; i < blocks.length - 1; i += 1) {
+      const left = blocks[i];
+      const right = blocks[i + 1];
+      if (left === undefined || right === undefined) continue;
+      blocks[i] = right;
+      blocks[i + 1] = left;
+      const candCost = evaluateOrderCost(flattenBlocks(blocks));
+      if (candCost < bestCost) {
+        bestCost = candCost;
+        improved = true;
+      } else {
+        blocks[i] = left;
+        blocks[i + 1] = right;
+      }
+    }
+
+    for (const block of blocks) {
+      if (block.members.length <= 1) continue;
+      for (let j = 0; j < block.members.length - 1; j += 1) {
+        const a = block.members[j];
+        const b = block.members[j + 1];
+        if (a === undefined || b === undefined) continue;
+        block.members[j] = b;
+        block.members[j + 1] = a;
+        const candCost = evaluateOrderCost(flattenBlocks(blocks));
+        if (candCost < bestCost) {
+          bestCost = candCost;
+          improved = true;
+        } else {
+          block.members[j] = a;
+          block.members[j + 1] = b;
+        }
+      }
+    }
+
+    if (!improved) break;
+  }
+
+  return {
+    lifelineOrder: flattenBlocks(blocks),
+    blockCount: blocks.length,
+  };
+}
+
+function runSequenceAutoLayout(
+  model: SemanticModel,
+  view: ViewDocument,
+  options: AutoLayoutOptions,
+): AutoLayoutResult {
+  const lod: LodLevel =
+    options.lod ??
+    (view.displayMode !== undefined ? resolveViewLayoutLod(view) : 'standard');
+  const flowId = view.defaultFlowId;
+  const flow = flowId !== undefined ? model.flows[flowId] : undefined;
+  if (flow === undefined) {
+    return {
+      view,
+      movedCount: 0,
+      addedCount: 0,
+      layerCount: 0,
+      direction: 'LR',
+      lod,
+    };
+  }
+
+  const beforeLayout = computeSequenceLayout(model, flow, {
+    includeDomainLanes: true,
+    ...(view.lifelineOrder !== undefined && view.lifelineOrder.length > 0
+      ? { participantOrder: view.lifelineOrder }
+      : {}),
+  });
+  const currentOrder = beforeLayout.lifelines.map((lf) => lf.entityId);
+  const optimized = optimizeSequenceLifelineOrder(model, flow);
+  const nextOrder = optimized.lifelineOrder;
+
+  if (nextOrder.length <= 1) {
+    return {
+      view,
+      movedCount: 0,
+      addedCount: 0,
+      layerCount: optimized.blockCount,
+      direction: 'LR',
+      lod,
+    };
+  }
+
+  let changedSlots = 0;
+  for (let i = 0; i < nextOrder.length; i += 1) {
+    if (currentOrder[i] !== nextOrder[i]) {
+      changedSlots += 1;
+    }
+  }
+  const existingStored = view.lifelineOrder;
+  const storedDiffers =
+    existingStored !== undefined &&
+    (existingStored.length !== nextOrder.length ||
+      existingStored.some((id, idx) => id !== nextOrder[idx]));
+
+  if (changedSlots === 0 && !storedDiffers) {
+    return {
+      view,
+      movedCount: 0,
+      addedCount: 0,
+      layerCount: optimized.blockCount,
+      direction: 'LR',
+      lod,
+    };
+  }
+
+  const nextView: ViewDocument = {
+    ...view,
+    lifelineOrder: nextOrder,
+  };
+  return {
+    view: nextView,
+    movedCount: changedSlots > 0 ? changedSlots : 1,
+    addedCount: 0,
+    layerCount: optimized.blockCount,
+    direction: 'LR',
+    lod,
+  };
+}
+
 /**
  * 计算单视图的确定性自动合理布局：
  * - 指定方向（LR / TB）时，自动在经典架构分层 / 语义分层 / 紧致 BFS / 拓扑分层之间择优，彻底杜绝面条链与边穿卡；
+ * - 对时序视图（kind: "flow"）执行确定性生命线列序优化（同域聚合 + 左→右调用顺序）；
  * - 严格遵守 Model/View 物理隔离：仅返回新 ViewDocument，绝不修改 SemanticModel。
  */
 export function computeAutoLayout(
@@ -2750,6 +3058,9 @@ export function computeAutoLayout(
   view: ViewDocument,
   options: AutoLayoutOptions = {},
 ): AutoLayoutResult {
+  if (view.kind === 'flow') {
+    return runSequenceAutoLayout(model, view, options);
+  }
   const direction: LayoutDirection = options.direction ?? 'LR';
   const strategies = getCandidateStrategiesForView(view, options.strategy ?? 'auto');
   if (strategies.length === 1) {
@@ -2789,6 +3100,10 @@ export function computeSmartAutoLayout(
   view: ViewDocument,
   options: Omit<AutoLayoutOptions, 'direction'> & { direction?: SmartLayoutDirection } = {},
 ): AutoLayoutResult {
+  if (view.kind === 'flow') {
+    const { direction: _ignored, ...baseOptions } = options;
+    return runSequenceAutoLayout(model, view, baseOptions);
+  }
   const { direction: requestedDir, ...baseOptions } = options;
   if (requestedDir === 'LR' || requestedDir === 'TB') {
     return computeAutoLayout(model, view, { ...baseOptions, direction: requestedDir });

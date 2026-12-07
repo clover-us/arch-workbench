@@ -981,7 +981,7 @@ export function buildToolDefinitions(readOnly: boolean): McpToolDefinition[] {
     {
       name: 'arch_auto_layout',
       description:
-        'Deterministically auto-layout one or all views using exact measureCardBounds() sizes and layered crossing minimization. Strictly preserves Model/View isolation (ONLY modifies views/*.view.yaml, NEVER touches model/*.yaml) and returns before/after canvas readability metrics.',
+        'Deterministically auto-layout one or all views: optimizes card positions on architecture/ER views using exact measureCardBounds() sizes and layered crossing minimization, and optimizes lifelineOrder on kind="flow" sequence views (grouping same-domain participants contiguously and ordering calls left-to-right). Strictly preserves Model/View isolation (ONLY modifies views/*.view.yaml, NEVER touches model/*.yaml) and returns before/after canvas readability metrics.',
       inputSchema: {
         type: 'object',
         properties: {

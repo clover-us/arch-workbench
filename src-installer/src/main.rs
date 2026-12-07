@@ -34,9 +34,17 @@ impl InstallerState {
     }
 }
 
-const APP_DISPLAY_NAME: &str = "Arch Workbench";
-const APP_EXE_NAME: &str = "Arch Workbench.exe";
-const UNINSTALLER_EXE_NAME: &str = "Uninstall Arch Workbench.exe";
+const APP_DISPLAY_NAME: &str = "ArchWeft";
+const APP_EXE_NAME: &str = "ArchWeft.exe";
+const UNINSTALLER_EXE_NAME: &str = "Uninstall ArchWeft.exe";
+const LEGACY_APP_DISPLAY_NAME: &str = "Arch Workbench";
+const LEGACY_APP_EXE_NAME: &str = "Arch Workbench.exe";
+const LEGACY_UNINSTALLER_EXE_NAME: &str = "Uninstall Arch Workbench.exe";
+#[cfg(target_os = "windows")]
+const UNINSTALL_REG_SUBKEY: &str = r"Software\Microsoft\Windows\CurrentVersion\Uninstall\ArchWeft";
+#[cfg(target_os = "windows")]
+const LEGACY_UNINSTALL_REG_SUBKEY: &str =
+    r"Software\Microsoft\Windows\CurrentVersion\Uninstall\Arch Workbench";
 const APP_VERSION: &str = env!("CARGO_PKG_VERSION");
 const PAYLOAD_GZ: &[u8] = include_bytes!(concat!(env!("OUT_DIR"), "/app_payload.gz"));
 const MCP_PAYLOAD_GZ: &[u8] = include_bytes!(concat!(env!("OUT_DIR"), "/mcp_payload.gz"));
@@ -165,12 +173,11 @@ fn detect_registry_install_dir() -> Option<String> {
     #[cfg(target_os = "windows")]
     {
         // 原生 Win32 RegGetValueW 毫秒级直读注册表（零 PowerShell 冷启动延迟，彻底杜绝首帧竞态空路径）
-        if let Some(loc) = read_hkcu_reg_sz(
-            r"Software\Microsoft\Windows\CurrentVersion\Uninstall\Arch Workbench",
-            "InstallLocation",
-        ) {
-            if PathBuf::from(&loc).is_dir() {
-                return Some(loc);
+        for subkey in [UNINSTALL_REG_SUBKEY, LEGACY_UNINSTALL_REG_SUBKEY] {
+            if let Some(loc) = read_hkcu_reg_sz(subkey, "InstallLocation") {
+                if PathBuf::from(&loc).is_dir() {
+                    return Some(loc);
+                }
             }
         }
     }
@@ -181,7 +188,7 @@ fn detect_existing_install_dir() -> Option<String> {
     if detect_is_uninstall_mode() {
         if let Ok(curr) = env::current_exe() {
             if let Some(parent) = curr.parent() {
-                if parent.join(APP_EXE_NAME).exists() {
+                if parent.join(APP_EXE_NAME).exists() || parent.join(LEGACY_APP_EXE_NAME).exists() {
                     return Some(parent.to_string_lossy().to_string());
                 }
             }
@@ -191,8 +198,18 @@ fn detect_existing_install_dir() -> Option<String> {
         return Some(reg_dir);
     }
     let def = default_install_dir();
-    if def.join(APP_EXE_NAME).exists() {
+    if def.join(APP_EXE_NAME).exists() || def.join(LEGACY_APP_EXE_NAME).exists() {
         return Some(def.to_string_lossy().to_string());
+    }
+    if let Ok(local_app_data) = env::var("LOCALAPPDATA") {
+        if !local_app_data.trim().is_empty() {
+            let legacy_def = PathBuf::from(local_app_data).join(LEGACY_APP_DISPLAY_NAME);
+            if legacy_def.join(LEGACY_APP_EXE_NAME).exists()
+                || legacy_def.join(APP_EXE_NAME).exists()
+            {
+                return Some(legacy_def.to_string_lossy().to_string());
+            }
+        }
     }
     None
 }
@@ -279,9 +296,11 @@ fn validate_safe_uninstall_dir(candidate: &Path) -> Result<PathBuf, String> {
     if is_dangerous_root_or_system_dir(&canon) {
         return Err(format!("安全阻断：拒绝卸载受保护的系统或用户根目录 {}", canon.display()));
     }
-    // 必须具备本应用受管安装标志之一，防止误删任意用户目录
+    // 必须具备本应用受管安装标志之一（兼容旧版 Arch Workbench 文件名），防止误删任意用户目录
     let has_marker = canon.join(APP_EXE_NAME).exists()
         || canon.join(UNINSTALLER_EXE_NAME).exists()
+        || canon.join(LEGACY_APP_EXE_NAME).exists()
+        || canon.join(LEGACY_UNINSTALLER_EXE_NAME).exists()
         || canon.join(MCP_DIR_NAME).join(MCP_SCRIPT_NAME).exists()
         || canon.join(CLI_DIR_NAME).join(CLI_SCRIPT_NAME).exists();
     if !has_marker {
@@ -346,22 +365,22 @@ fn resolve_windows_known_folder(_folder_name: &str) -> Option<PathBuf> {
     None
 }
 
-fn desktop_shortcut_path() -> Option<PathBuf> {
+fn desktop_shortcut_path_for(name: &str) -> Option<PathBuf> {
     if let Some(real_desktop) = resolve_windows_known_folder("Desktop") {
-        return Some(real_desktop.join(format!("{APP_DISPLAY_NAME}.lnk")));
+        return Some(real_desktop.join(format!("{name}.lnk")));
     }
     env::var("USERPROFILE")
         .ok()
-        .map(|u| PathBuf::from(u).join("Desktop").join(format!("{APP_DISPLAY_NAME}.lnk")))
+        .map(|u| PathBuf::from(u).join("Desktop").join(format!("{name}.lnk")))
 }
 
-fn start_menu_shortcut_path() -> Option<PathBuf> {
+fn desktop_shortcut_path() -> Option<PathBuf> {
+    desktop_shortcut_path_for(APP_DISPLAY_NAME)
+}
+
+fn start_menu_shortcut_path_for(name: &str) -> Option<PathBuf> {
     if let Some(real_programs) = resolve_windows_known_folder("Programs") {
-        return Some(
-            real_programs
-                .join(APP_DISPLAY_NAME)
-                .join(format!("{APP_DISPLAY_NAME}.lnk")),
-        );
+        return Some(real_programs.join(name).join(format!("{name}.lnk")));
     }
     env::var("APPDATA").ok().map(|a| {
         PathBuf::from(a)
@@ -369,9 +388,25 @@ fn start_menu_shortcut_path() -> Option<PathBuf> {
             .join("Windows")
             .join("Start Menu")
             .join("Programs")
-            .join(APP_DISPLAY_NAME)
-            .join(format!("{APP_DISPLAY_NAME}.lnk"))
+            .join(name)
+            .join(format!("{name}.lnk"))
     })
+}
+
+fn start_menu_shortcut_path() -> Option<PathBuf> {
+    start_menu_shortcut_path_for(APP_DISPLAY_NAME)
+}
+
+fn remove_legacy_shortcuts() {
+    if let Some(legacy_desktop) = desktop_shortcut_path_for(LEGACY_APP_DISPLAY_NAME) {
+        let _ = fs::remove_file(legacy_desktop);
+    }
+    if let Some(legacy_start) = start_menu_shortcut_path_for(LEGACY_APP_DISPLAY_NAME) {
+        let _ = fs::remove_file(&legacy_start);
+        if let Some(parent) = legacy_start.parent() {
+            let _ = fs::remove_dir(parent);
+        }
+    }
 }
 
 fn register_windows_uninstall(
@@ -386,7 +421,9 @@ fn register_windows_uninstall(
     let ver_esc = escape_ps_single_quoted(APP_VERSION);
 
     let script = format!(
-        "$key = 'HKCU:\\Software\\Microsoft\\Windows\\CurrentVersion\\Uninstall\\Arch Workbench'; \
+        "$legacyKey = 'HKCU:\\Software\\Microsoft\\Windows\\CurrentVersion\\Uninstall\\Arch Workbench'; \
+         if (Test-Path $legacyKey) {{ Remove-Item -Path $legacyKey -Recurse -Force }}; \
+         $key = 'HKCU:\\Software\\Microsoft\\Windows\\CurrentVersion\\Uninstall\\ArchWeft'; \
          New-Item -Path $key -Force | Out-Null; \
          Set-ItemProperty -Path $key -Name 'DisplayName' -Value 'ArchWeft · 织构'; \
          Set-ItemProperty -Path $key -Name 'DisplayVersion' -Value '{ver_esc}'; \
@@ -403,8 +440,8 @@ fn register_windows_uninstall(
 }
 
 fn remove_windows_uninstall_reg() -> Result<(), String> {
-    let script = "$key = 'HKCU:\\Software\\Microsoft\\Windows\\CurrentVersion\\Uninstall\\Arch Workbench'; \
-                  if (Test-Path $key) { Remove-Item -Path $key -Recurse -Force }";
+    let script = "$keys = @('HKCU:\\Software\\Microsoft\\Windows\\CurrentVersion\\Uninstall\\ArchWeft', 'HKCU:\\Software\\Microsoft\\Windows\\CurrentVersion\\Uninstall\\Arch Workbench'); \
+                  foreach ($key in $keys) { if (Test-Path $key) { Remove-Item -Path $key -Recurse -Force } }";
     run_powershell_hidden(script)
 }
 
@@ -485,7 +522,7 @@ fn unregister_cli_dir_from_user_path(_cli_dir: &Path) -> Result<(), String> {
 fn terminate_running_app() {
     #[cfg(target_os = "windows")]
     {
-        for image_name in [APP_EXE_NAME, "arch-workbench-desktop.exe"] {
+        for image_name in [APP_EXE_NAME, LEGACY_APP_EXE_NAME, "arch-workbench-desktop.exe"] {
             let _ = Command::new("taskkill")
                 .args(["/F", "/IM", image_name])
                 .creation_flags(CREATE_NO_WINDOW)
@@ -572,10 +609,12 @@ async fn installer_pick_directory(current: Option<String>) -> Option<String> {
                 .file_name()
                 .map(|n| n.to_string_lossy().to_lowercase())
                 .unwrap_or_default();
-            // 仅当所选目录本身就是 Arch Workbench 目录或已存在主程序时才直接复用，避免污染含 "arch" 字样的个人项目文件夹
-            if folder_name == "arch workbench"
+            // 仅当所选目录本身就是 ArchWeft / 旧版 Arch Workbench 目录或已存在主程序时才直接复用，避免污染含 "arch" 字样的个人项目文件夹
+            if folder_name == "archweft"
+                || folder_name == "arch workbench"
                 || folder_name == "arch-workbench"
                 || p.join(APP_EXE_NAME).exists()
+                || p.join(LEGACY_APP_EXE_NAME).exists()
             {
                 p.to_string_lossy().to_string()
             } else {
@@ -604,9 +643,11 @@ async fn installer_run_install(
 
     let app_clone = app.clone();
     let result = tauri::async_runtime::spawn_blocking(move || {
+        let previous_install_dir = detect_existing_install_dir();
         let trimmed = options.install_dir.trim();
         let resolved_dir = if trimmed.is_empty() {
-            detect_existing_install_dir()
+            previous_install_dir
+                .clone()
                 .unwrap_or_else(|| default_install_dir().to_string_lossy().to_string())
         } else {
             trimmed.to_string()
@@ -635,7 +676,7 @@ async fn installer_run_install(
         // 解压核心主程序到目标目录（采用带 PID 临时文件 + 备份原子替换）
         emit_progress(&app_clone, 28, "正在解压 ArchWeft 核心程序…");
         let target_exe = install_dir.join(APP_EXE_NAME);
-        let tmp_exe = install_dir.join(format!("Arch Workbench.exe.{pid}.tmp"));
+        let tmp_exe = install_dir.join(format!("{APP_EXE_NAME}.{pid}.tmp"));
 
         let mut decoder = GzDecoder::new(PAYLOAD_GZ);
         let mut out_file =
@@ -670,10 +711,16 @@ async fn installer_run_install(
 
         replace_file_with_retry(&tmp_exe, &target_exe, "替换主程序文件失败")?;
 
-        // 清理可能由旧版 NSIS 包遗留的同名目录二进制，避免目录内并存两套 exe
-        let legacy_nsis_exe = install_dir.join("arch-workbench-desktop.exe");
-        if legacy_nsis_exe.exists() {
-            let _ = fs::remove_file(&legacy_nsis_exe);
+        // 清理同目录下旧版 Arch Workbench / NSIS 遗留二进制，避免目录内并存多套 exe
+        for legacy_file in [
+            LEGACY_APP_EXE_NAME,
+            LEGACY_UNINSTALLER_EXE_NAME,
+            "arch-workbench-desktop.exe",
+        ] {
+            let legacy_path = install_dir.join(legacy_file);
+            if legacy_path.exists() {
+                let _ = fs::remove_file(&legacy_path);
+            }
         }
 
         // 释放内置本地 MCP Server 单文件到 <installDir>/mcp/arch-mcp-server.mjs
@@ -717,7 +764,15 @@ async fn installer_run_install(
             "@echo off\r\nnode \"%~dp0arch-cli.mjs\" %*\r\n",
         )
         .map_err(|e| format!("写入 archweft.cmd 启动脚本失败: {e}"))?;
-        // 自动将 <installDir>\cli 注册到当前用户 PATH（不阻断主安装流程）
+        // 自动将 <installDir>\cli 注册到当前用户 PATH，并清理旧安装目录遗留 PATH（不阻断主安装流程）
+        if let Some(prev_dir_str) = previous_install_dir {
+            let prev_dir = PathBuf::from(&prev_dir_str);
+            if prev_dir.to_string_lossy().to_lowercase()
+                != install_dir.to_string_lossy().to_lowercase()
+            {
+                let _ = unregister_cli_dir_from_user_path(&prev_dir.join(CLI_DIR_NAME));
+            }
+        }
         let _ = register_cli_dir_in_user_path(&cli_dir);
 
         // 复制自身为卸载程序（支持系统应用列表一键卸载）
@@ -729,12 +784,15 @@ async fn installer_run_install(
             if curr_canon.to_string_lossy().to_lowercase()
                 != uninst_canon.to_string_lossy().to_lowercase()
             {
-                let tmp_uninst = install_dir.join(format!("Uninstall Arch Workbench.exe.{pid}.tmp"));
+                let tmp_uninst = install_dir.join(format!("{UNINSTALLER_EXE_NAME}.{pid}.tmp"));
                 fs::copy(&curr_canon, &tmp_uninst)
                     .map_err(|e| format!("复制卸载程序失败: {e}"))?;
                 replace_file_with_retry(&tmp_uninst, &uninstaller_exe, "更新卸载程序失败")?;
             }
         }
+
+        // 覆盖升级时清理旧版 "Arch Workbench" 快捷方式，统一迁移至 "ArchWeft"
+        remove_legacy_shortcuts();
 
         if options.create_desktop_shortcut {
             if let Some(desktop_lnk) = desktop_shortcut_path() {
@@ -809,10 +867,11 @@ async fn installer_run_uninstall(
                 let _ = fs::remove_dir(parent);
             }
         }
+        remove_legacy_shortcuts();
 
         // 仅精确删除受管白名单文件与目录，绝不使用 rd /s /q 递归删除整个安装目录！
         emit_progress(&app_clone, 80, "正在移除受管程序文件与注册表项…");
-        for managed_file in [APP_EXE_NAME, "arch-workbench-desktop.exe"] {
+        for managed_file in [APP_EXE_NAME, LEGACY_APP_EXE_NAME, "arch-workbench-desktop.exe"] {
             let p = dir.join(managed_file);
             if p.exists() {
                 let _ = fs::remove_file(&p);
@@ -864,7 +923,9 @@ fn schedule_safe_self_cleanup_on_exit(dir: &Path) {
     // 推迟到进程退出瞬间，通过 PowerShell 等待当前 PID 退出后，仅删除受管的 Uninstall.exe
     // 并在目录完全为空时才尝试非递归删除空目录（若用户放了 .arch/ 或其他文件，完整保留！）
     let uninst_path = dir.join(UNINSTALLER_EXE_NAME);
+    let legacy_uninst_path = dir.join(LEGACY_UNINSTALLER_EXE_NAME);
     let uninst_esc = escape_ps_single_quoted(&uninst_path.to_string_lossy());
+    let legacy_uninst_esc = escape_ps_single_quoted(&legacy_uninst_path.to_string_lossy());
     let dir_esc = escape_ps_single_quoted(&dir.to_string_lossy());
     let pid = std::process::id();
     let script = format!(
@@ -873,6 +934,7 @@ fn schedule_safe_self_cleanup_on_exit(dir: &Path) {
             Start-Sleep -Milliseconds 250 \
          }}; \
          if (Test-Path -LiteralPath '{uninst_esc}') {{ Remove-Item -LiteralPath '{uninst_esc}' -Force -ErrorAction SilentlyContinue }}; \
+         if (Test-Path -LiteralPath '{legacy_uninst_esc}') {{ Remove-Item -LiteralPath '{legacy_uninst_esc}' -Force -ErrorAction SilentlyContinue }}; \
          if (Test-Path -LiteralPath '{dir_esc}') {{ \
             $rest = Get-ChildItem -LiteralPath '{dir_esc}' -Force -ErrorAction SilentlyContinue; \
             if (-not $rest) {{ Remove-Item -LiteralPath '{dir_esc}' -ErrorAction SilentlyContinue }} \
@@ -1000,5 +1062,5 @@ fn main() {
             installer_show_window,
         ])
         .run(tauri::generate_context!())
-        .expect("error while running Arch Workbench Setup");
+        .expect("error while running ArchWeft Setup");
 }

@@ -303,7 +303,7 @@ export function createPreferencesActions(
       const info = get().updateInfo;
       const targetUrl = info?.downloadUrl ?? info?.releaseUrl ?? GITHUB_RELEASES_URL;
       const assetName =
-        info?.assetName ?? `Arch Workbench_${info?.latestVersion ?? APP_VERSION}_x64-setup.exe`;
+        info?.assetName ?? `ArchWeft_${info?.latestVersion ?? APP_VERSION}_x64-setup.exe`;
 
       if (isTauriDesktopRuntime()) {
         const transport = new TauriNativeFsTransport();

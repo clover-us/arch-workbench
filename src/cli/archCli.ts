@@ -3,6 +3,7 @@ import fs from 'node:fs';
 import path from 'node:path';
 import { computeAutoLayout, type LayoutDirection } from '../core/engine/autoLayout';
 import { lintWorkspaceCanvas } from '../core/engine/canvasLint';
+import { normalizeModelingDepth } from '../core/engine/completenessHints';
 import {
   BUILTIN_ARCHITECTURE_RULE_PRESETS,
   evaluateArchitectureRules,
@@ -17,6 +18,10 @@ import {
 } from '../core/engine/impactAnalysis';
 import { applyEnvironmentOverlayToWorkspace } from '../core/engine/overlays';
 import { buildPreChangeBrief } from '../core/engine/preChangeBrief';
+import {
+  buildPrArchitectureReport,
+  formatPrArchitectureReportMarkdown,
+} from '../core/engine/prReport';
 import { generateArchitectureRfcBundle, type RfcSvgMode } from '../core/engine/rfcExporter';
 import {
   computeSemanticDiff,
@@ -154,6 +159,7 @@ function printHelp(): void {
       '  layout     [dir]    纯 TS 确定性自动分层排版（按真实卡片宽高避障，仅更新 views/*.view.yaml）',
       '  summary    [dir]    输出工作区拓扑、视图、链路与健康摘要',
       '  diff     [dir]      计算架构语义级 Diff（默认对比 Git HEAD，支持 Markdown 贴 PR）',
+      '  pr-report [dir]     一键生成 PR 架构门禁综合报告（契约 + 规则 + 画布/时序 + Diff + Blast Radius）',
       '  export   [dir]      Headless 确定性导出视图为 SVG 或 PNG',
       '  doc      [dir]      一键导出架构设计文档包（ARCHITECTURE.md + 单文件交互 HTML + SVG 资产）',
       '  impact <id> [dir]   变更影响面分析（Blast Radius：上游调用方 / 下游依赖 / 链路风险评估）',
@@ -194,6 +200,15 @@ function printHelp(): void {
       '  diff:      --base <git-ref>              Git 基准引用（默认 HEAD）',
       '             --base-dir <dir>              直接对比另一本地 .arch/ 目录（无需 Git）',
       '             --format <text|markdown|json> 输出格式（默认 text）',
+      '  pr-report: --base <git-ref>              Git 基准引用（默认 HEAD）',
+      '             --base-dir <dir>              直接对比另一本地 .arch/ 目录（无需 Git）',
+      '             --strict                      严格模式：Soft Warning / 规则警告 / 画布警告均返回退出码 1',
+      '             --canvas-lint                 附加画布与时序图可读性诊断',
+      '             --no-rules                    跳过 .arch/rules.yaml 架构治理规则校验',
+      '             --depth <compact|standard|detailed> 完整度提示档位（默认 standard）',
+      '             --env <overlayId>             可选：叠加环境视角评估治理规则',
+      '             --format <markdown|json>      输出格式（默认 markdown）',
+      '             -o, --out <file>              同步将报告写入指定文件（方便 CI 贴 Sticky PR Comment）',
       '  export:    --view <viewId|all>           导出指定视图或全部视图（默认 all）',
       '             --format <svg|png>            导出格式（默认 svg）',
       '             --theme <dark|light>          画布主题（默认 dark）',
@@ -243,6 +258,8 @@ async function loadValidatedWorkspace(targetDir: string) {
     host,
     workspace: parsed.workspace,
     report,
+    rawEntityFileSource: parsed.rawEntityFileSource,
+    extraDiagnostics: parsed.diagnostics,
     fileCount: Object.keys(loaded.files).length,
   };
 }
@@ -689,6 +706,67 @@ async function cmdDiff(parsed: ParsedFlags): Promise<number> {
   }
 
   return 0;
+}
+
+async function cmdPrReport(parsed: ParsedFlags): Promise<number> {
+  const targetDir = resolveTargetDir(parsed);
+  const baseDir = getStringFlag(parsed.flags, 'base-dir');
+  const baseRef = getStringFlag(parsed.flags, 'base') ?? 'HEAD';
+  const strict = getBoolFlag(parsed.flags, 'strict');
+  const includeCanvasLint = getBoolFlag(parsed.flags, 'canvas-lint');
+  const skipRules = getBoolFlag(parsed.flags, 'no-rules');
+  const depth = normalizeModelingDepth(getStringFlag(parsed.flags, 'depth'), 'standard');
+  const envOverlay = getStringFlag(parsed.flags, 'env');
+  const outPath = getStringFlag(parsed.flags, 'out', 'o');
+  const formatRaw =
+    getBoolFlag(parsed.flags, 'json')
+      ? 'json'
+      : (getStringFlag(parsed.flags, 'format', 'f') ?? 'markdown').toLowerCase();
+
+  const {
+    host,
+    workspace: headWorkspace,
+    rawEntityFileSource,
+    extraDiagnostics,
+  } = await loadValidatedWorkspace(targetDir);
+
+  let baseWorkspace: WorkspaceState | null = null;
+  let baseLabel = baseRef;
+  if (baseDir !== undefined) {
+    const baseFiles = loadArchFilesFromDir(baseDir);
+    baseWorkspace = deserializeWorkspaceWithDiagnostics(baseFiles).workspace;
+    baseLabel = path.resolve(baseDir);
+  } else {
+    const baseFiles = loadArchFilesFromGitRef(host.getRepoRoot(), baseRef);
+    if (baseFiles !== null) {
+      baseWorkspace = deserializeWorkspaceWithDiagnostics(baseFiles).workspace;
+    }
+  }
+
+  const prReport = buildPrArchitectureReport(headWorkspace, baseWorkspace, {
+    baseLabel,
+    strict,
+    includeCanvasLint,
+    includeRules: !skipRules,
+    depth,
+    envOverlayId: envOverlay ?? null,
+    rawEntityFileSource,
+    extraDiagnostics,
+  });
+
+  const rendered =
+    formatRaw === 'json'
+      ? `${JSON.stringify({ archDir: host.getArchDir(), ...prReport }, null, 2)}\n`
+      : formatPrArchitectureReportMarkdown(prReport);
+
+  if (outPath !== undefined) {
+    const resolvedOut = path.resolve(outPath);
+    fs.mkdirSync(path.dirname(resolvedOut), { recursive: true });
+    fs.writeFileSync(resolvedOut, rendered, 'utf8');
+  }
+  process.stdout.write(rendered);
+
+  return prReport.passed ? 0 : 1;
 }
 
 async function cmdExport(parsed: ParsedFlags): Promise<number> {
@@ -1420,6 +1498,11 @@ async function main(): Promise<void> {
       }
       case 'diff': {
         const code = await cmdDiff(parsed);
+        process.exit(code);
+        break;
+      }
+      case 'pr-report': {
+        const code = await cmdPrReport(parsed);
         process.exit(code);
         break;
       }

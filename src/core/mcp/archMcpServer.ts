@@ -3534,6 +3534,7 @@ export class ArchMcpServer {
     const nextWorkspace = structuredClone(ctx.workspace);
     const summaries: Array<{
       viewId: string;
+      viewKind: string;
       movedCount: number;
       addedCount: number;
       layerCount: number;
@@ -3543,6 +3544,11 @@ export class ArchMcpServer {
       afterOverlaps: number;
       beforePenetrations: number;
       afterPenetrations: number;
+      lifelineOrder?: string[];
+      beforeBackwardMessages?: number;
+      afterBackwardMessages?: number;
+      beforeFragmentedDomains?: number;
+      afterFragmentedDomains?: number;
     }> = [];
 
     for (const vid of targetViewIds) {
@@ -3571,8 +3577,9 @@ export class ArchMcpServer {
 
       const bView = beforeLint.views[0];
       const aView = afterLint.views[0];
-      summaries.push({
+      const summaryEntry: (typeof summaries)[number] = {
         viewId: vid,
+        viewKind: prevView.kind,
         movedCount: laidOut.movedCount,
         addedCount: laidOut.addedCount,
         layerCount: laidOut.layerCount,
@@ -3582,7 +3589,21 @@ export class ArchMcpServer {
         afterOverlaps: aView?.overlapCount ?? 0,
         beforePenetrations: bView?.cardPenetrationCount ?? 0,
         afterPenetrations: aView?.cardPenetrationCount ?? 0,
-      });
+      };
+      if (prevView.kind === 'flow') {
+        if (laidOut.view.lifelineOrder !== undefined) {
+          summaryEntry.lifelineOrder = laidOut.view.lifelineOrder;
+        }
+        if (bView?.sequenceMetrics !== undefined) {
+          summaryEntry.beforeBackwardMessages = bView.sequenceMetrics.backwardMessageCount;
+          summaryEntry.beforeFragmentedDomains = bView.sequenceMetrics.fragmentedDomains.length;
+        }
+        if (aView?.sequenceMetrics !== undefined) {
+          summaryEntry.afterBackwardMessages = aView.sequenceMetrics.backwardMessageCount;
+          summaryEntry.afterFragmentedDomains = aView.sequenceMetrics.fragmentedDomains.length;
+        }
+      }
+      summaries.push(summaryEntry);
     }
 
     // 严格 Model/View 物理隔离：自动排版只允许写入 views/*.view.yaml
