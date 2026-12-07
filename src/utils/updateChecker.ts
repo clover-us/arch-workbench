@@ -1,6 +1,6 @@
 import { trNow } from './localeRuntime';
 
-export const APP_VERSION = '0.20.4';
+export const APP_VERSION = '0.20.5';
 export const GITHUB_REPO = 'clover-us/arch-workbench';
 export const GITHUB_RELEASES_API = `https://api.github.com/repos/${GITHUB_REPO}/releases/latest`;
 export const GITHUB_RELEASES_URL = `https://github.com/${GITHUB_REPO}/releases/latest`;

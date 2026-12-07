@@ -58,7 +58,7 @@ import {
 } from './gitLoader';
 import { rasterizeSvgToPng } from './svgRasterizer';
 
-const CLI_VERSION = '0.20.4';
+const CLI_VERSION = '0.20.5';
 
 interface ParsedFlags {
   positionals: string[];
