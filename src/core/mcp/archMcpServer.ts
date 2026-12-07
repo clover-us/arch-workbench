@@ -44,6 +44,7 @@ import {
 import {
   applyCandidateDecisions,
   collectRepoAssets,
+  mergeIncrementalStaging,
   parseStagingDocument,
   scanAssetsToStaging,
   serializeStagingDocument,
@@ -4397,11 +4398,13 @@ export class ArchMcpServer {
     }
 
     const ctx = await this.loadContext();
+    const pathsFilter = readOptionalStringArray(args, 'paths');
     const listRepoFiles = this.host.listRepoFiles.bind(this.host);
     const readRepoFile = this.host.readRepoFile.bind(this.host);
     const assets = await collectRepoAssets(
       { listRepoFiles, readRepoFile },
       ctx.rawFiles[WORKSPACE_FILE_PATHS.SOURCES],
+      pathsFilter !== undefined && pathsFilter.length > 0 ? { paths: pathsFilter } : undefined,
     );
 
     const existingStagingRaw = ctx.rawFiles[WORKSPACE_FILE_PATHS.STAGING_CANDIDATES];
@@ -4442,9 +4445,13 @@ export class ArchMcpServer {
     }
 
     if (shouldWrite) {
+      const stagingToWrite =
+        pathsFilter !== undefined && pathsFilter.length > 0
+          ? mergeIncrementalStaging(existingStaging, scanRes.staging, pathsFilter)
+          : scanRes.staging;
       await this.host.writeWorkspaceFileAtomic(
         WORKSPACE_FILE_PATHS.STAGING_CANDIDATES,
-        serializeStagingDocument(scanRes.staging),
+        serializeStagingDocument(stagingToWrite),
       );
     }
 

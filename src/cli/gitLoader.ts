@@ -105,3 +105,36 @@ export function loadArchFilesFromDir(dirPath: string): Record<string, string> {
   walk(archDir);
   return out;
 }
+
+/**
+ * 列出当前 Git 工作区相对 HEAD 的全部变更文件（含已暂存、未暂存与未跟踪文件），
+ * 供 `arch scan --changed-only` 与 `arch drift --changed-only` 增量扫描使用。
+ */
+export function listGitChangedFiles(repoRoot: string): string[] | null {
+  try {
+    const out = execFileSync(
+      'git',
+      ['-C', repoRoot, '-c', 'core.quotePath=false', 'status', '--porcelain', '-uall'],
+      { encoding: 'utf8', maxBuffer: GIT_MAX_BUFFER, stdio: ['ignore', 'pipe', 'pipe'] },
+    );
+    const files = new Set<string>();
+    for (const rawLine of out.split(/\r?\n/)) {
+      if (rawLine.length < 4) continue;
+      let pathPart = rawLine.slice(3).trim();
+      const renameIdx = pathPart.indexOf(' -> ');
+      if (renameIdx !== -1) {
+        pathPart = pathPart.slice(renameIdx + 4).trim();
+      }
+      if (pathPart.startsWith('"') && pathPart.endsWith('"')) {
+        pathPart = pathPart.slice(1, -1);
+      }
+      const norm = pathPart.replace(/\\/g, '/').replace(/^\.\//, '');
+      if (norm !== '' && !norm.startsWith('.arch/')) {
+        files.add(norm);
+      }
+    }
+    return Array.from(files).sort();
+  } catch {
+    return null;
+  }
+}

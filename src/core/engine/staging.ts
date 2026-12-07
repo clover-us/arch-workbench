@@ -35,6 +35,11 @@ import { parseK8sManifests } from './k8sImport';
 import { parseAppManifest } from './manifestScanner';
 import { importPrismaSchemaToWorkspace } from './prismaImport';
 import { measureCardBounds } from './router';
+import {
+  hasSourceCodeArchitectureSignals,
+  isScannableSourceFile,
+  parseSourceCodeSignals,
+} from './sourceCodeScanner';
 import { canPlaceEntityInView } from './viewRules';
 
 export type AssetSourceKind =
@@ -44,7 +49,8 @@ export type AssetSourceKind =
   | 'protobuf'
   | 'sql_ddl'
   | 'prisma_schema'
-  | 'app_manifest';
+  | 'app_manifest'
+  | 'source_code';
 
 export type CandidateConfidence = 'high' | 'medium' | 'low';
 export type CandidateStatus = 'pending' | 'accepted' | 'rejected';
@@ -428,6 +434,13 @@ export function classifyRepoAssetFile(
     }
   }
 
+  if (isScannableSourceFile(relPath) && hasSourceCodeArchitectureSignals(content)) {
+    const sig = parseSourceCodeSignals(relPath, content);
+    if (sig.endpoints.length + sig.mqTopics.length + sig.redisKeys.length > 0) {
+      return 'source_code';
+    }
+  }
+
   return null;
 }
 
@@ -449,6 +462,7 @@ export function parseSourcesConfig(rawYaml: string): SourcesConfig {
     'sql_ddl',
     'prisma_schema',
     'app_manifest',
+    'source_code',
   ]);
   const rules: WorkspaceSourceRule[] = [];
   for (const item of loaded['sources']) {
@@ -559,9 +573,71 @@ export function serializeStagingDocument(doc: StagingDocument): string {
   return `${raw.replace(/\r\n/g, '\n').trimEnd()}\n`;
 }
 
+/**
+ * 增量扫描合并器：仅用本次局部扫描（--paths / --changed-only）的新候选替换被重扫文件的旧条目，
+ * 完整保留仓库中其余未触及文件的既有待审/已忽略候选，杜绝增量扫描误清空 staging。
+ */
+export function mergeIncrementalStaging(
+  prevStaging: StagingDocument | null,
+  nextStaging: StagingDocument,
+  rescannedFiles: readonly string[],
+): StagingDocument {
+  if (prevStaging === null) {
+    return nextStaging;
+  }
+  const rescannedSet = new Set<string>(
+    [...rescannedFiles, ...nextStaging.scannedFiles].map((f) =>
+      f.replace(/\\/g, '/').replace(/^\.\//, ''),
+    ),
+  );
+  const mergedMap = new Map<string, CandidateItem>();
+  for (const prev of prevStaging.candidates) {
+    const normPath = prev.evidence.filePath.replace(/\\/g, '/').replace(/^\.\//, '');
+    if (!rescannedSet.has(normPath)) {
+      mergedMap.set(prev.id, prev);
+    }
+  }
+  for (const next of nextStaging.candidates) {
+    mergedMap.set(next.id, next);
+  }
+  const mergedFiles = Array.from(
+    new Set([...prevStaging.scannedFiles, ...nextStaging.scannedFiles]),
+  ).sort(compareAscii);
+
+  return {
+    schemaVersion: nextStaging.schemaVersion,
+    generatedAt: nextStaging.generatedAt,
+    scannedFiles: mergedFiles,
+    candidates: Array.from(mergedMap.values()).sort((a, b) => compareAscii(a.id, b.id)),
+  };
+}
+
 export interface RepoFileProvider {
   listRepoFiles(): Promise<string[]>;
   readRepoFile(repoRelativePath: string): Promise<string | null>;
+}
+
+export interface CollectRepoAssetsOptions {
+  /** 可选：仅扫描匹配的相对路径、目录前缀或 glob 列表（用于大型 Monorepo 增量/定向扫描） */
+  paths?: readonly string[];
+}
+
+function matchesAnyPathFilter(relPath: string, filters: readonly string[]): boolean {
+  const normFile = relPath.replace(/\\/g, '/').replace(/^\.\//, '');
+  const lowerFile = normFile.toLowerCase();
+  for (const rawFilter of filters) {
+    const normFilter = rawFilter.trim().replace(/\\/g, '/').replace(/^\.\//, '').replace(/\/+$/, '');
+    if (normFilter === '') continue;
+    if (normFilter.includes('*') || normFilter.includes('?')) {
+      if (matchGlobPath(normFile, normFilter)) return true;
+    } else {
+      const lowerFilter = normFilter.toLowerCase();
+      if (lowerFile === lowerFilter || lowerFile.startsWith(`${lowerFilter}/`)) {
+        return true;
+      }
+    }
+  }
+  return false;
 }
 
 /**
@@ -570,8 +646,14 @@ export interface RepoFileProvider {
 export async function collectRepoAssets(
   provider: RepoFileProvider,
   rawSourcesYaml?: string,
+  options?: CollectRepoAssetsOptions,
 ): Promise<RepoAssetInput[]> {
-  const allPaths = await provider.listRepoFiles();
+  const rawPaths = await provider.listRepoFiles();
+  const pathFilters = (options?.paths ?? []).map((p) => p.trim()).filter((p) => p !== '');
+  const allPaths =
+    pathFilters.length > 0
+      ? rawPaths.filter((relPath) => matchesAnyPathFilter(relPath, pathFilters))
+      : rawPaths;
   const sourcesCfg =
     rawSourcesYaml !== undefined && rawSourcesYaml.trim() !== ''
       ? parseSourcesConfig(rawSourcesYaml)
@@ -1408,6 +1490,289 @@ export function scanAssetsToStaging(
           candidateId: relCandId,
           entityId: svcId,
         });
+      }
+    }
+  }
+
+  // 4.5 源码级轻量发现（Spring Boot / NestJS / FastAPI / Flask / Gin / Echo / Express + Kafka / RabbitMQ + Redis）
+  const sourceAssets = assets.filter((a) => a.kind === 'source_code');
+  if (sourceAssets.length > 0) {
+    // 合并正式模型与本轮已发现的实体，使首轮单次 scan 即可挂接 HTTP 路由、MQ Topic 与 Redis Key
+    const combinedEntities: Record<string, Entity> = { ...workspace.model.entities };
+    for (const cand of candidateMap.values()) {
+      if (cand.itemKind === 'entity' && cand.entity !== undefined && combinedEntities[cand.entity.id] === undefined) {
+        combinedEntities[cand.entity.id] = cand.entity;
+      }
+    }
+
+    const resolveOwnerServiceForSource = (asset: RepoAssetInput): Entity | undefined => {
+      if (asset.targetEntityId !== undefined && combinedEntities[asset.targetEntityId] !== undefined) {
+        return combinedEntities[asset.targetEntityId];
+      }
+      const normPath = asset.filePath.replace(/\\/g, '/').toLowerCase();
+      const segments = normPath.split('/').filter((s) => s !== '');
+      const servicePool = Object.values(combinedEntities).filter(
+        (e) => e.kind === 'service' || e.kind === 'gateway',
+      );
+      if (servicePool.length === 1) {
+        return servicePool[0];
+      }
+      const scored = servicePool
+        .map((ent) => {
+          const idCore = ent.id.replace(/^(svc|gw)_/i, '').toLowerCase();
+          const nameTok = normalizeMatchTokens(ent.name);
+          let score = 0;
+          for (const seg of segments) {
+            const segBase = seg.replace(/\.[^.]+$/, '');
+            const segTok = normalizeMatchTokens(segBase);
+            if (segBase === idCore || segTok === nameTok) {
+              score = Math.max(score, 100);
+            } else if (
+              idCore.length >= 3 &&
+              (segBase.includes(idCore) || idCore.includes(segBase))
+            ) {
+              score = Math.max(score, 60);
+            } else if (
+              nameTok.length >= 3 &&
+              (segTok.includes(nameTok) || nameTok.includes(segTok))
+            ) {
+              score = Math.max(score, 50);
+            }
+          }
+          return { ent, score };
+        })
+        .filter((x) => x.score > 0)
+        .sort((a, b) => b.score - a.score || compareAscii(a.ent.id, b.ent.id));
+      return scored[0]?.ent;
+    };
+
+    const queues = Object.values(combinedEntities)
+      .filter((e) => e.kind === 'queue')
+      .sort((a, b) => compareAscii(a.id, b.id));
+    const caches = Object.values(combinedEntities)
+      .filter((e) => e.kind === 'cache')
+      .sort((a, b) => compareAscii(a.id, b.id));
+    const defaultQueueId = queues.length === 1 ? queues[0]?.id : undefined;
+    const defaultCacheId = caches.length === 1 ? caches[0]?.id : undefined;
+
+    for (const asset of sourceAssets) {
+      const signals = parseSourceCodeSignals(asset.filePath, asset.content);
+      const ownerSvc = resolveOwnerServiceForSource(asset);
+
+      // 4.5.1 HTTP 路由 → 挂接为所属服务的 endpoint 成员候选
+      if (ownerSvc !== undefined) {
+        const existingEndpoints = new Set(
+          (ownerSvc.members ?? [])
+            .filter((m) => m.kind === 'endpoint')
+            .map((m) => `${m.name.toLowerCase()} ${(m.dataType ?? '').toLowerCase()}`),
+        );
+        for (const ep of signals.endpoints) {
+          const signature = `${ep.method} ${ep.path}`;
+          const alreadyHas =
+            Array.from(existingEndpoints).some(
+              (sig) => sig.includes(ep.path.toLowerCase()) && sig.includes(ep.method.toLowerCase()),
+            );
+          if (alreadyHas) continue;
+          const memSlug = sanitizeSlug(`${ep.method}_${ep.path}`);
+          const memId = makeBoundedId(
+            `ep_${memSlug}`,
+            56,
+            `ep_${shortStableHash(`${ownerSvc.id}:${signature}`)}`,
+          );
+          const candId = makeBoundedId(
+            `cand_ep_${sanitizeSlug(ownerSvc.id)}_${memSlug}`,
+            64,
+            `cand_ep_${shortStableHash(`${ownerSvc.id}:${signature}`)}`,
+          );
+          registerCandidate({
+            id: candId,
+            itemKind: 'member',
+            action: 'create',
+            confidence: 'medium',
+            title: `源码路由 ${ownerSvc.name} · ${signature}`,
+            summary: `从 ${asset.filePath} (${ep.framework}) 提取 HTTP 端点 ${signature}`,
+            evidence: {
+              sourceKind: 'source_code',
+              filePath: asset.filePath,
+              rule: `source.http.${sanitizeSlug(ep.framework)}`,
+              snippet: ep.snippet,
+            },
+            memberTarget: {
+              entityId: ownerSvc.id,
+              member: {
+                id: memId,
+                name: signature,
+                kind: 'endpoint',
+                dataType: 'HTTP',
+              },
+            },
+          });
+        }
+      }
+
+      // 4.5.2 MQ Topic → event_schema 实体候选 + 异步关系候选
+      for (const mq of signals.mqTopics) {
+        const evtSlug = sanitizeSlug(mq.topic);
+        const evtId = makeBoundedId(`evt_${evtSlug}`, 60, `evt_${shortStableHash(mq.topic)}`);
+        const existingEvt =
+          combinedEntities[evtId] ??
+          Object.values(combinedEntities).find(
+            (e) =>
+              e.kind === 'event_schema' &&
+              (e.spec?.topicName?.toLowerCase() === mq.topic.toLowerCase() ||
+                e.name.toLowerCase() === mq.topic.toLowerCase()),
+          );
+        const resolvedEvtId = existingEvt?.id ?? evtId;
+        if (existingEvt === undefined) {
+          const evtEntity: Entity = {
+            id: resolvedEvtId,
+            kind: 'event_schema',
+            name: mq.topic,
+            summary: `${mq.brokerHint} topic discovered from ${asset.filePath}`,
+            ...(defaultQueueId !== undefined ? { parentId: defaultQueueId } : {}),
+            spec: {
+              topicName: mq.topic,
+              format: 'json',
+            },
+          };
+          combinedEntities[resolvedEvtId] = evtEntity;
+          const evtCandId = makeBoundedId(
+            `cand_evt_${evtSlug}`,
+            64,
+            `cand_evt_${shortStableHash(resolvedEvtId)}`,
+          );
+          registerCandidate({
+            id: evtCandId,
+            itemKind: 'entity',
+            action: 'create',
+            confidence: 'medium',
+            title: `源码发现事件契约 ${mq.topic} (${resolvedEvtId})`,
+            summary: `从 ${asset.filePath} 提取 ${mq.brokerHint} Topic "${mq.topic}" (${mq.role})`,
+            evidence: {
+              sourceKind: 'source_code',
+              filePath: asset.filePath,
+              rule: `source.mq.${mq.role}`,
+              snippet: mq.snippet,
+            },
+            entity: evtEntity,
+          });
+        }
+
+        if (ownerSvc !== undefined) {
+          const relSourceId = mq.role === 'produce' ? ownerSvc.id : resolvedEvtId;
+          const relTargetId = mq.role === 'produce' ? resolvedEvtId : ownerSvc.id;
+          if (!hasFormalRelation(relSourceId, relTargetId)) {
+            const relId = makeBoundedId(
+              `rel_${sanitizeSlug(relSourceId)}_${sanitizeSlug(relTargetId)}`,
+              60,
+              `rel_${shortStableHash(`${relSourceId}->${relTargetId}`)}`,
+            );
+            const relCandId = makeBoundedId(`cand_rel_${relId}`, 64, `cand_rel_${shortStableHash(relId)}`);
+            registerCandidate({
+              id: relCandId,
+              itemKind: 'relation',
+              action: 'create',
+              confidence: 'medium',
+              title: `源码异步链路 ${relSourceId} → ${relTargetId} (${mq.brokerHint})`,
+              summary: `从 ${asset.filePath} 识别 ${mq.role} Topic "${mq.topic}"`,
+              evidence: {
+                sourceKind: 'source_code',
+                filePath: asset.filePath,
+                rule: `source.mq.relation.${mq.role}`,
+                snippet: mq.snippet,
+              },
+              relation: {
+                id: relId,
+                kind: 'async',
+                source: { entityId: relSourceId },
+                target: { entityId: relTargetId },
+                protocol: mq.brokerHint,
+                label: mq.role === 'produce' ? `Publish ${mq.topic}` : `Consume ${mq.topic}`,
+              },
+            });
+          }
+        }
+      }
+
+      // 4.5.3 Redis Key Pattern → cache_key 实体候选 + data_rw 关系候选
+      for (const rk of signals.redisKeys) {
+        const ckSlug = sanitizeSlug(rk.keyPattern);
+        const ckId = makeBoundedId(`ck_${ckSlug}`, 60, `ck_${shortStableHash(rk.keyPattern)}`);
+        const existingCk =
+          combinedEntities[ckId] ??
+          Object.values(combinedEntities).find(
+            (e) =>
+              e.kind === 'cache_key' &&
+              (e.spec?.keyPattern?.toLowerCase() === rk.keyPattern.toLowerCase() ||
+                e.name.toLowerCase() === rk.keyPattern.toLowerCase()),
+          );
+        const resolvedCkId = existingCk?.id ?? ckId;
+        if (existingCk === undefined) {
+          const ckEntity: Entity = {
+            id: resolvedCkId,
+            kind: 'cache_key',
+            name: rk.keyPattern,
+            summary: `Redis key pattern discovered from ${asset.filePath}`,
+            ...(defaultCacheId !== undefined ? { parentId: defaultCacheId } : {}),
+            spec: {
+              keyPattern: rk.keyPattern,
+              dataStructure: rk.dataStructure,
+              ttl: '30m',
+            },
+          };
+          combinedEntities[resolvedCkId] = ckEntity;
+          const ckCandId = makeBoundedId(
+            `cand_ck_${ckSlug}`,
+            64,
+            `cand_ck_${shortStableHash(resolvedCkId)}`,
+          );
+          registerCandidate({
+            id: ckCandId,
+            itemKind: 'entity',
+            action: 'create',
+            confidence: 'medium',
+            title: `源码发现缓存键 ${rk.keyPattern} (${resolvedCkId})`,
+            summary: `从 ${asset.filePath} 提取 Redis Key 模式 "${rk.keyPattern}" (${rk.dataStructure})`,
+            evidence: {
+              sourceKind: 'source_code',
+              filePath: asset.filePath,
+              rule: 'source.redis.key',
+              snippet: rk.snippet,
+            },
+            entity: ckEntity,
+          });
+        }
+
+        if (ownerSvc !== undefined && !hasFormalRelation(ownerSvc.id, resolvedCkId)) {
+          const relId = makeBoundedId(
+            `rel_${sanitizeSlug(ownerSvc.id)}_${sanitizeSlug(resolvedCkId)}`,
+            60,
+            `rel_${shortStableHash(`${ownerSvc.id}->${resolvedCkId}`)}`,
+          );
+          const relCandId = makeBoundedId(`cand_rel_${relId}`, 64, `cand_rel_${shortStableHash(relId)}`);
+          registerCandidate({
+            id: relCandId,
+            itemKind: 'relation',
+            action: 'create',
+            confidence: 'medium',
+            title: `源码缓存访问 ${ownerSvc.id} → ${resolvedCkId} (Redis)`,
+            summary: `从 ${asset.filePath} 识别读写缓存键 "${rk.keyPattern}"`,
+            evidence: {
+              sourceKind: 'source_code',
+              filePath: asset.filePath,
+              rule: 'source.redis.relation',
+              snippet: rk.snippet,
+            },
+            relation: {
+              id: relId,
+              kind: 'data_rw',
+              source: { entityId: ownerSvc.id },
+              target: { entityId: resolvedCkId },
+              protocol: 'Redis',
+              label: rk.keyPattern,
+            },
+          });
+        }
       }
     }
   }

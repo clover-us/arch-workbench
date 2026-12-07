@@ -510,7 +510,8 @@ export class TauriNativeFsTransport implements NativeFsTransport {
       | 'AGENTS.md'
       | '.cursor/rules/archweft.mdc'
       | '.cursor/rules/arch-workbench.mdc'
-      | '.archignore';
+      | '.archignore'
+      | '.github/workflows/arch-pr-gate.yml';
     content: string;
     appendIfExists: boolean;
   }): Promise<string> {

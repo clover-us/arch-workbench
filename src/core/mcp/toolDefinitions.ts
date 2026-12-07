@@ -1149,10 +1149,15 @@ export function buildToolDefinitions(readOnly: boolean): McpToolDefinition[] {
   const scanTool: McpToolDefinition = {
     name: 'arch_scan_repo',
     description:
-      'Scan repository engineering assets (Kubernetes manifests, Docker Compose, OpenAPI, Protobuf, PostgreSQL DDL, Prisma, and app manifests via .arch/sources.yaml or heuristic discovery), compute architecture drift, and stage confidence-scored candidates into .arch/staging/candidates.yaml without modifying formal model/*.yaml. For large repositories, pass summaryOnly: true or limit/offset to keep responses compact for LLM context windows.',
+      'Scan repository engineering assets (Kubernetes manifests, Docker Compose, OpenAPI, Protobuf, PostgreSQL DDL, Prisma, app manifests, and lightweight source-code HTTP/MQ/Redis signals via .arch/sources.yaml or heuristic discovery), compute architecture drift, and stage confidence-scored candidates into .arch/staging/candidates.yaml without modifying formal model/*.yaml. Pass paths for fast incremental/targeted scans, or summaryOnly/limit/offset to keep responses compact for LLM context windows.',
     inputSchema: {
       type: 'object',
       properties: {
+        paths: {
+          type: 'array',
+          items: { type: 'string' },
+          description: 'Optional repo-relative files, directories, or glob patterns to restrict scanning (e.g. ["services/order", "pb/*.proto"]) for fast incremental scans.',
+        },
         writeStaging: {
           type: 'boolean',
           description: 'If true (default in read-write mode), write .arch/staging/candidates.yaml while leaving formal model/*.yaml clean.',

@@ -4,8 +4,11 @@ import {
   AlertTriangle,
   CheckCircle2,
   Compass,
+  Copy,
   Crosshair,
+  FileCode2,
   FlaskConical,
+  GitPullRequest,
   LayoutGrid,
   Pencil,
   Plus,
@@ -14,6 +17,7 @@ import {
   Sparkles,
   Trash2,
   Undo2,
+  Wand2,
 } from 'lucide-react';
 import {
   analyzeArchitectureCompleteness,
@@ -22,10 +26,18 @@ import {
 } from '../../core/engine/completenessHints';
 import { evaluateArchitectureRules } from '../../core/engine/fitnessRules';
 import { applyEnvironmentOverlayToModel } from '../../core/engine/overlays';
+import {
+  buildPrArchitectureReport,
+  formatPrArchitectureReportMarkdown,
+  PR_GATE_WORKFLOW_RELATIVE_PATH,
+  PR_GATE_WORKFLOW_YAML,
+} from '../../core/engine/prReport';
+import { deserializeWorkspaceWithDiagnostics } from '../../core/engine/serializer';
 import type { ArchitectureRule } from '../../core/schema/types';
 import { useWorkspaceStore } from '../../store/useWorkspaceStore';
 import { getCachedViewCanvasLint } from '../../utils/canvasLintCache';
 import { useI18n } from '../../utils/i18n';
+import { isTauriDesktopRuntime, TauriNativeFsTransport } from '../../utils/tauriBridge';
 import { RuleEditorModal } from './RuleEditorModal';
 
 const PRESET_RULE_NAME_EN: Record<string, string> = {
@@ -74,12 +86,17 @@ function formatPersistErrorText(raw: string, isEn: boolean): string {
   return raw;
 }
 
-type LintFilterTab = 'all' | 'contract' | 'rules' | 'canvas' | 'completeness';
+type LintFilterTab = 'all' | 'contract' | 'rules' | 'canvas' | 'completeness' | 'pr_gate';
 
 export function LintDiagnosticsTab() {
   const workspace = useWorkspaceStore((s) => s.workspace);
   const activeViewId = useWorkspaceStore((s) => s.activeViewId);
   const activeEnvOverlayId = useWorkspaceStore((s) => s.activeEnvOverlayId);
+  const storageMode = useWorkspaceStore((s) => s.storageMode);
+  const nativeRootDir = useWorkspaceStore((s) => s.nativeRootDir);
+  const nativeFs = useWorkspaceStore((s) => s.nativeFs);
+  const vfs = useWorkspaceStore((s) => s.vfs);
+  const gitBranch = useWorkspaceStore((s) => s.gitBranch);
   const validationReport = useWorkspaceStore((s) => s.validationReport);
   const lastPersistError = useWorkspaceStore((s) => s.lastPersistError);
   const theme = useWorkspaceStore((s) => s.theme);
@@ -90,6 +107,9 @@ export function LintDiagnosticsTab() {
   const toggleArchitectureRule = useWorkspaceStore((s) => s.toggleArchitectureRule);
   const focusCanvasTarget = useWorkspaceStore((s) => s.focusCanvasTarget);
   const setActiveView = useWorkspaceStore((s) => s.setActiveView);
+  const createL2DomainView = useWorkspaceStore((s) => s.createL2DomainView);
+  const createFlowSequenceView = useWorkspaceStore((s) => s.createFlowSequenceView);
+  const createStorageDataView = useWorkspaceStore((s) => s.createStorageDataView);
   const setSelectedEntityIds = useWorkspaceStore((s) => s.setSelectedEntityIds);
   const autoLayoutActiveView = useWorkspaceStore((s) => s.autoLayoutActiveView);
   const injectSoftWarningTest = useWorkspaceStore((s) => s.injectSoftWarningTest);
@@ -104,6 +124,7 @@ export function LintDiagnosticsTab() {
   const [completenessDepth, setCompletenessDepth] = useState<ArchitectureModelingDepth>('standard');
   const [ruleModalOpen, setRuleModalOpen] = useState(false);
   const [editingRule, setEditingRule] = useState<ArchitectureRule | null>(null);
+  const [installingWorkflow, setInstallingWorkflow] = useState(false);
 
   const activeView = workspace.views[activeViewId];
   const isSequenceView = activeView?.kind === 'flow';
@@ -124,6 +145,39 @@ export function LintDiagnosticsTab() {
     () => analyzeArchitectureCompleteness(workspace, { depth: completenessDepth }),
     [workspace, completenessDepth],
   );
+  // 仅在切换到 PR 门禁页签时按需计算综合报告，避免日常拖拽/编辑开销
+  const prGateReport = useMemo(() => {
+    if (filterTab !== 'pr_gate') return null;
+    const baseFiles =
+      storageMode === 'native' && nativeFs !== null
+        ? nativeFs.getBaselineFiles()
+        : vfs.getBaselineFiles();
+    const hasBase = Object.keys(baseFiles).length > 0;
+    const baseWorkspace = hasBase
+      ? deserializeWorkspaceWithDiagnostics(baseFiles).workspace
+      : null;
+    const baseLabel =
+      storageMode === 'native'
+        ? gitBranch !== null
+          ? `${gitBranch} (HEAD)`
+          : 'workspace baseline'
+        : 'session baseline';
+    return buildPrArchitectureReport(workspace, baseWorkspace, {
+      baseLabel,
+      includeCanvasLint: true,
+      depth: completenessDepth,
+      envOverlayId: activeEnvOverlayId,
+    });
+  }, [
+    filterTab,
+    workspace,
+    storageMode,
+    nativeFs,
+    vfs,
+    gitBranch,
+    completenessDepth,
+    activeEnvOverlayId,
+  ]);
 
   const canvasWarnings = canvasLint?.warnings ?? [];
   const contractCount = validationReport.errors.length + validationReport.warnings.length;
@@ -234,6 +288,66 @@ export function LintDiagnosticsTab() {
   const showRules = filterTab === 'all' || filterTab === 'rules';
   const showCanvas = filterTab === 'all' || filterTab === 'canvas';
   const showCompleteness = filterTab === 'completeness';
+  const showPrGate = filterTab === 'pr_gate';
+
+  const handleCopyPrMarkdown = async (): Promise<void> => {
+    if (prGateReport === null) return;
+    const md = formatPrArchitectureReportMarkdown(prGateReport);
+    try {
+      await navigator.clipboard.writeText(md);
+      setActionBanner(
+        tr(
+          '已复制 PR 架构门禁 Markdown 报告（含 Sticky Comment 标记），可直接粘贴至 PR 评论。',
+          'Copied PR architecture gate Markdown report (with sticky comment marker) to clipboard.',
+        ),
+      );
+    } catch {
+      setActionBanner(
+        tr(
+          '剪贴板不可用，请使用 CLI `arch pr-report --out ./arch-pr-report.md` 导出。',
+          'Clipboard unavailable; use CLI `arch pr-report --out ./arch-pr-report.md` instead.',
+        ),
+      );
+    }
+  };
+
+  const handleInstallPrWorkflow = async (): Promise<void> => {
+    setInstallingWorkflow(true);
+    try {
+      if (isTauriDesktopRuntime() && storageMode === 'native' && nativeRootDir !== null) {
+        const savedPath = await new TauriNativeFsTransport().writeRepoAiFile({
+          repoRoot: nativeRootDir,
+          relativePath: PR_GATE_WORKFLOW_RELATIVE_PATH,
+          content: PR_GATE_WORKFLOW_YAML,
+          appendIfExists: false,
+        });
+        setActionBanner(
+          tr(
+            `已一键写入 CI 架构门禁配置至 ${savedPath}。`,
+            `Installed CI architecture gate workflow at ${savedPath}.`,
+          ),
+        );
+      } else {
+        await navigator.clipboard.writeText(PR_GATE_WORKFLOW_YAML);
+        setActionBanner(
+          tr(
+            `已复制 ${PR_GATE_WORKFLOW_RELATIVE_PATH} 模板内容至剪贴板（挂载本地仓库后支持桌面端一键直写）。`,
+            `Copied ${PR_GATE_WORKFLOW_RELATIVE_PATH} template to clipboard (open a local disk repo in Desktop to write directly).`,
+          ),
+        );
+      }
+    } catch (err) {
+      const msg = err instanceof Error ? err.message : String(err);
+      setActionBanner(
+        tr(
+          `写入 CI 门禁配置失败：${msg}`,
+          `Failed to install CI gate workflow: ${msg}`,
+        ),
+      );
+    } finally {
+      setInstallingWorkflow(false);
+    }
+  };
 
   return (
     <div className="flex h-full w-full flex-col overflow-hidden">
@@ -268,6 +382,10 @@ export function LintDiagnosticsTab() {
                 {
                   id: 'completeness',
                   label: tr(`完整度 (${completenessCount})`, `Completeness (${completenessCount})`),
+                },
+                {
+                  id: 'pr_gate',
+                  label: tr('PR 门禁', 'PR Gate'),
                 },
               ] as const
             ).map((tab) => (
@@ -592,7 +710,188 @@ export function LintDiagnosticsTab() {
 
       {/* 诊断清单 */}
       <div className="scroll-stable flex-1 overflow-y-auto py-3 pl-3 pr-1 font-mono text-[11px]">
-        {showCompleteness ? (
+        {showPrGate && prGateReport !== null ? (
+          <div className="space-y-3" data-testid="pr-gate-preview-panel">
+            <div className="flex flex-wrap items-center justify-between gap-2">
+              <div className="flex items-center gap-2">
+                <GitPullRequest
+                  className={`h-4 w-4 ${prGateReport.passed ? 'text-emerald-400' : 'text-rose-400'}`}
+                />
+                <span className="font-semibold">
+                  {prGateReport.passed
+                    ? tr('PR 架构门禁预览 · 通过 (PASS)', 'PR Architecture Gate Preview · PASS')
+                    : tr('PR 架构门禁预览 · 阻断 (FAIL)', 'PR Architecture Gate Preview · FAIL')}
+                </span>
+                <span className={`text-[10px] ${mutedText}`}>
+                  {tr(`基线：${prGateReport.baseLabel}`, `Base: ${prGateReport.baseLabel}`)}
+                </span>
+              </div>
+              <div className="flex flex-wrap items-center gap-1.5">
+                <button
+                  type="button"
+                  data-testid="pr-gate-copy-md-btn"
+                  onClick={() => void handleCopyPrMarkdown()}
+                  className="inline-flex items-center gap-1 rounded border border-sky-500/40 bg-sky-500/15 px-2 py-1 text-[10.5px] text-sky-400 transition hover:bg-sky-500/25"
+                >
+                  <Copy className="h-3 w-3" />
+                  <span>{tr('复制 PR 评论 Markdown', 'Copy PR Markdown')}</span>
+                </button>
+                <button
+                  type="button"
+                  data-testid="pr-gate-install-ci-btn"
+                  disabled={installingWorkflow}
+                  onClick={() => void handleInstallPrWorkflow()}
+                  className="inline-flex items-center gap-1 rounded border border-emerald-500/40 bg-emerald-500/15 px-2 py-1 text-[10.5px] text-emerald-400 transition hover:bg-emerald-500/25 disabled:opacity-40"
+                >
+                  <FileCode2 className="h-3 w-3" />
+                  <span>
+                    {storageMode === 'native' && isTauriDesktopRuntime()
+                      ? tr('一键写入 CI 门禁配置', 'Install CI Gate YAML')
+                      : tr('复制 CI 门禁配置', 'Copy CI Gate YAML')}
+                  </span>
+                </button>
+              </div>
+            </div>
+
+            <div className="grid grid-cols-2 gap-2 md:grid-cols-5">
+              <div className={`rounded-lg border p-2 ${borderClass}`}>
+                <div className={`text-[10px] ${mutedText}`}>{tr('契约校验', 'Contract')}</div>
+                <div
+                  className={`mt-0.5 text-[11px] font-semibold ${
+                    prGateReport.validation.errors.length === 0 ? 'text-emerald-400' : 'text-rose-400'
+                  }`}
+                >
+                  {tr(
+                    `${prGateReport.validation.errors.length} 错 / ${prGateReport.validation.warnings.length} 警`,
+                    `${prGateReport.validation.errors.length} err / ${prGateReport.validation.warnings.length} warn`,
+                  )}
+                </div>
+              </div>
+              <div className={`rounded-lg border p-2 ${borderClass}`}>
+                <div className={`text-[10px] ${mutedText}`}>{tr('治理规则', 'Fitness Rules')}</div>
+                <div
+                  className={`mt-0.5 text-[11px] font-semibold ${
+                    (prGateReport.fitness?.errorCount ?? 0) === 0 ? 'text-emerald-400' : 'text-rose-400'
+                  }`}
+                >
+                  {tr(
+                    `${prGateReport.fitness?.errorCount ?? 0} 错 / ${prGateReport.fitness?.warningCount ?? 0} 警`,
+                    `${prGateReport.fitness?.errorCount ?? 0} err / ${prGateReport.fitness?.warningCount ?? 0} warn`,
+                  )}
+                </div>
+              </div>
+              <div className={`rounded-lg border p-2 ${borderClass}`}>
+                <div className={`text-[10px] ${mutedText}`}>{tr('画布/时序 Lint', 'Canvas & Seq')}</div>
+                <div className="mt-0.5 text-[11px] font-semibold text-sky-400">
+                  {tr(
+                    `${prGateReport.canvasLint?.views.length ?? 0} 视图 · ${prGateReport.canvasLint?.totalWarnings ?? 0} 警`,
+                    `${prGateReport.canvasLint?.views.length ?? 0} views · ${prGateReport.canvasLint?.totalWarnings ?? 0} warn`,
+                  )}
+                </div>
+              </div>
+              <div className={`rounded-lg border p-2 ${borderClass}`}>
+                <div className={`text-[10px] ${mutedText}`}>{tr('语义 Diff', 'Semantic Diff')}</div>
+                <div className="mt-0.5 text-[11px] font-semibold">
+                  {prGateReport.diff.hasChanges
+                    ? `+${prGateReport.diff.summary.entitiesAdded}/~${prGateReport.diff.summary.entitiesModified}/-${prGateReport.diff.summary.entitiesRemoved} E · +${prGateReport.diff.summary.relationsAdded}/~${prGateReport.diff.summary.relationsModified}/-${prGateReport.diff.summary.relationsRemoved} R`
+                    : tr('无语义变更', 'No semantic diff')}
+                </div>
+              </div>
+              <div className={`rounded-lg border p-2 ${borderClass}`}>
+                <div className={`text-[10px] ${mutedText}`}>{tr('最高影响风险', 'Peak Risk')}</div>
+                <div
+                  className={`mt-0.5 text-[11px] font-semibold uppercase ${
+                    prGateReport.highestImpactRisk === 'critical' ||
+                    prGateReport.highestImpactRisk === 'high'
+                      ? 'text-amber-400'
+                      : 'text-emerald-400'
+                  }`}
+                >
+                  {prGateReport.highestImpactRisk}
+                </div>
+              </div>
+            </div>
+
+            {prGateReport.failReasons.length > 0 && (
+              <div className="rounded-lg border border-rose-500/35 bg-rose-500/10 p-2.5 text-rose-300">
+                <div className="font-semibold">{tr('门禁阻断原因', 'Blocking Reasons')}</div>
+                <ul className="mt-1 list-disc space-y-0.5 pl-4 text-[10.5px]">
+                  {prGateReport.failReasons.map((reason, idx) => (
+                    <li key={`pr-fail-${idx}`}>{reason}</li>
+                  ))}
+                </ul>
+              </div>
+            )}
+
+            {prGateReport.changedEntityImpacts.length > 0 ? (
+              <div className={`rounded-lg border p-2.5 ${borderClass}`}>
+                <div className={`mb-1.5 text-[10px] uppercase tracking-wider ${mutedText}`}>
+                  {tr(
+                    `变更实体 Blast Radius 风险评估 (Top ${prGateReport.changedEntityImpacts.length})`,
+                    `Changed Entity Blast Radius (Top ${prGateReport.changedEntityImpacts.length})`,
+                  )}
+                </div>
+                <div className="space-y-1.5">
+                  {prGateReport.changedEntityImpacts.map((imp) => (
+                    <div
+                      key={`pr-imp-${imp.entityId}`}
+                      className={`flex flex-wrap items-center justify-between gap-2 rounded border px-2 py-1.5 ${borderClass}`}
+                    >
+                      <div className="flex flex-wrap items-center gap-2">
+                        <span className="font-semibold">{imp.entityName}</span>
+                        <span className="opacity-65">({imp.entityId})</span>
+                        <span className="rounded bg-slate-500/20 px-1 py-0.5 text-[9.5px] uppercase">
+                          {imp.changeType}
+                        </span>
+                        <span
+                          className={`rounded px-1 py-0.5 text-[9.5px] font-semibold uppercase ${
+                            imp.riskLevel === 'critical' || imp.riskLevel === 'high'
+                              ? 'bg-rose-500/20 text-rose-400'
+                              : imp.riskLevel === 'medium'
+                                ? 'bg-amber-500/20 text-amber-400'
+                                : 'bg-emerald-500/20 text-emerald-400'
+                          }`}
+                        >
+                          {imp.riskLevel}
+                        </span>
+                        {imp.hasPii && (
+                          <span className="rounded bg-amber-500/20 px-1 py-0.5 text-[9.5px] text-amber-400">
+                            PII
+                          </span>
+                        )}
+                      </div>
+                      <div className="flex items-center gap-2 text-[10px]">
+                        <span className={mutedText}>
+                          {tr(
+                            `上游 ${imp.upstreamCount} / 下游 ${imp.downstreamCount} · 影响链路 ${imp.impactedFlowCount}${imp.p0FlowCount > 0 ? ` (${imp.p0FlowCount} P0)` : ''}`,
+                            `${imp.upstreamCount} up / ${imp.downstreamCount} down · ${imp.impactedFlowCount} flows${imp.p0FlowCount > 0 ? ` (${imp.p0FlowCount} P0)` : ''}`,
+                          )}
+                        </span>
+                        {imp.changeType !== 'removed' && (
+                          <button
+                            type="button"
+                            onClick={() => focusCanvasTarget(imp.entityId)}
+                            className="inline-flex items-center gap-1 rounded border border-sky-500/40 px-1.5 py-0.5 text-[10px] text-sky-300 hover:bg-sky-500/20"
+                          >
+                            <Crosshair className="h-3 w-3" />
+                            <span>{tr('定位', 'Locate')}</span>
+                          </button>
+                        )}
+                      </div>
+                    </div>
+                  ))}
+                </div>
+              </div>
+            ) : (
+              <div className={`text-[10.5px] ${mutedText}`}>
+                {tr(
+                  '相对当前基线暂无实体增删改；编辑模型或提交变更后此处会自动呈现 Top 变更实体的 Blast Radius 风险表。',
+                  'No entity changes relative to baseline yet; edit the model to preview Blast Radius risk for changed entities.',
+                )}
+              </div>
+            )}
+          </div>
+        ) : showCompleteness ? (
           completenessCount === 0 ? (
             <div className="flex items-center gap-2 text-emerald-400">
               <CheckCircle2 className="h-4 w-4" />
@@ -637,6 +936,84 @@ export function LintDiagnosticsTab() {
                         <span className="opacity-60">{hint.code}</span>
                       </div>
                       <div className="flex items-center gap-1.5">
+                        {hint.code === 'HINT_DOMAIN_MISSING_L2_VIEW' && firstTarget !== undefined && (
+                          <button
+                            type="button"
+                            data-testid="quickfix-l2-view-btn"
+                            onClick={() => {
+                              const res = createL2DomainView(firstTarget);
+                              if (res !== null) {
+                                setActionBanner(
+                                  res.existed
+                                    ? tr(
+                                        `已切换至已有 L2 域视图 "${res.viewId}"。`,
+                                        `Switched to existing L2 domain view "${res.viewId}".`,
+                                      )
+                                    : tr(
+                                        `已一键拆分并切入 L2 域视图 "${res.viewId}"（仅更新 views/，model/ 保持 Clean，可按 Ctrl+Z 撤销）。`,
+                                        `Created & opened L2 domain view "${res.viewId}" (views/ only, model/ stays Clean; Ctrl+Z to undo).`,
+                                      ),
+                                );
+                              }
+                            }}
+                            className="inline-flex items-center gap-1 rounded border border-emerald-500/40 bg-emerald-500/15 px-1.5 py-0.5 text-[10px] text-emerald-300 hover:bg-emerald-500/25"
+                          >
+                            <Wand2 className="h-3 w-3" />
+                            <span>{tr('一键拆分 L2 视图', 'Create L2 View')}</span>
+                          </button>
+                        )}
+                        {hint.code === 'HINT_FLOW_MISSING_SEQUENCE_VIEW' && firstTarget !== undefined && (
+                          <button
+                            type="button"
+                            data-testid="quickfix-seq-view-btn"
+                            onClick={() => {
+                              const res = createFlowSequenceView(firstTarget);
+                              if (res !== null) {
+                                setActionBanner(
+                                  res.existed
+                                    ? tr(
+                                        `已切换至已有时序视图 "${res.viewId}"。`,
+                                        `Switched to existing sequence view "${res.viewId}".`,
+                                      )
+                                    : tr(
+                                        `已一键生成并预优化生命线的时序视图 "${res.viewId}"（仅更新 views/，可按 Ctrl+Z 撤销）。`,
+                                        `Created sequence view "${res.viewId}" with optimized lifeline order (views/ only; Ctrl+Z to undo).`,
+                                      ),
+                                );
+                              }
+                            }}
+                            className="inline-flex items-center gap-1 rounded border border-emerald-500/40 bg-emerald-500/15 px-1.5 py-0.5 text-[10px] text-emerald-300 hover:bg-emerald-500/25"
+                          >
+                            <Wand2 className="h-3 w-3" />
+                            <span>{tr('一键生成时序视图', 'Create Sequence View')}</span>
+                          </button>
+                        )}
+                        {hint.code === 'HINT_STORAGE_MISSING_DATA_VIEW' && firstTarget !== undefined && (
+                          <button
+                            type="button"
+                            data-testid="quickfix-data-view-btn"
+                            onClick={() => {
+                              const res = createStorageDataView(firstTarget);
+                              if (res !== null) {
+                                setActionBanner(
+                                  res.existed
+                                    ? tr(
+                                        `已切换至已有数据视图 "${res.viewId}"。`,
+                                        `Switched to existing data view "${res.viewId}".`,
+                                      )
+                                    : tr(
+                                        `已一键生成并自动排版数据视图 "${res.viewId}"（仅更新 views/，可按 Ctrl+Z 撤销）。`,
+                                        `Created & auto-laid-out data view "${res.viewId}" (views/ only; Ctrl+Z to undo).`,
+                                      ),
+                                );
+                              }
+                            }}
+                            className="inline-flex items-center gap-1 rounded border border-emerald-500/40 bg-emerald-500/15 px-1.5 py-0.5 text-[10px] text-emerald-300 hover:bg-emerald-500/25"
+                          >
+                            <Wand2 className="h-3 w-3" />
+                            <span>{tr('一键生成数据视图', 'Create Data View')}</span>
+                          </button>
+                        )}
                         {hint.code === 'HINT_NO_GOVERNANCE_RULES' && (
                           <button
                             type="button"

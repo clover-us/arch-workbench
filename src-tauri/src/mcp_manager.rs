@@ -1725,6 +1725,7 @@ pub async fn arch_write_repo_ai_file(
                 | ".cursor/rules/archweft.mdc"
                 | ".cursor/rules/arch-workbench.mdc"
                 | ".archignore"
+                | ".github/workflows/arch-pr-gate.yml"
         );
         if !allowed {
             return Err(format!("禁止写入白名单外的 AI 协作文件: {relative_path}"));

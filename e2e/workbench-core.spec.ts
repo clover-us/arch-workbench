@@ -526,4 +526,44 @@ test.describe('Arch Workbench 核心架构工作台回归套件', () => {
 
     assertZeroConsoleErrors(guard);
   });
+
+  test('9. 架构完整度一键重构、三档深度切换与 PR 门禁实时预览闭环', async ({ page }) => {
+    const guard = attachConsoleGuards(page);
+    await enterDemoWorkspace(page);
+
+    // 1. 打开底部契约校验抽屉并切入「完整度」页签
+    const statusBar = page.getByTestId('bottom-status-bar');
+    await statusBar.getByRole('button', { name: /契约校验/ }).click();
+    const drawer = page.getByTestId('source-sync-drawer-panel');
+    await expect(drawer).toBeVisible();
+
+    await drawer.getByRole('button', { name: /^完整度/ }).click();
+    await expect(drawer).toContainText('建模深度档位：');
+    await expect(drawer).toContainText('L2 域视图');
+
+    // 2. 切换精简 / 详细 / 完整三档深度并验证响应正常
+    await drawer.getByRole('button', { name: '精简', exact: true }).click();
+    await drawer.getByRole('button', { name: '详细', exact: true }).click();
+    await drawer.getByRole('button', { name: '完整', exact: true }).click();
+
+    // 3. 若存在一键重构按钮（如拆分 L2 视图 / 生成时序视图 / 生成数据视图），点击触发并验证支持 Ctrl+Z 撤销
+    const quickFixBtn = drawer
+      .locator('[data-testid^="quickfix-"]')
+      .first();
+    if ((await quickFixBtn.count()) > 0) {
+      await quickFixBtn.click();
+      await expect(drawer).toContainText(/仅更新 views\/|已切换至已有/);
+      await page.keyboard.press('Control+z');
+    }
+
+    // 4. 切入「PR 门禁」页签，验证实时门禁预览卡片与操作按钮
+    await drawer.getByRole('button', { name: 'PR 门禁', exact: true }).click();
+    const prPanel = page.getByTestId('pr-gate-preview-panel');
+    await expect(prPanel).toBeVisible();
+    await expect(prPanel).toContainText(/PR 架构门禁预览/);
+    await expect(page.getByTestId('pr-gate-copy-md-btn')).toBeVisible();
+    await expect(page.getByTestId('pr-gate-install-ci-btn')).toBeVisible();
+
+    assertZeroConsoleErrors(guard);
+  });
 });

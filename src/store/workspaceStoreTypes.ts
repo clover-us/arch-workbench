@@ -344,6 +344,12 @@ export interface WorkspaceStoreState {
     /** 若为 true，自动按视图规则挂载模型中匹配实体并执行智能自动排版 */
     autoPopulate?: boolean;
   }) => string;
+  /** 一键为指定业务域生成并切入 L2 域内架构视图（严格仅写 views/*.view.yaml，支持撤销） */
+  createL2DomainView: (domainId: string) => { viewId: string; existed: boolean } | null;
+  /** 一键为指定业务链路生成并切入预优化生命线的独立时序视图（严格仅写 views/*.view.yaml，支持撤销） */
+  createFlowSequenceView: (flowId: string) => { viewId: string; existed: boolean } | null;
+  /** 一键为指定存储实体（database/cache/queue）生成并切入专属数据视图（严格仅写 views/*.view.yaml，支持撤销） */
+  createStorageDataView: (storageId: string) => { viewId: string; existed: boolean } | null;
   /** 将已有模型实体以防重叠坐标静默挂载至指定视图（不切换当前激活视图） */
   addEntityToView: (viewId: string, entityId: string) => boolean;
   deleteView: (viewId: string) => boolean;

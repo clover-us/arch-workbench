@@ -35,6 +35,7 @@ import {
 import {
   applyCandidateDecisions,
   collectRepoAssets,
+  mergeIncrementalStaging,
   parseStagingDocument,
   scanAssetsToStaging,
   serializeStagingDocument,
@@ -50,7 +51,11 @@ import {
   resolveArchWorkspace,
 } from '../mcp/nodeHost';
 import { runStdioMcpLoop } from '../mcp/stdioLoop';
-import { loadArchFilesFromDir, loadArchFilesFromGitRef } from './gitLoader';
+import {
+  listGitChangedFiles,
+  loadArchFilesFromDir,
+  loadArchFilesFromGitRef,
+} from './gitLoader';
 import { rasterizeSvgToPng } from './svgRasterizer';
 
 const CLI_VERSION = '0.20.4';
@@ -99,6 +104,7 @@ function parseArgs(argv: string[]): ParsedFlags {
             'populate',
             'keep-pinned',
             'keep-waypoints',
+            'changed-only',
           ].includes(key)
         ) {
           flags[key] = next;
@@ -225,9 +231,13 @@ function printHelp(): void {
       '             -d, --depth <1..5>            最大传播跳数（默认 3）',
       '             --direction <both|upstream|downstream> 分析方向（默认 both）',
       '             --format <text|markdown|json> 输出格式（默认 text）',
-      '  scan:      --dry-run                     仅打印扫描结果，不写入 .arch/staging/candidates.yaml',
+      '  scan:      --paths <p1,p2>                 仅扫描指定相对路径/目录/glob（逗号分隔，适合大型 Monorepo）',
+      '             --changed-only                仅扫描 Git 工作区相对 HEAD 发生变更的文件（增量扫描）',
+      '             --dry-run                     仅打印扫描结果，不写入 .arch/staging/candidates.yaml',
       '             --apply-high                  自动采纳高置信候选到正式 model/（经 Hard Error 校验）',
-      '  drift:     --fail-on-drift               发现任意漂移时返回退出码 1（CI 守门）',
+      '  drift:     --paths <p1,p2>                 仅检测指定路径/目录/glob 的架构漂移',
+      '             --changed-only                仅检测 Git 变更文件的架构漂移',
+      '             --fail-on-drift               发现任意漂移时返回退出码 1（CI 守门）',
       '             --to-staging                  同步将漂移项写入 .arch/staging/candidates.yaml',
       '  review:    --accept <id|all|high>        采纳指定候选 ID、全部（all）或高置信（high）',
       '             --reject <id>                 忽略指定候选 ID',
@@ -895,22 +905,44 @@ async function cmdScan(parsed: ParsedFlags): Promise<number> {
   const targetDir = resolveTargetDir(parsed);
   const dryRun = getBoolFlag(parsed.flags, 'dry-run');
   const applyHigh = getBoolFlag(parsed.flags, 'apply-high');
+  const changedOnly = getBoolFlag(parsed.flags, 'changed-only');
+  const pathsRaw = getStringFlag(parsed.flags, 'paths');
   const asJson = getBoolFlag(parsed.flags, 'json');
 
   const { host, workspace } = await loadValidatedWorkspace(targetDir);
   const loaded = await host.loadWorkspaceFiles();
-  const assets = await collectRepoAssets(
-    {
-      listRepoFiles: () => host.listRepoFiles(),
-      readRepoFile: (p) => host.readRepoFile(p),
-    },
-    loaded.files[WORKSPACE_FILE_PATHS.SOURCES],
-  );
+  const explicitPaths =
+    pathsRaw !== undefined
+      ? pathsRaw
+          .split(',')
+          .map((s) => s.trim())
+          .filter((s) => s !== '')
+      : [];
+  const changedPaths = changedOnly ? listGitChangedFiles(host.getRepoRoot()) ?? [] : [];
+  const combinedPaths =
+    explicitPaths.length > 0 || changedOnly
+      ? Array.from(new Set([...explicitPaths, ...changedPaths]))
+      : undefined;
+
+  const assets =
+    combinedPaths !== undefined && combinedPaths.length === 0
+      ? []
+      : await collectRepoAssets(
+          {
+            listRepoFiles: () => host.listRepoFiles(),
+            readRepoFile: (p) => host.readRepoFile(p),
+          },
+          loaded.files[WORKSPACE_FILE_PATHS.SOURCES],
+          combinedPaths !== undefined ? { paths: combinedPaths } : undefined,
+        );
   const prevRaw = loaded.files[WORKSPACE_FILE_PATHS.STAGING_CANDIDATES];
   const prevStaging = prevRaw !== undefined ? parseStagingDocument(prevRaw) : null;
+  const isIncremental = combinedPaths !== undefined;
   const scanRes = scanAssetsToStaging(workspace, assets, prevStaging);
 
-  let finalStaging = scanRes.staging;
+  let finalStaging = isIncremental
+    ? mergeIncrementalStaging(prevStaging, scanRes.staging, combinedPaths)
+    : scanRes.staging;
   let appliedHighCount = 0;
   const writtenFiles: string[] = [];
 
@@ -940,7 +972,9 @@ async function cmdScan(parsed: ParsedFlags): Promise<number> {
     }
   }
 
-  if (!dryRun) {
+  // 增量扫描命中 0 个变更文件且已有 staging 时，保持既有候选层不变，避免无意义写盘
+  const shouldWriteStaging = !dryRun && !(isIncremental && assets.length === 0 && prevStaging !== null);
+  if (shouldWriteStaging) {
     await host.writeWorkspaceFileAtomic(
       WORKSPACE_FILE_PATHS.STAGING_CANDIDATES,
       serializeStagingDocument(finalStaging),
@@ -948,17 +982,21 @@ async function cmdScan(parsed: ParsedFlags): Promise<number> {
     writtenFiles.push(WORKSPACE_FILE_PATHS.STAGING_CANDIDATES);
   }
 
+  const reportScannedFiles = isIncremental ? scanRes.staging.scannedFiles : finalStaging.scannedFiles;
+  const reportCandidates = isIncremental ? scanRes.staging.candidates : finalStaging.candidates;
+
   if (asJson) {
     process.stdout.write(
       `${JSON.stringify(
         {
           ok: true,
           dryRun,
+          incremental: isIncremental,
           appliedHighCount,
           writtenFiles,
           summary: scanRes.summary,
-          scannedFiles: finalStaging.scannedFiles,
-          candidates: finalStaging.candidates,
+          scannedFiles: reportScannedFiles,
+          candidates: reportCandidates,
         },
         null,
         2,
@@ -970,12 +1008,12 @@ async function cmdScan(parsed: ParsedFlags): Promise<number> {
         `${scanRes.summary.pendingCount} pending candidate(s) ` +
         `(high=${scanRes.summary.highConfidenceCount}, medium=${scanRes.summary.mediumConfidenceCount}, low=${scanRes.summary.lowConfidenceCount})\n`,
     );
-    for (const c of finalStaging.candidates) {
+    for (const c of reportCandidates) {
       process.stdout.write(
         `  [${c.status.toUpperCase()} · ${c.confidence.toUpperCase()}] ${c.id}: ${c.title} (${c.evidence.filePath})\n`,
       );
     }
-    if (!dryRun) {
+    if (!dryRun && writtenFiles.length > 0) {
       process.stdout.write(`  Written: ${writtenFiles.join(', ')}\n`);
     }
   }
@@ -987,25 +1025,48 @@ async function cmdDrift(parsed: ParsedFlags): Promise<number> {
   const targetDir = resolveTargetDir(parsed);
   const failOnDrift = getBoolFlag(parsed.flags, 'fail-on-drift');
   const toStaging = getBoolFlag(parsed.flags, 'to-staging');
+  const changedOnly = getBoolFlag(parsed.flags, 'changed-only');
+  const pathsRaw = getStringFlag(parsed.flags, 'paths');
   const asJson = getBoolFlag(parsed.flags, 'json');
 
   const { host, workspace } = await loadValidatedWorkspace(targetDir);
   const loaded = await host.loadWorkspaceFiles();
-  const assets = await collectRepoAssets(
-    {
-      listRepoFiles: () => host.listRepoFiles(),
-      readRepoFile: (p) => host.readRepoFile(p),
-    },
-    loaded.files[WORKSPACE_FILE_PATHS.SOURCES],
-  );
+  const explicitPaths =
+    pathsRaw !== undefined
+      ? pathsRaw
+          .split(',')
+          .map((s) => s.trim())
+          .filter((s) => s !== '')
+      : [];
+  const changedPaths = changedOnly ? listGitChangedFiles(host.getRepoRoot()) ?? [] : [];
+  const combinedPaths =
+    explicitPaths.length > 0 || changedOnly
+      ? Array.from(new Set([...explicitPaths, ...changedPaths]))
+      : undefined;
+
+  const assets =
+    combinedPaths !== undefined && combinedPaths.length === 0
+      ? []
+      : await collectRepoAssets(
+          {
+            listRepoFiles: () => host.listRepoFiles(),
+            readRepoFile: (p) => host.readRepoFile(p),
+          },
+          loaded.files[WORKSPACE_FILE_PATHS.SOURCES],
+          combinedPaths !== undefined ? { paths: combinedPaths } : undefined,
+        );
   const prevRaw = loaded.files[WORKSPACE_FILE_PATHS.STAGING_CANDIDATES];
   const prevStaging = prevRaw !== undefined ? parseStagingDocument(prevRaw) : null;
+  const isIncremental = combinedPaths !== undefined;
   const scanRes = scanAssetsToStaging(workspace, assets, prevStaging);
 
-  if (toStaging) {
+  if (toStaging && !(isIncremental && assets.length === 0 && prevStaging !== null)) {
+    const mergedStaging = isIncremental
+      ? mergeIncrementalStaging(prevStaging, scanRes.staging, combinedPaths)
+      : scanRes.staging;
     await host.writeWorkspaceFileAtomic(
       WORKSPACE_FILE_PATHS.STAGING_CANDIDATES,
-      serializeStagingDocument(scanRes.staging),
+      serializeStagingDocument(mergedStaging),
     );
   }
 

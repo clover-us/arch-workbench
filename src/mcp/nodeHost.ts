@@ -670,7 +670,21 @@ export class NodeMcpWorkspaceHost implements McpWorkspaceHost {
       'charts',
     ]);
     const IGNORED_REL_PREFIXES = ['kustomize/components', 'kustomize/overlays'];
-    const ALLOWED_EXTS = ['.yaml', '.yml', '.json', '.proto', '.sql', '.prisma'];
+    const ALLOWED_EXTS = [
+      '.yaml',
+      '.yml',
+      '.json',
+      '.proto',
+      '.sql',
+      '.prisma',
+      '.java',
+      '.kt',
+      '.go',
+      '.py',
+      '.ts',
+      '.js',
+      '.mjs',
+    ];
     const ALLOWED_EXACT_NAMES = new Set([
       'package.json',
       'go.mod',
@@ -751,7 +765,18 @@ export class NodeMcpWorkspaceHost implements McpWorkspaceHost {
         ) {
           continue;
         }
-        if (lower === 'package-lock.json' || lower === 'tsconfig.json') {
+        if (
+          lower === 'package-lock.json' ||
+          lower === 'tsconfig.json' ||
+          lower.endsWith('.d.ts') ||
+          lower.endsWith('.min.js') ||
+          lower.endsWith('.min.mjs') ||
+          /\.test\.[a-z]+$/.test(lower) ||
+          /\.spec\.[a-z]+$/.test(lower) ||
+          /_test\.(go|py)$/.test(lower) ||
+          /^test_.*\.py$/.test(lower) ||
+          /(test|tests|spec)\.(java|kt)$/.test(lower)
+        ) {
           continue;
         }
         if (isIgnoredByArchIgnore(rel, false)) continue;

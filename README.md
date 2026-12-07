@@ -35,17 +35,17 @@
 
 ### 4. 真实工程资产摄取、候选模型 Staging 与持续漂移闭环
 - **PostgreSQL DDL 双向同步：** 正向增量解析 `CREATE TABLE` / 外键 / 索引（复用已有表 `Entity.id` 与视图坐标），反向按外键拓扑排序导出标准 SQL。
-- **Kubernetes / Docker Compose / Prisma Schema / Mermaid / OpenAPI 3.x / Protobuf / 多语言应用清单整仓摄取：** 支持 `.prisma`（复用已有表 `Entity.id` 与视图坐标）、Mermaid 存量图一键迁移（`flowchart` / `erDiagram` / `sequenceDiagram`）、Node/Go/Java/Python 包清单静默降噪扫描（`package.json` / `go.mod` / `pom.xml` / `pyproject.toml` / `requirements.txt`），以及 `.arch/sources.yaml` 整仓发现与 Protobuf 字段级漂移检测。
+- **Kubernetes / Docker Compose / Prisma Schema / Mermaid / OpenAPI 3.x / Protobuf / 多语言应用清单与源码级轻量发现：** 支持 `.prisma`（复用已有表 `Entity.id` 与视图坐标）、Mermaid 存量图一键迁移（`flowchart` / `erDiagram` / `sequenceDiagram`）、Node/Go/Java/Python 包清单静默降噪扫描、**后端源码轻量模式提取**（Spring Boot / NestJS / FastAPI / Flask / Gin / Echo / Express HTTP 路由、Kafka / RabbitMQ Topic 与 Redis Key 模式），以及 `--paths` / `--changed-only` 增量扫描与 Protobuf 字段级漂移检测。
 - **候选模型与置信度审核层（`.arch/staging/candidates.yaml`）：** 自动推断结果携带置信度（`high` / `medium` / `low`）与证据来源，绝不直接写脏正式模型，经画布抽屉、CLI 或 MCP 审阅确认后再无损合入。
 - **Schema v0.3 表达力：** 支持 Flow 步骤精确调用点 `memberId` / 循环与条件分支、Member 请求/响应契约字段、一等公民 ADR（`.arch/model/adrs.yaml`）与环境/部署叠加层（`.arch/model/overlays/<env>.yaml`）。
 - **100+ 节点大图可读性：** 正交通道级边捆绑、一键 Domain 域级摘要折叠、以及按需唤出的迷你概览导航（`M`）。
 
 ### 5. 独立 `arch` CLI + 完整 MCP Server 控制中心（CI & AI 治理中枢）
-- **单文件 `arch` CLI（`dist-cli/arch-cli.mjs` / `npx archweft-cli`）：** 零额外依赖，支持 **15 个子命令**（`init`、`workspaces`、`validate` + 规则门禁 / `--canvas-lint`、`rules`、`brief`、`layout`、`summary`、`diff`、`export`、`doc`、`impact`、`scan`、`drift`、`review` 与 `mcp`），内置 PR 门禁模板 [arch-pr-gate.yml](docs/ci-examples/arch-pr-gate.yml)。
+- **单文件 `arch` CLI（`dist-cli/arch-cli.mjs` / `npx archweft-cli`）：** 零额外依赖，支持 **16 个子命令**（`init`、`workspaces`、`validate` + 规则门禁 / `--canvas-lint`、`rules`、`brief`、`layout` 含时序图生命线重排、`summary`、`diff`、`pr-report` 一站式 PR 门禁报告、`export`、`doc`、`impact`、`scan`、`drift`、`review` 与 `mcp`），内置 Sticky PR Comment 门禁模板 [arch-pr-gate.yml](docs/ci-examples/arch-pr-gate.yml)（桌面端诊断抽屉「PR 门禁」页签支持本地预览与一键写入）。
 - **独立 MCP Server 控制中心（`dist-mcp/arch-mcp-server.mjs` / `npx archweft-mcp`）：**
-  - 设置中心将「AI 协作」与「MCP Server」解耦：支持**离线内置 / GitHub Release（自动 SHA-256 校验）/ npm 远程包**三种自定义安装与卸载；支持**本地 stdio（多项目 Hub / 单仓库）+ 本机 `127.0.0.1` Streamable HTTP（Bearer Token）**双接入，内置 5 大 AI 客户端一键配置写入与调用审计日志。
-  - 暴露 **32 个工具**（7 大分类 / 15 工具集精细开关，含 `arch_init`、`arch_list_projects`、`arch_list_views`、`arch_get_semantic_diff`、`arch_export_diagram`、`arch_delete_entity`/`arch_delete_relation`、`arch_heal_workspace`）、**5 个内置 MCP Prompts**（含从零深度建模剧本 `arch_bootstrap_architecture`）、`initialize.instructions` 与 **`arch://` 静态 + 动态资源**，支持全局三态默认权限（`只读` / `安全读写` / `完全访问`）与按项目细粒度可见性/权限覆写。
-- **桌面端一键整仓扫描 + 3 步 Onboarding + 全站中英双语：** 空白画布自动呈现 3 步快速引导，桌面端支持一键直扫本地仓库 K8s/Compose/Prisma/OpenAPI/Protobuf/SQL/应用清单生成 Staging 候选并自动排版；全站 UI / 检查器 / 时序图 / 命令面板 / Store 提示 100% 适配简体中文 / English 实时切换（内置 AST 零漏翻回归门禁）。
+  - 设置中心将「AI 协作」与「MCP Server」解耦：支持**离线内置 / GitHub Release（自动 SHA-256 校验）/ npm 远程包**三种自定义安装与卸载；支持**本地 stdio（多项目 Hub / 单仓库）+ 本机 `127.0.0.1` Streamable HTTP（Bearer Token）**双接入，内置 5 大 AI 客户端一键配置写入、默认建模深度档位（精简 / 完整 / 详细）与调用审计日志。
+  - 暴露 **32 个工具**（7 大分类 / 15 工具集精细开关，含 `arch_init`、`arch_auto_layout` 架构/ER/时序重排、`arch_scan_repo(paths)` 增量扫描、`arch_list_projects`、`arch_list_views`、`arch_get_semantic_diff`、`arch_export_diagram`、`arch_delete_entity`/`arch_delete_relation`、`arch_heal_workspace`）、**5 个内置 MCP Prompts**（含从零深度建模剧本 `arch_bootstrap_architecture`）、`initialize.instructions` 与 **`arch://` 静态 + 动态资源**，支持全局三态默认权限（`只读` / `安全读写` / `完全访问`）与按项目细粒度可见性/权限覆写。
+- **桌面端一键整仓扫描 + 一键重构闭环 + 全站中英双语：** 空白画布自动呈现 3 步快速引导；底部诊断抽屉透出「完整度」提示（支持一键拆分 L2 域视图、生成预优化生命线时序视图、生成专属数据视图）、「时序图可读性」诊断与「PR 门禁」预览；全站 UI / 检查器 / 时序图 / 命令面板 / Store 提示 100% 适配简体中文 / English 实时切换（内置 AST 零漏翻回归门禁）。
 
 ---
 
@@ -62,10 +62,10 @@
 # 1. 启动多项目 MCP Hub（配合桌面端「设置 → MCP Server → 权限管理」）
 npx -y archweft-mcp --hub
 
-# 2. 扫描任意代码仓库并执行架构治理门禁
+# 2. 扫描任意代码仓库并执行 PR 架构门禁（支持 --paths / --changed-only 增量扫描）
 npx -y archweft-cli init .
-npx -y archweft-cli scan .
-npx -y archweft-cli validate . --strict
+npx -y archweft-cli scan . --changed-only
+npx -y archweft-cli pr-report . --base HEAD --canvas-lint --out ./arch-pr-report.md
 ```
 
 ### 本地开发与测试
@@ -113,14 +113,14 @@ arch-workbench/
 ├── src/
 │   ├── core/                # 100% 纯 TypeScript 内核（零 React/Zustand/DOM/Node 依赖）
 │   │   ├── schema/          # 强类型契约、常量、种子数据与项目模板
-│   │   ├── engine/          # 校验器、确定性序列化、投影、A* 路由、DDL 同步、资产导入与漂移检测
+│   │   ├── engine/          # 校验器、确定性序列化、投影、A* 路由、自动布局、源码扫描、PR 门禁与漂移检测
 │   │   ├── storage/         # VirtualFsAdapter 与 NativeFsAdapter
-│   │   └── mcp/             # MCP JSON-RPC 2.0 协议、工具定义与 24 工具纯 TS 内核
-│   ├── mcp/                 # Node.js stdio 运行时宿主与共享事件循环
-│   ├── cli/                 # 零依赖独立 arch CLI（15 子命令、Git Diff 加载与 SVG 光栅化）
+│   │   └── mcp/             # MCP JSON-RPC 2.0 协议、工具定义与 32 工具纯 TS 内核
+│   ├── mcp/                 # Node.js stdio / Streamable HTTP 运行时宿主与多项目 Hub
+│   ├── cli/                 # 零依赖独立 arch CLI（16 子命令、PR Gate 报告与 SVG/PNG 导出）
 │   ├── store/               # Zustand 双轨状态管理与原子 PatchOp 指令总线
 │   ├── components/          # 全屏 SVG 画布、左侧导航与组件库、项目主页、浮层检查器与底部抽屉
-│   └── tests/               # 37 套自动化单元与集成/E2E 测试（209 项用例）
+│   └── tests/               # 45 套自动化单元与集成/E2E 测试（含 AST 零漏翻门禁）
 ├── src-tauri/               # Tauri 2.0 纯 Rust 桌面宿主（notify + sha2 + rfd + NSIS/WiX 定制）
 ├── src-installer/           # 无边框现代 Windows 安装/卸载程序（白名单安全卸载）
 └── docs/                    # 演进路线图与架构决策记录（ADR）

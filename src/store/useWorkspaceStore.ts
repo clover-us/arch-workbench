@@ -14,6 +14,11 @@ import {
   resolveViewLayoutLod,
 } from '../core/engine/utils/cardMetrics';
 import {
+  buildDataViewForStorage,
+  buildL2ViewForDomain,
+  buildSequenceViewForFlow,
+} from '../core/engine/completenessQuickFix';
+import {
   deserializeWorkspaceWithDiagnostics,
   serializeWorkspace,
 } from '../core/engine/serializer';
@@ -1212,6 +1217,64 @@ export const useWorkspaceStore = create<WorkspaceStoreState>((set, get) => {
         set({ activeFlowId: input.defaultFlowId, activeFlowStepOrder: null });
       }
       return viewId;
+    },
+
+    createL2DomainView: (domainId) => {
+      const state = get();
+      const built = buildL2ViewForDomain(state.workspace, domainId);
+      if (built === null) return null;
+      if (!built.existed) {
+        get().dispatchCommand({
+          commandId: nextCommandId('view'),
+          timestamp: Date.now(),
+          track: 'view',
+          viewId: built.view.id,
+          label: trNow(`拆分 L2 域视图 ${built.view.name}`, `Split L2 domain view ${built.view.name}`),
+          doOps: [{ target: 'view', action: 'upsert', id: built.view.id, value: structuredClone(built.view) }],
+          undoOps: [{ target: 'view', action: 'delete', id: built.view.id }],
+        });
+      }
+      get().setActiveView(built.view.id);
+      return { viewId: built.view.id, existed: built.existed };
+    },
+
+    createFlowSequenceView: (flowId) => {
+      const state = get();
+      const built = buildSequenceViewForFlow(state.workspace, flowId);
+      if (built === null) return null;
+      if (!built.existed) {
+        get().dispatchCommand({
+          commandId: nextCommandId('view'),
+          timestamp: Date.now(),
+          track: 'view',
+          viewId: built.view.id,
+          label: trNow(`生成时序视图 ${built.view.name}`, `Create sequence view ${built.view.name}`),
+          doOps: [{ target: 'view', action: 'upsert', id: built.view.id, value: structuredClone(built.view) }],
+          undoOps: [{ target: 'view', action: 'delete', id: built.view.id }],
+        });
+      }
+      get().setActiveView(built.view.id);
+      set({ activeFlowId: flowId, activeFlowStepOrder: null });
+      return { viewId: built.view.id, existed: built.existed };
+    },
+
+    createStorageDataView: (storageId) => {
+      const state = get();
+      const built = buildDataViewForStorage(state.workspace, storageId);
+      if (built === null) return null;
+      if (!built.existed) {
+        get().dispatchCommand({
+          commandId: nextCommandId('view'),
+          timestamp: Date.now(),
+          track: 'view',
+          viewId: built.view.id,
+          label: trNow(`生成数据视图 ${built.view.name}`, `Create data view ${built.view.name}`),
+          doOps: [{ target: 'view', action: 'upsert', id: built.view.id, value: structuredClone(built.view) }],
+          undoOps: [{ target: 'view', action: 'delete', id: built.view.id }],
+        });
+      }
+      get().setActiveView(built.view.id);
+      return { viewId: built.view.id, existed: built.existed };
     },
 
     addEntityToView: (viewId, entityId) => {

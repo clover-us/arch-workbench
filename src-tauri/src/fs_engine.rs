@@ -1352,7 +1352,10 @@ fn collect_repo_asset_paths(
         "helm-charts",
         "charts",
     ];
-    const ALLOWED_EXTS: &[&str] = &[".yaml", ".yml", ".json", ".proto", ".sql", ".prisma"];
+    const ALLOWED_EXTS: &[&str] = &[
+        ".yaml", ".yml", ".json", ".proto", ".sql", ".prisma",
+        ".java", ".kt", ".go", ".py", ".ts", ".js", ".mjs",
+    ];
     const ALLOWED_EXACT_NAMES: &[&str] = &[
         "package.json",
         "go.mod",
@@ -1405,7 +1408,19 @@ fn collect_repo_asset_paths(
         {
             continue;
         }
-        if matches!(lower_name.as_str(), "package-lock.json" | "tsconfig.json") {
+        if matches!(lower_name.as_str(), "package-lock.json" | "tsconfig.json")
+            || lower_name.ends_with(".d.ts")
+            || lower_name.ends_with(".min.js")
+            || lower_name.ends_with(".min.mjs")
+            || lower_name.ends_with("_test.go")
+            || lower_name.ends_with("_test.py")
+            || (lower_name.starts_with("test_") && lower_name.ends_with(".py"))
+            || lower_name.contains(".test.")
+            || lower_name.contains(".spec.")
+            || lower_name.ends_with("test.java")
+            || lower_name.ends_with("tests.java")
+            || lower_name.ends_with("spec.kt")
+        {
             continue;
         }
         if is_ignored_by_archignore(&rel, ignore_patterns) {
