@@ -116,7 +116,7 @@ describe('v0.20 · MCP 策略引擎、能力目录、项目权限管控与新增
     const metaNames = MCP_TOOLS_META.map((t) => t.name).sort();
     const defNames = defs.map((t) => t.name).sort();
     expect(metaNames).toEqual(defNames);
-    expect(defs.length).toBe(31);
+    expect(defs.length).toBe(32);
 
     const catIds = new Set(MCP_CATEGORIES.map((c) => c.id));
     const toolsetIds = new Set(MCP_TOOLSETS.map((ts) => ts.id));

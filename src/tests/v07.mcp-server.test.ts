@@ -99,7 +99,8 @@ describe('v0.7 · 本地 MCP Server（JSON-RPC 2.0 协议、语义读写隔离�
       method: 'tools/list',
     });
     const toolsList = (toolsResp?.result as { tools: Array<{ name: string }> }).tools;
-    expect(toolsList.length).toBe(31);
+    expect(toolsList.length).toBe(32);
+    expect(toolsList.some((t) => t.name === 'arch_init')).toBe(true);
     expect(toolsList.some((t) => t.name === 'arch_get_entity_context')).toBe(true);
     expect(toolsList.some((t) => t.name === 'arch_get_data_models')).toBe(true);
     expect(toolsList.some((t) => t.name === 'arch_analyze_impact')).toBe(true);

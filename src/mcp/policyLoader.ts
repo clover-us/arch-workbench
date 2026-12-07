@@ -7,30 +7,47 @@ import {
   type McpPolicyConfig,
 } from '../core/mcp/policyEngine';
 
-export function getArchWorkbenchHomeDir(): string {
-  const override = process.env['ARCH_WORKBENCH_HOME']?.trim();
-  if (override !== undefined && override !== '') {
-    return path.resolve(override);
+export function expandTildePath(rawPath: string): string {
+  const trimmed = rawPath.trim();
+  if (trimmed === '~') {
+    return os.homedir();
   }
-  return path.join(os.homedir(), '.arch-workbench');
+  if (trimmed.startsWith('~/') || trimmed.startsWith('~\\')) {
+    return path.join(os.homedir(), trimmed.slice(2));
+  }
+  return trimmed;
 }
+
+export function getArchWeftHomeDir(): string {
+  const override =
+    process.env['ARCHWEFT_HOME']?.trim() ||
+    process.env['ARCH_WORKBENCH_HOME']?.trim();
+  if (override !== undefined && override !== '') {
+    return path.resolve(expandTildePath(override));
+  }
+  return path.join(os.homedir(), '.archweft');
+}
+
+export const getArchWorkbenchHomeDir = getArchWeftHomeDir;
 
 export function getMcpPolicyFilePath(customPath?: string): string {
   if (customPath !== undefined && customPath.trim() !== '') {
-    return path.resolve(customPath.trim());
+    return path.resolve(expandTildePath(customPath));
   }
-  const envOverride = process.env['ARCH_MCP_POLICY_PATH']?.trim();
+  const envOverride =
+    process.env['ARCHWEFT_MCP_POLICY_PATH']?.trim() ||
+    process.env['ARCH_MCP_POLICY_PATH']?.trim();
   if (envOverride !== undefined && envOverride !== '') {
-    return path.resolve(envOverride);
+    return path.resolve(expandTildePath(envOverride));
   }
-  return path.join(getArchWorkbenchHomeDir(), 'mcp-policy.json');
+  return path.join(getArchWeftHomeDir(), 'mcp-policy.json');
 }
 
 export function getMcpAuditFilePath(customPath?: string): string {
   if (customPath !== undefined && customPath.trim() !== '') {
-    return path.resolve(customPath.trim());
+    return path.resolve(expandTildePath(customPath));
   }
-  return path.join(getArchWorkbenchHomeDir(), 'mcp-audit.jsonl');
+  return path.join(getArchWeftHomeDir(), 'mcp-audit.jsonl');
 }
 
 /**

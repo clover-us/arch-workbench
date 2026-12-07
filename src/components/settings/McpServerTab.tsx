@@ -234,7 +234,7 @@ export function McpServerTab({
               'ArchWeft MCP Server 通过标准 Model Context Protocol（JSON-RPC 2.0，支持本地 stdio 与本机回环 Streamable HTTP）向 Claude Code、Cursor、Antigravity 等外部 AI 助手暴露多项目架构拓扑、数据模型、规则校验、变更简报与受控写入能力。所有能力开关与项目权限均写入用户级 ',
               'ArchWeft MCP Server exposes multi-project architecture topology, data models, fitness rules, pre-change briefs, and controlled writes to external AI agents (Claude Code, Cursor, Antigravity, etc.) via standard Model Context Protocol (JSON-RPC 2.0 over local stdio or loopback Streamable HTTP). All tool toggles and project permissions are stored in user-level ',
             )}
-            <code className="font-mono text-sky-400">~/.arch-workbench/mcp-policy.json</code>
+            <code className="font-mono text-sky-400">{envStatus?.policyPath ?? '~/.archweft/mcp-policy.json'}</code>
             {tr(
               '，热重载免重启且绝不污染任何代码仓库的 ',
               ' with instant hot reload, without polluting any repository ',

@@ -22,7 +22,7 @@ import { useI18n } from '../../utils/i18n';
 type GuideTargetFile =
   | 'CLAUDE.md'
   | 'AGENTS.md'
-  | '.cursor/rules/arch-workbench.mdc'
+  | '.cursor/rules/archweft.mdc'
   | '.archignore';
 
 interface AiCollabTabProps {
@@ -79,7 +79,7 @@ function buildGuideSnippet(
 
   const coreGuide = options.isEn
     ? [
-        '<!-- arch-workbench:ai-guide:start -->',
+        '<!-- archweft:ai-guide:start -->',
         `## ArchWeft Architecture Collaboration Guide (${options.workspaceName})`,
         '',
         'This repository uses `.arch/` as the single source of truth (SSOT) for system architecture and multi-model data contracts, with strict physical isolation between `model/*.yaml` and `views/*.view.yaml`.',
@@ -92,10 +92,10 @@ function buildGuideSnippet(
         '### After completing changes',
         ruleLine,
         ...(adrLine !== '' ? [adrLine] : []),
-        '<!-- arch-workbench:ai-guide:end -->',
+        '<!-- archweft:ai-guide:end -->',
       ].join('\n')
     : [
-        '<!-- arch-workbench:ai-guide:start -->',
+        '<!-- archweft:ai-guide:start -->',
         `## ArchWeft 架构协作规范（${options.workspaceName}）`,
         '',
         '本仓库使用 `.arch/` 作为系统架构与多模型数据契约的单一事实来源（SSOT），`model/*.yaml` 与 `views/*.view.yaml` 物理隔离。',
@@ -108,10 +108,10 @@ function buildGuideSnippet(
         '### 变更完成后',
         ruleLine,
         ...(adrLine !== '' ? [adrLine] : []),
-        '<!-- arch-workbench:ai-guide:end -->',
+        '<!-- archweft:ai-guide:end -->',
       ].join('\n');
 
-  if (target === '.cursor/rules/arch-workbench.mdc') {
+  if (target === '.cursor/rules/archweft.mdc') {
     return [
       '---',
       'description: ArchWeft architecture context and MCP workflow rules',
@@ -314,7 +314,7 @@ export function AiCollabTab({
             [
               { id: 'CLAUDE.md', label: 'CLAUDE.md' },
               { id: 'AGENTS.md', label: 'AGENTS.md' },
-              { id: '.cursor/rules/arch-workbench.mdc', label: 'Cursor Rule (.mdc)' },
+              { id: '.cursor/rules/archweft.mdc', label: 'Cursor Rule (.mdc)' },
               { id: '.archignore', label: '.archignore' },
             ] as ReadonlyArray<{ id: GuideTargetFile; label: string }>
           ).map(({ id, label }) => (

@@ -41,10 +41,10 @@
 - **100+ 节点大图可读性：** 正交通道级边捆绑、一键 Domain 域级摘要折叠、以及按需唤出的迷你概览导航（`M`）。
 
 ### 5. 独立 `arch` CLI + 完整 MCP Server 控制中心（CI & AI 治理中枢）
-- **单文件 `arch` CLI（`dist-cli/arch-cli.mjs` / `npx arch-workbench-cli`）：** 零额外依赖，支持 **15 个子命令**（`init`、`workspaces`、`validate` + 规则门禁 / `--canvas-lint`、`rules`、`brief`、`layout`、`summary`、`diff`、`export`、`doc`、`impact`、`scan`、`drift`、`review` 与 `mcp`），内置 PR 门禁模板 [arch-pr-gate.yml](docs/ci-examples/arch-pr-gate.yml)。
-- **独立 MCP Server 控制中心（`dist-mcp/arch-mcp-server.mjs` / `npx arch-workbench-mcp`）：**
+- **单文件 `arch` CLI（`dist-cli/arch-cli.mjs` / `npx archweft-cli`）：** 零额外依赖，支持 **15 个子命令**（`init`、`workspaces`、`validate` + 规则门禁 / `--canvas-lint`、`rules`、`brief`、`layout`、`summary`、`diff`、`export`、`doc`、`impact`、`scan`、`drift`、`review` 与 `mcp`），内置 PR 门禁模板 [arch-pr-gate.yml](docs/ci-examples/arch-pr-gate.yml)。
+- **独立 MCP Server 控制中心（`dist-mcp/arch-mcp-server.mjs` / `npx archweft-mcp`）：**
   - 设置中心将「AI 协作」与「MCP Server」解耦：支持**离线内置 / GitHub Release（自动 SHA-256 校验）/ npm 远程包**三种自定义安装与卸载；支持**本地 stdio（多项目 Hub / 单仓库）+ 本机 `127.0.0.1` Streamable HTTP（Bearer Token）**双接入，内置 5 大 AI 客户端一键配置写入与调用审计日志。
-  - 暴露 **31 个工具**（7 大分类 / 14 工具集精细开关，含 `arch_list_projects`、`arch_list_views`、`arch_get_semantic_diff`、`arch_export_diagram`、`arch_delete_entity`/`arch_delete_relation`、`arch_heal_workspace`）、**4 个内置 MCP Prompts** 与 **`arch://` 静态 + 动态资源**，支持全局三态默认权限（`只读` / `安全读写` / `完全访问`）与按项目细粒度可见性/权限覆写。
+  - 暴露 **32 个工具**（7 大分类 / 14 工具集精细开关，含 `arch_init`、`arch_list_projects`、`arch_list_views`、`arch_get_semantic_diff`、`arch_export_diagram`、`arch_delete_entity`/`arch_delete_relation`、`arch_heal_workspace`）、**4 个内置 MCP Prompts** 与 **`arch://` 静态 + 动态资源**，支持全局三态默认权限（`只读` / `安全读写` / `完全访问`）与按项目细粒度可见性/权限覆写。
 - **桌面端一键整仓扫描 + 3 步 Onboarding + 全站中英双语：** 空白画布自动呈现 3 步快速引导，桌面端支持一键直扫本地仓库 K8s/Compose/Prisma/OpenAPI/Protobuf/SQL/应用清单生成 Staging 候选并自动排版；全站 UI / 检查器 / 时序图 / 命令面板 / Store 提示 100% 适配简体中文 / English 实时切换（内置 AST 零漏翻回归门禁）。
 
 ---
@@ -60,12 +60,12 @@
 ### 一行命令体验 MCP & CLI（npm / npx）
 ```bash
 # 1. 启动多项目 MCP Hub（配合桌面端「设置 → MCP Server → 权限管理」）
-npx -y arch-workbench-mcp --hub
+npx -y archweft-mcp --hub
 
 # 2. 扫描任意代码仓库并执行架构治理门禁
-npx -y arch-workbench-cli init .
-npx -y arch-workbench-cli scan .
-npx -y arch-workbench-cli validate . --strict
+npx -y archweft-cli init .
+npx -y archweft-cli scan .
+npx -y archweft-cli validate . --strict
 ```
 
 ### 本地开发与测试
@@ -74,7 +74,7 @@ npm install
 npm run typecheck   # TypeScript 严格模式检查
 npm run build:mcp   # 构建单文件 dist-mcp/arch-mcp-server.mjs
 npm run build:cli   # 构建单文件 dist-cli/arch-cli.mjs
-npm run build:npm   # 组装可发布的 dist-npm/arch-workbench-mcp 与 arch-workbench-cli
+npm run build:npm   # 组装可发布的 dist-npm/archweft-mcp 与 archweft-cli
 npm test            # 运行全量 Vitest 单元测试
 npm run test:e2e    # 运行 Playwright 真实浏览器关键路径 UI E2E 回归套件（0 控制台错误/警告）
 npm run dev         # 启动前端开发服务器 (http://localhost:5173)
@@ -90,10 +90,10 @@ npx @tauri-apps/cli@2 build               # 构建前端 + Rust Release + Window
 ```json
 {
   "mcpServers": {
-    "arch-workbench": {
+    "archweft": {
       "command": "node",
       "args": [
-        "<path-to-arch-workbench>/dist-mcp/arch-mcp-server.mjs",
+        "<path-to-archweft>/dist-mcp/arch-mcp-server.mjs",
         "--workspace",
         "<path-to-your-repo>"
       ]

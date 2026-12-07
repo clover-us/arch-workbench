@@ -408,6 +408,80 @@ fn remove_windows_uninstall_reg() -> Result<(), String> {
     run_powershell_hidden(script)
 }
 
+#[cfg(target_os = "windows")]
+fn register_cli_dir_in_user_path(cli_dir: &Path) -> Result<(), String> {
+    let dir_str = cli_dir
+        .to_string_lossy()
+        .trim_end_matches(['\\', '/'])
+        .to_string();
+    if dir_str.is_empty() {
+        return Ok(());
+    }
+    let dir_esc = escape_ps_single_quoted(&dir_str);
+    // 保留 REG_EXPAND_SZ 原样（不把 %USERPROFILE% 静态展开），去重追加并广播 WM_SETTINGCHANGE 使新终端即刻生效
+    let script = format!(
+        "$target = '{dir_esc}'; \
+         $regKey = [Microsoft.Win32.Registry]::CurrentUser.OpenSubKey('Environment', $true); \
+         if ($null -eq $regKey) {{ exit 0 }}; \
+         try {{ \
+           $raw = [string]$regKey.GetValue('Path', '', [Microsoft.Win32.RegistryValueOptions]::DoNotExpandEnvironmentNames); \
+           $parts = @($raw -split ';' | Where-Object {{ $_.Trim() -ne '' }}); \
+           $exists = $false; \
+           foreach ($p in $parts) {{ \
+             if ($p.Trim().TrimEnd('\\', '/').ToLowerInvariant() -eq $target.ToLowerInvariant()) {{ $exists = $true; break }} \
+           }}; \
+           if (-not $exists) {{ \
+             $next = if ($parts.Count -eq 0) {{ $target }} else {{ ($parts + $target) -join ';' }}; \
+             $regKey.SetValue('Path', $next, [Microsoft.Win32.RegistryValueKind]::ExpandString); \
+             Add-Type -Namespace Win32 -Name NativeEnv -MemberDefinition '[DllImport(\"user32.dll\", SetLastError=true, CharSet=CharSet.Auto)] public static extern IntPtr SendMessageTimeout(IntPtr hWnd, uint Msg, UIntPtr wParam, string lParam, uint fuFlags, uint uTimeout, out UIntPtr lpdwResult);' -ErrorAction SilentlyContinue; \
+             $res = [UIntPtr]::Zero; \
+             [Win32.NativeEnv]::SendMessageTimeout([IntPtr]0xffff, 0x001A, [UIntPtr]::Zero, 'Environment', 0x0002, 1000, [ref]$res) | Out-Null; \
+           }} \
+         }} finally {{ $regKey.Close() }}"
+    );
+    run_powershell_hidden(&script)
+}
+
+#[cfg(not(target_os = "windows"))]
+fn register_cli_dir_in_user_path(_cli_dir: &Path) -> Result<(), String> {
+    Ok(())
+}
+
+#[cfg(target_os = "windows")]
+fn unregister_cli_dir_from_user_path(cli_dir: &Path) -> Result<(), String> {
+    let dir_str = cli_dir
+        .to_string_lossy()
+        .trim_end_matches(['\\', '/'])
+        .to_string();
+    if dir_str.is_empty() {
+        return Ok(());
+    }
+    let dir_esc = escape_ps_single_quoted(&dir_str);
+    let script = format!(
+        "$target = '{dir_esc}'; \
+         $regKey = [Microsoft.Win32.Registry]::CurrentUser.OpenSubKey('Environment', $true); \
+         if ($null -eq $regKey) {{ exit 0 }}; \
+         try {{ \
+           $raw = [string]$regKey.GetValue('Path', '', [Microsoft.Win32.RegistryValueOptions]::DoNotExpandEnvironmentNames); \
+           $parts = @($raw -split ';' | Where-Object {{ $_.Trim() -ne '' }}); \
+           $filtered = @($parts | Where-Object {{ $_.Trim().TrimEnd('\\', '/').ToLowerInvariant() -ne $target.ToLowerInvariant() }}); \
+           if ($filtered.Count -ne $parts.Count) {{ \
+             $next = $filtered -join ';'; \
+             $regKey.SetValue('Path', $next, [Microsoft.Win32.RegistryValueKind]::ExpandString); \
+             Add-Type -Namespace Win32 -Name NativeEnv -MemberDefinition '[DllImport(\"user32.dll\", SetLastError=true, CharSet=CharSet.Auto)] public static extern IntPtr SendMessageTimeout(IntPtr hWnd, uint Msg, UIntPtr wParam, string lParam, uint fuFlags, uint uTimeout, out UIntPtr lpdwResult);' -ErrorAction SilentlyContinue; \
+             $res = [UIntPtr]::Zero; \
+             [Win32.NativeEnv]::SendMessageTimeout([IntPtr]0xffff, 0x001A, [UIntPtr]::Zero, 'Environment', 0x0002, 1000, [ref]$res) | Out-Null; \
+           }} \
+         }} finally {{ $regKey.Close() }}"
+    );
+    run_powershell_hidden(&script)
+}
+
+#[cfg(not(target_os = "windows"))]
+fn unregister_cli_dir_from_user_path(_cli_dir: &Path) -> Result<(), String> {
+    Ok(())
+}
+
 fn terminate_running_app() {
     #[cfg(target_os = "windows")]
     {
@@ -638,6 +712,13 @@ async fn installer_run_install(
             "@echo off\r\nnode \"%~dp0arch-cli.mjs\" %*\r\n",
         )
         .map_err(|e| format!("写入 arch.cmd 启动脚本失败: {e}"))?;
+        fs::write(
+            cli_dir.join("archweft.cmd"),
+            "@echo off\r\nnode \"%~dp0arch-cli.mjs\" %*\r\n",
+        )
+        .map_err(|e| format!("写入 archweft.cmd 启动脚本失败: {e}"))?;
+        // 自动将 <installDir>\cli 注册到当前用户 PATH（不阻断主安装流程）
+        let _ = register_cli_dir_in_user_path(&cli_dir);
 
         // 复制自身为卸载程序（支持系统应用列表一键卸载）
         emit_progress(&app_clone, 82, "正在配置卸载程序与快捷方式…");
@@ -740,7 +821,7 @@ async fn installer_run_uninstall(
         // 仅删除安装器自己释放的受管文件；目录内若有用户文件则保留目录（绝不整目录递归删除）
         for (managed_dir, managed_files) in [
             (MCP_DIR_NAME, &[MCP_SCRIPT_NAME][..]),
-            (CLI_DIR_NAME, &[CLI_SCRIPT_NAME, "arch.cmd"][..]),
+            (CLI_DIR_NAME, &[CLI_SCRIPT_NAME, "arch.cmd", "archweft.cmd"][..]),
         ] {
             let dir_path = dir.join(managed_dir);
             if !dir_path.is_dir() {
@@ -759,6 +840,7 @@ async fn installer_run_uninstall(
                 let _ = fs::remove_dir(&dir_path);
             }
         }
+        let _ = unregister_cli_dir_from_user_path(&dir.join(CLI_DIR_NAME));
         remove_windows_uninstall_reg()?;
 
         emit_progress(&app_clone, 100, "卸载完成");

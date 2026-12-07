@@ -13,6 +13,7 @@ import {
 } from '../engine/assetImport';
 import { computeAutoLayout, type LayoutDirection } from '../engine/autoLayout';
 import { lintWorkspaceCanvas } from '../engine/canvasLint';
+import { resolveViewLayoutLod } from '../engine/router';
 import {
   BUILTIN_ARCHITECTURE_RULE_PRESETS,
   evaluateArchitectureRules,
@@ -2538,6 +2539,8 @@ export class ArchMcpServer {
     switch (toolName) {
       case 'arch_list_projects':
         return this.toolListProjects(args);
+      case 'arch_init':
+        return this.toolInitWorkspace(args);
       case 'arch_list_views':
         return this.toolListViews(args);
       case 'arch_get_summary':
@@ -3298,9 +3301,9 @@ export class ArchMcpServer {
 
     const writtenFiles: string[] = [];
     const deletedFiles: string[] = [];
-    const diffs: Record<string, ReturnType<typeof computeLineDiff>> = {};
+    const diffs: Record<string, string[]> = {};
     if (nextText !== prevText) {
-      diffs[WORKSPACE_FILE_PATHS.RULES] = computeLineDiff(prevText, nextText);
+      diffs[WORKSPACE_FILE_PATHS.RULES] = buildUnifiedDiffSnippet(prevText, nextText);
       if (currentRules.length > 0) {
         writtenFiles.push(WORKSPACE_FILE_PATHS.RULES);
         if (!dryRun) {
@@ -3496,9 +3499,11 @@ export class ArchMcpServer {
       const effectiveLod =
         lodRaw === 'macro' || lodRaw === 'standard' || lodRaw === 'detail'
           ? lodRaw
-          : prevView.kind === 'er'
-            ? 'detail'
-            : 'standard';
+          : prevView.displayMode !== undefined
+            ? resolveViewLayoutLod(prevView)
+            : prevView.kind === 'er'
+              ? 'detail'
+              : 'standard';
 
       const beforeLint = lintWorkspaceCanvas(nextWorkspace, { viewId: vid, lod: effectiveLod });
       const laidOut = computeAutoLayout(nextWorkspace.model, prevView, {
@@ -4013,21 +4018,29 @@ export class ArchMcpServer {
     const appliedRelations: Array<{ id: string; action: 'created' | 'updated' }> = [];
     const appliedFlows: Array<{ id: string; action: 'created' | 'updated' }> = [];
     const appliedAdrs: Array<{ id: string; action: 'created' | 'updated' | 'deleted' }> = [];
+    const batchErrors: Array<{
+      section: 'entities' | 'relations' | 'flows' | 'adrs';
+      index: number;
+      id?: string;
+      error: string;
+    }> = [];
 
     for (let i = 0; i < entityItems.length; i += 1) {
       const item = entityItems[i];
       if (!isPlainObject(item)) {
-        return makeToolJsonResult(
-          { error: `Batch aborted (zero files modified): entities[${i}] must be an object` },
-          true,
-        );
+        batchErrors.push({ section: 'entities', index: i, error: 'must be an object' });
+        continue;
       }
+      const itemId = typeof item['id'] === 'string' && item['id'].trim() !== '' ? item['id'].trim() : undefined;
       const res = applyEntityUpsertToWorkspace(nextWorkspace, item);
       if (res.error !== undefined) {
-        return makeToolJsonResult(
-          { error: `Batch aborted (zero files modified): entities[${i}] -> ${res.error}` },
-          true,
-        );
+        batchErrors.push({
+          section: 'entities',
+          index: i,
+          ...(itemId !== undefined ? { id: itemId } : {}),
+          error: res.error,
+        });
+        continue;
       }
       appliedEntities.push({ id: res.entityId, action: res.action });
     }
@@ -4035,17 +4048,19 @@ export class ArchMcpServer {
     for (let i = 0; i < relationItems.length; i += 1) {
       const item = relationItems[i];
       if (!isPlainObject(item)) {
-        return makeToolJsonResult(
-          { error: `Batch aborted (zero files modified): relations[${i}] must be an object` },
-          true,
-        );
+        batchErrors.push({ section: 'relations', index: i, error: 'must be an object' });
+        continue;
       }
+      const itemId = typeof item['id'] === 'string' && item['id'].trim() !== '' ? item['id'].trim() : undefined;
       const res = applyRelationUpsertToWorkspace(nextWorkspace, item);
       if (res.error !== undefined) {
-        return makeToolJsonResult(
-          { error: `Batch aborted (zero files modified): relations[${i}] -> ${res.error}` },
-          true,
-        );
+        batchErrors.push({
+          section: 'relations',
+          index: i,
+          ...(itemId !== undefined ? { id: itemId } : {}),
+          error: res.error,
+        });
+        continue;
       }
       appliedRelations.push({ id: res.relationId, action: res.action });
     }
@@ -4053,50 +4068,72 @@ export class ArchMcpServer {
     for (let i = 0; i < flowItems.length; i += 1) {
       const item = flowItems[i];
       if (!isPlainObject(item)) {
-        return makeToolJsonResult(
-          { error: `Batch aborted (zero files modified): flows[${i}] must be an object` },
-          true,
-        );
+        batchErrors.push({ section: 'flows', index: i, error: 'must be an object' });
+        continue;
       }
+      const itemId = typeof item['id'] === 'string' && item['id'].trim() !== '' ? item['id'].trim() : undefined;
       const res = applyFlowUpsertToWorkspace(nextWorkspace, item);
       if (res.error !== undefined) {
-        return makeToolJsonResult(
-          { error: `Batch aborted (zero files modified): flows[${i}] -> ${res.error}` },
-          true,
-        );
+        batchErrors.push({
+          section: 'flows',
+          index: i,
+          ...(itemId !== undefined ? { id: itemId } : {}),
+          error: res.error,
+        });
+        continue;
       }
       const savedFlow = nextWorkspace.model.flows[res.flowId];
+      let flowStepFailed = false;
       if (savedFlow !== undefined) {
         for (const step of savedFlow.steps) {
           if (nextWorkspace.model.relations[step.relationId] === undefined) {
-            return makeToolJsonResult(
-              {
-                error: `Batch aborted (zero files modified): flows[${i}] ("${res.flowId}") step #${step.order} references unknown relationId "${step.relationId}"`,
-              },
-              true,
-            );
+            flowStepFailed = true;
+            batchErrors.push({
+              section: 'flows',
+              index: i,
+              id: res.flowId,
+              error: `step #${step.order} references unknown relationId "${step.relationId}"`,
+            });
           }
         }
       }
-      appliedFlows.push({ id: res.flowId, action: res.action });
+      if (!flowStepFailed) {
+        appliedFlows.push({ id: res.flowId, action: res.action });
+      }
     }
 
     for (let i = 0; i < adrItems.length; i += 1) {
       const item = adrItems[i];
       if (!isPlainObject(item)) {
-        return makeToolJsonResult(
-          { error: `Batch aborted (zero files modified): adrs[${i}] must be an object` },
-          true,
-        );
+        batchErrors.push({ section: 'adrs', index: i, error: 'must be an object' });
+        continue;
       }
+      const itemId = typeof item['id'] === 'string' && item['id'].trim() !== '' ? item['id'].trim() : undefined;
       const res = applyAdrUpsertToWorkspace(nextWorkspace, item);
       if (res.error !== undefined) {
-        return makeToolJsonResult(
-          { error: `Batch aborted (zero files modified): adrs[${i}] -> ${res.error}` },
-          true,
-        );
+        batchErrors.push({
+          section: 'adrs',
+          index: i,
+          ...(itemId !== undefined ? { id: itemId } : {}),
+          error: res.error,
+        });
+        continue;
       }
       appliedAdrs.push({ id: res.adrId, action: res.action });
+    }
+
+    if (batchErrors.length > 0) {
+      const summaryLines = batchErrors.map(
+        (e) => `${e.section}[${e.index}]${e.id !== undefined ? ` ("${e.id}")` : ''} -> ${e.error}`,
+      );
+      return makeToolJsonResult(
+        {
+          error: `Batch aborted with ${batchErrors.length} validation error(s) (zero files modified): ${summaryLines.join('; ')}`,
+          errorCount: batchErrors.length,
+          errors: batchErrors,
+        },
+        true,
+      );
     }
 
     const commit = await this.commitWorkspaceMutation(ctx, nextWorkspace, {
@@ -4300,6 +4337,36 @@ export class ArchMcpServer {
 
     const scanRes = scanAssetsToStaging(ctx.workspace, assets, existingStaging);
     const shouldWrite = !this.readOnly && (readOptionalBoolean(args, 'writeStaging') ?? true);
+    const summaryOnly = readOptionalBoolean(args, 'summaryOnly') ?? false;
+    const rawLimit = readOptionalNumber(args, 'limit');
+    const rawOffset = readOptionalNumber(args, 'offset');
+    const confidenceFilter = readOptionalString(args, 'confidence')?.trim();
+    const itemKindFilter = readOptionalString(args, 'itemKind')?.trim();
+
+    if (
+      confidenceFilter !== undefined &&
+      confidenceFilter !== '' &&
+      confidenceFilter !== 'high' &&
+      confidenceFilter !== 'medium' &&
+      confidenceFilter !== 'low'
+    ) {
+      return makeToolJsonResult(
+        { error: `Invalid confidence "${confidenceFilter}"; expected high | medium | low` },
+        true,
+      );
+    }
+    if (
+      itemKindFilter !== undefined &&
+      itemKindFilter !== '' &&
+      itemKindFilter !== 'entity' &&
+      itemKindFilter !== 'relation' &&
+      itemKindFilter !== 'member'
+    ) {
+      return makeToolJsonResult(
+        { error: `Invalid itemKind "${itemKindFilter}"; expected entity | relation | member` },
+        true,
+      );
+    }
 
     if (shouldWrite) {
       await this.host.writeWorkspaceFileAtomic(
@@ -4308,13 +4375,74 @@ export class ArchMcpServer {
       );
     }
 
+    const countsByKind: Record<string, number> = { entity: 0, relation: 0, member: 0 };
+    const countsBySource: Record<string, number> = {};
+    for (const c of scanRes.staging.candidates) {
+      countsByKind[c.itemKind] = (countsByKind[c.itemKind] ?? 0) + 1;
+      countsBySource[c.evidence.sourceKind] = (countsBySource[c.evidence.sourceKind] ?? 0) + 1;
+    }
+
+    if (summaryOnly) {
+      return makeToolJsonResult({
+        writtenStaging: shouldWrite,
+        stagingPath: WORKSPACE_FILE_PATHS.STAGING_CANDIDATES,
+        summaryOnly: true,
+        summary: scanRes.summary,
+        countsByKind,
+        countsBySource,
+        scannedFiles: scanRes.staging.scannedFiles,
+      });
+    }
+
+    const filteredCandidates = scanRes.staging.candidates.filter((c) => {
+      if (confidenceFilter !== undefined && confidenceFilter !== '' && c.confidence !== confidenceFilter) {
+        return false;
+      }
+      if (itemKindFilter !== undefined && itemKindFilter !== '' && c.itemKind !== itemKindFilter) {
+        return false;
+      }
+      return true;
+    });
+
+    const offset = rawOffset !== undefined && Number.isFinite(rawOffset) ? Math.max(0, Math.floor(rawOffset)) : 0;
+    const limit =
+      rawLimit !== undefined && Number.isFinite(rawLimit)
+        ? Math.max(1, Math.min(500, Math.floor(rawLimit)))
+        : undefined;
+
+    const pagedCandidates =
+      limit !== undefined
+        ? filteredCandidates.slice(offset, offset + limit)
+        : offset > 0
+          ? filteredCandidates.slice(offset)
+          : filteredCandidates;
+    const pagedDriftItems =
+      limit !== undefined
+        ? scanRes.driftItems.slice(offset, offset + limit)
+        : offset > 0
+          ? scanRes.driftItems.slice(offset)
+          : scanRes.driftItems;
+
     return makeToolJsonResult({
       writtenStaging: shouldWrite,
       stagingPath: WORKSPACE_FILE_PATHS.STAGING_CANDIDATES,
       summary: scanRes.summary,
+      countsByKind,
+      countsBySource,
       scannedFiles: scanRes.staging.scannedFiles,
-      driftItems: scanRes.driftItems,
-      candidates: scanRes.staging.candidates,
+      pagination: {
+        offset,
+        limit: limit ?? null,
+        totalCandidates: filteredCandidates.length,
+        returnedCandidates: pagedCandidates.length,
+        totalDriftItems: scanRes.driftItems.length,
+        returnedDriftItems: pagedDriftItems.length,
+        hasMore:
+          offset + pagedCandidates.length < filteredCandidates.length ||
+          offset + pagedDriftItems.length < scanRes.driftItems.length,
+      },
+      driftItems: pagedDriftItems,
+      candidates: pagedCandidates,
     });
   }
 
@@ -4463,6 +4591,60 @@ export class ArchMcpServer {
       count: visibleProjects.length,
       globalPermission: policy.globalPermission,
       projects: visibleProjects,
+      ...(visibleProjects.length === 0
+        ? {
+            hint: 'No authorized .arch/ workspaces detected yet. Call arch_init({ directory: "<repo-path>" }) to initialize a new repository directly via MCP, or authorize existing projects in ArchWeft Settings → MCP Server → Permissions.',
+          }
+        : {}),
+    });
+  }
+
+  private async toolInitWorkspace(args: Record<string, unknown>): Promise<McpToolCallResult> {
+    if (this.readOnly) {
+      return makeToolJsonResult(
+        { error: 'MCP server is running in --readonly mode; arch_init is disabled.' },
+        true,
+      );
+    }
+    if (this.host.initWorkspace === undefined) {
+      return makeToolJsonResult(
+        { error: 'Current MCP host does not support workspace initialization (arch_init).' },
+        true,
+      );
+    }
+    const directory = readOptionalString(args, 'directory')?.trim();
+    const name = readOptionalString(args, 'name')?.trim();
+    const id = readOptionalString(args, 'id')?.trim();
+    const force = readOptionalBoolean(args, 'force') ?? false;
+    const dryRun = readOptionalBoolean(args, 'dryRun') ?? false;
+
+    if (id !== undefined && id !== '' && !ID_PATTERN.test(id)) {
+      return makeToolJsonResult(
+        { error: `Invalid workspace id "${id}": must match ^[a-z][a-z0-9_]{1,63}$` },
+        true,
+      );
+    }
+
+    const res = await this.host.initWorkspace({
+      ...(directory !== undefined && directory !== '' ? { directory } : {}),
+      ...(name !== undefined && name !== '' ? { name } : {}),
+      ...(id !== undefined && id !== '' ? { id } : {}),
+      force,
+      dryRun,
+    });
+
+    return makeToolJsonResult({
+      ok: true,
+      dryRun: res.dryRun,
+      rootDir: res.rootDir,
+      archDir: res.archDir,
+      workspaceId: res.workspaceId,
+      name: res.name,
+      writtenFiles: res.writtenFiles,
+      nextSteps: [
+        `Call arch_scan_repo({ project: "${res.rootDir}" }) to discover Compose/K8s/OpenAPI/Protobuf/SQL assets into staging.`,
+        `Call arch_review_candidates({ project: "${res.rootDir}", acceptIds: ["high"] }) to promote high-confidence candidates into model/*.yaml.`,
+      ],
     });
   }
 

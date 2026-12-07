@@ -213,6 +213,30 @@ export function analyzeEntityImpact(
 
   const impactedRelationIds = new Set<string>();
 
+  // 预计算每个「调用方 -> 宿主存储」是否已声明细粒度数据模型级访问边（如 service --data_rw--> table/cache_key/event_schema）。
+  // 当分析具体子表（如 tbl_shipping）的影响面时，若上游服务已精确声明对同库其他表（如 tbl_products）的 data_rw 边，
+  // 则不再通过粗粒度父库边（svc -> db）将其误算为 tbl_shipping 的 1-hop 上游。
+  const callersWithFineGrainedAccessByStorage = new Map<string, Set<string>>();
+  for (const rel of Object.values(model.relations)) {
+    if (rel.kind === 'foreign_key') continue;
+    const tgtEnt = model.entities[rel.target.entityId];
+    if (tgtEnt === undefined || !isDataSchemaEntityKind(tgtEnt.kind)) continue;
+    const storageAncestors = collectAncestorsSafe(tgtEnt.id, model.entities);
+    for (const storageId of storageAncestors) {
+      const storageEnt = model.entities[storageId];
+      if (
+        storageEnt !== undefined &&
+        (storageEnt.kind === 'database' ||
+          storageEnt.kind === 'cache' ||
+          storageEnt.kind === 'queue')
+      ) {
+        const callers = callersWithFineGrainedAccessByStorage.get(storageId) ?? new Set<string>();
+        callers.add(rel.source.entityId);
+        callersWithFineGrainedAccessByStorage.set(storageId, callers);
+      }
+    }
+  }
+
   // 通用有向 BFS
   const runBfs = (
     adj: Map<string, AdjEntry[]>,
@@ -220,6 +244,7 @@ export function analyzeEntityImpact(
   ): Map<string, { hop: number; viaRelations: ImpactRelationEdge[] }> => {
     const found = new Map<string, { hop: number; viaRelations: ImpactRelationEdge[] }>();
     const queue: Array<{ id: string; hop: number }> = [];
+    const extraStartSet = new Set<string>(extraStartIds);
     const startSet = new Set<string>([...seedIds, ...extraStartIds]);
     for (const sid of Array.from(startSet).sort(compareAscii)) {
       queue.push({ id: sid, hop: 0 });
@@ -230,8 +255,17 @@ export function analyzeEntityImpact(
       const curr = queue[head]!;
       head += 1;
       if (curr.hop >= maxDepth) continue;
+      const isExpandedParentStorage =
+        curr.hop === 0 && extraStartSet.has(curr.id) && !seedIds.has(curr.id);
+      const fineGrainedCallers = isExpandedParentStorage
+        ? callersWithFineGrainedAccessByStorage.get(curr.id)
+        : undefined;
       const neighbors = adj.get(curr.id) ?? [];
       for (const { neighborId, edge } of neighbors) {
+        if (fineGrainedCallers !== undefined && fineGrainedCallers.has(neighborId)) {
+          // 该调用方已对本存储内部具体表/键/事件声明了精确边：若触及目标则由 seedIds 直接命中，不重复沿父库展开
+          continue;
+        }
         if (seedIds.has(neighborId) || startSet.has(neighborId)) {
           impactedRelationIds.add(edge.relationId);
           continue;
@@ -337,8 +371,10 @@ export function analyzeEntityImpact(
         orders.add(step.order);
       }
     }
+    // 仅当目标实体（或其后代）本身直接作为该业务链路的 entryPoint 时才标注 touchesEntryPoint，
+    // 避免间接波及的下游链路也被误标为 (entryPoint)
     const touchesEntryPoint =
-      flow.entryPoint !== undefined && allImpactedSet.has(flow.entryPoint.entityId);
+      flow.entryPoint !== undefined && seedIds.has(flow.entryPoint.entityId);
     if (orders.size > 0 || touchesEntryPoint) {
       const item: ImpactedFlowItem = {
         flowId: flow.id,

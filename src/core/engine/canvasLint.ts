@@ -194,7 +194,13 @@ export function lintViewCanvas(
   view: ViewDocument,
   options: CanvasLintOptions = {},
 ): ViewCanvasLintResult {
-  const lod: LodLevel = options.lod ?? resolveViewLayoutLod(view);
+  const lod: LodLevel =
+    options.lod ??
+    (view.displayMode !== undefined
+      ? resolveViewLayoutLod(view)
+      : view.kind === 'er'
+        ? 'detail'
+        : 'standard');
   const relatedMemberIds = collectViewRelatedMemberIds(model, view);
   const minNodeGap = options.minNodeGap ?? 12;
   const outlierDistance = options.outlierDistance ?? 4500;

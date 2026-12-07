@@ -180,8 +180,8 @@ export function McpAuditLogModal({ open, isDark, onClose }: McpAuditLogModalProp
           {!isTauriDesktopRuntime() ? (
             <div className={`py-14 text-center ${mutedText}`}>
               {tr(
-                '当前为 Web 预览模式，调用审计日志仅在桌面端读写 `~/.arch-workbench/mcp-audit.jsonl` 时可用。',
-                'Web preview mode: audit logs are only available in the desktop app, which reads and writes `~/.arch-workbench/mcp-audit.jsonl`.',
+                '当前为 Web 预览模式，调用审计日志仅在桌面端读写 `~/.archweft/mcp-audit.jsonl` 时可用。',
+                'Web preview mode: audit logs are only available in the desktop app, which reads and writes `~/.archweft/mcp-audit.jsonl`.',
               )}
             </div>
           ) : filtered.length === 0 ? (

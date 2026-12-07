@@ -247,7 +247,7 @@ jobs:
           fi
 
   publish-npm-packages:
-    name: Publish npm Packages (arch-workbench-mcp & arch-workbench-cli)
+    name: Publish npm Packages (archweft-mcp & archweft-cli)
     needs: [verify-and-build-mcp, attach-mcp-release-asset]
     runs-on: ubuntu-latest
     steps:
@@ -284,10 +284,10 @@ jobs:
           npm run build:cli
           npm run build:npm
 
-      - name: Publish arch-workbench-mcp & arch-workbench-cli to npm
+      - name: Publish archweft-mcp & archweft-cli to npm
         if: steps.check-token.outputs.enabled == 'true'
         env:
           NODE_AUTH_TOKEN: ${{ secrets.NPM_TOKEN }}
         run: |
-          npm publish ./dist-npm/arch-workbench-mcp --access public
-          npm publish ./dist-npm/arch-workbench-cli --access public
+          npm publish ./dist-npm/archweft-mcp --access public
+          npm publish ./dist-npm/archweft-cli --access public

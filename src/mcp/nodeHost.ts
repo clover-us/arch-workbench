@@ -4,7 +4,10 @@ import { loadArchFilesFromGitRef } from '../cli/gitLoader';
 import { matchGlobPath } from '../core/engine/staging';
 import {
   deserializeWorkspaceWithDiagnostics,
+  serializeWorkspace,
 } from '../core/engine/serializer';
+import { WORKSPACE_FILE_PATHS } from '../core/schema/constants';
+import type { WorkspaceState } from '../core/schema/types';
 import { validateWorkspace } from '../core/engine/validator';
 import {
   normalizeMcpPath,
@@ -14,6 +17,7 @@ import {
 import type { McpProjectDescriptor, McpWorkspaceHost } from '../core/mcp/protocol';
 import { normalizeArchRelativePath } from '../core/storage/nativeFs';
 import { WriteJournal } from '../core/storage/writeJournal';
+import { expandTildePath } from './policyLoader';
 
 export interface ResolvedArchWorkspace {
   archDir: string;
@@ -252,6 +256,141 @@ function collectArchFilesRecursive(
   }
 }
 
+export interface InitArchWorkspaceResult {
+  rootDir: string;
+  archDir: string;
+  workspaceId: string;
+  name: string;
+  writtenFiles: string[];
+  dryRun: boolean;
+}
+
+/**
+ * 在指定代码仓库根目录初始化标准 `.arch/` 架构工作区骨架（与 `arch init` 完全一致）。
+ */
+export function initializeArchWorkspaceDir(options: {
+  directory: string;
+  name?: string;
+  id?: string;
+  force?: boolean;
+  dryRun?: boolean;
+}): InitArchWorkspaceResult {
+  const expanded = expandTildePath(options.directory);
+  const targetDir = path.resolve(expanded);
+  const isArchLeaf = path.basename(targetDir) === '.arch';
+  const archDir = isArchLeaf ? targetDir : path.join(targetDir, '.arch');
+  const repoRoot = isArchLeaf ? path.dirname(targetDir) : targetDir;
+
+  if (!fs.existsSync(repoRoot) || !fs.statSync(repoRoot).isDirectory()) {
+    throw new Error(`目标仓库目录不存在或不是目录：${repoRoot}`);
+  }
+
+  const workspaceYamlPath = path.join(archDir, WORKSPACE_FILE_PATHS.WORKSPACE);
+  const force = options.force === true;
+  const dryRun = options.dryRun === true;
+  if (fs.existsSync(workspaceYamlPath) && !force) {
+    throw new Error(
+      `目标目录已存在 .arch/workspace.yaml（${workspaceYamlPath}）；如需重新初始化请传 force: true。`,
+    );
+  }
+
+  const rawName = options.name?.trim() || path.basename(repoRoot) || 'Arch Workspace';
+  const rawSlug = (options.id?.trim() || rawName)
+    .toLowerCase()
+    .replace(/[^a-z0-9_]+/g, '_')
+    .replace(/^_+|_+$/g, '');
+  const wsId =
+    options.id?.trim() && /^[a-z][a-z0-9_]{1,63}$/.test(options.id.trim())
+      ? options.id.trim()
+      : rawSlug !== '' && /^[a-z]/.test(rawSlug)
+        ? (rawSlug.startsWith('ws_') ? rawSlug : `ws_${rawSlug}`).slice(0, 60)
+        : 'ws_workspace';
+
+  const initialWorkspace: WorkspaceState = {
+    config: {
+      schemaVersion: '0.2',
+      id: wsId,
+      name: rawName,
+      defaultViewId: 'view_l1_system',
+      preferences: {
+        theme: 'dark',
+        styleMode: 'engineering',
+        gridSize: 20,
+      },
+    },
+    model: {
+      schemaVersion: '0.2',
+      entities: {},
+      relations: {},
+      flows: {},
+    },
+    views: {
+      view_l1_system: {
+        schemaVersion: '0.2',
+        id: 'view_l1_system',
+        name: 'L1 System Topology',
+        kind: 'architecture',
+        autoRollupEdges: true,
+        consolidateEdges: true,
+        nodes: {},
+      },
+    },
+  };
+
+  const files = serializeWorkspace(initialWorkspace);
+  const sortedEntries = Object.entries(files).sort(([a], [b]) => (a < b ? -1 : a > b ? 1 : 0));
+  const writtenFiles = sortedEntries.map(([relPath]) => relPath);
+
+  if (dryRun) {
+    return {
+      rootDir: repoRoot,
+      archDir,
+      workspaceId: wsId,
+      name: rawName,
+      writtenFiles,
+      dryRun: true,
+    };
+  }
+
+  if (force && fs.existsSync(workspaceYamlPath)) {
+    const stamp = new Date().toISOString().replace(/[:.]/g, '-');
+    fs.cpSync(archDir, `${archDir}.backup-${stamp}`, { recursive: true });
+  }
+
+  const previousContents = new Map<string, string | null>();
+  try {
+    for (const [relPath, content] of sortedEntries) {
+      const outPath = path.join(archDir, relPath);
+      fs.mkdirSync(path.dirname(outPath), { recursive: true });
+      previousContents.set(outPath, fs.existsSync(outPath) ? fs.readFileSync(outPath, 'utf8') : null);
+      fs.writeFileSync(outPath, content, 'utf8');
+    }
+  } catch (error) {
+    for (const [outPath, previous] of Array.from(previousContents.entries()).reverse()) {
+      try {
+        if (previous === null) {
+          fs.rmSync(outPath, { force: true });
+        } else {
+          fs.writeFileSync(outPath, previous, 'utf8');
+        }
+      } catch {
+        // best-effort rollback
+      }
+    }
+    const detail = error instanceof Error ? error.message : String(error);
+    throw new Error(`初始化工作区写盘失败：${detail}`, { cause: error });
+  }
+
+  return {
+    rootDir: repoRoot,
+    archDir,
+    workspaceId: wsId,
+    name: rawName,
+    writtenFiles,
+    dryRun: false,
+  };
+}
+
 /**
  * 基于 Node.js 原生 fs 的本地 `.arch/` 宿主：
  * - 严格路径归一化与目录穿越阻断；
@@ -284,6 +423,22 @@ export class NodeMcpWorkspaceHost implements McpWorkspaceHost {
       rootDir: this.repoRoot,
       archDir: this.archDir,
     };
+  }
+
+  public async initWorkspace(options: {
+    directory?: string;
+    name?: string;
+    id?: string;
+    force?: boolean;
+    dryRun?: boolean;
+  }): Promise<InitArchWorkspaceResult> {
+    return initializeArchWorkspaceDir({
+      directory: options.directory?.trim() || this.repoRoot,
+      ...(options.name !== undefined ? { name: options.name } : {}),
+      ...(options.id !== undefined ? { id: options.id } : {}),
+      ...(options.force !== undefined ? { force: options.force } : {}),
+      ...(options.dryRun !== undefined ? { dryRun: options.dryRun } : {}),
+    });
   }
 
   public async loadGitRefFiles(gitRef: string): Promise<Record<string, string> | null> {
@@ -611,22 +766,26 @@ export class NodeMcpWorkspaceHost implements McpWorkspaceHost {
 
 /**
  * 多项目 Hub 宿主（用于全局 MCP stdio / 本地 HTTP 服务）：
- * - 基于 `~/.arch-workbench/mcp-policy.json` 动态列举并解析已授权本地项目；
- * - 可选绑定一个 defaultWorkspaceDir（单仓库模式兼容），同时允许跨项目传入 `project` 参数切换；
- * - 未指定 `project` 时若仅存在 1 个可见项目则自动命中，否则提示 AI 先调用 `arch_list_projects`。
+ * - 基于 `~/.archweft/mcp-policy.json` 动态列举并解析已授权本地项目；
+ * - 可选绑定一个 defaultWorkspaceDir（单仓库模式兼容，支持尚未初始化 `.arch/` 的 pendingWorkspaceDir 冷启动）；
+ * - 未指定 `project` 时若仅存在 1 个可见项目则自动命中，否则提示 AI 先调用 `arch_list_projects` 或 `arch_init`。
  */
 export class MultiProjectMcpWorkspaceHost implements McpWorkspaceHost {
-  private readonly defaultHost: NodeMcpWorkspaceHost | null;
+  private defaultHost: NodeMcpWorkspaceHost | null;
+  private pendingWorkspaceDir: string | null;
+  private readonly sessionInitializedProjects = new Map<string, McpProjectDescriptor>();
   private readonly policyProvider: () => McpPolicyConfig;
   private readonly readOnlyCeiling: boolean;
 
   constructor(options: {
     defaultWorkspaceDir?: string;
+    pendingWorkspaceDir?: string;
     policyProvider: () => McpPolicyConfig;
     readOnlyCeiling?: boolean;
   }) {
     this.policyProvider = options.policyProvider;
     this.readOnlyCeiling = options.readOnlyCeiling === true;
+    this.pendingWorkspaceDir = null;
     if (
       options.defaultWorkspaceDir !== undefined &&
       options.defaultWorkspaceDir.trim() !== ''
@@ -634,7 +793,55 @@ export class MultiProjectMcpWorkspaceHost implements McpWorkspaceHost {
       this.defaultHost = new NodeMcpWorkspaceHost(options.defaultWorkspaceDir);
     } else {
       this.defaultHost = null;
+      if (
+        options.pendingWorkspaceDir !== undefined &&
+        options.pendingWorkspaceDir.trim() !== ''
+      ) {
+        this.pendingWorkspaceDir = path.resolve(expandTildePath(options.pendingWorkspaceDir));
+      }
     }
+  }
+
+  public async initWorkspace(options: {
+    directory?: string;
+    name?: string;
+    id?: string;
+    force?: boolean;
+    dryRun?: boolean;
+  }): Promise<InitArchWorkspaceResult> {
+    const targetDir =
+      options.directory?.trim() ||
+      this.pendingWorkspaceDir ||
+      this.defaultHost?.getRepoRoot();
+    if (targetDir === undefined || targetDir.trim() === '') {
+      throw new Error(
+        '多项目 Hub 模式下请传入 directory 参数指定要初始化的本地代码仓库绝对路径（例如 arch_init({ directory: "/path/to/repo" })）。',
+      );
+    }
+    const res = initializeArchWorkspaceDir({
+      directory: targetDir,
+      ...(options.name !== undefined ? { name: options.name } : {}),
+      ...(options.id !== undefined ? { id: options.id } : {}),
+      ...(options.force !== undefined ? { force: options.force } : {}),
+      ...(options.dryRun !== undefined ? { dryRun: options.dryRun } : {}),
+    });
+    if (!res.dryRun) {
+      const desc: McpProjectDescriptor = {
+        id: res.workspaceId,
+        name: res.name,
+        rootDir: res.rootDir,
+        archDir: res.archDir,
+      };
+      this.sessionInitializedProjects.set(normalizeMcpPath(res.rootDir), desc);
+      if (
+        this.pendingWorkspaceDir !== null &&
+        normalizeMcpPath(this.pendingWorkspaceDir) === normalizeMcpPath(res.rootDir)
+      ) {
+        this.defaultHost = new NodeMcpWorkspaceHost(res.rootDir);
+        this.pendingWorkspaceDir = null;
+      }
+    }
+    return res;
   }
 
   public getCurrentProjectDescriptor(): McpProjectDescriptor | null {
@@ -679,6 +886,13 @@ export class MultiProjectMcpWorkspaceHost implements McpWorkspaceHost {
     if (this.defaultHost !== null) {
       const desc = this.getCurrentProjectDescriptor();
       if (desc !== null && !seenPaths.has(normalizeMcpPath(desc.rootDir))) {
+        seenPaths.add(normalizeMcpPath(desc.rootDir));
+        out.push(desc);
+      }
+    }
+    for (const [normKey, desc] of this.sessionInitializedProjects.entries()) {
+      if (!seenPaths.has(normKey) && fs.existsSync(path.join(desc.rootDir, '.arch'))) {
+        seenPaths.add(normKey);
         out.push(desc);
       }
     }
@@ -725,6 +939,18 @@ export class MultiProjectMcpWorkspaceHost implements McpWorkspaceHost {
     if (this.defaultHost !== null) {
       return this.defaultHost;
     }
+    if (this.pendingWorkspaceDir !== null) {
+      // 若外部已创建了 .arch/，自动晋升为活跃宿主
+      try {
+        this.defaultHost = new NodeMcpWorkspaceHost(this.pendingWorkspaceDir);
+        this.pendingWorkspaceDir = null;
+        return this.defaultHost;
+      } catch {
+        throw new Error(
+          `目录 "${this.pendingWorkspaceDir}" 尚未初始化 .arch/ 工作区。请直接调用 MCP 工具 arch_init({}) 完成冷启动初始化，或运行 \`arch init "${this.pendingWorkspaceDir}"\`。`,
+        );
+      }
+    }
     const policy = this.policyProvider();
     const projects = await this.listProjects();
     const visible = projects.filter((proj) => {
@@ -740,7 +966,7 @@ export class MultiProjectMcpWorkspaceHost implements McpWorkspaceHost {
     }
     if (visible.length === 0) {
       throw new Error(
-        '当前处于多项目 MCP Hub 模式，但暂无已授权的本地项目。请在 ArchWeft「设置 → MCP Server → 权限管理」中添加或开启可见项目，或使用 --workspace 指定目录。',
+        '当前处于多项目 MCP Hub 模式，但暂无已授权的本地项目。你可以直接调用 MCP 工具 arch_init({ directory: "<仓库绝对路径>" }) 冷启动初始化新仓库，或在 ArchWeft「设置 → MCP Server → 权限管理」中授权已有项目。',
       );
     }
     const names = visible.map((p) => `${p.id} (${p.name})`).join(', ');

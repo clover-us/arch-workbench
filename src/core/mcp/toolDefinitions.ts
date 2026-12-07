@@ -440,6 +440,39 @@ export function buildToolDefinitions(readOnly: boolean): McpToolDefinition[] {
 
   const writeTools: McpToolDefinition[] = [
     {
+      name: 'arch_init',
+      description:
+        'Initialize a new ArchWeft .arch/ workspace scaffold (workspace.yaml, model/*.yaml, views/view_l1_system.view.yaml) in a target repository directory so AI agents can bootstrap new repos directly via MCP without running external CLI commands.',
+      inputSchema: {
+        type: 'object',
+        properties: {
+          directory: {
+            type: 'string',
+            description:
+              'Absolute path to the target repository root (or .arch directory). Optional when bound to a single --workspace directory; required in --hub mode.',
+          },
+          name: {
+            type: 'string',
+            description: 'Optional human-readable workspace display name (defaults to directory basename).',
+          },
+          id: {
+            type: 'string',
+            description: 'Optional canonical workspace id (defaults to ws_<slug>).',
+          },
+          force: {
+            type: 'boolean',
+            description:
+              'If true, overwrite an existing .arch/workspace.yaml after backing up the prior .arch/ directory (default: false).',
+          },
+          dryRun: {
+            type: 'boolean',
+            description: 'If true, preview the files that would be created without writing to disk (default: false).',
+          },
+        },
+        additionalProperties: false,
+      },
+    },
+    {
       name: 'arch_upsert_entity',
       description:
         'Create or update a semantic entity in .arch/model/ (entities.yaml or schemas.yaml). Preserves existing fields/members by default (merges members by id unless replaceMembers: true; merges spec/meta), rejects unknown arguments loudly, strictly preserves Model/View isolation, blocks writes on any Hard Error, and supports dryRun diff preview.',
@@ -490,7 +523,18 @@ export function buildToolDefinitions(readOnly: boolean): McpToolDefinition[] {
           spec: {
             type: 'object',
             description:
-              'Optional kind-specific spec object (merged into existing spec; unknown keys or invalid enums return an error). For cache_key: { keyPattern?, dataStructure?: string|hash|zset|list|set|stream|bitmap, ttl?, cachePattern?: cache_aside|write_through|write_behind|distributed_lock|rate_limit, evictionSafe? }. For event_schema: { topicName?, format?: json|protobuf|avro, partitionKey?, idempotencyKey?, dlqTopic?, retention? }.',
+              'Optional kind-specific spec object (merged into existing spec; pass "" for string fields to clear; unknown keys or invalid enums return an error). Allowed keys & enums by kind: ' +
+              'domain: { boundaryType?: business_domain|vpc|k8s_namespace, owner?, securityZone?: public|dmz|internal|restricted }; ' +
+              'gateway: { runtime?, authMode?: JWT|mTLS|API_Key|OAuth2|None, rateLimit?, sla? }; ' +
+              'service: { runtime?, deployKind?: Stateless|Worker|CronJob|Daemon, tier?: P0|P1|P2, sla?, owner? }; ' +
+              'component: { modulePath?, responsibility? }; ' +
+              'database: { engine?, topology?: Single|Primary-Replica|Multi-AZ|Sharded, backupPolicy?, owner? }; ' +
+              'cache: { engine?, topology?: Standalone|Sentinel|Cluster, evictionPolicy? }; ' +
+              'queue: { engine?, deliverySemantics?: At-least-once|At-most-once|Exactly-once, retention? }; ' +
+              'table: { schemaName?, tableKind?: entity|junction|log|partitioned, compositeIndexes?: string[][] }; ' +
+              'cache_key: { keyPattern?, dataStructure?: string|hash|zset|list|set|stream|bitmap, ttl?, cachePattern?: cache_aside|write_through|write_behind|distributed_lock|rate_limit, evictionSafe?: boolean }; ' +
+              'event_schema: { topicName?, format?: json|protobuf|avro, partitionKey?, idempotencyKey?, dlqTopic?, retention? }; ' +
+              'external: { vendor?, degradable?: boolean, rateLimit? }.',
           },
           meta: {
             type: 'object',
@@ -608,7 +652,7 @@ export function buildToolDefinitions(readOnly: boolean): McpToolDefinition[] {
     {
       name: 'arch_apply_batch',
       description:
-        'Atomically apply a batch of entity, relation, and flow upserts in one transaction (entities -> relations -> flows). Validates every item strictly (unknown keys, invalid enums such as invalid flow step branch, missing endpoints, Hard Errors) and aborts with ZERO files written if any item fails.',
+        'Atomically apply a batch of entity, relation, flow, and ADR upserts in one transaction (entities -> relations -> flows -> adrs). Validates EVERY item across all sections and returns ALL aggregated validation errors at once (unknown keys, invalid enums, missing endpoints, Hard Errors), aborting with ZERO files written if any item fails.',
       inputSchema: {
         type: 'object',
         properties: {
@@ -1028,13 +1072,35 @@ export function buildToolDefinitions(readOnly: boolean): McpToolDefinition[] {
   const scanTool: McpToolDefinition = {
     name: 'arch_scan_repo',
     description:
-      'Scan repository engineering assets (Kubernetes manifests, Docker Compose, OpenAPI, Protobuf, PostgreSQL DDL via .arch/sources.yaml or heuristic discovery), compute architecture drift, and stage confidence-scored candidates into .arch/staging/candidates.yaml without modifying formal model/*.yaml.',
+      'Scan repository engineering assets (Kubernetes manifests, Docker Compose, OpenAPI, Protobuf, PostgreSQL DDL, Prisma, and app manifests via .arch/sources.yaml or heuristic discovery), compute architecture drift, and stage confidence-scored candidates into .arch/staging/candidates.yaml without modifying formal model/*.yaml. For large repositories, pass summaryOnly: true or limit/offset to keep responses compact for LLM context windows.',
     inputSchema: {
       type: 'object',
       properties: {
         writeStaging: {
           type: 'boolean',
           description: 'If true (default in read-write mode), write .arch/staging/candidates.yaml while leaving formal model/*.yaml clean.',
+        },
+        summaryOnly: {
+          type: 'boolean',
+          description: 'If true, omit full candidates and driftItems arrays and return only summary counts, breakdowns by kind/source, and scannedFiles (recommended for initial large-repo scans).',
+        },
+        limit: {
+          type: 'number',
+          description: 'Optional maximum number of candidates and driftItems to return in this response (pagination page size, 1..500).',
+        },
+        offset: {
+          type: 'number',
+          description: 'Optional zero-based offset for paginating candidates and driftItems (default: 0).',
+        },
+        confidence: {
+          type: 'string',
+          enum: ['high', 'medium', 'low'],
+          description: 'Optional filter to return only candidates matching this confidence level (staging file still stores all candidates).',
+        },
+        itemKind: {
+          type: 'string',
+          enum: ['entity', 'relation', 'member'],
+          description: 'Optional filter to return only candidates matching this itemKind.',
         },
       },
       additionalProperties: false,

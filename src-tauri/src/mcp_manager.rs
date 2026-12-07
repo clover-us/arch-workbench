@@ -285,18 +285,79 @@ fn now_millis() -> u64 {
         .unwrap_or(0)
 }
 
-fn arch_home_dir(app: &AppHandle) -> Result<PathBuf, String> {
-    if let Ok(override_dir) = std::env::var("ARCH_WORKBENCH_HOME") {
-        let trimmed = override_dir.trim();
-        if !trimmed.is_empty() {
-            return Ok(PathBuf::from(trimmed));
+const ARCH_HOME_DIR_NAME: &str = ".archweft";
+const MCP_CLIENT_SERVER_KEY: &str = "archweft";
+const LEGACY_MCP_CLIENT_SERVER_KEY: &str = "arch-workbench";
+const MCP_SHIM_WIN_NAME: &str = "archweft-mcp.cmd";
+const MCP_SHIM_UNIX_NAME: &str = "archweft-mcp";
+const DEFAULT_NPM_MCP_PACKAGE: &str = "archweft-mcp@latest";
+
+fn resolve_user_home_dir(app: &AppHandle) -> Result<PathBuf, String> {
+    if let Ok(home) = app.path().home_dir() {
+        return Ok(strip_verbatim_prefix(&home));
+    }
+    if let Some(env_home) = std::env::var_os("USERPROFILE").or_else(|| std::env::var_os("HOME")) {
+        let p = PathBuf::from(env_home);
+        if !p.as_os_str().is_empty() {
+            return Ok(strip_verbatim_prefix(&p));
         }
     }
-    let home = app
-        .path()
-        .home_dir()
-        .map_err(|e| format!("无法获取用户主目录: {e}"))?;
-    Ok(strip_verbatim_prefix(&home).join(".arch-workbench"))
+    Err("无法获取用户主目录".to_string())
+}
+
+fn push_normalized_rel_segments(base: &mut PathBuf, rel: &str) {
+    for seg in rel.split(['/', '\\']) {
+        let trimmed = seg.trim();
+        if trimmed.is_empty() || trimmed == "." {
+            continue;
+        }
+        base.push(trimmed);
+    }
+}
+
+fn expand_tilde_path_with_home(raw: &str, home: &Path) -> PathBuf {
+    let trimmed = raw.trim();
+    if trimmed == "~" {
+        return strip_verbatim_prefix(home);
+    }
+    if let Some(rest) = trimmed.strip_prefix("~/").or_else(|| trimmed.strip_prefix("~\\")) {
+        let mut out = strip_verbatim_prefix(home);
+        push_normalized_rel_segments(&mut out, rest);
+        return out;
+    }
+    #[cfg(target_os = "windows")]
+    {
+        // Windows 下统一转为原生反斜杠路径，避免出现 `C:/Users/.../mcp\arch-mcp-server.mjs` 混用斜杠
+        let normalized = trimmed.replace('/', "\\");
+        strip_verbatim_prefix(&PathBuf::from(normalized))
+    }
+    #[cfg(not(target_os = "windows"))]
+    {
+        strip_verbatim_prefix(&PathBuf::from(trimmed))
+    }
+}
+
+fn resolve_absolute_user_path(app: &AppHandle, raw: &str) -> Result<PathBuf, String> {
+    let home = resolve_user_home_dir(app)?;
+    let expanded = expand_tilde_path_with_home(raw, &home);
+    if expanded.is_absolute() {
+        return Ok(strip_verbatim_prefix(&expanded));
+    }
+    let cwd = std::env::current_dir()
+        .map(|p| strip_verbatim_prefix(&p))
+        .unwrap_or(home);
+    Ok(strip_verbatim_prefix(&cwd.join(expanded)))
+}
+
+fn arch_home_dir(app: &AppHandle) -> Result<PathBuf, String> {
+    if let Ok(override_dir) = std::env::var("ARCHWEFT_HOME").or_else(|_| std::env::var("ARCH_WORKBENCH_HOME")) {
+        let trimmed = override_dir.trim();
+        if !trimmed.is_empty() {
+            return resolve_absolute_user_path(app, trimmed);
+        }
+    }
+    let home = resolve_user_home_dir(app)?;
+    Ok(home.join(ARCH_HOME_DIR_NAME))
 }
 
 fn default_mcp_install_dir(app: &AppHandle) -> Result<PathBuf, String> {
@@ -430,13 +491,21 @@ fn find_bundled_mcp_script(app: &AppHandle) -> Option<PathBuf> {
 
 fn read_install_record(app: &AppHandle) -> Option<McpInstallRecord> {
     let rec_path = install_record_path(app).ok()?;
-    let raw = fs::read_to_string(rec_path).ok()?;
-    let rec: McpInstallRecord = serde_json::from_str(&raw).ok()?;
-    if Path::new(&rec.script_path).is_file() {
-        Some(rec)
-    } else {
-        None
+    let raw = fs::read_to_string(&rec_path).ok()?;
+    let mut rec: McpInstallRecord = serde_json::from_str(&raw).ok()?;
+    let home = resolve_user_home_dir(app).ok()?;
+    let expanded_dir = expand_tilde_path_with_home(&rec.install_dir, &home);
+    let expanded_script = expand_tilde_path_with_home(&rec.script_path, &home);
+    if !expanded_script.is_absolute() || !expanded_script.is_file() {
+        return None;
     }
+    rec.install_dir = expanded_dir.to_string_lossy().to_string();
+    rec.script_path = expanded_script.to_string_lossy().to_string();
+    if let Some(shim) = rec.shim_path.as_deref() {
+        let expanded_shim = expand_tilde_path_with_home(shim, &home);
+        rec.shim_path = Some(expanded_shim.to_string_lossy().to_string());
+    }
+    Some(rec)
 }
 
 fn probe_script_version(script_path: &Path) -> Option<String> {
@@ -456,10 +525,12 @@ fn probe_script_version(script_path: &Path) -> Option<String> {
 }
 
 fn generate_shim(install_dir: &Path, script_path: &Path) -> Result<PathBuf, String> {
-    let script_str = script_path.to_string_lossy().to_string();
+    let clean_dir = strip_verbatim_prefix(install_dir);
+    let clean_script = strip_verbatim_prefix(script_path);
     #[cfg(target_os = "windows")]
     {
-        let shim = install_dir.join("arch-mcp.cmd");
+        let script_str = clean_script.to_string_lossy().replace('/', "\\");
+        let shim = clean_dir.join(MCP_SHIM_WIN_NAME);
         let content = format!(
             "@echo off\r\nnode \"{}\" %*\r\n",
             script_str.replace('"', "\"\"")
@@ -470,7 +541,8 @@ fn generate_shim(install_dir: &Path, script_path: &Path) -> Result<PathBuf, Stri
     #[cfg(not(target_os = "windows"))]
     {
         use std::os::unix::fs::PermissionsExt;
-        let shim = install_dir.join("arch-mcp");
+        let script_str = clean_script.to_string_lossy().to_string();
+        let shim = clean_dir.join(MCP_SHIM_UNIX_NAME);
         let escaped = script_str.replace('\'', "'\\''");
         let content = format!("#!/usr/bin/env sh\nexec node '{}' \"$@\"\n", escaped);
         atomic_write_text(&shim, &content)?;
@@ -543,10 +615,10 @@ fn inspect_client_statuses(app: &AppHandle) -> Vec<McpClientStatus> {
             if exists {
                 if let Ok(raw) = fs::read_to_string(&path) {
                     if let Ok(json) = serde_json::from_str::<serde_json::Value>(&raw) {
-                        if let Some(entry) = json
-                            .get("mcpServers")
-                            .and_then(|s| s.get("arch-workbench"))
-                        {
+                        if let Some(entry) = json.get("mcpServers").and_then(|s| {
+                            s.get(MCP_CLIENT_SERVER_KEY)
+                                .or_else(|| s.get(LEGACY_MCP_CLIENT_SERVER_KEY))
+                        }) {
                             registered = true;
                             if entry.get("url").is_some() || entry.get("serverUrl").is_some() {
                                 transport = Some("http".to_string());
@@ -686,6 +758,9 @@ fn sync_client_json_value(
             .filter(|s| !s.is_empty())
             .ok_or_else(|| "尚未安装 MCP Server，请先在上方点击「安装」".to_string())?;
         let norm_script = script.replace('\\', "/");
+        if norm_script.starts_with('~') {
+            return Err("MCP 脚本路径不能包含未展开的 ~，请重新安装或使用绝对路径".to_string());
+        }
         let mut args: Vec<String> = vec![norm_script];
         if let Some(ws) = workspace_dir.map(str::trim).filter(|s| !s.is_empty()) {
             args.push("--workspace".to_string());
@@ -712,7 +787,9 @@ fn sync_client_json_value(
         return Err("客户端配置中 mcpServers 字段不是 JSON 对象".to_string());
     }
     if let Some(map) = servers.as_object_mut() {
-        map.insert("arch-workbench".to_string(), entry);
+        // 迁移旧版 arch-workbench 键名为最新品牌名 archweft，避免客户端同时出现两条重复配置
+        map.remove(LEGACY_MCP_CLIENT_SERVER_KEY);
+        map.insert(MCP_CLIENT_SERVER_KEY.to_string(), entry);
     }
     Ok(())
 }
@@ -720,8 +797,12 @@ fn sync_client_json_value(
 fn remove_client_json_value(root: &mut serde_json::Value) -> bool {
     root.get_mut("mcpServers")
         .and_then(|s| s.as_object_mut())
-        .and_then(|map| map.remove("arch-workbench"))
-        .is_some()
+        .map(|map| {
+            let removed_new = map.remove(MCP_CLIENT_SERVER_KEY).is_some();
+            let removed_old = map.remove(LEGACY_MCP_CLIENT_SERVER_KEY).is_some();
+            removed_new || removed_old
+        })
+        .unwrap_or(false)
 }
 
 fn validate_safe_npm_spec(raw: &str) -> Result<String, String> {
@@ -756,6 +837,10 @@ fn validate_safe_https_url_strict(raw: &str) -> Result<String, String> {
 fn find_npm_installed_mcp_entry(install_dir: &Path) -> Option<PathBuf> {
     let nm = install_dir.join("node_modules");
     let direct_candidates = [
+        nm.join("archweft-mcp").join("arch-mcp-server.mjs"),
+        nm.join("archweft-mcp").join("dist-mcp").join("arch-mcp-server.mjs"),
+        nm.join("@archweft").join("mcp").join("arch-mcp-server.mjs"),
+        nm.join("@archweft").join("mcp").join("dist-mcp").join("arch-mcp-server.mjs"),
         nm.join("arch-workbench").join("dist-mcp").join("arch-mcp-server.mjs"),
         nm.join("arch-workbench-mcp").join("dist-mcp").join("arch-mcp-server.mjs"),
         nm.join("arch-workbench-mcp").join("arch-mcp-server.mjs"),
@@ -889,11 +974,15 @@ pub async fn arch_mcp_install(
 ) -> Result<McpInstallResult, String> {
     tauri::async_runtime::spawn_blocking(move || {
         let target_dir = match request.install_dir.as_deref().map(str::trim) {
-            Some(custom) if !custom.is_empty() => PathBuf::from(custom),
+            Some(custom) if !custom.is_empty() => resolve_absolute_user_path(&app, custom)?,
             _ => default_mcp_install_dir(&app)?,
         };
+        let target_dir = strip_verbatim_prefix(&target_dir);
         fs::create_dir_all(&target_dir)
             .map_err(|e| format!("创建 MCP 安装目录失败 ({}): {e}", target_dir.display()))?;
+        let target_dir = fs::canonicalize(&target_dir)
+            .map(|p| strip_verbatim_prefix(&p))
+            .unwrap_or(target_dir);
 
         let source = request.source.trim().to_lowercase();
         let (final_script, version, npm_pkg, sha256, message): (
@@ -1032,7 +1121,7 @@ pub async fn arch_mcp_install(
                     request
                         .npm_package
                         .as_deref()
-                        .unwrap_or("arch-workbench-mcp@latest"),
+                        .unwrap_or(DEFAULT_NPM_MCP_PACKAGE),
                 )?;
                 let mut cmd = Command::new(&npm_bin);
                 cmd.args([
@@ -1128,6 +1217,8 @@ pub async fn arch_mcp_uninstall(
             for file in [
                 dir.join("arch-mcp-server.mjs"),
                 dir.join("manifest.json"),
+                dir.join(MCP_SHIM_WIN_NAME),
+                dir.join(MCP_SHIM_UNIX_NAME),
                 dir.join("arch-mcp.cmd"),
                 dir.join("arch-mcp"),
                 dir.join("package.json"),
@@ -1209,14 +1300,24 @@ fn sync_client_entry_sync(
         read_install_record(app)
             .map(|r| r.script_path)
             .or_else(|| find_bundled_mcp_script(app).map(|p| p.to_string_lossy().to_string()))
+            .and_then(|raw| resolve_absolute_user_path(app, &raw).ok())
+            .map(|p| p.to_string_lossy().to_string())
     };
+    let resolved_workspace = workspace_dir
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+        .map(|ws| {
+            resolve_absolute_user_path(app, ws)
+                .map(|p| p.to_string_lossy().to_string())
+                .unwrap_or_else(|_| ws.to_string())
+        });
 
     sync_client_json_value(
         &mut root,
         client_id,
         transport,
         resolved_script.as_deref(),
-        workspace_dir,
+        resolved_workspace.as_deref(),
         read_only,
         http_url,
         http_token,
@@ -1621,6 +1722,7 @@ pub async fn arch_write_repo_ai_file(
             relative_path.as_str(),
             "CLAUDE.md"
                 | "AGENTS.md"
+                | ".cursor/rules/archweft.mdc"
                 | ".cursor/rules/arch-workbench.mdc"
                 | ".archignore"
         );
@@ -1647,13 +1749,16 @@ pub async fn arch_write_repo_ai_file(
         let target = repo_dir.join(&relative_path);
         let final_content = if append_if_exists && target.is_file() {
             let prev = fs::read_to_string(&target).unwrap_or_default();
-            if prev.contains("<!-- arch-workbench:ai-guide:start -->") {
-                // 替换已有托管段落
-                if let (Some(start), Some(end)) = (
-                    prev.find("<!-- arch-workbench:ai-guide:start -->"),
-                    prev.find("<!-- arch-workbench:ai-guide:end -->"),
-                ) {
-                    let end_idx = end + "<!-- arch-workbench:ai-guide:end -->".len();
+            let marker_pair = [
+                ("<!-- archweft:ai-guide:start -->", "<!-- archweft:ai-guide:end -->"),
+                ("<!-- arch-workbench:ai-guide:start -->", "<!-- arch-workbench:ai-guide:end -->"),
+            ]
+            .into_iter()
+            .find(|(start_m, end_m)| prev.contains(start_m) && prev.contains(end_m));
+            if let Some((start_m, end_m)) = marker_pair {
+                // 替换已有托管段落（兼容旧版 arch-workbench 标记自动升级为 archweft）
+                if let (Some(start), Some(end)) = (prev.find(start_m), prev.find(end_m)) {
+                    let end_idx = end + end_m.len();
                     format!("{}{}{}", &prev[..start], content, &prev[end_idx..])
                 } else {
                     format!("{}\n\n{}\n", prev.trim_end(), content)
@@ -1713,17 +1818,36 @@ mod tests {
     }
 
     #[test]
+    fn expand_tilde_path_resolves_home_and_normalizes_separators() {
+        let home = PathBuf::from(if cfg!(windows) {
+            r"C:\Users\demo"
+        } else {
+            "/home/demo"
+        });
+        let expanded = expand_tilde_path_with_home("~/.archweft/mcp", &home);
+        assert_eq!(expanded, home.join(".archweft").join("mcp"));
+        assert!(!expanded.to_string_lossy().contains('~'));
+
+        let bare = expand_tilde_path_with_home("~", &home);
+        assert_eq!(bare, home);
+
+        let win_tilde = expand_tilde_path_with_home("~\\.archweft\\mcp", &home);
+        assert_eq!(win_tilde, home.join(".archweft").join("mcp"));
+    }
+
+    #[test]
     fn client_json_sync_and_remove_preserves_other_servers() {
         let mut root = serde_json::json!({
             "mcpServers": {
-                "other-tool": { "command": "npx", "args": ["other"] }
+                "other-tool": { "command": "npx", "args": ["other"] },
+                "arch-workbench": { "command": "node", "args": ["legacy.mjs"] }
             }
         });
         sync_client_json_value(
             &mut root,
             "cursor",
             "stdio",
-            Some("C:\\Users\\demo\\.arch-workbench\\mcp\\arch-mcp-server.mjs"),
+            Some("C:\\Users\\demo\\.archweft\\mcp\\arch-mcp-server.mjs"),
             None,
             true,
             None,
@@ -1732,15 +1856,30 @@ mod tests {
         .unwrap();
 
         assert!(root["mcpServers"]["other-tool"].is_object());
-        assert_eq!(root["mcpServers"]["arch-workbench"]["command"], "node");
+        // 同步时自动迁移旧版 arch-workbench 键为 archweft
+        assert!(root["mcpServers"].get("arch-workbench").is_none());
+        assert_eq!(root["mcpServers"]["archweft"]["command"], "node");
         assert_eq!(
-            root["mcpServers"]["arch-workbench"]["args"],
+            root["mcpServers"]["archweft"]["args"],
             serde_json::json!([
-                "C:/Users/demo/.arch-workbench/mcp/arch-mcp-server.mjs",
+                "C:/Users/demo/.archweft/mcp/arch-mcp-server.mjs",
                 "--hub",
                 "--readonly"
             ])
         );
+
+        // 拒绝写入未展开的 ~ 路径
+        assert!(sync_client_json_value(
+            &mut root,
+            "cursor",
+            "stdio",
+            Some("~/.archweft/mcp/arch-mcp-server.mjs"),
+            None,
+            false,
+            None,
+            None,
+        )
+        .is_err());
 
         // 切换为 antigravity HTTP 模式应写入 serverUrl + Authorization header
         sync_client_json_value(
@@ -1755,17 +1894,17 @@ mod tests {
         )
         .unwrap();
         assert_eq!(
-            root["mcpServers"]["arch-workbench"]["serverUrl"],
+            root["mcpServers"]["archweft"]["serverUrl"],
             "http://127.0.0.1:38410/mcp"
         );
         assert_eq!(
-            root["mcpServers"]["arch-workbench"]["headers"]["Authorization"],
+            root["mcpServers"]["archweft"]["headers"]["Authorization"],
             "Bearer tok123"
         );
 
-        // 移除仅删除 arch-workbench，保留 other-tool
+        // 移除仅删除 archweft，保留 other-tool
         assert!(remove_client_json_value(&mut root));
-        assert!(root["mcpServers"].get("arch-workbench").is_none());
+        assert!(root["mcpServers"].get("archweft").is_none());
         assert!(root["mcpServers"]["other-tool"].is_object());
         assert!(!remove_client_json_value(&mut root));
     }

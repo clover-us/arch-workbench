@@ -372,8 +372,9 @@ export function buildPreChangeBrief(
     );
   }
   if (violatedRules.length > 0) {
+    const uniqueRuleIds = Array.from(new Set(violatedRules.map((v) => v.ruleId)));
     checklist.push(
-      `当前已存在 ${violatedRules.length} 条架构契约规则违规（${violatedRules.map((v) => v.ruleId).join(', ')}），建议借本次变更一并修复。`,
+      `当前已存在 ${violatedRules.length} 条架构契约规则违规（${uniqueRuleIds.join(', ')}），建议借本次变更一并修复。`,
     );
   } else if (applicableRules.length > 0) {
     checklist.push(

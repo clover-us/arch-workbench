@@ -903,6 +903,12 @@ export function syncSqlDdlToWorkspace(
     // 针对已存在但本次 SQL 仅追加了 CREATE INDEX 的表
     const existingTable = resolveExistingTable(tableByKey, idx.schemaName, idx.tableName);
     if (existingTable !== undefined) {
+      if (
+        targetParentId !== undefined &&
+        (existingTable.parentId === undefined || existingTable.parentId.trim() === '')
+      ) {
+        existingTable.parentId = targetParentId;
+      }
       if (idx.columns.length === 1 && idx.columns[0] !== undefined) {
         const member = existingTable.members?.find(
           (m) => m.name.toLowerCase() === idx.columns[0]?.toLowerCase(),
@@ -1005,6 +1011,12 @@ export function syncSqlDdlToWorkspace(
 
       existing.members = nextMembers;
       existing.spec = nextSpec;
+      if (
+        targetParentId !== undefined &&
+        (existing.parentId === undefined || existing.parentId.trim() === '')
+      ) {
+        existing.parentId = targetParentId;
+      }
       updatedTables.push(parsed.name);
 
       // 若该表原本尚未出现在 ER 视图中，则为其补分配不重叠坐标；已存在则严禁覆盖坐标

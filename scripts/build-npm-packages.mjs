@@ -1,8 +1,8 @@
 #!/usr/bin/env node
 /**
  * 组装可直接发布至 npmjs.org 的零依赖独立分发包：
- *   1. dist-npm/arch-workbench-mcp  (`npx arch-workbench-mcp --hub`)
- *   2. dist-npm/arch-workbench-cli  (`npx arch-workbench-cli scan` / `arch validate`)
+ *   1. dist-npm/archweft-mcp  (`npx archweft-mcp --hub`)
+ *   2. dist-npm/archweft-cli  (`npx archweft-cli scan` / `arch validate`)
  *
  * 运行前需先执行 `npm run build:mcp` 与 `npm run build:cli`。
  */
@@ -65,15 +65,16 @@ const commonMeta = {
 };
 
 const mcpDir = writePackage({
-  dirName: 'arch-workbench-mcp',
+  dirName: 'archweft-mcp',
   bundleSrc: mcpBundle,
   bundleDestName: 'arch-mcp-server.mjs',
   pkgJson: {
-    name: 'arch-workbench-mcp',
+    name: 'archweft-mcp',
     description:
       'Local-first Model Context Protocol (MCP) server for ArchWeft — expose deterministic .arch/ system topology, ER schemas, blast radius & fitness rules to Claude Code, Cursor, Antigravity & Windsurf.',
     ...commonMeta,
     bin: {
+      'archweft-mcp': './arch-mcp-server.mjs',
       'arch-workbench-mcp': './arch-mcp-server.mjs',
     },
     files: ['arch-mcp-server.mjs', 'README.md', 'LICENSE'],
@@ -85,28 +86,28 @@ const mcpDir = writePackage({
       'er-diagram',
       'claude-code',
       'cursor',
-      'arch-workbench',
+      'archweft',
     ],
   },
   readme: `
-# arch-workbench-mcp
+# archweft-mcp
 
-Zero-dependency local MCP Server for **ArchWeft** (stdio & Streamable HTTP, 31 tools + 4 built-in prompts + \`arch://\` resources).
+Zero-dependency local MCP Server for **ArchWeft** (stdio & Streamable HTTP, 32 tools + 4 built-in prompts + \`arch://\` resources).
 
 ## Quick Start
 
 \`\`\`bash
-# Multi-project Hub mode (governed by ~/.arch-workbench/mcp-policy.json)
-npx arch-workbench-mcp --hub
+# Multi-project Hub mode (governed by ~/.archweft/mcp-policy.json)
+npx archweft-mcp --hub
 
 # Bind directly to a single repository containing .arch/
-npx arch-workbench-mcp --workspace /path/to/your-repo
+npx archweft-mcp --workspace /path/to/your-repo
 
 # Strict read-only mode
-npx arch-workbench-mcp --workspace /path/to/your-repo --readonly
+npx archweft-mcp --workspace /path/to/your-repo --readonly
 
 # Local Streamable HTTP server (127.0.0.1 + Bearer token)
-npx arch-workbench-mcp --http --port 38410 --token your-secret-token
+npx archweft-mcp --http --port 38410 --token your-secret-token
 \`\`\`
 
 ## Claude Code / Cursor / Antigravity Config
@@ -114,9 +115,9 @@ npx arch-workbench-mcp --http --port 38410 --token your-secret-token
 \`\`\`json
 {
   "mcpServers": {
-    "arch-workbench": {
+    "archweft": {
       "command": "npx",
-      "args": ["-y", "arch-workbench-mcp", "--hub"]
+      "args": ["-y", "archweft-mcp", "--hub"]
     }
   }
 }
@@ -127,17 +128,17 @@ License: Apache-2.0
 });
 
 const cliDir = writePackage({
-  dirName: 'arch-workbench-cli',
+  dirName: 'archweft-cli',
   bundleSrc: cliBundle,
   bundleDestName: 'arch-cli.mjs',
   pkgJson: {
-    name: 'arch-workbench-cli',
+    name: 'archweft-cli',
     description:
       'Architecture-as-Code CLI for ArchWeft — scan K8s/Compose/OpenAPI/Protobuf/SQL, validate fitness rules in CI, compute semantic diffs, blast radius & headless SVG/RFC exports.',
     ...commonMeta,
     bin: {
       arch: './arch-cli.mjs',
-      'arch-workbench': './arch-cli.mjs',
+      archweft: './arch-cli.mjs',
     },
     files: ['arch-cli.mjs', 'README.md', 'LICENSE'],
     keywords: [
@@ -147,23 +148,23 @@ const cliDir = writePackage({
       'er-diagram',
       'fitness-functions',
       'architecture-drift',
-      'arch-workbench',
+      'archweft',
     ],
   },
   readme: `
-# arch-workbench-cli
+# archweft-cli
 
 Zero-dependency Architecture-as-Code CLI for **ArchWeft**.
 
 ## Quick Start
 
 \`\`\`bash
-npx arch-workbench-cli init .
-npx arch-workbench-cli scan .
-npx arch-workbench-cli validate . --strict
-npx arch-workbench-cli brief svc_order .
-npx arch-workbench-cli diff . --markdown
-npx arch-workbench-cli doc . --out ./docs/arch
+npx archweft-cli init .
+npx archweft-cli scan .
+npx archweft-cli validate . --strict
+npx archweft-cli brief svc_order .
+npx archweft-cli diff . --markdown
+npx archweft-cli doc . --out ./docs/arch
 \`\`\`
 
 License: Apache-2.0

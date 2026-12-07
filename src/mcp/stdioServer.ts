@@ -1,4 +1,6 @@
 #!/usr/bin/env node
+import fs from 'node:fs';
+import path from 'node:path';
 import {
   MCP_SERVER_NAME,
   MCP_SERVER_VERSION,
@@ -9,7 +11,7 @@ import {
   MultiProjectMcpWorkspaceHost,
   resolveArchWorkspace,
 } from './nodeHost';
-import { McpPolicyHotLoader } from './policyLoader';
+import { expandTildePath, McpPolicyHotLoader } from './policyLoader';
 import { runStdioMcpLoop } from './stdioLoop';
 
 interface CliOptions {
@@ -25,12 +27,18 @@ interface CliOptions {
 }
 
 function parseCliArgs(argv: string[]): CliOptions {
-  const envWs = process.env['ARCH_WORKBENCH_WORKSPACE']?.trim();
-  let workspaceDir: string | null = envWs !== undefined && envWs !== '' ? envWs : null;
+  const envWs =
+    process.env['ARCHWEFT_WORKSPACE']?.trim() ||
+    process.env['ARCH_WORKBENCH_WORKSPACE']?.trim();
+  let workspaceDir: string | null =
+    envWs !== undefined && envWs !== '' ? expandTildePath(envWs) : null;
   let hubMode = false;
   let httpMode = false;
   let httpPort: number | undefined;
-  let httpToken: string | undefined = process.env['ARCH_MCP_HTTP_TOKEN']?.trim() || undefined;
+  let httpToken: string | undefined =
+    process.env['ARCHWEFT_MCP_HTTP_TOKEN']?.trim() ||
+    process.env['ARCH_MCP_HTTP_TOKEN']?.trim() ||
+    undefined;
   let policyPath: string | undefined;
   let readOnly = false;
   let showHelp = false;
@@ -50,10 +58,10 @@ function parseCliArgs(argv: string[]): CliOptions {
     } else if (arg === '--http') {
       httpMode = true;
     } else if ((arg === '--workspace' || arg === '-w') && argv[i + 1] !== undefined) {
-      workspaceDir = argv[i + 1] ?? workspaceDir;
+      workspaceDir = expandTildePath(argv[i + 1] ?? '') || workspaceDir;
       i += 1;
     } else if (arg.startsWith('--workspace=')) {
-      workspaceDir = arg.slice('--workspace='.length);
+      workspaceDir = expandTildePath(arg.slice('--workspace='.length));
     } else if (arg === '--port' && argv[i + 1] !== undefined) {
       const parsed = Number.parseInt(argv[i + 1] ?? '', 10);
       if (Number.isFinite(parsed) && parsed >= 1024 && parsed <= 65535) {
@@ -71,10 +79,10 @@ function parseCliArgs(argv: string[]): CliOptions {
     } else if (arg.startsWith('--token=')) {
       httpToken = arg.slice('--token='.length);
     } else if (arg === '--policy' && argv[i + 1] !== undefined) {
-      policyPath = argv[i + 1] ?? policyPath;
+      policyPath = expandTildePath(argv[i + 1] ?? '') || policyPath;
       i += 1;
     } else if (arg.startsWith('--policy=')) {
-      policyPath = arg.slice('--policy='.length);
+      policyPath = expandTildePath(arg.slice('--policy='.length));
     }
   }
 
@@ -102,7 +110,7 @@ function printHelp(): void {
       '',
       'Options:',
       '  -w, --workspace <dir>  Repository root containing .arch/ (or .arch/ dir itself).',
-      '  --hub                  Multi-project Hub mode driven by ~/.arch-workbench/mcp-policy.json.',
+      '  --hub                  Multi-project Hub mode driven by ~/.archweft/mcp-policy.json.',
       '  --http                 Start local Streamable HTTP MCP server on 127.0.0.1.',
       '  --port <port>          HTTP port (default: policy.http.port or 38410).',
       '  --token <token>        Optional Bearer auth token override for HTTP mode.',
@@ -132,16 +140,26 @@ async function main(): Promise<void> {
     getMaxEntries: () => policyProvider().runtime.auditMaxEntries,
   });
 
-  // 确定工作区绑定：显式 --workspace 直接绑定；未指定且非 --hub 时优先探测 cwd，探测不到则自动回退到多项目 Hub 模式
+  // 确定工作区绑定：显式 --workspace 直接绑定；若目录存在但尚未初始化 .arch/ 则进入冷启动待初始化态（允许直接调用 arch_init）；
+  // 未指定且非 --hub 时优先探测 cwd，探测不到则自动回退到多项目 Hub 模式
   let boundWorkspaceDir: string | undefined;
+  let pendingWorkspaceDir: string | undefined;
   if (opts.workspaceDir !== null && opts.workspaceDir.trim() !== '') {
+    const absWorkspace = path.resolve(opts.workspaceDir);
     try {
-      const resolved = resolveArchWorkspace(opts.workspaceDir);
+      const resolved = resolveArchWorkspace(absWorkspace);
       boundWorkspaceDir = resolved.repoRoot;
     } catch (err) {
-      const msg = err instanceof Error ? err.message : String(err);
-      process.stderr.write(`[${MCP_SERVER_NAME}] 启动失败: ${msg}\n`);
-      process.exit(1);
+      if (fs.existsSync(absWorkspace) && fs.statSync(absWorkspace).isDirectory()) {
+        pendingWorkspaceDir = absWorkspace;
+        process.stderr.write(
+          `[${MCP_SERVER_NAME}] Workspace "${absWorkspace}" does not contain .arch/ yet; starting in cold-start mode (call arch_init to initialize).\n`,
+        );
+      } else {
+        const msg = err instanceof Error ? err.message : String(err);
+        process.stderr.write(`[${MCP_SERVER_NAME}] 启动失败: ${msg}\n`);
+        process.exit(1);
+      }
     }
   } else if (!opts.hubMode && !opts.httpMode) {
     try {
@@ -155,6 +173,7 @@ async function main(): Promise<void> {
 
   const host = new MultiProjectMcpWorkspaceHost({
     ...(boundWorkspaceDir !== undefined ? { defaultWorkspaceDir: boundWorkspaceDir } : {}),
+    ...(pendingWorkspaceDir !== undefined ? { pendingWorkspaceDir } : {}),
     policyProvider,
     readOnlyCeiling: opts.readOnly,
   });

@@ -980,7 +980,19 @@ export function scanAssetsToStaging(
     });
   }
 
-  // 3. OpenAPI / Protobuf 契约扫描 -> 匹配服务实体并生成候选 Endpoint 成员
+  // 3. OpenAPI / Protobuf 契约扫描 -> 匹配正式实体及本轮刚发现的 Compose/K8s 候选服务实体，单轮即可产出 Endpoint 候选
+  const knownServiceEntities: Record<string, Entity> = { ...workspace.model.entities };
+  for (const cand of candidateMap.values()) {
+    if (
+      cand.itemKind === 'entity' &&
+      cand.entity !== undefined &&
+      (cand.entity.kind === 'service' || cand.entity.kind === 'gateway') &&
+      knownServiceEntities[cand.entity.id] === undefined
+    ) {
+      knownServiceEntities[cand.entity.id] = cand.entity;
+    }
+  }
+
   for (const asset of assets.filter((a) => a.kind === 'openapi' || a.kind === 'protobuf')) {
     let apiFormat: 'openapi' | 'protobuf';
     let endpoints: ReturnType<typeof parseProtobufEndpoints>;
@@ -1001,25 +1013,33 @@ export function scanAssetsToStaging(
     const baseName = (asset.filePath.split('/').pop() ?? '').replace(/\.(proto|ya?ml|json)$/i, '');
     const matchServiceEntityByHint = (hint: string): Entity | undefined => {
       const direct =
-        findEntityByNameOrMeta(hint, 'service', workspace.model.entities) ??
-        findEntityByNameOrMeta(hint, 'gateway', workspace.model.entities);
+        findEntityByNameOrMeta(hint, 'service', knownServiceEntities) ??
+        findEntityByNameOrMeta(hint, 'gateway', knownServiceEntities);
       if (direct !== undefined) return direct;
       const compactHint = hint.toLowerCase().replace(/[^a-z0-9]/g, '');
       const strippedHint = compactHint.replace(/service$/, '');
-      for (const ent of Object.values(workspace.model.entities)) {
+      for (const ent of Object.values(knownServiceEntities)) {
         if (ent.kind !== 'service' && ent.kind !== 'gateway') continue;
         const compactId = ent.id.replace(/^(svc_|gw_)/, '').replace(/[^a-z0-9]/g, '');
+        const strippedId = compactId.replace(/service$/, '');
         const compactName = ent.name.toLowerCase().replace(/[^a-z0-9]/g, '');
+        const strippedName = compactName.replace(/service$/, '');
         const compactK8s = (ent.meta?.['k8sName'] ?? '').toLowerCase().replace(/[^a-z0-9]/g, '');
+        const compactCompose = (ent.meta?.['composeService'] ?? '').toLowerCase().replace(/[^a-z0-9]/g, '');
         if (
           compactId === compactHint ||
           compactName === compactHint ||
           compactK8s === compactHint ||
+          compactCompose === compactHint ||
           (strippedHint.length >= 2 &&
             (compactId === strippedHint ||
+              strippedId === strippedHint ||
               compactId === `${strippedHint}service` ||
+              strippedName === strippedHint ||
               compactK8s === strippedHint ||
-              compactK8s === `${strippedHint}service`))
+              compactK8s === `${strippedHint}service` ||
+              compactCompose === strippedHint ||
+              compactCompose === `${strippedHint}service`))
         ) {
           return ent;
         }
@@ -1028,15 +1048,15 @@ export function scanAssetsToStaging(
     };
 
     const fileFallbackTarget =
-      (asset.targetEntityId !== undefined ? workspace.model.entities[asset.targetEntityId] : undefined) ??
+      (asset.targetEntityId !== undefined ? knownServiceEntities[asset.targetEntityId] : undefined) ??
       matchServiceEntityByHint(baseName) ??
-      Object.values(workspace.model.entities).find((e) => e.kind === 'service' || e.kind === 'gateway');
+      Object.values(knownServiceEntities).find((e) => e.kind === 'service' || e.kind === 'gateway');
 
     for (const ep of endpoints) {
       let targetEnt: Entity | undefined;
       let matchedByServiceBlock = false;
       if (asset.targetEntityId !== undefined) {
-        targetEnt = workspace.model.entities[asset.targetEntityId];
+        targetEnt = knownServiceEntities[asset.targetEntityId];
       } else if (apiFormat === 'protobuf' && ep.serviceName !== undefined) {
         // 单 .proto 包含多 service 块（如 demo.proto 内含 CartService/PaymentService/Health）：
         // 按每个 service 块名精确路由到对应实体，未命中任何实体（如 grpc.health.v1.Health）直接跳过避免误挂

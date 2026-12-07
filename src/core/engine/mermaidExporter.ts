@@ -232,7 +232,17 @@ export function generateSequenceMermaid(
       const fromId = safeMermaidId(m.fromEntityId);
       const toId = safeMermaidId(m.toEntityId);
       const arrow = m.isAsync ? '-->>' : '->>';
-      const labelCore = m.memberName !== undefined ? `${m.label} · ${m.memberName}` : m.label;
+      const normLabel = m.label.trim();
+      const normMember = m.memberName?.trim();
+      const labelCore =
+        normLabel === ''
+          ? (normMember ?? '')
+          : normMember !== undefined &&
+              normMember !== '' &&
+              normMember.toLowerCase() !== normLabel.toLowerCase() &&
+              !normLabel.toLowerCase().includes(normMember.toLowerCase())
+            ? `${normLabel} · ${normMember}`
+            : normLabel;
       const fullLabel = `${labelCore} [${m.protocol}]`;
       lines.push(`${innerIndent}${fromId}${arrow}${toId}: ${escapeMermaidSequenceText(fullLabel)}`);
 

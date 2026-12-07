@@ -505,7 +505,12 @@ export class TauriNativeFsTransport implements NativeFsTransport {
 
   public async writeRepoAiFile(params: {
     repoRoot: string;
-    relativePath: 'CLAUDE.md' | 'AGENTS.md' | '.cursor/rules/arch-workbench.mdc' | '.archignore';
+    relativePath:
+      | 'CLAUDE.md'
+      | 'AGENTS.md'
+      | '.cursor/rules/archweft.mdc'
+      | '.cursor/rules/arch-workbench.mdc'
+      | '.archignore';
     content: string;
     appendIfExists: boolean;
   }): Promise<string> {

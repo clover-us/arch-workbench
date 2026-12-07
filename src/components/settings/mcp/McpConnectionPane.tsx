@@ -1,4 +1,4 @@
-import { useMemo, useState } from 'react';
+import { useEffect, useMemo, useRef, useState } from 'react';
 import {
   Activity,
   AlertCircle,
@@ -73,12 +73,20 @@ export function McpConnectionPane({
   const [transportTab, setTransportTab] = useState<'stdio' | 'http'>('stdio');
   const [installSource, setInstallSource] = useState<McpInstallSource>('bundled');
   const [customInstallDir, setCustomInstallDir] = useState<string>(
-    envStatus?.installDir ?? '~/.arch-workbench/mcp',
+    envStatus?.installDir ?? envStatus?.defaultInstallDir ?? '',
   );
+  const userEditedInstallDirRef = useRef(false);
   const [githubTag, setGithubTag] = useState('');
   const [githubSha256, setGithubSha256] = useState('');
-  const [npmPackage, setNpmPackage] = useState('arch-workbench-mcp@latest');
+  const [npmPackage, setNpmPackage] = useState('archweft-mcp@latest');
   const [npmRegistry, setNpmRegistry] = useState('');
+
+  useEffect(() => {
+    const resolved = envStatus?.installDir ?? envStatus?.defaultInstallDir;
+    if (resolved !== undefined && resolved.trim() !== '' && !userEditedInstallDirRef.current) {
+      setCustomInstallDir(resolved);
+    }
+  }, [envStatus?.defaultInstallDir, envStatus?.installDir]);
 
   const [installing, setInstalling] = useState(false);
   const [uninstalling, setUninstalling] = useState(false);
@@ -99,15 +107,17 @@ export function McpConnectionPane({
   const effectiveInstallDir =
     customInstallDir.trim() !== ''
       ? customInstallDir.trim()
-      : (envStatus?.installDir ?? '~/.arch-workbench/mcp');
+      : (envStatus?.installDir ?? envStatus?.defaultInstallDir ?? '<home>/.archweft/mcp');
 
   const activeScriptPath = useMemo(() => {
     const raw =
       envStatus?.scriptPath ??
       envStatus?.bundledScriptPath ??
-      '<path-to-arch-workbench>/mcp/arch-mcp-server.mjs';
+      (envStatus?.defaultInstallDir !== undefined
+        ? `${envStatus.defaultInstallDir}/arch-mcp-server.mjs`
+        : '<path-to-archweft>/mcp/arch-mcp-server.mjs');
     return raw.replace(/\\/g, '/');
-  }, [envStatus?.bundledScriptPath, envStatus?.scriptPath]);
+  }, [envStatus?.bundledScriptPath, envStatus?.defaultInstallDir, envStatus?.scriptPath]);
 
   const installCommandPreview = useMemo(() => {
     if (installSource === 'bundled') {
@@ -121,7 +131,7 @@ export function McpConnectionPane({
           : 'https://github.com/clover-us/arch-workbench/releases/latest/download/arch-mcp-server.mjs';
       return `curl -fsSL "${url}" -o "${effectiveInstallDir}/arch-mcp-server.mjs"`;
     }
-    const pkg = npmPackage.trim() || 'arch-workbench-mcp@latest';
+    const pkg = npmPackage.trim() || 'archweft-mcp@latest';
     const reg = npmRegistry.trim() !== '' ? ` --registry ${npmRegistry.trim()}` : '';
     return `npm install --prefix "${effectiveInstallDir}" ${pkg}${reg}`;
   }, [effectiveInstallDir, githubTag, installSource, npmPackage, npmRegistry]);
@@ -133,7 +143,7 @@ export function McpConnectionPane({
       return JSON.stringify(
         {
           mcpServers: {
-            'arch-workbench': {
+            archweft: {
               url: httpUrl,
               ...(policy.http.authToken.trim() !== ''
                 ? {
@@ -161,7 +171,7 @@ export function McpConnectionPane({
     return JSON.stringify(
       {
         mcpServers: {
-          'arch-workbench': {
+          archweft: {
             command: 'node',
             args,
           },
@@ -195,6 +205,7 @@ export function McpConnectionPane({
     try {
       const picked = await new TauriNativeFsTransport().pickDirectory();
       if (picked !== null && picked.trim() !== '') {
+        userEditedInstallDirRef.current = true;
         setCustomInstallDir(picked);
       }
     } catch {
@@ -399,8 +410,8 @@ export function McpConnectionPane({
       setNotice({
         ok: true,
         text: tr(
-          '已从客户端配置移除 arch-workbench 项',
-          'Removed arch-workbench entry from client config',
+          '已从客户端配置移除 archweft 项',
+          'Removed archweft entry from client config',
         ),
       });
       await onRefreshEnv();
@@ -630,8 +641,11 @@ export function McpConnectionPane({
                 <input
                   type="text"
                   value={customInstallDir}
-                  onChange={(e) => setCustomInstallDir(e.target.value)}
-                  placeholder="~/.arch-workbench/mcp"
+                  onChange={(e) => {
+                    userEditedInstallDirRef.current = true;
+                    setCustomInstallDir(e.target.value);
+                  }}
+                  placeholder={envStatus?.defaultInstallDir ?? '<home>/.archweft/mcp'}
                   className={`min-w-0 flex-1 ${inputClass}`}
                 />
                 {isDesktop && (
@@ -694,7 +708,7 @@ export function McpConnectionPane({
                     type="text"
                     value={npmPackage}
                     onChange={(e) => setNpmPackage(e.target.value)}
-                    placeholder="arch-workbench-mcp@latest"
+                    placeholder="archweft-mcp@latest"
                     className={`w-full ${inputClass}`}
                   />
                 </div>
@@ -1158,7 +1172,7 @@ export function McpConnectionPane({
           <div className="font-semibold">{tr('运行参数', 'Runtime Settings')}</div>
           <div className={`mt-0.5 text-[11px] ${mutedText}`}>
             {tr('修改后即时写入 ', 'Changes are written immediately to ')}
-            <code className="font-mono">~/.arch-workbench/mcp-policy.json</code>
+            <code className="font-mono">{envStatus?.policyPath ?? '~/.archweft/mcp-policy.json'}</code>
             {tr(
               '，运行中的 MCP 进程无需重启自动热重载。',
               ' and hot-reloaded by running MCP processes without restart.',

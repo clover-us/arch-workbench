@@ -5,7 +5,7 @@
 // ============================================================================
 
 export const MCP_PROTOCOL_VERSION = '2024-11-05';
-export const MCP_SERVER_NAME = 'arch-workbench-mcp';
+export const MCP_SERVER_NAME = 'archweft-mcp';
 export const MCP_SERVER_VERSION = '0.20.1';
 
 export type JsonRpcId = string | number | null;
@@ -139,6 +139,21 @@ export interface McpWorkspaceHost {
   resolveProjectHost?(
     projectSelector: string,
   ): Promise<{ project: McpProjectDescriptor; host: McpWorkspaceHost } | null>;
+  /** 可选：初始化新仓库的 `.arch/` 工作区骨架（冷启动支持，无需外部 CLI） */
+  initWorkspace?(options: {
+    directory?: string;
+    name?: string;
+    id?: string;
+    force?: boolean;
+    dryRun?: boolean;
+  }): Promise<{
+    rootDir: string;
+    archDir: string;
+    workspaceId: string;
+    name: string;
+    writtenFiles: string[];
+    dryRun: boolean;
+  }>;
 }
 
 export function isPlainObject(value: unknown): value is Record<string, unknown> {

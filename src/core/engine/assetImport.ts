@@ -894,6 +894,64 @@ export function parseOpenApiEndpoints(rawSpec: string): ParsedEndpointSpec[] {
 }
 
 /**
+ * 判断某个 Protobuf `service` 块名称是否归属于目标语义实体（用于单 `.proto` 含多 `service` 块时精准过滤）。
+ * 例如 `CheckoutService` -> `svc_checkout` / `Checkout` / `checkout` / `checkoutservice`。
+ */
+export function doesProtoServiceMatchEntity(
+  protoServiceName: string,
+  entity: Entity,
+): boolean {
+  const compactProto = protoServiceName.toLowerCase().replace(/[^a-z0-9]/g, '');
+  if (compactProto === '') return false;
+  const strippedProto = compactProto.replace(/service$/, '');
+
+  const candidates = new Set<string>();
+  const addVariants = (raw: string | undefined): void => {
+    if (raw === undefined || raw.trim() === '') return;
+    const compact = raw.toLowerCase().replace(/[^a-z0-9]/g, '');
+    if (compact !== '') {
+      candidates.add(compact);
+      const stripped = compact.replace(/service$/, '');
+      if (stripped.length >= 2) candidates.add(stripped);
+    }
+  };
+
+  addVariants(entity.id.replace(/^(svc_|gw_)/, ''));
+  addVariants(entity.name);
+  addVariants(entity.meta?.['protoService']);
+  addVariants(entity.meta?.['composeService']);
+  addVariants(entity.meta?.['k8sName']);
+
+  if (candidates.has(compactProto)) return true;
+  if (strippedProto.length >= 2 && candidates.has(strippedProto)) return true;
+  if (strippedProto.length >= 2 && candidates.has(`${strippedProto}service`)) return true;
+  return false;
+}
+
+/**
+ * 单 `.proto` 文件包含多个 `service` 块（如 opentelemetry-demo 的 `demo.proto` 含 9 个 service）时，
+ * 仅保留与 `targetEntity` 匹配的 `service` 块下属 RPC，避免把无关服务的 RPC 误报为当前实体的漂移或误导入。
+ * 若 `.proto` 仅含 0 或 1 个 `service` 块，则保持全量兼容返回。
+ */
+export function filterProtobufEndpointsForEntity(
+  endpoints: readonly ParsedEndpointSpec[],
+  targetEntity: Entity,
+): ParsedEndpointSpec[] {
+  const distinctServices = new Set<string>();
+  for (const ep of endpoints) {
+    if (ep.serviceName !== undefined && ep.serviceName.trim() !== '') {
+      distinctServices.add(ep.serviceName.trim());
+    }
+  }
+  if (distinctServices.size <= 1) {
+    return [...endpoints];
+  }
+  return endpoints.filter(
+    (ep) => ep.serviceName !== undefined && doesProtoServiceMatchEntity(ep.serviceName, targetEntity),
+  );
+}
+
+/**
  * 将 OpenAPI 3.x 或 Protobuf 契约增量合并至指定实体的 members（endpoint）列表
  */
 export function importApiContractToEntity(
@@ -909,10 +967,14 @@ export function importApiContractToEntity(
   }
 
   const format = explicitFormat ?? detectApiContractFormat(rawContent);
-  const parsedEndpoints =
+  const rawEndpoints =
     format === 'protobuf'
       ? parseProtobufEndpoints(rawContent)
       : parseOpenApiEndpoints(rawContent);
+  const parsedEndpoints =
+    format === 'protobuf'
+      ? filterProtobufEndpointsForEntity(rawEndpoints, entity)
+      : rawEndpoints;
 
   const existingMembers = entity.members ?? [];
   const usedMemberIds = new Set<string>(existingMembers.map((m) => m.id));
@@ -1114,10 +1176,14 @@ export function detectArchitectureDrift(
     if (targetEntity !== undefined) {
       const format =
         input.apiContract.format ?? detectApiContractFormat(input.apiContract.content);
-      const specEndpoints =
+      const rawSpecEndpoints =
         format === 'protobuf'
           ? parseProtobufEndpoints(input.apiContract.content)
           : parseOpenApiEndpoints(input.apiContract.content);
+      const specEndpoints =
+        format === 'protobuf'
+          ? filterProtobufEndpointsForEntity(rawSpecEndpoints, targetEntity)
+          : rawSpecEndpoints;
 
       const modelEndpointByName = new Map<string, EntityMember>();
       for (const m of targetEntity.members ?? []) {

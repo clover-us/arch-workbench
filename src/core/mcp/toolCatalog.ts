@@ -106,6 +106,13 @@ export const MCP_TOOLSETS: readonly McpToolsetMeta[] = [
     risks: ['read'],
   },
   {
+    id: 'ts_workspace_init',
+    categoryId: 'workspace',
+    label: '工作区冷启动初始化',
+    description: '在指定代码仓库根目录初始化标准 .arch/ 架构工作区骨架（零外部 CLI 依赖）。',
+    risks: ['write'],
+  },
+  {
     id: 'ts_entity_search',
     categoryId: 'discovery',
     label: '实体与上下文检索',
@@ -208,6 +215,17 @@ export const MCP_TOOLS_META: readonly McpToolMeta[] = [
     description: '列举当前对 MCP 可见的本地架构工作区、路径与有效权限级别',
     risk: 'read',
     storageScope: 'none',
+    globalScope: true,
+  },
+  {
+    name: 'arch_init',
+    toolsetId: 'ts_workspace_init',
+    categoryId: 'workspace',
+    label: '初始化新工作区',
+    description: '在目标代码仓库初始化标准 .arch/ 骨架，支持冷启动后直接扫描与建模',
+    risk: 'write',
+    storageScope: 'mixed',
+    supportsDryRun: true,
     globalScope: true,
   },
   {
