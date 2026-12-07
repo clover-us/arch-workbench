@@ -210,7 +210,7 @@ export function buildToolDefinitions(readOnly: boolean): McpToolDefinition[] {
     {
       name: 'arch_validate_and_drift',
       description:
-        'Run contract Lint validation (Hard Errors / Soft Warnings), optional Architecture Drift Detection against Docker Compose and/or OpenAPI/Protobuf specs, and Architecture Completeness Hints (advisory checks for missing L2/L3/sequence views, L1 density, and uncovered endpoints).',
+        'Run contract Lint validation (Hard Errors / Soft Warnings), raw YAML text health checks (UTF-8 BOM, U+FFFD replacement chars, NUL bytes, double-encoding mojibake, overly long lines), optional Architecture Drift Detection against Docker Compose and/or OpenAPI/Protobuf specs, and Architecture Completeness Hints.',
       inputSchema: {
         type: 'object',
         properties: {
@@ -245,6 +245,10 @@ export function buildToolDefinitions(readOnly: boolean): McpToolDefinition[] {
             description:
               'Optional target modeling depth for completeness hints: compact | standard | detailed (defaults to MCP runtime defaultModelingDepth).',
           },
+          maxLineLength: {
+            type: 'number',
+            description: 'Optional max recommended line length for YAML text health checks (default: 500).',
+          },
         },
         additionalProperties: false,
       },
@@ -264,6 +268,14 @@ export function buildToolDefinitions(readOnly: boolean): McpToolDefinition[] {
             type: 'string',
             enum: ['macro', 'standard', 'detail'],
             description: 'Optional target LOD level (defaults to standard for architecture, detail for ER).',
+          },
+          maxSeqLifelines: {
+            type: 'number',
+            description: 'Optional recommended sequence lifeline threshold (default: workspace preference or 8).',
+          },
+          maxSeqWidth: {
+            type: 'number',
+            description: 'Optional recommended sequence canvas max width in px (default: workspace preference or 2400).',
           },
         },
         additionalProperties: false,
@@ -301,7 +313,7 @@ export function buildToolDefinitions(readOnly: boolean): McpToolDefinition[] {
     {
       name: 'arch_export_rfc',
       description:
-        'Generate a complete, deterministic Architecture Design Document (RFC) covering L1/L2/L3 architecture views, API endpoints, multi-model data schemas (ER tables, Redis cache keys, MQ event topics, cross-storage lineage), sequence diagrams, and ADRs. Returns Markdown RFC, stats, and generated SVG asset manifest.',
+        'Generate a complete, deterministic Architecture Design Document (RFC) covering L1/L2/L3 architecture views, API endpoints, multi-model data schemas, sequence diagrams, and ADRs. Supports writing the full bundle (ARCHITECTURE.md + all SVG assets) directly to outDir, or returns missingAssets[] with exact arch_export_diagram calls when files are not yet materialized.',
       inputSchema: {
         type: 'object',
         properties: {
@@ -312,8 +324,21 @@ export function buildToolDefinitions(readOnly: boolean): McpToolDefinition[] {
           },
           svgMode: {
             type: 'string',
-            enum: ['files', 'inline_data_uri', 'none'],
-            description: 'How Markdown references SVGs: files (./assets/*.svg, default), inline_data_uri (single-file self-contained), or none.',
+            enum: ['files', 'inline_data_uri', 'mermaid', 'none'],
+            description: 'How Markdown references diagrams: files (./assets/*.svg, default), inline_data_uri, mermaid, or none.',
+          },
+          flowAssetNaming: {
+            type: 'string',
+            enum: ['flow', 'seq_view'],
+            description: 'Flow SVG filename style: flow (flow-<flowId>-<theme>.svg, default) or seq_view (<seqViewId>-<theme>.svg when bound).',
+          },
+          svgDir: {
+            type: 'string',
+            description: 'Relative asset subdirectory inside outDir / Markdown links (default: assets).',
+          },
+          outDir: {
+            type: 'string',
+            description: 'Optional repo-relative directory (outside .arch/.git) to write ARCHITECTURE.md, optional ARCHITECTURE.html, and all referenced SVG assets directly to disk.',
           },
           title: {
             type: 'string',
@@ -323,13 +348,17 @@ export function buildToolDefinitions(readOnly: boolean): McpToolDefinition[] {
             type: 'string',
             description: 'Optional environment overlay ID (from model/overlays/<env>.yaml) to apply before exporting.',
           },
+          includeMarkdown: {
+            type: 'boolean',
+            description: 'Include full Markdown body in the JSON response (defaults to true when outDir is omitted, false when outDir is set).',
+          },
           includeHtml: {
             type: 'boolean',
-            description: 'Include self-contained interactive HTML document in the response (default: false to keep payload concise).',
+            description: 'Include or write self-contained interactive HTML document (default: false).',
           },
           includeSvgAssets: {
             type: 'boolean',
-            description: 'Include full SVG source texts map in the response (default: false; asset paths & counts are always returned).',
+            description: 'Include full SVG source texts map in the JSON response (default: false; prefer outDir for large workspaces).',
           },
         },
         additionalProperties: false,
@@ -413,23 +442,41 @@ export function buildToolDefinitions(readOnly: boolean): McpToolDefinition[] {
     {
       name: 'arch_export_diagram',
       description:
-        'Deterministically export a specific view (architecture, ER, or sequence flow) as Mermaid source code or standalone SVG vector XML directly from SSOT.',
+        'Deterministically export one or more views (architecture, ER, sequence) and/or business flows (flowId / flowIds / all) as Mermaid, SVG, or PNG. Pass outDir to batch-write files directly to disk and receive a compact file manifest (avoiding 200KB+ inline response payloads).',
       inputSchema: {
         type: 'object',
         properties: {
           viewId: {
             type: 'string',
-            description: 'Target View.id to export.',
+            description: 'Optional single View.id to export.',
+          },
+          flowId: {
+            type: 'string',
+            description: 'Optional single Flow.id to export directly as a sequence diagram (flow-<flowId>-<theme>.svg / .mmd).',
+          },
+          viewIds: {
+            type: 'array',
+            items: { type: 'string' },
+            description: 'Optional list of View.ids to batch-export.',
+          },
+          flowIds: {
+            type: 'array',
+            items: { type: 'string' },
+            description: 'Optional list of Flow.ids to batch-export.',
+          },
+          all: {
+            type: 'boolean',
+            description: 'If true, batch-export every view and flow in the workspace.',
           },
           format: {
             type: 'string',
-            enum: ['mermaid', 'svg'],
-            description: 'Output format: mermaid (default) or svg.',
+            enum: ['mermaid', 'svg', 'png'],
+            description: 'Output format: mermaid (default), svg, or png (requires host PNG rasterizer).',
           },
           theme: {
             type: 'string',
             enum: ['light', 'dark'],
-            description: 'SVG theme when format="svg" (default: light).',
+            description: 'Diagram theme when format is svg or png (default: light).',
           },
           direction: {
             type: 'string',
@@ -440,8 +487,15 @@ export function buildToolDefinitions(readOnly: boolean): McpToolDefinition[] {
             type: 'string',
             description: 'Optional environment overlay ID to apply before exporting.',
           },
+          outDir: {
+            type: 'string',
+            description: 'Optional repo-relative directory (outside .arch/.git) to write exported diagram files directly to disk and return a compact file manifest.',
+          },
+          includeContent: {
+            type: 'boolean',
+            description: 'Whether to include raw diagram text in the JSON response (defaults to false when outDir is set, true otherwise).',
+          },
         },
-        required: ['viewId'],
         additionalProperties: false,
       },
     },
@@ -536,7 +590,7 @@ export function buildToolDefinitions(readOnly: boolean): McpToolDefinition[] {
           spec: {
             type: 'object',
             description:
-              'Optional kind-specific spec object (merged into existing spec; pass "" for string fields to clear; unknown keys or invalid enums return an error). Allowed keys & enums by kind: ' +
+              'Optional kind-specific spec object (merged by default unless replace: true; pass null or "" for fields to clear, or use specRemovals; unknown keys or invalid enums return an error). Allowed keys & enums by kind: ' +
               'domain: { boundaryType?: business_domain|vpc|k8s_namespace, owner?, securityZone?: public|dmz|internal|restricted }; ' +
               'gateway: { runtime?, authMode?: JWT|mTLS|API_Key|OAuth2|None, rateLimit?, sla? }; ' +
               'service: { runtime?, deployKind?: Stateless|Worker|CronJob|Daemon, tier?: P0|P1|P2, sla?, owner? }; ' +
@@ -548,6 +602,15 @@ export function buildToolDefinitions(readOnly: boolean): McpToolDefinition[] {
               'cache_key: { keyPattern?, dataStructure?: string|hash|zset|list|set|stream|bitmap, ttl?, cachePattern?: cache_aside|write_through|write_behind|distributed_lock|rate_limit, evictionSafe?: boolean }; ' +
               'event_schema: { topicName?, format?: json|protobuf|avro, partitionKey?, idempotencyKey?, dlqTopic?, retention? }; ' +
               'external: { vendor?, degradable?: boolean, rateLimit? }.',
+          },
+          specRemovals: {
+            type: 'array',
+            items: { type: 'string' },
+            description: 'Optional list of spec field names to delete from the entity (e.g. ["sla", "tier"]).',
+          },
+          replace: {
+            type: 'boolean',
+            description: 'PUT semantics: if true, replace the entire entity payload (clearing omitted optional fields, spec, meta, and members) instead of merging with prior values (default: false).',
           },
           meta: {
             type: 'object',
@@ -994,10 +1057,28 @@ export function buildToolDefinitions(readOnly: boolean): McpToolDefinition[] {
             enum: ['LR', 'TB'],
             description: 'Primary flow direction: LR (left-to-right, default) or TB (top-to-bottom).',
           },
+          strategy: {
+            type: 'string',
+            enum: ['auto', 'architectural', 'semantic', 'compact_bfs', 'topo', 'cluster', 'compact'],
+            description:
+              'Optional layout strategy: auto (default), cluster (ER FK/schema clusters or domain blocks), compact (tighter packing + auto-fold sequence views exceeding maxSeqLifelines into REF), architectural, semantic, compact_bfs, or topo.',
+          },
           lod: {
             type: 'string',
             enum: ['macro', 'standard', 'detail'],
             description: 'Card size LOD used for collision avoidance.',
+          },
+          maxSeqLifelines: {
+            type: 'number',
+            description: 'Optional sequence lifeline threshold for lint and REF auto-folding (default: workspace preference or 8).',
+          },
+          maxSeqWidth: {
+            type: 'number',
+            description: 'Optional sequence canvas max width threshold in px (default: workspace preference or 2400).',
+          },
+          autoFoldLifelines: {
+            type: 'boolean',
+            description: 'For kind="flow" sequence views exceeding maxSeqLifelines, automatically fold tail participants into a REF lifeline group (default: true for strategy="compact"|"cluster").',
           },
           populateMissing: {
             type: 'boolean',

@@ -16,6 +16,7 @@ import type {
   NodeProjection,
   Rect,
   SemanticModel,
+  SequenceFoldedLifelineGroup,
   ViewDisplayMode,
   ViewDocument,
   ViewModeLayoutSnapshot,
@@ -36,12 +37,19 @@ import { resolveEntityDomain } from './viewSyncTree';
 
 export type LayoutDirection = 'LR' | 'TB';
 export type SmartLayoutDirection = LayoutDirection | 'auto';
-export type LayoutStrategy = 'auto' | 'architectural' | 'semantic' | 'compact_bfs' | 'topo';
+export type LayoutStrategy =
+  | 'auto'
+  | 'architectural'
+  | 'semantic'
+  | 'compact_bfs'
+  | 'topo'
+  | 'cluster'
+  | 'compact';
 
 export interface AutoLayoutOptions {
   /** 主流向：LR（左→右，默认架构图）或 TB（上→下） */
   direction?: LayoutDirection;
-  /** 分层策略：默认 auto（自动在语义分层 / 紧致 BFS / 拓扑分层间择优） */
+  /** 分层策略：默认 auto（自动择优）；支持 cluster（ER/域按簇分块排版）与 compact（紧致排版 + 时序超阈值自动 REF 折叠） */
   strategy?: LayoutStrategy;
   /** 排版目标 LOD（用于按真实卡片宽高计算防碰撞间距，默认 standard） */
   lod?: LodLevel;
@@ -60,6 +68,10 @@ export interface AutoLayoutOptions {
   keepPinned?: boolean;
   /** 若为 true（默认），重排后清空已失效的手工边拐点 waypoints 以便 A* 重新避障 */
   resetWaypoints?: boolean;
+  /** 时序视图最大推荐生命线数（默认 8；超出且启用 compact/cluster 或 autoFoldLifelines 时自动折叠为 REF 生命线） */
+  maxSeqLifelines?: number;
+  /** 时序视图超出 maxSeqLifelines 时是否自动折叠尾部参与者为 REF 生命线（strategy 为 compact/cluster 时默认 true） */
+  autoFoldLifelines?: boolean;
 }
 
 export interface AutoLayoutResult {
@@ -69,9 +81,11 @@ export interface AutoLayoutResult {
   layerCount: number;
   direction: LayoutDirection;
   lod: LodLevel;
+  clusterCount?: number;
+  foldedLifelineGroups?: SequenceFoldedLifelineGroup[];
 }
 
-type ConcreteStrategy = 'architectural' | 'semantic' | 'compact_bfs' | 'topo';
+type ConcreteStrategy = 'architectural' | 'semantic' | 'compact_bfs' | 'topo' | 'cluster' | 'compact';
 
 interface LayoutGraph {
   targetIds: string[];
@@ -1074,6 +1088,304 @@ function orderNodesWithinLayers(
 /**
  * 执行单一明确策略的完整分层落位与 VisualGroup 贴合计算
  */
+function runClusterAutoLayout(
+  model: SemanticModel,
+  view: ViewDocument,
+  direction: LayoutDirection,
+  options: AutoLayoutOptions,
+): AutoLayoutResult {
+  const lod: LodLevel = options.lod ?? resolveViewLayoutLod(view);
+  const gridSize = Math.max(1, options.gridSize ?? 20);
+  const originX = options.originX ?? 80;
+  const originY = options.originY ?? 80;
+  const populateMissing = options.populateMissing === true;
+  const keepPinned = options.keepPinned === true;
+  const resetWaypoints = options.resetWaypoints !== false;
+  const innerGapX = Math.max(36, options.nodeGap ?? (view.kind === 'er' ? 56 : 64));
+  const innerGapY = Math.max(36, options.nodeGap ?? (view.kind === 'er' ? 52 : 60));
+  const clusterGap = Math.max(88, options.layerGap ?? 112);
+
+  const nextNodes: Record<string, NodeProjection> = {};
+  for (const [nid, proj] of Object.entries(view.nodes)) {
+    nextNodes[nid] = { ...proj };
+  }
+
+  let addedCount = 0;
+  if (populateMissing) {
+    for (const ent of Object.values(model.entities).sort((a, b) => compareAscii(a.id, b.id))) {
+      if (nextNodes[ent.id] !== undefined) continue;
+      if (isEntityEligibleForView(model, view, ent)) {
+        nextNodes[ent.id] = { x: originX, y: originY };
+        addedCount += 1;
+      }
+    }
+  }
+
+  const allNodeIds = Object.keys(nextNodes)
+    .filter((id) => model.entities[id] !== undefined)
+    .sort(compareAscii);
+  const pinnedIds = new Set<string>(
+    keepPinned ? allNodeIds.filter((id) => nextNodes[id]?.pinned === true) : [],
+  );
+  const movableIds = allNodeIds.filter((id) => !pinnedIds.has(id));
+  if (movableIds.length === 0) {
+    return { view: { ...view, nodes: nextNodes }, movedCount: 0, addedCount, layerCount: 0, direction, lod, clusterCount: 0 };
+  }
+
+  const relatedMemberIds = collectViewRelatedMemberIds(model, { ...view, nodes: nextNodes });
+  const sizeById = new Map<string, { width: number; height: number }>();
+  for (const id of allNodeIds) {
+    const ent = model.entities[id]!;
+    const proj = nextNodes[id];
+    const effLod = resolveEffectiveLod(lod, proj?.lodOverride);
+    const bounds = measureCardBounds(
+      ent,
+      0,
+      0,
+      effLod,
+      proj?.collapsed === true,
+      view.kind === 'er' && relatedMemberIds.size > 0 ? relatedMemberIds : undefined,
+    );
+    sizeById.set(id, {
+      width: proj?.width ?? bounds.width,
+      height: proj?.height ?? bounds.height,
+    });
+  }
+
+  // 构建无向邻接表，先按真实关系连通分量分簇（ER 按外键/血缘关联聚簇，架构按调用聚簇）
+  const movableSet = new Set(movableIds);
+  const adj = new Map<string, Set<string>>();
+  const degree = new Map<string, number>();
+  for (const id of movableIds) {
+    adj.set(id, new Set());
+    degree.set(id, 0);
+  }
+  for (const rel of Object.values(model.relations)) {
+    const s = rel.source.entityId;
+    const t = rel.target.entityId;
+    if (s === t || !movableSet.has(s) || !movableSet.has(t)) continue;
+    adj.get(s)!.add(t);
+    adj.get(t)!.add(s);
+    degree.set(s, (degree.get(s) ?? 0) + 1);
+    degree.set(t, (degree.get(t) ?? 0) + 1);
+  }
+
+  const visited = new Set<string>();
+  const rawComponents: string[][] = [];
+  for (const id of movableIds) {
+    if (visited.has(id)) continue;
+    const comp: string[] = [];
+    const queue = [id];
+    visited.add(id);
+    while (queue.length > 0) {
+      const cur = queue.shift()!;
+      comp.push(cur);
+      const neighbors = Array.from(adj.get(cur) ?? []).sort(compareAscii);
+      for (const nxt of neighbors) {
+        if (!visited.has(nxt)) {
+          visited.add(nxt);
+          queue.push(nxt);
+        }
+      }
+    }
+    rawComponents.push(comp);
+  }
+
+  // 将孤立单节点按所属父容器（数据库/业务域）或 schemaName 聚成同类簇，避免孤表四散
+  const multiClusters: string[][] = [];
+  const isolatedBuckets = new Map<string, string[]>();
+  for (const comp of rawComponents) {
+    if (comp.length >= 2) {
+      multiClusters.push(comp);
+    } else {
+      const onlyId = comp[0]!;
+      const ent = model.entities[onlyId];
+      const schemaBucket =
+        ent?.kind === 'table' && ent.spec?.schemaName !== undefined
+          ? `schema:${ent.spec.schemaName}`
+          : undefined;
+      const key =
+        ent?.parentId !== undefined
+          ? `parent:${ent.parentId}`
+          : schemaBucket ?? `kind:${ent?.kind ?? 'misc'}`;
+      const bucket = isolatedBuckets.get(key) ?? [];
+      bucket.push(onlyId);
+      isolatedBuckets.set(key, bucket);
+    }
+  }
+  const clusters: string[][] = [
+    ...multiClusters.sort((a, b) => b.length - a.length || compareAscii(a[0]!, b[0]!)),
+    ...Array.from(isolatedBuckets.entries())
+      .sort(([a], [b]) => compareAscii(a, b))
+      .map(([, ids]) => ids.sort(compareAscii)),
+  ];
+
+  // 为每个簇内部生成紧凑无重叠局部坐标（按枢纽度降序 + BFS 邻近排序）
+  interface LaidOutCluster {
+    width: number;
+    height: number;
+    positions: Array<{ id: string; relX: number; relY: number; width: number; height: number }>;
+  }
+  const laidOutClusters: LaidOutCluster[] = [];
+
+  for (const cluster of clusters) {
+    // 按度数最高节点起 BFS 排序，使强关联实体在簇内紧邻
+    const seed = [...cluster].sort(
+      (a, b) => (degree.get(b) ?? 0) - (degree.get(a) ?? 0) || compareAscii(a, b),
+    )[0]!;
+    const ordered: string[] = [];
+    const seen = new Set<string>([seed]);
+    const q = [seed];
+    while (q.length > 0) {
+      const cur = q.shift()!;
+      ordered.push(cur);
+      const nexts = Array.from(adj.get(cur) ?? [])
+        .filter((n) => !seen.has(n))
+        .sort((a, b) => (degree.get(b) ?? 0) - (degree.get(a) ?? 0) || compareAscii(a, b));
+      for (const n of nexts) {
+        seen.add(n);
+        q.push(n);
+      }
+    }
+    for (const id of cluster.sort(compareAscii)) {
+      if (!seen.has(id)) ordered.push(id);
+    }
+
+    const cols =
+      direction === 'TB'
+        ? Math.max(1, Math.min(4, Math.ceil(Math.sqrt(ordered.length))))
+        : Math.max(1, Math.min(3, Math.ceil(Math.sqrt(ordered.length * 1.25))));
+    const rows = Math.ceil(ordered.length / cols);
+    const colWidths = new Array<number>(cols).fill(0);
+    const rowHeights = new Array<number>(rows).fill(0);
+
+    ordered.forEach((id, idx) => {
+      const r = Math.floor(idx / cols);
+      const c = idx % cols;
+      const sz = sizeById.get(id)!;
+      colWidths[c] = Math.max(colWidths[c]!, sz.width);
+      rowHeights[r] = Math.max(rowHeights[r]!, sz.height);
+    });
+
+    const colOffsets = new Array<number>(cols).fill(0);
+    for (let c = 1; c < cols; c += 1) {
+      colOffsets[c] = colOffsets[c - 1]! + colWidths[c - 1]! + innerGapX;
+    }
+    const rowOffsets = new Array<number>(rows).fill(0);
+    for (let r = 1; r < rows; r += 1) {
+      rowOffsets[r] = rowOffsets[r - 1]! + rowHeights[r - 1]! + innerGapY;
+    }
+
+    const positions: LaidOutCluster['positions'] = [];
+    let maxW = 0;
+    let maxH = 0;
+    ordered.forEach((id, idx) => {
+      const r = Math.floor(idx / cols);
+      const c = idx % cols;
+      const sz = sizeById.get(id)!;
+      const relX = colOffsets[c]!;
+      const relY = rowOffsets[r]!;
+      positions.push({ id, relX, relY, width: sz.width, height: sz.height });
+      maxW = Math.max(maxW, relX + sz.width);
+      maxH = Math.max(maxH, relY + sz.height);
+    });
+    laidOutClusters.push({ width: maxW, height: maxH, positions });
+  }
+
+  // 将所有簇块按目标宽屏比例（~1.5）执行 2D 行货架打包，确保整图紧凑且簇界清晰
+  const totalArea = laidOutClusters.reduce(
+    (sum, c) => sum + (c.width + clusterGap) * (c.height + clusterGap),
+    0,
+  );
+  const maxSingleClusterW = Math.max(...laidOutClusters.map((c) => c.width), 320);
+  const targetRowWidth = Math.max(maxSingleClusterW, Math.round(Math.sqrt(totalArea * 1.45)));
+
+  const occupiedRects: Rect[] = [];
+  for (const pid of pinnedIds) {
+    const p = nextNodes[pid]!;
+    const sz = sizeById.get(pid)!;
+    occupiedRects.push({ x: p.x, y: p.y, width: sz.width, height: sz.height });
+  }
+
+  let cursorX = originX;
+  let cursorY = originY;
+  let shelfHeight = 0;
+  let movedCount = 0;
+
+  for (const cl of laidOutClusters) {
+    if (cursorX > originX && cursorX + cl.width > originX + targetRowWidth) {
+      cursorX = originX;
+      cursorY += shelfHeight + clusterGap;
+      shelfHeight = 0;
+    }
+    for (const item of cl.positions) {
+      let x = snapToGrid(cursorX + item.relX, gridSize);
+      let y = snapToGrid(cursorY + item.relY, gridSize);
+      if (occupiedRects.length > 0) {
+        const slot = findNonOverlappingNodePosition({
+          preferredX: x,
+          preferredY: y,
+          width: item.width,
+          height: item.height,
+          existingRects: occupiedRects,
+          gapX: 24,
+          gapY: 24,
+          gridSize,
+        });
+        x = slot.x;
+        y = slot.y;
+      }
+      occupiedRects.push({ x, y, width: item.width, height: item.height });
+      const prev = view.nodes[item.id];
+      if (prev === undefined || prev.x !== x || prev.y !== y) {
+        movedCount += 1;
+      }
+      nextNodes[item.id] = { ...nextNodes[item.id]!, x, y };
+    }
+    cursorX += cl.width + clusterGap;
+    shelfHeight = Math.max(shelfHeight, cl.height);
+  }
+
+  let nextEdges = view.edges;
+  if (resetWaypoints && view.edges !== undefined) {
+    const cleaned: Record<string, EdgeProjection> = {};
+    for (const [eid, ep] of Object.entries(view.edges)) {
+      const rest: EdgeProjection = { ...ep };
+      delete rest.waypoints;
+      if (Object.keys(rest).length > 0) cleaned[eid] = rest;
+    }
+    nextEdges = Object.keys(cleaned).length > 0 ? cleaned : undefined;
+  }
+
+  const nextView: ViewDocument = {
+    ...view,
+    nodes: nextNodes,
+  };
+  if (nextEdges !== undefined) {
+    nextView.edges = nextEdges;
+  } else {
+    delete nextView.edges;
+  }
+
+  const distinctAxisSlots = new Set<number>();
+  for (const id of movableIds) {
+    const pos = nextNodes[id];
+    if (pos !== undefined) {
+      distinctAxisSlots.add(direction === 'LR' ? pos.x : pos.y);
+    }
+  }
+
+  return {
+    view: nextView,
+    movedCount,
+    addedCount,
+    layerCount: Math.max(distinctAxisSlots.size, laidOutClusters.length),
+    direction,
+    lod,
+    clusterCount: laidOutClusters.length,
+  };
+}
+
 function runConcreteAutoLayout(
   model: SemanticModel,
   view: ViewDocument,
@@ -1081,6 +1393,19 @@ function runConcreteAutoLayout(
   strategy: ConcreteStrategy,
   options: AutoLayoutOptions,
 ): AutoLayoutResult {
+  if (strategy === 'cluster') {
+    return runClusterAutoLayout(model, view, direction, options);
+  }
+  if (strategy === 'compact') {
+    const compactOpts: AutoLayoutOptions = {
+      ...options,
+      layerGap: options.layerGap ?? (direction === 'LR' ? 96 : 80),
+      nodeGap: options.nodeGap ?? 32,
+    };
+    return view.kind === 'er'
+      ? runClusterAutoLayout(model, view, direction, compactOpts)
+      : runConcreteAutoLayout(model, view, direction, 'compact_bfs', compactOpts);
+  }
   const lod: LodLevel = options.lod ?? resolveViewLayoutLod(view);
   const defaultLayerGap =
     lod === 'macro'
@@ -2715,7 +3040,8 @@ function getCandidateStrategiesForView(
     return [strategy];
   }
   if (view.kind === 'er') {
-    return ['compact_bfs', 'topo'];
+    const nodeCount = Object.keys(view.nodes).length;
+    return nodeCount >= 6 ? ['cluster', 'compact_bfs', 'topo'] : ['compact_bfs', 'topo'];
   }
   return ['architectural', 'semantic', 'compact_bfs', 'topo'];
 }
@@ -2989,15 +3315,52 @@ function runSequenceAutoLayout(
     };
   }
 
+  const maxSeqLifelines = Math.max(2, Math.round(options.maxSeqLifelines ?? 8));
+  const shouldAutoFold =
+    options.autoFoldLifelines === true ||
+    options.strategy === 'compact' ||
+    options.strategy === 'cluster';
+
   const beforeLayout = computeSequenceLayout(model, flow, {
     includeDomainLanes: true,
     ...(view.lifelineOrder !== undefined && view.lifelineOrder.length > 0
       ? { participantOrder: view.lifelineOrder }
       : {}),
+    ...(view.foldedLifelineGroups !== undefined && view.foldedLifelineGroups.length > 0
+      ? { foldedLifelineGroups: view.foldedLifelineGroups }
+      : {}),
   });
   const currentOrder = beforeLayout.lifelines.map((lf) => lf.entityId);
   const optimized = optimizeSequenceLifelineOrder(model, flow);
-  const nextOrder = optimized.lifelineOrder;
+  let nextOrder = optimized.lifelineOrder;
+  let nextFoldedGroups: SequenceFoldedLifelineGroup[] | undefined;
+
+  // 若启用 compact / cluster 或 autoFoldLifelines 且生命线数超出阈值，自动将尾部超出参与者收敛为 REF 生命线分组
+  if (shouldAutoFold && nextOrder.length > maxSeqLifelines) {
+    const keepCount = Math.max(1, maxSeqLifelines - 1);
+    const kept = nextOrder.slice(0, keepCount);
+    const tail = nextOrder.slice(keepCount);
+    if (tail.length >= 2) {
+      const tailDomains = new Set<string>();
+      for (const eid of tail) {
+        const dom = resolveEntityDomain(model, eid);
+        if (dom !== null) tailDomains.add(dom.domainName);
+      }
+      const label =
+        tailDomains.size === 1
+          ? Array.from(tailDomains)[0]!
+          : tailDomains.size > 1
+            ? `${Array.from(tailDomains).slice(0, 2).join(' & ')} (${tail.length})`
+            : `Downstream (${tail.length})`;
+      const groupId = `ref_tail_${flow.id}`;
+      nextFoldedGroups = [{ id: groupId, label, entityIds: tail }];
+      nextOrder = [...kept, groupId];
+    }
+  } else if (options.autoFoldLifelines === false) {
+    nextFoldedGroups = undefined;
+  } else if (!shouldAutoFold && view.foldedLifelineGroups !== undefined && view.foldedLifelineGroups.length > 0) {
+    nextFoldedGroups = view.foldedLifelineGroups;
+  }
 
   if (nextOrder.length <= 1) {
     return {
@@ -3011,7 +3374,7 @@ function runSequenceAutoLayout(
   }
 
   let changedSlots = 0;
-  for (let i = 0; i < nextOrder.length; i += 1) {
+  for (let i = 0; i < Math.max(currentOrder.length, nextOrder.length); i += 1) {
     if (currentOrder[i] !== nextOrder[i]) {
       changedSlots += 1;
     }
@@ -3021,8 +3384,10 @@ function runSequenceAutoLayout(
     existingStored !== undefined &&
     (existingStored.length !== nextOrder.length ||
       existingStored.some((id, idx) => id !== nextOrder[idx]));
+  const foldedDiffers =
+    JSON.stringify(view.foldedLifelineGroups ?? []) !== JSON.stringify(nextFoldedGroups ?? []);
 
-  if (changedSlots === 0 && !storedDiffers) {
+  if (changedSlots === 0 && !storedDiffers && !foldedDiffers) {
     return {
       view,
       movedCount: 0,
@@ -3030,6 +3395,7 @@ function runSequenceAutoLayout(
       layerCount: optimized.blockCount,
       direction: 'LR',
       lod,
+      ...(nextFoldedGroups !== undefined ? { foldedLifelineGroups: nextFoldedGroups } : {}),
     };
   }
 
@@ -3037,6 +3403,11 @@ function runSequenceAutoLayout(
     ...view,
     lifelineOrder: nextOrder,
   };
+  if (nextFoldedGroups !== undefined && nextFoldedGroups.length > 0) {
+    nextView.foldedLifelineGroups = nextFoldedGroups;
+  } else {
+    delete nextView.foldedLifelineGroups;
+  }
   return {
     view: nextView,
     movedCount: changedSlots > 0 ? changedSlots : 1,
@@ -3044,6 +3415,7 @@ function runSequenceAutoLayout(
     layerCount: optimized.blockCount,
     direction: 'LR',
     lod,
+    ...(nextFoldedGroups !== undefined ? { foldedLifelineGroups: nextFoldedGroups } : {}),
   };
 }
 

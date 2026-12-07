@@ -343,6 +343,12 @@ export interface ViewModeLayoutSnapshot {
   visualGroups?: VisualGroup[];
 }
 
+export interface SequenceFoldedLifelineGroup {
+  id: string;
+  label: string;
+  entityIds: string[];
+}
+
 export interface ViewDocument {
   schemaVersion: SchemaVersion;
   id: string;
@@ -358,6 +364,8 @@ export interface ViewDocument {
   defaultFlowId?: string;
   /** v0.11 时序视图自定义生命线排列顺序（纯视觉排版，仅落盘于 views/*.view.yaml） */
   lifelineOrder?: string[];
+  /** v0.21 时序视图折叠的参与者分组（纯视觉排版，将超过生命线阈值的下游参与者折叠为 REF 生命线） */
+  foldedLifelineGroups?: SequenceFoldedLifelineGroup[];
   viewport?: ViewportState;
   nodes: Record<string, NodeProjection>;
   edges?: Record<string, EdgeProjection>;
@@ -376,6 +384,10 @@ export interface WorkspaceConfig {
     theme: 'dark' | 'light';
     styleMode: 'engineering' | 'sketch';
     gridSize: number;
+    /** 时序视图推荐生命线上限（默认 8，超出触发 W_CANVAS_SEQ_TOO_WIDE 或 compact 自动折叠） */
+    maxSeqLifelines?: number;
+    /** 时序视图推荐最大宽度像素（默认 2400） */
+    maxSeqWidth?: number;
   };
 }
 
@@ -510,7 +522,12 @@ export type DiagnosticCode =
   | 'W_CANVAS_SEQ_NO_FLOW'
   | 'W_CANVAS_SEQ_FRAGMENTED_DOMAIN_LANE'
   | 'W_CANVAS_SEQ_BACKWARD_FLOW'
-  | 'W_CANVAS_SEQ_TOO_WIDE';
+  | 'W_CANVAS_SEQ_TOO_WIDE'
+  | 'W_TEXT_BOM'
+  | 'W_TEXT_REPLACEMENT_CHAR'
+  | 'W_TEXT_NULL_BYTE'
+  | 'W_TEXT_DOUBLE_ENCODING'
+  | 'W_TEXT_LONG_LINE';
 
 export interface DiagnosticItem {
   code: DiagnosticCode;

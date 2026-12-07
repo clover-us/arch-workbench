@@ -17,6 +17,7 @@ import type {
   RouterOptions,
   SegmentCrossing,
   SemanticModel,
+  SequenceFoldedLifelineGroup,
   WorkspaceState,
 } from '../schema/types';
 import {
@@ -1049,6 +1050,7 @@ export interface SequenceSvgExportOptions {
   includeDomainLanes?: boolean;
   activeEnvOverlayId?: string | null;
   participantOrder?: readonly string[];
+  foldedLifelineGroups?: readonly SequenceFoldedLifelineGroup[];
   expandedSubFlowKeys?: ReadonlySet<string>;
   extraParticipantIds?: readonly string[];
   /** 时序视图显示粒度（macro=脉络精简 / standard=标准交互 / detail=完整契约） */
@@ -1084,6 +1086,9 @@ export function generateSequenceSvg(
   };
   if (options?.participantOrder !== undefined && options.participantOrder.length > 0) {
     seqLayoutOpts.participantOrder = options.participantOrder;
+  }
+  if (options?.foldedLifelineGroups !== undefined && options.foldedLifelineGroups.length > 0) {
+    seqLayoutOpts.foldedLifelineGroups = options.foldedLifelineGroups;
   }
   if (options?.includeDomainLanes !== undefined) {
     seqLayoutOpts.includeDomainLanes = options.includeDomainLanes;
@@ -1463,6 +1468,9 @@ export function generateStandaloneSvg(
       }
       if (view.lifelineOrder !== undefined && view.lifelineOrder.length > 0) {
         seqOpts.participantOrder = view.lifelineOrder;
+      }
+      if (view.foldedLifelineGroups !== undefined && view.foldedLifelineGroups.length > 0) {
+        seqOpts.foldedLifelineGroups = view.foldedLifelineGroups;
       }
       seqOpts.lod = options?.lod ?? resolveViewLayoutLod(view);
       return generateSequenceSvg(workspace, targetFlowId, theme, seqOpts);

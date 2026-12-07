@@ -166,6 +166,16 @@ export interface McpWorkspaceHost {
   ): Promise<void>;
   /** 可选：读取同代码仓库内的工程资产文件（如 docker-compose.yml / schema.sql），严禁越界 */
   readRepoFile?(repoRelativePath: string): Promise<string | null>;
+  /** 可选：将导出产物（如 SVG/Mermaid/RFC 文档）安全原子写入代码仓库内指定相对路径（严禁越出 repoRoot 或覆盖 .git/.arch） */
+  writeRepoFile?(
+    repoRelativePath: string,
+    content: string | Uint8Array,
+  ): Promise<{ relativePath: string; bytes: number }>;
+  /** 可选：将 SVG 光栅化为 PNG 二进制（若运行环境提供光栅器） */
+  rasterizeSvgToPng?(
+    svg: string,
+    options?: { width?: number; height?: number },
+  ): Promise<Uint8Array | null>;
   /** 可选：枚举同代码仓库内的候选工程资产相对路径（用于整仓自动扫描与持续漂移检测） */
   listRepoFiles?(): Promise<string[]>;
   /** 可选：读取指定 Git ref（默认 HEAD）下的 `.arch/` 快照文件映射（用于语义级 Diff） */

@@ -11,6 +11,7 @@ import type {
   EntityKind,
   ProjectionFilterOptions,
   RelationKind,
+  SequenceFoldedLifelineGroup,
   WorkspaceState,
 } from '../schema/types';
 import { applyEnvironmentOverlayToModel } from './overlays';
@@ -153,6 +154,7 @@ export function generateSequenceMermaid(
   flowId: string,
   options?: Pick<MermaidExportOptions, 'activeEnvOverlayId'> & {
     participantOrder?: readonly string[];
+    foldedLifelineGroups?: readonly SequenceFoldedLifelineGroup[];
   },
 ): ExportedMermaidDocument {
   const effectiveModel = applyEnvironmentOverlayToModel(
@@ -167,13 +169,15 @@ export function generateSequenceMermaid(
     };
   }
 
-  const layout = computeSequenceLayout(
-    effectiveModel,
-    flow,
-    options?.participantOrder !== undefined
-      ? { participantOrder: options.participantOrder, includeDomainLanes: false }
-      : { includeDomainLanes: false },
-  );
+  const layout = computeSequenceLayout(effectiveModel, flow, {
+    includeDomainLanes: false,
+    ...(options?.participantOrder !== undefined && options.participantOrder.length > 0
+      ? { participantOrder: options.participantOrder }
+      : {}),
+    ...(options?.foldedLifelineGroups !== undefined && options.foldedLifelineGroups.length > 0
+      ? { foldedLifelineGroups: options.foldedLifelineGroups }
+      : {}),
+  });
 
   const lines: string[] = ['sequenceDiagram', '  autonumber'];
   for (const lf of layout.lifelines) {
@@ -305,6 +309,9 @@ export function generateViewMermaid(
           : {}),
         ...(view.lifelineOrder !== undefined && view.lifelineOrder.length > 0
           ? { participantOrder: view.lifelineOrder }
+          : {}),
+        ...(view.foldedLifelineGroups !== undefined && view.foldedLifelineGroups.length > 0
+          ? { foldedLifelineGroups: view.foldedLifelineGroups }
           : {}),
       });
     }

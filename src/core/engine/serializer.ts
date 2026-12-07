@@ -493,6 +493,15 @@ function normalizeViewDocument(view: ViewDocument): Record<string, unknown> {
   if (view.lifelineOrder !== undefined && view.lifelineOrder.length > 0) {
     out['lifelineOrder'] = [...view.lifelineOrder];
   }
+  if (view.foldedLifelineGroups !== undefined && view.foldedLifelineGroups.length > 0) {
+    out['foldedLifelineGroups'] = view.foldedLifelineGroups
+      .filter((g) => g.id.trim() !== '' && g.entityIds.length > 0)
+      .map((g) => ({
+        id: g.id.trim(),
+        label: g.label.trim() || g.id.trim(),
+        entityIds: [...g.entityIds],
+      }));
+  }
 
   const normalizedNodes: Record<string, Record<string, unknown>> = {};
   for (const nodeId of sortedKeys(view.nodes)) {
@@ -571,11 +580,26 @@ function normalizeWorkspaceConfig(config: WorkspaceConfig): Record<string, unkno
     out['description'] = config.description;
   }
   out['defaultViewId'] = config.defaultViewId;
-  out['preferences'] = {
+  const prefsOut: Record<string, unknown> = {
     theme: config.preferences.theme,
     styleMode: config.preferences.styleMode,
     gridSize: roundInt(config.preferences.gridSize),
   };
+  if (
+    config.preferences.maxSeqLifelines !== undefined &&
+    Number.isFinite(config.preferences.maxSeqLifelines) &&
+    roundInt(config.preferences.maxSeqLifelines) !== 8
+  ) {
+    prefsOut['maxSeqLifelines'] = Math.max(2, roundInt(config.preferences.maxSeqLifelines));
+  }
+  if (
+    config.preferences.maxSeqWidth !== undefined &&
+    Number.isFinite(config.preferences.maxSeqWidth) &&
+    roundInt(config.preferences.maxSeqWidth) !== 2400
+  ) {
+    prefsOut['maxSeqWidth'] = Math.max(600, roundInt(config.preferences.maxSeqWidth));
+  }
+  out['preferences'] = prefsOut;
   return out;
 }
 
@@ -1024,6 +1048,7 @@ const ALLOWED_VIEW_KEYS = new Set([
   'consolidateEdges',
   'defaultFlowId',
   'lifelineOrder',
+  'foldedLifelineGroups',
   'viewport',
   'nodes',
   'edges',
@@ -2124,6 +2149,23 @@ function parseViewDocument(
     view.lifelineOrder = lifelineOrder;
   }
 
+  const rawFoldedGroups = raw['foldedLifelineGroups'];
+  if (Array.isArray(rawFoldedGroups)) {
+    const folded: Array<{ id: string; label: string; entityIds: string[] }> = [];
+    for (const entry of rawFoldedGroups) {
+      if (!isPlainRecord(entry)) continue;
+      const gid = readString(entry, 'id')?.trim();
+      const glabel = readString(entry, 'label')?.trim();
+      const eids = readStringArray(entry, 'entityIds');
+      if (gid !== undefined && gid !== '' && eids !== undefined && eids.length > 0) {
+        folded.push({ id: gid, label: glabel || gid, entityIds: eids });
+      }
+    }
+    if (folded.length > 0) {
+      view.foldedLifelineGroups = folded;
+    }
+  }
+
   if (raw['edges'] !== undefined && !isPlainRecord(raw['edges'])) {
     diagnostics.push({
       code: 'E_EDGES_SHAPE',
@@ -2284,6 +2326,8 @@ export function deserializeWorkspaceWithDiagnostics(
       const themeRaw = readString(rawPrefs, 'theme');
       const styleRaw = readString(rawPrefs, 'styleMode');
       const gridSize = readNumber(rawPrefs, 'gridSize') ?? 20;
+      const maxSeqLifelinesRaw = readNumber(rawPrefs, 'maxSeqLifelines');
+      const maxSeqWidthRaw = readNumber(rawPrefs, 'maxSeqWidth');
 
       const parsedConfig: WorkspaceConfig = {
         schemaVersion: SUPPORTED_SCHEMA_VERSION,
@@ -2294,6 +2338,12 @@ export function deserializeWorkspaceWithDiagnostics(
           theme: themeRaw === 'light' ? 'light' : 'dark',
           styleMode: styleRaw === 'sketch' ? 'sketch' : 'engineering',
           gridSize,
+          ...(maxSeqLifelinesRaw !== undefined && maxSeqLifelinesRaw >= 2
+            ? { maxSeqLifelines: Math.round(maxSeqLifelinesRaw) }
+            : {}),
+          ...(maxSeqWidthRaw !== undefined && maxSeqWidthRaw >= 600
+            ? { maxSeqWidth: Math.round(maxSeqWidthRaw) }
+            : {}),
         },
       };
       const description = readString(loadedConfig, 'description');

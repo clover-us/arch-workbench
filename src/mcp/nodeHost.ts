@@ -642,6 +642,35 @@ export class NodeMcpWorkspaceHost implements McpWorkspaceHost {
     return fs.readFileSync(targetPath, 'utf8');
   }
 
+  public async writeRepoFile(
+    repoRelativePath: string,
+    content: string | Uint8Array,
+  ): Promise<{ relativePath: string; bytes: number }> {
+    const safeRel = normalizeArchRelativePath(repoRelativePath);
+    const lower = safeRel.toLowerCase();
+    if (
+      lower === '.git' ||
+      lower.startsWith('.git/') ||
+      lower === '.arch' ||
+      lower.startsWith('.arch/')
+    ) {
+      throw new Error(
+        `Refusing to write export artifact into protected directory "${safeRel}". Choose a repository path outside .git/ and .arch/.`,
+      );
+    }
+    const targetPath = path.resolve(this.repoRoot, safeRel);
+    assertNoSymlinkEscape(this.repoRoot, targetPath, repoRelativePath);
+    const parentDir = path.dirname(targetPath);
+    fs.mkdirSync(parentDir, { recursive: true });
+    assertNoSymlinkEscape(this.repoRoot, targetPath, repoRelativePath);
+
+    const buf = typeof content === 'string' ? Buffer.from(content, 'utf8') : Buffer.from(content);
+    const tmpPath = `${targetPath}.${process.pid}.${Date.now()}.tmp`;
+    fs.writeFileSync(tmpPath, buf);
+    fs.renameSync(tmpPath, targetPath);
+    return { relativePath: safeRel, bytes: buf.byteLength };
+  }
+
   public async listRepoFiles(): Promise<string[]> {
     const IGNORED_DIRS = new Set([
       '.git',
@@ -1032,6 +1061,14 @@ export class MultiProjectMcpWorkspaceHost implements McpWorkspaceHost {
   public async readRepoFile(repoRelativePath: string): Promise<string | null> {
     const host = await this.resolveDefaultHostOrThrow();
     return host.readRepoFile(repoRelativePath);
+  }
+
+  public async writeRepoFile(
+    repoRelativePath: string,
+    content: string | Uint8Array,
+  ): Promise<{ relativePath: string; bytes: number }> {
+    const host = await this.resolveDefaultHostOrThrow();
+    return host.writeRepoFile(repoRelativePath, content);
   }
 
   public async listRepoFiles(): Promise<string[]> {

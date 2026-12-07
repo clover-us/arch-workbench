@@ -11,7 +11,7 @@ import {
   type ApiContractFormat,
   type DriftCheckInput,
 } from '../engine/assetImport';
-import { computeAutoLayout, type LayoutDirection } from '../engine/autoLayout';
+import { computeAutoLayout, type LayoutDirection, type LayoutStrategy } from '../engine/autoLayout';
 import { lintWorkspaceCanvas } from '../engine/canvasLint';
 import {
   analyzeArchitectureCompleteness,
@@ -30,11 +30,12 @@ import {
   formatImpactReportMarkdown,
   type ImpactDirection,
 } from '../engine/impactAnalysis';
-import { generateViewMermaid } from '../engine/mermaidExporter';
+import { generateSequenceMermaid, generateViewMermaid } from '../engine/mermaidExporter';
 import { applyEnvironmentOverlayToModel } from '../engine/overlays';
 import { buildPreChangeBrief } from '../engine/preChangeBrief';
 import {
   generateArchitectureRfcBundle,
+  type RfcFlowAssetNaming,
   type RfcSvgMode,
 } from '../engine/rfcExporter';
 import {
@@ -50,7 +51,8 @@ import {
   serializeStagingDocument,
   type CandidateDecisionInput,
 } from '../engine/staging';
-import { generateStandaloneSvg } from '../engine/svgExporter';
+import { generateSequenceSvg, generateStandaloneSvg } from '../engine/svgExporter';
+import { checkWorkspaceTextHealth } from '../engine/textHealth';
 import { syncSqlDdlToWorkspace } from '../engine/ddlSync';
 import {
   computeLineDiff,
@@ -339,8 +341,10 @@ const ENTITY_UPSERT_ALLOWED_KEYS = new Set([
   'tech',
   'tags',
   'spec',
+  'specRemovals',
   'meta',
   'members',
+  'replace',
   'replaceMembers',
   'dryRun',
 ]);
@@ -560,43 +564,73 @@ function parseMetaInputStrict(
 function applySpecToEntityStrict(
   target: Entity,
   rawSpec: unknown,
+  specRemovals?: readonly string[],
+  replaceSpec = false,
 ): { error?: string } {
-  if (rawSpec === undefined) return {};
-  if (!isPlainObject(rawSpec)) {
+  if (rawSpec === undefined && (specRemovals === undefined || specRemovals.length === 0)) {
+    if (replaceSpec) {
+      delete target.spec;
+    }
+    return {};
+  }
+  if (rawSpec !== undefined && !isPlainObject(rawSpec)) {
     return { error: 'Argument "spec" must be an object' };
   }
+  const specObj: Record<string, unknown> = rawSpec !== undefined ? rawSpec : {};
+  const removalSet = new Set(specRemovals ?? []);
 
   const checkAllowed = (allowed: readonly string[]): string | undefined => {
-    const unknown = findUnknownKeys(rawSpec, new Set(allowed));
+    const allowedSet = new Set(allowed);
+    const unknown = findUnknownKeys(specObj, allowedSet);
     if (unknown.length > 0) {
       return `spec for kind "${target.kind}" has unknown field(s): ${unknown.join(', ')}. Allowed: ${allowed.join(', ')}`;
     }
+    const unknownRemovals = Array.from(removalSet)
+      .filter((k) => !allowedSet.has(k))
+      .sort(compareAscii);
+    if (unknownRemovals.length > 0) {
+      return `specRemovals for kind "${target.kind}" has unknown field(s): ${unknownRemovals.join(', ')}. Allowed: ${allowed.join(', ')}`;
+    }
     return undefined;
+  };
+
+  const applyRemovals = (obj: Record<string, unknown>): void => {
+    for (const key of removalSet) {
+      delete obj[key];
+    }
   };
 
   switch (target.kind) {
     case 'domain': {
       const err = checkAllowed(['boundaryType', 'owner', 'securityZone']);
       if (err !== undefined) return { error: err };
-      const next: Partial<DomainSpec> = { ...(target.spec ?? {}) };
-      if (rawSpec['boundaryType'] !== undefined) {
-        const v = rawSpec['boundaryType'];
-        if (v !== 'business_domain' && v !== 'vpc' && v !== 'k8s_namespace') {
+      const next: Partial<DomainSpec> = replaceSpec ? {} : { ...(target.spec ?? {}) };
+      applyRemovals(next as Record<string, unknown>);
+      if (specObj['boundaryType'] !== undefined) {
+        const v = specObj['boundaryType'];
+        if (v === null || v === '') {
+          delete next.boundaryType;
+        } else if (v !== 'business_domain' && v !== 'vpc' && v !== 'k8s_namespace') {
           return { error: `spec.boundaryType "${String(v)}" is invalid; expected business_domain | vpc | k8s_namespace` };
+        } else {
+          next.boundaryType = v;
         }
-        next.boundaryType = v;
       }
-      if (rawSpec['owner'] !== undefined) {
-        if (typeof rawSpec['owner'] !== 'string') return { error: 'spec.owner must be a string' };
-        if (rawSpec['owner'].trim() === '') delete next.owner;
-        else next.owner = rawSpec['owner'].trim();
+      if (specObj['owner'] !== undefined) {
+        if (specObj['owner'] === null) delete next.owner;
+        else if (typeof specObj['owner'] !== 'string') return { error: 'spec.owner must be a string' };
+        else if (specObj['owner'].trim() === '') delete next.owner;
+        else next.owner = specObj['owner'].trim();
       }
-      if (rawSpec['securityZone'] !== undefined) {
-        const v = rawSpec['securityZone'];
-        if (v !== 'public' && v !== 'dmz' && v !== 'internal' && v !== 'restricted') {
+      if (specObj['securityZone'] !== undefined) {
+        const v = specObj['securityZone'];
+        if (v === null || v === '') {
+          delete next.securityZone;
+        } else if (v !== 'public' && v !== 'dmz' && v !== 'internal' && v !== 'restricted') {
           return { error: `spec.securityZone "${String(v)}" is invalid; expected public | dmz | internal | restricted` };
+        } else {
+          next.securityZone = v;
         }
-        next.securityZone = v;
       }
       if (Object.keys(next).length > 0) target.spec = next;
       else delete target.spec;
@@ -605,20 +639,25 @@ function applySpecToEntityStrict(
     case 'gateway': {
       const err = checkAllowed(['runtime', 'authMode', 'rateLimit', 'sla']);
       if (err !== undefined) return { error: err };
-      const next: Partial<GatewaySpec> = { ...(target.spec ?? {}) };
+      const next: Partial<GatewaySpec> = replaceSpec ? {} : { ...(target.spec ?? {}) };
+      applyRemovals(next as Record<string, unknown>);
       for (const k of ['runtime', 'rateLimit', 'sla'] as const) {
-        if (rawSpec[k] !== undefined) {
-          if (typeof rawSpec[k] !== 'string') return { error: `spec.${k} must be a string` };
-          if (rawSpec[k].trim() === '') delete next[k];
-          else next[k] = rawSpec[k].trim();
+        if (specObj[k] !== undefined) {
+          if (specObj[k] === null) delete next[k];
+          else if (typeof specObj[k] !== 'string') return { error: `spec.${k} must be a string` };
+          else if (specObj[k].trim() === '') delete next[k];
+          else next[k] = specObj[k].trim();
         }
       }
-      if (rawSpec['authMode'] !== undefined) {
-        const v = rawSpec['authMode'];
-        if (v !== 'JWT' && v !== 'mTLS' && v !== 'API_Key' && v !== 'OAuth2' && v !== 'None') {
+      if (specObj['authMode'] !== undefined) {
+        const v = specObj['authMode'];
+        if (v === null || v === '') {
+          delete next.authMode;
+        } else if (v !== 'JWT' && v !== 'mTLS' && v !== 'API_Key' && v !== 'OAuth2' && v !== 'None') {
           return { error: `spec.authMode "${String(v)}" is invalid; expected JWT | mTLS | API_Key | OAuth2 | None` };
+        } else {
+          next.authMode = v;
         }
-        next.authMode = v;
       }
       if (Object.keys(next).length > 0) target.spec = next;
       else delete target.spec;
@@ -627,27 +666,35 @@ function applySpecToEntityStrict(
     case 'service': {
       const err = checkAllowed(['runtime', 'deployKind', 'tier', 'sla', 'owner']);
       if (err !== undefined) return { error: err };
-      const next: Partial<ServiceSpec> = { ...(target.spec ?? {}) };
+      const next: Partial<ServiceSpec> = replaceSpec ? {} : { ...(target.spec ?? {}) };
+      applyRemovals(next as Record<string, unknown>);
       for (const k of ['runtime', 'sla', 'owner'] as const) {
-        if (rawSpec[k] !== undefined) {
-          if (typeof rawSpec[k] !== 'string') return { error: `spec.${k} must be a string` };
-          if (rawSpec[k].trim() === '') delete next[k];
-          else next[k] = rawSpec[k].trim();
+        if (specObj[k] !== undefined) {
+          if (specObj[k] === null) delete next[k];
+          else if (typeof specObj[k] !== 'string') return { error: `spec.${k} must be a string` };
+          else if (specObj[k].trim() === '') delete next[k];
+          else next[k] = specObj[k].trim();
         }
       }
-      if (rawSpec['deployKind'] !== undefined) {
-        const v = rawSpec['deployKind'];
-        if (v !== 'Stateless' && v !== 'Worker' && v !== 'CronJob' && v !== 'Daemon') {
+      if (specObj['deployKind'] !== undefined) {
+        const v = specObj['deployKind'];
+        if (v === null || v === '') {
+          delete next.deployKind;
+        } else if (v !== 'Stateless' && v !== 'Worker' && v !== 'CronJob' && v !== 'Daemon') {
           return { error: `spec.deployKind "${String(v)}" is invalid; expected Stateless | Worker | CronJob | Daemon` };
+        } else {
+          next.deployKind = v;
         }
-        next.deployKind = v;
       }
-      if (rawSpec['tier'] !== undefined) {
-        const v = rawSpec['tier'];
-        if (v !== 'P0' && v !== 'P1' && v !== 'P2') {
+      if (specObj['tier'] !== undefined) {
+        const v = specObj['tier'];
+        if (v === null || v === '') {
+          delete next.tier;
+        } else if (v !== 'P0' && v !== 'P1' && v !== 'P2') {
           return { error: `spec.tier "${String(v)}" is invalid; expected P0 | P1 | P2` };
+        } else {
+          next.tier = v;
         }
-        next.tier = v;
       }
       if (Object.keys(next).length > 0) target.spec = next;
       else delete target.spec;
@@ -656,12 +703,14 @@ function applySpecToEntityStrict(
     case 'component': {
       const err = checkAllowed(['modulePath', 'responsibility']);
       if (err !== undefined) return { error: err };
-      const next: Partial<ComponentSpec> = { ...(target.spec ?? {}) };
+      const next: Partial<ComponentSpec> = replaceSpec ? {} : { ...(target.spec ?? {}) };
+      applyRemovals(next as Record<string, unknown>);
       for (const k of ['modulePath', 'responsibility'] as const) {
-        if (rawSpec[k] !== undefined) {
-          if (typeof rawSpec[k] !== 'string') return { error: `spec.${k} must be a string` };
-          if (rawSpec[k].trim() === '') delete next[k];
-          else next[k] = rawSpec[k].trim();
+        if (specObj[k] !== undefined) {
+          if (specObj[k] === null) delete next[k];
+          else if (typeof specObj[k] !== 'string') return { error: `spec.${k} must be a string` };
+          else if (specObj[k].trim() === '') delete next[k];
+          else next[k] = specObj[k].trim();
         }
       }
       if (Object.keys(next).length > 0) target.spec = next;
@@ -671,20 +720,25 @@ function applySpecToEntityStrict(
     case 'database': {
       const err = checkAllowed(['engine', 'topology', 'backupPolicy', 'owner']);
       if (err !== undefined) return { error: err };
-      const next: Partial<DatabaseSpec> = { ...(target.spec ?? {}) };
+      const next: Partial<DatabaseSpec> = replaceSpec ? {} : { ...(target.spec ?? {}) };
+      applyRemovals(next as Record<string, unknown>);
       for (const k of ['engine', 'backupPolicy', 'owner'] as const) {
-        if (rawSpec[k] !== undefined) {
-          if (typeof rawSpec[k] !== 'string') return { error: `spec.${k} must be a string` };
-          if (rawSpec[k].trim() === '') delete next[k];
-          else next[k] = rawSpec[k].trim();
+        if (specObj[k] !== undefined) {
+          if (specObj[k] === null) delete next[k];
+          else if (typeof specObj[k] !== 'string') return { error: `spec.${k} must be a string` };
+          else if (specObj[k].trim() === '') delete next[k];
+          else next[k] = specObj[k].trim();
         }
       }
-      if (rawSpec['topology'] !== undefined) {
-        const v = rawSpec['topology'];
-        if (v !== 'Single' && v !== 'Primary-Replica' && v !== 'Multi-AZ' && v !== 'Sharded') {
+      if (specObj['topology'] !== undefined) {
+        const v = specObj['topology'];
+        if (v === null || v === '') {
+          delete next.topology;
+        } else if (v !== 'Single' && v !== 'Primary-Replica' && v !== 'Multi-AZ' && v !== 'Sharded') {
           return { error: `spec.topology "${String(v)}" is invalid; expected Single | Primary-Replica | Multi-AZ | Sharded` };
+        } else {
+          next.topology = v;
         }
-        next.topology = v;
       }
       if (Object.keys(next).length > 0) target.spec = next;
       else delete target.spec;
@@ -693,20 +747,25 @@ function applySpecToEntityStrict(
     case 'cache': {
       const err = checkAllowed(['engine', 'topology', 'evictionPolicy']);
       if (err !== undefined) return { error: err };
-      const next: Partial<CacheSpec> = { ...(target.spec ?? {}) };
+      const next: Partial<CacheSpec> = replaceSpec ? {} : { ...(target.spec ?? {}) };
+      applyRemovals(next as Record<string, unknown>);
       for (const k of ['engine', 'evictionPolicy'] as const) {
-        if (rawSpec[k] !== undefined) {
-          if (typeof rawSpec[k] !== 'string') return { error: `spec.${k} must be a string` };
-          if (rawSpec[k].trim() === '') delete next[k];
-          else next[k] = rawSpec[k].trim();
+        if (specObj[k] !== undefined) {
+          if (specObj[k] === null) delete next[k];
+          else if (typeof specObj[k] !== 'string') return { error: `spec.${k} must be a string` };
+          else if (specObj[k].trim() === '') delete next[k];
+          else next[k] = specObj[k].trim();
         }
       }
-      if (rawSpec['topology'] !== undefined) {
-        const v = rawSpec['topology'];
-        if (v !== 'Standalone' && v !== 'Sentinel' && v !== 'Cluster') {
+      if (specObj['topology'] !== undefined) {
+        const v = specObj['topology'];
+        if (v === null || v === '') {
+          delete next.topology;
+        } else if (v !== 'Standalone' && v !== 'Sentinel' && v !== 'Cluster') {
           return { error: `spec.topology "${String(v)}" is invalid; expected Standalone | Sentinel | Cluster` };
+        } else {
+          next.topology = v;
         }
-        next.topology = v;
       }
       if (Object.keys(next).length > 0) target.spec = next;
       else delete target.spec;
@@ -715,20 +774,25 @@ function applySpecToEntityStrict(
     case 'queue': {
       const err = checkAllowed(['engine', 'deliverySemantics', 'retention']);
       if (err !== undefined) return { error: err };
-      const next: Partial<QueueSpec> = { ...(target.spec ?? {}) };
+      const next: Partial<QueueSpec> = replaceSpec ? {} : { ...(target.spec ?? {}) };
+      applyRemovals(next as Record<string, unknown>);
       for (const k of ['engine', 'retention'] as const) {
-        if (rawSpec[k] !== undefined) {
-          if (typeof rawSpec[k] !== 'string') return { error: `spec.${k} must be a string` };
-          if (rawSpec[k].trim() === '') delete next[k];
-          else next[k] = rawSpec[k].trim();
+        if (specObj[k] !== undefined) {
+          if (specObj[k] === null) delete next[k];
+          else if (typeof specObj[k] !== 'string') return { error: `spec.${k} must be a string` };
+          else if (specObj[k].trim() === '') delete next[k];
+          else next[k] = specObj[k].trim();
         }
       }
-      if (rawSpec['deliverySemantics'] !== undefined) {
-        const v = rawSpec['deliverySemantics'];
-        if (v !== 'At-least-once' && v !== 'At-most-once' && v !== 'Exactly-once') {
+      if (specObj['deliverySemantics'] !== undefined) {
+        const v = specObj['deliverySemantics'];
+        if (v === null || v === '') {
+          delete next.deliverySemantics;
+        } else if (v !== 'At-least-once' && v !== 'At-most-once' && v !== 'Exactly-once') {
           return { error: `spec.deliverySemantics "${String(v)}" is invalid; expected At-least-once | At-most-once | Exactly-once` };
+        } else {
+          next.deliverySemantics = v;
         }
-        next.deliverySemantics = v;
       }
       if (Object.keys(next).length > 0) target.spec = next;
       else delete target.spec;
@@ -737,31 +801,40 @@ function applySpecToEntityStrict(
     case 'table': {
       const err = checkAllowed(['schemaName', 'tableKind', 'compositeIndexes']);
       if (err !== undefined) return { error: err };
-      const next: Partial<TableSpec> = { ...(target.spec ?? {}) };
-      if (rawSpec['schemaName'] !== undefined) {
-        if (typeof rawSpec['schemaName'] !== 'string') return { error: 'spec.schemaName must be a string' };
-        if (rawSpec['schemaName'].trim() === '') delete next.schemaName;
-        else next.schemaName = rawSpec['schemaName'].trim();
+      const next: Partial<TableSpec> = replaceSpec ? {} : { ...(target.spec ?? {}) };
+      applyRemovals(next as Record<string, unknown>);
+      if (specObj['schemaName'] !== undefined) {
+        if (specObj['schemaName'] === null) delete next.schemaName;
+        else if (typeof specObj['schemaName'] !== 'string') return { error: 'spec.schemaName must be a string' };
+        else if (specObj['schemaName'].trim() === '') delete next.schemaName;
+        else next.schemaName = specObj['schemaName'].trim();
       }
-      if (rawSpec['tableKind'] !== undefined) {
-        const v = rawSpec['tableKind'];
-        if (v !== 'entity' && v !== 'junction' && v !== 'log' && v !== 'partitioned') {
+      if (specObj['tableKind'] !== undefined) {
+        const v = specObj['tableKind'];
+        if (v === null || v === '') {
+          delete next.tableKind;
+        } else if (v !== 'entity' && v !== 'junction' && v !== 'log' && v !== 'partitioned') {
           return { error: `spec.tableKind "${String(v)}" is invalid; expected entity | junction | log | partitioned` };
+        } else {
+          next.tableKind = v;
         }
-        next.tableKind = v;
       }
-      if (rawSpec['compositeIndexes'] !== undefined) {
-        if (!Array.isArray(rawSpec['compositeIndexes'])) {
+      if (specObj['compositeIndexes'] !== undefined) {
+        if (specObj['compositeIndexes'] === null) {
+          delete next.compositeIndexes;
+        } else if (!Array.isArray(specObj['compositeIndexes'])) {
           return { error: 'spec.compositeIndexes must be string[][]' };
-        }
-        const indexes: string[][] = [];
-        for (const row of rawSpec['compositeIndexes']) {
-          if (!Array.isArray(row) || !row.every((c) => typeof c === 'string')) {
-            return { error: 'spec.compositeIndexes entries must be string[]' };
+        } else {
+          const indexes: string[][] = [];
+          for (const row of specObj['compositeIndexes']) {
+            if (!Array.isArray(row) || !row.every((c) => typeof c === 'string')) {
+              return { error: 'spec.compositeIndexes entries must be string[]' };
+            }
+            if (row.length > 0) indexes.push([...row]);
           }
-          if (row.length > 0) indexes.push([...row]);
+          if (indexes.length > 0) next.compositeIndexes = indexes;
+          else delete next.compositeIndexes;
         }
-        next.compositeIndexes = indexes;
       }
       if (Object.keys(next).length > 0) target.spec = next;
       else delete target.spec;
@@ -770,17 +843,19 @@ function applySpecToEntityStrict(
     case 'cache_key': {
       const err = checkAllowed(['keyPattern', 'dataStructure', 'ttl', 'cachePattern', 'evictionSafe']);
       if (err !== undefined) return { error: err };
-      const next: Partial<CacheKeySpec> = { ...(target.spec ?? {}) };
+      const next: Partial<CacheKeySpec> = replaceSpec ? {} : { ...(target.spec ?? {}) };
+      applyRemovals(next as Record<string, unknown>);
       for (const k of ['keyPattern', 'ttl'] as const) {
-        if (rawSpec[k] !== undefined) {
-          if (typeof rawSpec[k] !== 'string') return { error: `spec.${k} must be a string` };
-          if (rawSpec[k].trim() === '') delete next[k];
-          else next[k] = rawSpec[k].trim();
+        if (specObj[k] !== undefined) {
+          if (specObj[k] === null) delete next[k];
+          else if (typeof specObj[k] !== 'string') return { error: `spec.${k} must be a string` };
+          else if (specObj[k].trim() === '') delete next[k];
+          else next[k] = specObj[k].trim();
         }
       }
-      if (rawSpec['dataStructure'] !== undefined) {
-        const v = rawSpec['dataStructure'];
-        if (v === '') {
+      if (specObj['dataStructure'] !== undefined) {
+        const v = specObj['dataStructure'];
+        if (v === null || v === '') {
           delete next.dataStructure;
         } else if (typeof v === 'string' && VALID_CACHE_DATA_STRUCTURES.has(v)) {
           next.dataStructure = v as CacheDataStructure;
@@ -790,9 +865,9 @@ function applySpecToEntityStrict(
           };
         }
       }
-      if (rawSpec['cachePattern'] !== undefined) {
-        const v = rawSpec['cachePattern'];
-        if (v === '') {
+      if (specObj['cachePattern'] !== undefined) {
+        const v = specObj['cachePattern'];
+        if (v === null || v === '') {
           delete next.cachePattern;
         } else if (typeof v === 'string' && VALID_CACHE_PATTERNS.has(v)) {
           next.cachePattern = v as CachePattern;
@@ -802,11 +877,14 @@ function applySpecToEntityStrict(
           };
         }
       }
-      if (rawSpec['evictionSafe'] !== undefined) {
-        if (typeof rawSpec['evictionSafe'] !== 'boolean') {
+      if (specObj['evictionSafe'] !== undefined) {
+        if (specObj['evictionSafe'] === null) {
+          delete next.evictionSafe;
+        } else if (typeof specObj['evictionSafe'] !== 'boolean') {
           return { error: 'spec.evictionSafe must be a boolean' };
+        } else {
+          next.evictionSafe = specObj['evictionSafe'];
         }
-        next.evictionSafe = rawSpec['evictionSafe'];
       }
       if (Object.keys(next).length > 0) target.spec = next;
       else delete target.spec;
@@ -815,17 +893,19 @@ function applySpecToEntityStrict(
     case 'event_schema': {
       const err = checkAllowed(['topicName', 'format', 'partitionKey', 'idempotencyKey', 'dlqTopic', 'retention']);
       if (err !== undefined) return { error: err };
-      const next: Partial<EventSchemaSpec> = { ...(target.spec ?? {}) };
+      const next: Partial<EventSchemaSpec> = replaceSpec ? {} : { ...(target.spec ?? {}) };
+      applyRemovals(next as Record<string, unknown>);
       for (const k of ['topicName', 'partitionKey', 'idempotencyKey', 'dlqTopic', 'retention'] as const) {
-        if (rawSpec[k] !== undefined) {
-          if (typeof rawSpec[k] !== 'string') return { error: `spec.${k} must be a string` };
-          if (rawSpec[k].trim() === '') delete next[k];
-          else next[k] = rawSpec[k].trim();
+        if (specObj[k] !== undefined) {
+          if (specObj[k] === null) delete next[k];
+          else if (typeof specObj[k] !== 'string') return { error: `spec.${k} must be a string` };
+          else if (specObj[k].trim() === '') delete next[k];
+          else next[k] = specObj[k].trim();
         }
       }
-      if (rawSpec['format'] !== undefined) {
-        const v = rawSpec['format'];
-        if (v === '') {
+      if (specObj['format'] !== undefined) {
+        const v = specObj['format'];
+        if (v === null || v === '') {
           delete next.format;
         } else if (typeof v === 'string' && VALID_EVENT_FORMATS.has(v)) {
           next.format = v as EventFormat;
@@ -842,17 +922,24 @@ function applySpecToEntityStrict(
     case 'external': {
       const err = checkAllowed(['vendor', 'degradable', 'rateLimit']);
       if (err !== undefined) return { error: err };
-      const next: Partial<ExternalSpec> = { ...(target.spec ?? {}) };
+      const next: Partial<ExternalSpec> = replaceSpec ? {} : { ...(target.spec ?? {}) };
+      applyRemovals(next as Record<string, unknown>);
       for (const k of ['vendor', 'rateLimit'] as const) {
-        if (rawSpec[k] !== undefined) {
-          if (typeof rawSpec[k] !== 'string') return { error: `spec.${k} must be a string` };
-          if (rawSpec[k].trim() === '') delete next[k];
-          else next[k] = rawSpec[k].trim();
+        if (specObj[k] !== undefined) {
+          if (specObj[k] === null) delete next[k];
+          else if (typeof specObj[k] !== 'string') return { error: `spec.${k} must be a string` };
+          else if (specObj[k].trim() === '') delete next[k];
+          else next[k] = specObj[k].trim();
         }
       }
-      if (rawSpec['degradable'] !== undefined) {
-        if (typeof rawSpec['degradable'] !== 'boolean') return { error: 'spec.degradable must be a boolean' };
-        next.degradable = rawSpec['degradable'];
+      if (specObj['degradable'] !== undefined) {
+        if (specObj['degradable'] === null) {
+          delete next.degradable;
+        } else if (typeof specObj['degradable'] !== 'boolean') {
+          return { error: 'spec.degradable must be a boolean' };
+        } else {
+          next.degradable = specObj['degradable'];
+        }
       }
       if (Object.keys(next).length > 0) target.spec = next;
       else delete target.spec;
@@ -885,6 +972,14 @@ function applyEntityUpsertToWorkspace(
       error: `Invalid Entity.id "${id}": must match ^[a-z][a-z0-9_]{1,63}$`,
     };
   }
+  if (id.startsWith('cand_ent_') || id.startsWith('cand_rel_') || id.startsWith('cand_mem_')) {
+    const suggested = id.replace(/^cand_(?:ent|rel|mem)_/, '');
+    return {
+      action: 'created',
+      entityId: id,
+      error: `Entity.id "${id}" looks like a staging candidate ID; use canonical entity ID "${suggested}" (or call arch_review_candidates to accept the candidate).`,
+    };
+  }
   if (!isEntityKind(kindRaw)) {
     return {
       action: 'created',
@@ -907,7 +1002,18 @@ function applyEntityUpsertToWorkspace(
   const summary = readOptionalString(args, 'summary');
   const tech = readOptionalStringArray(args, 'tech');
   const tags = readOptionalStringArray(args, 'tags');
-  const replaceMembers = readOptionalBoolean(args, 'replaceMembers') ?? false;
+  const replace = readOptionalBoolean(args, 'replace') ?? false;
+  const replaceMembers = (readOptionalBoolean(args, 'replaceMembers') ?? false) || replace;
+  const specRemovalsRaw = args['specRemovals'];
+  if (
+    specRemovalsRaw !== undefined &&
+    (!Array.isArray(specRemovalsRaw) || !specRemovalsRaw.every((v) => typeof v === 'string'))
+  ) {
+    return { action, entityId: id, error: 'Argument "specRemovals" must be string[]' };
+  }
+  const specRemovals = Array.isArray(specRemovalsRaw)
+    ? (specRemovalsRaw as string[]).map((s) => s.trim()).filter((s) => s !== '')
+    : undefined;
 
   const parsedMembers = parseMembersInputStrict(args['members']);
   if (parsedMembers.error !== undefined) {
@@ -915,12 +1021,12 @@ function applyEntityUpsertToWorkspace(
   }
 
   const merged: Entity =
-    existing !== undefined && existing.kind === kindRaw
+    !replace && existing !== undefined && existing.kind === kindRaw
       ? { ...structuredClone(existing), name }
       : createEmptyEntity(id, kindRaw, name);
 
-  // 若切换了 kind，保留通用字段（parentId / summary / tech / tags / members / meta）避免静默丢失
-  if (existing !== undefined && existing.kind !== kindRaw) {
+  // 非 replace 模式下若切换了 kind，保留通用字段（parentId / summary / tech / tags / members / meta）避免静默丢失
+  if (!replace && existing !== undefined && existing.kind !== kindRaw) {
     if (existing.parentId !== undefined) merged.parentId = existing.parentId;
     if (existing.summary !== undefined) merged.summary = existing.summary;
     if (existing.tech !== undefined) merged.tech = [...existing.tech];
@@ -938,10 +1044,12 @@ function applyEntityUpsertToWorkspace(
     else merged.summary = summary.trim();
   }
   if (tech !== undefined) {
-    merged.tech = tech;
+    if (tech.length > 0) merged.tech = tech;
+    else delete merged.tech;
   }
   if (tags !== undefined) {
-    merged.tags = tags;
+    if (tags.length > 0) merged.tags = tags;
+    else delete merged.tags;
   }
   if (parsedMembers.members !== undefined) {
     const nextMembers = mergeMembersById(merged.members, parsedMembers.members, replaceMembers);
@@ -949,7 +1057,7 @@ function applyEntityUpsertToWorkspace(
     else delete merged.members;
   }
 
-  const metaRes = parseMetaInputStrict(args['meta'], merged.meta);
+  const metaRes = parseMetaInputStrict(args['meta'], replace ? undefined : merged.meta);
   if (metaRes.error !== undefined) {
     return { action, entityId: id, error: metaRes.error };
   }
@@ -958,7 +1066,7 @@ function applyEntityUpsertToWorkspace(
     else delete merged.meta;
   }
 
-  const specRes = applySpecToEntityStrict(merged, args['spec']);
+  const specRes = applySpecToEntityStrict(merged, args['spec'], specRemovals, replace);
   if (specRes.error !== undefined) {
     return { action, entityId: id, error: specRes.error };
   }
@@ -3085,17 +3193,48 @@ export class ArchMcpServer {
       svgModeRaw !== undefined &&
       svgModeRaw !== 'files' &&
       svgModeRaw !== 'inline_data_uri' &&
+      svgModeRaw !== 'mermaid' &&
       svgModeRaw !== 'none'
     ) {
       return makeToolJsonResult(
-        { error: `Invalid svgMode "${svgModeRaw}"; expected files | inline_data_uri | none` },
+        { error: `Invalid svgMode "${svgModeRaw}"; expected files | inline_data_uri | mermaid | none` },
+        true,
+      );
+    }
+    const flowAssetNamingRaw = readOptionalString(args, 'flowAssetNaming')?.trim();
+    if (
+      flowAssetNamingRaw !== undefined &&
+      flowAssetNamingRaw !== '' &&
+      flowAssetNamingRaw !== 'flow' &&
+      flowAssetNamingRaw !== 'seq_view'
+    ) {
+      return makeToolJsonResult(
+        { error: `Invalid flowAssetNaming "${flowAssetNamingRaw}"; expected flow | seq_view` },
         true,
       );
     }
     const title = readOptionalString(args, 'title')?.trim();
     const envRaw = readOptionalString(args, 'env')?.trim();
+    const outDirRaw = readOptionalString(args, 'outDir')?.trim();
+    const svgDirRaw = readOptionalString(args, 'svgDir')?.trim();
     const includeHtml = readOptionalBoolean(args, 'includeHtml') ?? false;
     const includeSvgAssets = readOptionalBoolean(args, 'includeSvgAssets') ?? false;
+    const includeMarkdown = readOptionalBoolean(args, 'includeMarkdown') ?? (outDirRaw === undefined || outDirRaw === '');
+
+    if (outDirRaw !== undefined && outDirRaw !== '') {
+      if (this.readOnly) {
+        return makeToolJsonResult(
+          { error: 'MCP server is running in --readonly mode; writing exported RFC files to outDir is disabled.' },
+          true,
+        );
+      }
+      if (this.host.writeRepoFile === undefined) {
+        return makeToolJsonResult(
+          { error: 'Current MCP host does not support writing exported files to outDir.' },
+          true,
+        );
+      }
+    }
 
     const ctx = await this.loadContext();
     let targetWs = ctx.workspace;
@@ -3115,18 +3254,72 @@ export class ArchMcpServer {
       };
     }
 
+    const effectiveTheme: 'light' | 'dark' = (themeRaw as 'light' | 'dark' | undefined) ?? 'light';
+    const effectiveSvgMode: RfcSvgMode = (svgModeRaw as RfcSvgMode | undefined) ?? 'files';
+    const effectiveSvgDir = (svgDirRaw?.replace(/^\/+|\/+$/g, '') || 'assets');
+    const effectiveFlowNaming: RfcFlowAssetNaming =
+      (flowAssetNamingRaw as RfcFlowAssetNaming | undefined) ?? 'flow';
+
     const bundle = generateArchitectureRfcBundle(targetWs, {
-      theme: (themeRaw as 'light' | 'dark' | undefined) ?? 'light',
-      svgMode: (svgModeRaw as RfcSvgMode | undefined) ?? 'files',
+      theme: effectiveTheme,
+      svgMode: effectiveSvgMode,
+      svgDir: effectiveSvgDir,
+      flowAssetNaming: effectiveFlowNaming,
       ...(title !== undefined && title !== '' ? { title } : {}),
     });
 
+    const writtenFiles: Array<{ path: string; kind: 'markdown' | 'html' | 'asset'; bytes: number }> = [];
+    if (outDirRaw !== undefined && outDirRaw !== '' && this.host.writeRepoFile !== undefined) {
+      const cleanOutDir = outDirRaw.replace(/\\/g, '/').replace(/^\/+|\/+$/g, '');
+      const mdRes = await this.host.writeRepoFile(`${cleanOutDir}/ARCHITECTURE.md`, bundle.markdown);
+      writtenFiles.push({ path: mdRes.relativePath, kind: 'markdown', bytes: mdRes.bytes });
+      if (includeHtml) {
+        const htmlRes = await this.host.writeRepoFile(`${cleanOutDir}/ARCHITECTURE.html`, bundle.html);
+        writtenFiles.push({ path: htmlRes.relativePath, kind: 'html', bytes: htmlRes.bytes });
+      }
+      if (effectiveSvgMode === 'files') {
+        for (const relAssetPath of Object.keys(bundle.assets).sort(compareAscii)) {
+          const svgContent = bundle.assets[relAssetPath];
+          if (svgContent === undefined) continue;
+          const assetRes = await this.host.writeRepoFile(`${cleanOutDir}/${relAssetPath}`, svgContent);
+          writtenFiles.push({ path: assetRes.relativePath, kind: 'asset', bytes: assetRes.bytes });
+        }
+      }
+    }
+
+    const assetsMaterialized =
+      effectiveSvgMode !== 'files' ||
+      includeSvgAssets ||
+      (outDirRaw !== undefined && outDirRaw !== '');
+
+    const missingAssets = assetsMaterialized
+      ? []
+      : bundle.assetManifest.map((item) => ({
+          assetPath: item.assetPath,
+          sourceKind: item.sourceKind,
+          sourceId: item.sourceId,
+          ...(item.viewId !== undefined ? { viewId: item.viewId } : {}),
+          suggestedToolCall: {
+            tool: 'arch_export_diagram',
+            arguments: {
+              ...(item.sourceKind === 'view' ? { viewId: item.sourceId } : { flowId: item.sourceId }),
+              format: 'svg',
+              theme: item.theme,
+              outDir: effectiveSvgDir,
+            },
+          },
+        }));
+
     return makeToolJsonResult({
       envOverlayId: envRaw !== undefined && envRaw !== '' ? envRaw : null,
+      svgMode: effectiveSvgMode,
+      flowAssetNaming: effectiveFlowNaming,
       stats: bundle.stats,
       assetPaths: Object.keys(bundle.assets).sort(compareAscii),
-      markdown: bundle.markdown,
-      ...(includeHtml ? { html: bundle.html } : {}),
+      missingAssets,
+      ...(writtenFiles.length > 0 ? { outDir: outDirRaw, writtenFiles } : {}),
+      ...(includeMarkdown ? { markdown: bundle.markdown } : {}),
+      ...(includeHtml && (outDirRaw === undefined || outDirRaw === '') ? { html: bundle.html } : {}),
       ...(includeSvgAssets ? { assets: bundle.assets } : {}),
     });
   }
@@ -3445,15 +3638,28 @@ export class ArchMcpServer {
         : this.getPolicy().runtime.defaultModelingDepth;
 
     const completeness = analyzeArchitectureCompleteness(ctx.workspace, { depth: activeDepth });
+    const maxLineLength = readOptionalNumber(args, 'maxLineLength');
+    const textHealth = checkWorkspaceTextHealth(
+      ctx.rawFiles,
+      maxLineLength !== undefined ? { maxLineLength } : undefined,
+    );
+    const textHealthWarnings: DiagnosticItem[] = textHealth.issues.map((issue) => ({
+      code: issue.code,
+      severity: 'warning',
+      message: issue.message,
+      filePath: issue.filePath,
+    }));
+    const mergedWarnings = [...ctx.report.warnings, ...textHealthWarnings];
 
     return makeToolJsonResult({
       lint: {
         ok: ctx.report.errors.length === 0,
         errorCount: ctx.report.errors.length,
-        warningCount: ctx.report.warnings.length,
+        warningCount: mergedWarnings.length,
         errors: ctx.report.errors,
-        warnings: ctx.report.warnings,
+        warnings: mergedWarnings,
       },
+      textHealth,
       drift: driftReport,
       completeness,
     });
@@ -3463,6 +3669,8 @@ export class ArchMcpServer {
     const ctx = await this.loadContext();
     const viewId = readOptionalString(args, 'viewId')?.trim();
     const lodRaw = readOptionalString(args, 'lod')?.trim();
+    const maxSeqLifelines = readOptionalNumber(args, 'maxSeqLifelines');
+    const maxSeqWidth = readOptionalNumber(args, 'maxSeqWidth');
 
     if (viewId !== undefined && viewId !== '' && ctx.workspace.views[viewId] === undefined) {
       return makeToolJsonResult(
@@ -3480,9 +3688,20 @@ export class ArchMcpServer {
       );
     }
 
-    const opts: { viewId?: string; lod?: 'macro' | 'standard' | 'detail' } = {};
+    const opts: {
+      viewId?: string;
+      lod?: 'macro' | 'standard' | 'detail';
+      maxSeqLifelines?: number;
+      maxSeqWidth?: number;
+    } = {};
     if (viewId !== undefined && viewId !== '') opts.viewId = viewId;
     if (lodRaw === 'macro' || lodRaw === 'standard' || lodRaw === 'detail') opts.lod = lodRaw;
+    if (maxSeqLifelines !== undefined && Number.isFinite(maxSeqLifelines) && maxSeqLifelines >= 2) {
+      opts.maxSeqLifelines = Math.round(maxSeqLifelines);
+    }
+    if (maxSeqWidth !== undefined && Number.isFinite(maxSeqWidth) && maxSeqWidth >= 600) {
+      opts.maxSeqWidth = Math.round(maxSeqWidth);
+    }
 
     const result = lintWorkspaceCanvas(ctx.workspace, opts);
     return makeToolJsonResult(result);
@@ -3498,14 +3717,39 @@ export class ArchMcpServer {
 
     const viewIdRaw = readOptionalString(args, 'viewId')?.trim();
     const dirRaw = readOptionalString(args, 'direction')?.trim();
+    const strategyRaw = readOptionalString(args, 'strategy')?.trim();
     const lodRaw = readOptionalString(args, 'lod')?.trim();
     const populateMissing = readOptionalBoolean(args, 'populateMissing') ?? false;
     const keepPinned = readOptionalBoolean(args, 'keepPinned') ?? false;
     const resetWaypoints = readOptionalBoolean(args, 'resetWaypoints') ?? true;
+    const autoFoldLifelines = readOptionalBoolean(args, 'autoFoldLifelines');
+    const maxSeqLifelines = readOptionalNumber(args, 'maxSeqLifelines');
+    const maxSeqWidth = readOptionalNumber(args, 'maxSeqWidth');
     const dryRun = readOptionalBoolean(args, 'dryRun') ?? false;
 
     if (dirRaw !== undefined && dirRaw !== 'LR' && dirRaw !== 'TB') {
       return makeToolJsonResult({ error: `Invalid direction "${dirRaw}"; expected LR | TB` }, true);
+    }
+    const validStrategies = new Set<LayoutStrategy>([
+      'auto',
+      'architectural',
+      'semantic',
+      'compact_bfs',
+      'topo',
+      'cluster',
+      'compact',
+    ]);
+    if (
+      strategyRaw !== undefined &&
+      strategyRaw !== '' &&
+      !validStrategies.has(strategyRaw as LayoutStrategy)
+    ) {
+      return makeToolJsonResult(
+        {
+          error: `Invalid strategy "${strategyRaw}"; expected auto | architectural | semantic | compact_bfs | topo | cluster | compact`,
+        },
+        true,
+      );
     }
     if (lodRaw !== undefined && lodRaw !== 'macro' && lodRaw !== 'standard' && lodRaw !== 'detail') {
       return makeToolJsonResult(
@@ -3532,13 +3776,28 @@ export class ArchMcpServer {
     }
 
     const direction: LayoutDirection = dirRaw === 'TB' ? 'TB' : 'LR';
+    const strategy: LayoutStrategy =
+      strategyRaw !== undefined && strategyRaw !== ''
+        ? (strategyRaw as LayoutStrategy)
+        : 'auto';
+    const effectiveMaxSeqLifelines =
+      maxSeqLifelines !== undefined && Number.isFinite(maxSeqLifelines) && maxSeqLifelines >= 2
+        ? Math.round(maxSeqLifelines)
+        : ctx.workspace.config.preferences.maxSeqLifelines;
+    const effectiveMaxSeqWidth =
+      maxSeqWidth !== undefined && Number.isFinite(maxSeqWidth) && maxSeqWidth >= 600
+        ? Math.round(maxSeqWidth)
+        : ctx.workspace.config.preferences.maxSeqWidth;
+
     const nextWorkspace = structuredClone(ctx.workspace);
     const summaries: Array<{
       viewId: string;
       viewKind: string;
+      strategy: LayoutStrategy;
       movedCount: number;
       addedCount: number;
       layerCount: number;
+      clusterCount?: number;
       beforeWarnings: number;
       afterWarnings: number;
       beforeOverlaps: number;
@@ -3546,6 +3805,7 @@ export class ArchMcpServer {
       beforePenetrations: number;
       afterPenetrations: number;
       lifelineOrder?: string[];
+      foldedLifelineGroups?: Array<{ id: string; label: string; entityIds: string[] }>;
       beforeBackwardMessages?: number;
       afterBackwardMessages?: number;
       beforeFragmentedDomains?: number;
@@ -3564,26 +3824,37 @@ export class ArchMcpServer {
               ? 'detail'
               : 'standard';
 
-      const beforeLint = lintWorkspaceCanvas(nextWorkspace, { viewId: vid, lod: effectiveLod });
+      const lintOpts = {
+        viewId: vid,
+        lod: effectiveLod,
+        ...(effectiveMaxSeqLifelines !== undefined ? { maxSeqLifelines: effectiveMaxSeqLifelines } : {}),
+        ...(effectiveMaxSeqWidth !== undefined ? { maxSeqWidth: effectiveMaxSeqWidth } : {}),
+      };
+      const beforeLint = lintWorkspaceCanvas(nextWorkspace, lintOpts);
       const laidOut = computeAutoLayout(nextWorkspace.model, prevView, {
         direction,
+        strategy,
         lod: effectiveLod,
         gridSize: nextWorkspace.config.preferences.gridSize,
         populateMissing,
         keepPinned,
         resetWaypoints,
+        ...(effectiveMaxSeqLifelines !== undefined ? { maxSeqLifelines: effectiveMaxSeqLifelines } : {}),
+        ...(autoFoldLifelines !== undefined ? { autoFoldLifelines } : {}),
       });
       nextWorkspace.views[vid] = laidOut.view;
-      const afterLint = lintWorkspaceCanvas(nextWorkspace, { viewId: vid, lod: effectiveLod });
+      const afterLint = lintWorkspaceCanvas(nextWorkspace, lintOpts);
 
       const bView = beforeLint.views[0];
       const aView = afterLint.views[0];
       const summaryEntry: (typeof summaries)[number] = {
         viewId: vid,
         viewKind: prevView.kind,
+        strategy,
         movedCount: laidOut.movedCount,
         addedCount: laidOut.addedCount,
         layerCount: laidOut.layerCount,
+        ...(laidOut.clusterCount !== undefined ? { clusterCount: laidOut.clusterCount } : {}),
         beforeWarnings: beforeLint.totalWarnings,
         afterWarnings: afterLint.totalWarnings,
         beforeOverlaps: bView?.overlapCount ?? 0,
@@ -3594,6 +3865,9 @@ export class ArchMcpServer {
       if (prevView.kind === 'flow') {
         if (laidOut.view.lifelineOrder !== undefined) {
           summaryEntry.lifelineOrder = laidOut.view.lifelineOrder;
+        }
+        if (laidOut.view.foldedLifelineGroups !== undefined && laidOut.view.foldedLifelineGroups.length > 0) {
+          summaryEntry.foldedLifelineGroups = laidOut.view.foldedLifelineGroups;
         }
         if (bView?.sequenceMetrics !== undefined) {
           summaryEntry.beforeBackwardMessages = bView.sequenceMetrics.backwardMessageCount;
@@ -4468,6 +4742,7 @@ export class ArchMcpServer {
         stagingPath: WORKSPACE_FILE_PATHS.STAGING_CANDIDATES,
         summaryOnly: true,
         summary: scanRes.summary,
+        tableCoverage: scanRes.tableCoverage,
         countsByKind,
         countsBySource,
         scannedFiles: scanRes.staging.scannedFiles,
@@ -4507,6 +4782,7 @@ export class ArchMcpServer {
       writtenStaging: shouldWrite,
       stagingPath: WORKSPACE_FILE_PATHS.STAGING_CANDIDATES,
       summary: scanRes.summary,
+      tableCoverage: scanRes.tableCoverage,
       countsByKind,
       countsBySource,
       scannedFiles: scanRes.staging.scannedFiles,
@@ -4805,12 +5081,17 @@ export class ArchMcpServer {
 
   private async toolExportDiagram(args: Record<string, unknown>): Promise<McpToolCallResult> {
     const viewId = readOptionalString(args, 'viewId')?.trim() ?? '';
-    if (viewId === '') {
-      return makeToolJsonResult({ error: 'viewId is required' }, true);
-    }
+    const flowId = readOptionalString(args, 'flowId')?.trim() ?? '';
+    const viewIdsArg = readOptionalStringArray(args, 'viewIds') ?? [];
+    const flowIdsArg = readOptionalStringArray(args, 'flowIds') ?? [];
+    const exportAll = readOptionalBoolean(args, 'all') ?? false;
+    const outDirRaw = readOptionalString(args, 'outDir')?.trim();
+    const includeContent =
+      readOptionalBoolean(args, 'includeContent') ?? (outDirRaw === undefined || outDirRaw === '');
+
     const format = readOptionalString(args, 'format')?.trim() || 'mermaid';
-    if (format !== 'mermaid' && format !== 'svg') {
-      return makeToolJsonResult({ error: 'format must be "mermaid" or "svg"' }, true);
+    if (format !== 'mermaid' && format !== 'svg' && format !== 'png') {
+      return makeToolJsonResult({ error: 'format must be "mermaid", "svg", or "png"' }, true);
     }
     const themeRaw = readOptionalString(args, 'theme')?.trim() || 'light';
     if (themeRaw !== 'light' && themeRaw !== 'dark') {
@@ -4822,42 +5103,285 @@ export class ArchMcpServer {
     }
     const envId = readOptionalString(args, 'env')?.trim();
 
-    const ctx = await this.loadContext();
-    const view = ctx.workspace.views[viewId];
-    if (view === undefined) {
+    if (outDirRaw !== undefined && outDirRaw !== '') {
+      if (this.readOnly) {
+        return makeToolJsonResult(
+          { error: 'MCP server is running in --readonly mode; writing exported diagrams to outDir is disabled.' },
+          true,
+        );
+      }
+      if (this.host.writeRepoFile === undefined) {
+        return makeToolJsonResult(
+          { error: 'Current MCP host does not support writing exported files to outDir.' },
+          true,
+        );
+      }
+    }
+
+    if (format === 'png' && this.host.rasterizeSvgToPng === undefined) {
       return makeToolJsonResult(
         {
-          error: `Unknown viewId "${viewId}". Available: ${Object.keys(ctx.workspace.views).sort(compareAscii).join(', ')}`,
+          error:
+            'PNG rasterization is not available in this zero-dependency headless MCP host. Use format: "svg" with outDir (deterministic vector output), or export PNG from ArchWeft Desktop / Playwright.',
         },
         true,
       );
     }
 
-    if (format === 'mermaid') {
-      const exported = generateViewMermaid(ctx.workspace, viewId, {
-        direction: directionRaw,
-        ...(envId !== undefined && envId !== '' ? { activeEnvOverlayId: envId } : {}),
-      });
+    const ctx = await this.loadContext();
+    let targetWs = ctx.workspace;
+    if (envId !== undefined && envId !== '') {
+      if (ctx.workspace.model.overlays?.[envId] === undefined) {
+        return makeToolJsonResult(
+          {
+            error: `Environment overlay not found: ${envId}`,
+            availableOverlays: Object.keys(ctx.workspace.model.overlays ?? {}).sort(compareAscii),
+          },
+          true,
+        );
+      }
+      targetWs = {
+        ...ctx.workspace,
+        model: applyEnvironmentOverlayToModel(ctx.workspace.model, envId),
+      };
+    }
+
+    const targetViewIds = new Set<string>();
+    const targetFlowIds = new Set<string>();
+    if (exportAll) {
+      for (const vid of Object.keys(targetWs.views).sort(compareAscii)) targetViewIds.add(vid);
+      for (const fid of Object.keys(targetWs.model.flows).sort(compareAscii)) targetFlowIds.add(fid);
+    } else {
+      if (viewId !== '') targetViewIds.add(viewId);
+      if (flowId !== '') targetFlowIds.add(flowId);
+      for (const vid of viewIdsArg) {
+        if (vid.trim() !== '') targetViewIds.add(vid.trim());
+      }
+      for (const fid of flowIdsArg) {
+        if (fid.trim() !== '') targetFlowIds.add(fid.trim());
+      }
+    }
+
+    if (targetViewIds.size === 0 && targetFlowIds.size === 0) {
+      return makeToolJsonResult(
+        {
+          error: 'At least one of viewId, flowId, viewIds, flowIds, or all: true is required',
+          availableViews: Object.keys(targetWs.views).sort(compareAscii),
+          availableFlows: Object.keys(targetWs.model.flows).sort(compareAscii),
+        },
+        true,
+      );
+    }
+
+    for (const vid of targetViewIds) {
+      if (targetWs.views[vid] === undefined) {
+        return makeToolJsonResult(
+          {
+            error: `Unknown viewId "${vid}". Available: ${Object.keys(targetWs.views).sort(compareAscii).join(', ')}`,
+          },
+          true,
+        );
+      }
+    }
+    for (const fid of targetFlowIds) {
+      if (targetWs.model.flows[fid] === undefined) {
+        return makeToolJsonResult(
+          {
+            error: `Unknown flowId "${fid}". Available: ${Object.keys(targetWs.model.flows).sort(compareAscii).join(', ')}`,
+          },
+          true,
+        );
+      }
+    }
+
+    const seqViews = Object.values(targetWs.views).filter((v) => v.kind === 'flow');
+    const cleanOutDir = outDirRaw?.replace(/\\/g, '/').replace(/^\/+|\/+$/g, '') ?? '';
+    const isSingleTarget =
+      !exportAll &&
+      viewIdsArg.length === 0 &&
+      flowIdsArg.length === 0 &&
+      targetViewIds.size + targetFlowIds.size === 1;
+
+    interface ExportedArtifactEntry {
+      sourceKind: 'view' | 'flow';
+      id: string;
+      name: string;
+      format: 'mermaid' | 'svg' | 'png';
+      theme?: 'light' | 'dark';
+      diagramType?: string;
+      width?: number;
+      height?: number;
+      filePath?: string;
+      bytes?: number;
+      code?: string;
+      svg?: string;
+      pngBase64?: string;
+    }
+
+    const items: ExportedArtifactEntry[] = [];
+
+    const writeArtifactIfNeeded = async (
+      fileName: string,
+      content: string | Uint8Array,
+    ): Promise<{ filePath: string; bytes: number } | null> => {
+      if (cleanOutDir === '' || this.host.writeRepoFile === undefined) return null;
+      const res = await this.host.writeRepoFile(`${cleanOutDir}/${fileName}`, content);
+      return { filePath: res.relativePath, bytes: res.bytes };
+    };
+
+    for (const vid of Array.from(targetViewIds).sort(compareAscii)) {
+      const view = targetWs.views[vid]!;
+      if (format === 'mermaid') {
+        const exported = generateViewMermaid(targetWs, vid, {
+          direction: directionRaw,
+          ...(envId !== undefined && envId !== '' ? { activeEnvOverlayId: envId } : {}),
+        });
+        const written = await writeArtifactIfNeeded(`${vid}.mmd`, exported.code);
+        items.push({
+          sourceKind: 'view',
+          id: vid,
+          name: view.name,
+          format: 'mermaid',
+          diagramType: exported.diagramType,
+          ...(written !== null ? { filePath: written.filePath, bytes: written.bytes } : {}),
+          ...(includeContent ? { code: exported.code } : {}),
+        });
+      } else {
+        const exportedSvg = generateStandaloneSvg(targetWs, vid, themeRaw, {
+          ...(envId !== undefined && envId !== '' ? { activeEnvOverlayId: envId } : {}),
+        });
+        if (format === 'png') {
+          const pngBytes = await this.host.rasterizeSvgToPng!(exportedSvg.svg, {
+            width: exportedSvg.width,
+            height: exportedSvg.height,
+          });
+          if (pngBytes === null) {
+            return makeToolJsonResult({ error: `Failed to rasterize view "${vid}" to PNG` }, true);
+          }
+          const written = await writeArtifactIfNeeded(`${vid}-${themeRaw}.png`, pngBytes);
+          items.push({
+            sourceKind: 'view',
+            id: vid,
+            name: view.name,
+            format: 'png',
+            theme: themeRaw,
+            width: exportedSvg.width,
+            height: exportedSvg.height,
+            ...(written !== null ? { filePath: written.filePath, bytes: written.bytes } : {}),
+          });
+        } else {
+          const written = await writeArtifactIfNeeded(`${vid}-${themeRaw}.svg`, exportedSvg.svg);
+          items.push({
+            sourceKind: 'view',
+            id: vid,
+            name: view.name,
+            format: 'svg',
+            theme: themeRaw,
+            width: exportedSvg.width,
+            height: exportedSvg.height,
+            ...(written !== null ? { filePath: written.filePath, bytes: written.bytes } : {}),
+            ...(includeContent ? { svg: exportedSvg.svg } : {}),
+          });
+        }
+      }
+    }
+
+    for (const fid of Array.from(targetFlowIds).sort(compareAscii)) {
+      const flow = targetWs.model.flows[fid]!;
+      const matchingSeqView = seqViews.find((v) => v.defaultFlowId === fid);
+      const participantOrder = matchingSeqView?.lifelineOrder;
+      const foldedLifelineGroups = matchingSeqView?.foldedLifelineGroups;
+      const seqSharedOpts = {
+        ...(participantOrder !== undefined && participantOrder.length > 0
+          ? { participantOrder }
+          : {}),
+        ...(foldedLifelineGroups !== undefined && foldedLifelineGroups.length > 0
+          ? { foldedLifelineGroups }
+          : {}),
+      };
+      if (format === 'mermaid') {
+        const exported = generateSequenceMermaid(
+          targetWs,
+          fid,
+          Object.keys(seqSharedOpts).length > 0 ? seqSharedOpts : undefined,
+        );
+        const written = await writeArtifactIfNeeded(`flow-${fid}.mmd`, exported.code);
+        items.push({
+          sourceKind: 'flow',
+          id: fid,
+          name: flow.name,
+          format: 'mermaid',
+          diagramType: exported.diagramType,
+          ...(written !== null ? { filePath: written.filePath, bytes: written.bytes } : {}),
+          ...(includeContent ? { code: exported.code } : {}),
+        });
+      } else {
+        const exportedSvg = generateSequenceSvg(
+          targetWs,
+          fid,
+          themeRaw,
+          Object.keys(seqSharedOpts).length > 0 ? seqSharedOpts : undefined,
+        );
+        if (format === 'png') {
+          const pngBytes = await this.host.rasterizeSvgToPng!(exportedSvg.svg, {
+            width: exportedSvg.width,
+            height: exportedSvg.height,
+          });
+          if (pngBytes === null) {
+            return makeToolJsonResult({ error: `Failed to rasterize flow "${fid}" to PNG` }, true);
+          }
+          const written = await writeArtifactIfNeeded(`flow-${fid}-${themeRaw}.png`, pngBytes);
+          items.push({
+            sourceKind: 'flow',
+            id: fid,
+            name: flow.name,
+            format: 'png',
+            theme: themeRaw,
+            width: exportedSvg.width,
+            height: exportedSvg.height,
+            ...(written !== null ? { filePath: written.filePath, bytes: written.bytes } : {}),
+          });
+        } else {
+          const written = await writeArtifactIfNeeded(`flow-${fid}-${themeRaw}.svg`, exportedSvg.svg);
+          items.push({
+            sourceKind: 'flow',
+            id: fid,
+            name: flow.name,
+            format: 'svg',
+            theme: themeRaw,
+            width: exportedSvg.width,
+            height: exportedSvg.height,
+            ...(written !== null ? { filePath: written.filePath, bytes: written.bytes } : {}),
+            ...(includeContent ? { svg: exportedSvg.svg } : {}),
+          });
+        }
+      }
+    }
+
+    // 单目标无 outDir 时保留 100% 向后兼容返回结构（同时支持 flowId）
+    if (isSingleTarget && cleanOutDir === '' && items[0] !== undefined) {
+      const single = items[0];
       return makeToolJsonResult({
-        viewId,
-        viewName: view.name,
-        format: 'mermaid',
-        diagramType: exported.diagramType,
-        code: exported.code,
+        ...(single.sourceKind === 'view'
+          ? { viewId: single.id, viewName: single.name }
+          : { flowId: single.id, flowName: single.name }),
+        sourceKind: single.sourceKind,
+        format: single.format,
+        ...(single.theme !== undefined ? { theme: single.theme } : {}),
+        ...(single.diagramType !== undefined ? { diagramType: single.diagramType } : {}),
+        ...(single.width !== undefined ? { width: single.width } : {}),
+        ...(single.height !== undefined ? { height: single.height } : {}),
+        ...(single.code !== undefined ? { code: single.code } : {}),
+        ...(single.svg !== undefined ? { svg: single.svg } : {}),
       });
     }
 
-    const exportedSvg = generateStandaloneSvg(ctx.workspace, viewId, themeRaw, {
-      ...(envId !== undefined && envId !== '' ? { activeEnvOverlayId: envId } : {}),
-    });
     return makeToolJsonResult({
-      viewId,
-      viewName: view.name,
-      format: 'svg',
-      theme: themeRaw,
-      width: exportedSvg.width,
-      height: exportedSvg.height,
-      svg: exportedSvg.svg,
+      format,
+      ...(format !== 'mermaid' ? { theme: themeRaw } : {}),
+      ...(cleanOutDir !== '' ? { outDir: cleanOutDir } : {}),
+      exportedCount: items.length,
+      files: items,
     });
   }
 

@@ -13,7 +13,8 @@ interface NodeBuffer extends Uint8Array {
 }
 
 declare const Buffer: {
-  from(input: string, encoding?: 'utf8' | 'hex' | 'base64'): NodeBuffer;
+  from(input: string | Uint8Array, encoding?: 'utf8' | 'hex' | 'base64'): NodeBuffer;
+  byteLength(input: string | Uint8Array, encoding?: 'utf8'): number;
   concat(list: ReadonlyArray<Uint8Array>): NodeBuffer;
 };
 
@@ -71,7 +72,7 @@ declare module 'node:fs' {
   }
   export function readdirSync(path: string, options: { withFileTypes: true }): Dirent[];
   export function readFileSync(path: string, encoding: 'utf8'): string;
-  export function writeFileSync(target: string | number, data: string, encoding?: 'utf8'): void;
+  export function writeFileSync(target: string | number, data: string | Uint8Array, encoding?: 'utf8'): void;
   export function appendFileSync(path: string, data: string, encoding?: 'utf8'): void;
   export function existsSync(path: string): boolean;
   export function mkdirSync(path: string, options?: { recursive?: boolean }): void;

@@ -78,6 +78,8 @@ export interface CandidateEvidence {
 
 export interface CandidateItem {
   id: string;
+  /** 规范化的正式模型目标 ID（如 cache_redis / tbl_orders / rel_...），避免将机械 cand_ent_* ID 误写入正式模型 */
+  canonicalId?: string;
   itemKind: CandidateItemKind;
   action: 'create' | 'update';
   confidence: CandidateConfidence;
@@ -124,9 +126,32 @@ export interface RepoDriftItem {
   entityId?: string;
 }
 
+export interface TableCoverageReport {
+  discoveredTableCount: number;
+  modeledTableCount: number;
+  totalModeledTableCount: number;
+  coveragePercent: number;
+  coveredTables: Array<{
+    tableName: string;
+    entityId: string;
+    filePath: string;
+  }>;
+  missingTables: Array<{
+    tableName: string;
+    canonicalId: string;
+    candidateId?: string;
+    filePath: string;
+  }>;
+  extraModeledTables: Array<{
+    entityId: string;
+    tableName: string;
+  }>;
+}
+
 export interface RepoScanResult {
   staging: StagingDocument;
   driftItems: RepoDriftItem[];
+  tableCoverage: TableCoverageReport;
   summary: {
     scannedFileCount: number;
     pendingCount: number;
@@ -134,6 +159,9 @@ export interface RepoScanResult {
     mediumConfidenceCount: number;
     lowConfidenceCount: number;
     driftCount: number;
+    discoveredTableCount: number;
+    modeledTableCount: number;
+    tableCoveragePercent: number;
   };
 }
 
@@ -235,10 +263,22 @@ function makeBoundedId(rawId: string, maxLen: number, fallback: string): string 
   return ID_PATTERN.test(candidate) ? candidate : fallback;
 }
 
-function makeEntityId(kind: EntityKind, rawName: string): string {
+/**
+ * 规范化候选实体的正式模型 ID：
+ * - 自动剥离机械候选前缀（cand_ent_ / cand_rel_ / cand_mem_）；
+ * - 去重重复类型前缀（如 cache-redis -> cache_redis 而非 cache_cache_redis，tbl_users -> tbl_users 而非 tbl_tbl_users）。
+ */
+export function normalizeCanonicalEntityId(kind: EntityKind, rawName: string): string {
   const prefix = prefixForKind(kind);
-  const slug = sanitizeSlug(rawName);
+  let slug = sanitizeSlug(rawName.replace(/^cand_(?:ent|rel|mem)_/i, ''));
+  while (slug.startsWith(prefix) && slug.length > prefix.length) {
+    slug = slug.slice(prefix.length);
+  }
   return makeBoundedId(`${prefix}${slug}`, 60, `${prefix}item`);
+}
+
+function makeEntityId(kind: EntityKind, rawName: string): string {
+  return normalizeCanonicalEntityId(kind, rawName);
 }
 
 function findEntityByNameOrMeta(
@@ -716,6 +756,10 @@ export function scanAssetsToStaging(
   const candidateMap = new Map<string, CandidateItem>();
   const driftItems: RepoDriftItem[] = [];
   const discoveredEntityIds = new Set<string>();
+  const discoveredTables = new Map<
+    string,
+    { tableName: string; canonicalId: string; filePath: string; candidateId?: string }
+  >();
   const scannedFiles = Array.from(new Set(assets.map((a) => a.filePath))).sort(compareAscii);
 
   const registerCandidate = (item: Omit<CandidateItem, 'status'>): CandidateItem => {
@@ -725,7 +769,20 @@ export function scanAssetsToStaging(
     }
     const prevStatus = priorStatusById.get(item.id);
     const status: CandidateStatus = prevStatus === 'rejected' ? 'rejected' : 'pending';
-    const full: CandidateItem = { ...item, status };
+    const derivedCanonicalId =
+      item.canonicalId ??
+      (item.entity !== undefined
+        ? item.entity.id
+        : item.relation !== undefined
+          ? item.relation.id
+          : item.memberTarget !== undefined
+            ? `${item.memberTarget.entityId}.${item.memberTarget.member.id}`
+            : undefined);
+    const full: CandidateItem = {
+      ...item,
+      ...(derivedCanonicalId !== undefined ? { canonicalId: derivedCanonicalId } : {}),
+      status,
+    };
     candidateMap.set(item.id, full);
     return full;
   };
@@ -1230,9 +1287,27 @@ export function scanAssetsToStaging(
     }
     sqlWsByDb.set(dbId, synced.workspace);
 
+    // 记录本次 SQL DDL 发现的全部数据表（含已建模与未建模），用于精准计算表覆盖率
+    for (const tableName of [...synced.addedTables, ...synced.updatedTables]) {
+      const key = tableName.toLowerCase();
+      if (!discoveredTables.has(key)) {
+        discoveredTables.set(key, {
+          tableName,
+          canonicalId: normalizeCanonicalEntityId('table', tableName),
+          filePath: asset.filePath,
+        });
+      }
+    }
+
     for (const [tableId, tbl] of Object.entries(synced.workspace.model.entities)) {
       if (beforeEntityIds.has(tableId) || tbl.kind !== 'table') continue;
       const candId = makeBoundedId(`cand_ent_${tableId}`, 64, `cand_ent_${shortStableHash(tableId)}`);
+      discoveredTables.set(tbl.name.toLowerCase(), {
+        tableName: tbl.name,
+        canonicalId: tableId,
+        filePath: asset.filePath,
+        candidateId: candId,
+      });
       registerCandidate({
         id: candId,
         itemKind: 'entity',
@@ -1300,10 +1375,31 @@ export function scanAssetsToStaging(
       continue;
     }
 
+    // 记录 Prisma Schema 中发现的全部模型表（含已建模与未建模），用于表覆盖率统计
+    for (const [entId, ent] of Object.entries(imported.workspace.model.entities)) {
+      if (ent.kind !== 'table') continue;
+      const key = ent.name.toLowerCase();
+      if (!discoveredTables.has(key)) {
+        discoveredTables.set(key, {
+          tableName: ent.name,
+          canonicalId: entId,
+          filePath: asset.filePath,
+        });
+      }
+    }
+
     for (const [entId, ent] of Object.entries(imported.workspace.model.entities)) {
       if (beforeEntityIds.has(entId)) continue;
       if (ent.kind !== 'table' && ent.kind !== 'database') continue;
       const candId = makeBoundedId(`cand_ent_${entId}`, 64, `cand_ent_${shortStableHash(entId)}`);
+      if (ent.kind === 'table') {
+        discoveredTables.set(ent.name.toLowerCase(), {
+          tableName: ent.name,
+          canonicalId: entId,
+          filePath: asset.filePath,
+          candidateId: candId,
+        });
+      }
       registerCandidate({
         id: candId,
         itemKind: 'entity',
@@ -1803,6 +1899,63 @@ export function scanAssetsToStaging(
   const candidates = Array.from(candidateMap.values()).sort((a, b) => compareAscii(a.id, b.id));
   const pending = candidates.filter((c) => c.status === 'pending');
 
+  // 6. 计算数据表覆盖率报告（SQL DDL / Prisma 发现表 vs 正式模型 table 实体）
+  const formalTables = Object.values(workspace.model.entities).filter((e) => e.kind === 'table');
+  const formalTableByName = new Map<string, Entity>();
+  const formalTableById = new Map<string, Entity>();
+  for (const ft of formalTables) {
+    formalTableByName.set(ft.name.toLowerCase(), ft);
+    formalTableById.set(ft.id, ft);
+  }
+  const coveredTables: TableCoverageReport['coveredTables'] = [];
+  const missingTables: TableCoverageReport['missingTables'] = [];
+  const matchedFormalIds = new Set<string>();
+
+  for (const [, info] of Array.from(discoveredTables.entries()).sort(([a], [b]) =>
+    compareAscii(a, b),
+  )) {
+    const matched =
+      formalTableByName.get(info.tableName.toLowerCase()) ??
+      formalTableById.get(info.canonicalId);
+    if (matched !== undefined) {
+      matchedFormalIds.add(matched.id);
+      coveredTables.push({
+        tableName: info.tableName,
+        entityId: matched.id,
+        filePath: info.filePath,
+      });
+    } else {
+      missingTables.push({
+        tableName: info.tableName,
+        canonicalId: info.canonicalId,
+        ...(info.candidateId !== undefined ? { candidateId: info.candidateId } : {}),
+        filePath: info.filePath,
+      });
+    }
+  }
+
+  const extraModeledTables = formalTables
+    .filter((ft) => !matchedFormalIds.has(ft.id))
+    .map((ft) => ({ entityId: ft.id, tableName: ft.name }))
+    .sort((a, b) => compareAscii(a.entityId, b.entityId));
+
+  const discoveredTableCount = discoveredTables.size;
+  const modeledTableCount = coveredTables.length;
+  const coveragePercent =
+    discoveredTableCount === 0
+      ? 100
+      : Math.round((modeledTableCount / discoveredTableCount) * 1000) / 10;
+
+  const tableCoverage: TableCoverageReport = {
+    discoveredTableCount,
+    modeledTableCount,
+    totalModeledTableCount: formalTables.length,
+    coveragePercent,
+    coveredTables,
+    missingTables,
+    extraModeledTables,
+  };
+
   const staging: StagingDocument = {
     schemaVersion: SUPPORTED_SCHEMA_VERSION,
     generatedAt: new Date().toISOString(),
@@ -1813,6 +1966,7 @@ export function scanAssetsToStaging(
   return {
     staging,
     driftItems: activeDriftItems,
+    tableCoverage,
     summary: {
       scannedFileCount: scannedFiles.length,
       pendingCount: pending.length,
@@ -1820,6 +1974,9 @@ export function scanAssetsToStaging(
       mediumConfidenceCount: pending.filter((c) => c.confidence === 'medium').length,
       lowConfidenceCount: pending.filter((c) => c.confidence === 'low').length,
       driftCount: activeDriftItems.length,
+      discoveredTableCount,
+      modeledTableCount,
+      tableCoveragePercent: coveragePercent,
     },
   };
 }

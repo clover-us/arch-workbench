@@ -39,6 +39,10 @@ export interface CanvasLintOptions {
   minNodeGap?: number;
   /** 离群节点阈值（与主群中心距离超过该像素则告警，默认 4500） */
   outlierDistance?: number;
+  /** 时序视图推荐生命线上限（默认 8，可按项目或调用参数覆盖） */
+  maxSeqLifelines?: number;
+  /** 时序视图推荐最大宽度（像素，默认 2400，可按项目或调用参数覆盖） */
+  maxSeqWidth?: number;
   /**
    * 路由参数（与画布同源）。缺省时使用 DEFAULT_ROUTER_OPTIONS，
    * 避免 lint 用另一套默认值而误报/漏报连线穿透。
@@ -221,15 +225,18 @@ function findEnclosingDomainSafe(
   return undefined;
 }
 
-const MAX_RECOMMENDED_SEQ_LIFELINES = 8;
-const MAX_RECOMMENDED_SEQ_WIDTH = 2400;
+export const DEFAULT_MAX_SEQ_LIFELINES = 8;
+export const DEFAULT_MAX_SEQ_WIDTH = 2400;
 
 function lintSequenceViewCanvas(
   model: SemanticModel,
   view: ViewDocument,
   lod: LodLevel,
   filePath: string,
+  options: CanvasLintOptions = {},
 ): ViewCanvasLintResult {
+  const maxSeqLifelines = Math.max(2, Math.round(options.maxSeqLifelines ?? DEFAULT_MAX_SEQ_LIFELINES));
+  const maxSeqWidth = Math.max(600, Math.round(options.maxSeqWidth ?? DEFAULT_MAX_SEQ_WIDTH));
   const warnings: DiagnosticItem[] = [];
   const flowId = view.defaultFlowId?.trim() || null;
   const flow = flowId !== null ? model.flows[flowId] : undefined;
@@ -278,6 +285,9 @@ function lintSequenceViewCanvas(
     includeDomainLanes: true,
     ...(view.lifelineOrder !== undefined && view.lifelineOrder.length > 0
       ? { participantOrder: view.lifelineOrder }
+      : {}),
+    ...(view.foldedLifelineGroups !== undefined && view.foldedLifelineGroups.length > 0
+      ? { foldedLifelineGroups: view.foldedLifelineGroups }
       : {}),
   });
 
@@ -348,15 +358,12 @@ function lintSequenceViewCanvas(
     });
   }
 
-  // 3. 检测时序图生命线过多或画布过宽（W_CANVAS_SEQ_TOO_WIDE）
-  if (
-    layout.lifelines.length > MAX_RECOMMENDED_SEQ_LIFELINES ||
-    layout.width > MAX_RECOMMENDED_SEQ_WIDTH
-  ) {
+  // 3. 检测时序图生命线过多或画布过宽（W_CANVAS_SEQ_TOO_WIDE，阈值可配置）
+  if (layout.lifelines.length > maxSeqLifelines || layout.width > maxSeqWidth) {
     warnings.push({
       code: 'W_CANVAS_SEQ_TOO_WIDE',
       severity: 'warning',
-      message: `时序视图 "${view.id}" 包含 ${layout.lifelines.length} 条生命线、总宽度 ${Math.round(layout.width)}px（超出推荐上限 ${MAX_RECOMMENDED_SEQ_LIFELINES} 条生命线 / ${MAX_RECOMMENDED_SEQ_WIDTH}px）；建议将复杂下游子过程拆分为独立子 Flow（通过 entryPoint 绑定）并以 REF 块折叠展示`,
+      message: `时序视图 "${view.id}" 包含 ${layout.lifelines.length} 条生命线、总宽度 ${Math.round(layout.width)}px（超出推荐上限 ${maxSeqLifelines} 条生命线 / ${maxSeqWidth}px）；建议执行 arch_auto_layout(viewId: "${view.id}", strategy: "compact") 自动将超出生命线折叠为 REF 分组，或在 workspace.yaml preferences / arch_lint_canvas 中调整 maxSeqLifelines / maxSeqWidth`,
       filePath,
       targetId: flow.id,
     });
@@ -415,7 +422,7 @@ export function lintViewCanvas(
   const filePath = `views/${view.id}.view.yaml`;
 
   if (view.kind === 'flow') {
-    return lintSequenceViewCanvas(model, view, lod, filePath);
+    return lintSequenceViewCanvas(model, view, lod, filePath, options);
   }
 
   const relatedMemberIds = collectViewRelatedMemberIds(model, view);
@@ -659,10 +666,22 @@ export function lintWorkspaceCanvas(
   const views: ViewCanvasLintResult[] = [];
   const allWarnings: DiagnosticItem[] = [];
 
+  const mergedOptions: CanvasLintOptions = {
+    ...options,
+    ...(options.maxSeqLifelines === undefined &&
+    workspace.config.preferences.maxSeqLifelines !== undefined
+      ? { maxSeqLifelines: workspace.config.preferences.maxSeqLifelines }
+      : {}),
+    ...(options.maxSeqWidth === undefined &&
+    workspace.config.preferences.maxSeqWidth !== undefined
+      ? { maxSeqWidth: workspace.config.preferences.maxSeqWidth }
+      : {}),
+  };
+
   for (const vid of viewIds) {
     const view = workspace.views[vid];
     if (view === undefined) continue;
-    const res = lintViewCanvas(workspace.model, view, options);
+    const res = lintViewCanvas(workspace.model, view, mergedOptions);
     views.push(res);
     allWarnings.push(...res.warnings);
   }

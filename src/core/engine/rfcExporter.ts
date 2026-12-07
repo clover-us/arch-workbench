@@ -32,6 +32,7 @@ import {
 } from './viewRules';
 
 export type RfcSvgMode = 'files' | 'inline_data_uri' | 'mermaid' | 'none';
+export type RfcFlowAssetNaming = 'flow' | 'seq_view';
 
 export interface RfcExportOptions {
   /** 导出矢量图主题（默认 light，更适合文档评审与打印） */
@@ -40,10 +41,20 @@ export interface RfcExportOptions {
   svgMode?: RfcSvgMode;
   /** SVG 资源相对目录（默认 assets） */
   svgDir?: string;
+  /** 时序图 SVG 资源命名风格：flow（默认 flow-<flowId>-<theme>.svg）或 seq_view（若存在绑定时序视图则采用 <seqViewId>-<theme>.svg） */
+  flowAssetNaming?: RfcFlowAssetNaming;
   /** 可选自定义路由参数 */
   routerOptions?: Partial<RouterOptions>;
   /** 可选文档标题覆盖 */
   title?: string;
+}
+
+export interface RfcAssetDescriptor {
+  assetPath: string;
+  sourceKind: 'view' | 'flow';
+  sourceId: string;
+  viewId?: string;
+  theme: ExportTheme;
 }
 
 export interface RfcExportStats {
@@ -66,6 +77,8 @@ export interface RfcBundleResult {
   html: string;
   /** 相对路径 -> SVG 文本内容（如 assets/view_l1_system-light.svg） */
   assets: Record<string, string>;
+  /** 结构化资产清单（关联每份导出 SVG 的 sourceKind / sourceId，供 MCP 资产自洽校验与补齐） */
+  assetManifest: RfcAssetDescriptor[];
   stats: RfcExportStats;
 }
 
@@ -126,6 +139,7 @@ export function generateArchitectureRfcBundle(
   const theme: ExportTheme = options.theme ?? 'light';
   const svgMode: RfcSvgMode = options.svgMode ?? 'files';
   const svgDir = (options.svgDir ?? 'assets').replace(/^\/+|\/+$/g, '') || 'assets';
+  const flowAssetNaming: RfcFlowAssetNaming = options.flowAssetNaming ?? 'flow';
   const docTitle = options.title?.trim() || `${workspace.config.name} · 架构设计文档 (RFC)`;
   const validation = validateWorkspace(workspace);
 
@@ -149,6 +163,7 @@ export function generateArchitectureRfcBundle(
     .sort((a, b) => compareAscii(a.id, b.id));
 
   const assets: Record<string, string> = {};
+  const assetManifest: RfcAssetDescriptor[] = [];
   const svgByKey = new Map<string, string>();
   const svgOpts = options.routerOptions !== undefined ? { routerOptions: options.routerOptions } : undefined;
 
@@ -157,6 +172,13 @@ export function generateArchitectureRfcBundle(
     const relPath = `${svgDir}/${viewId}-${theme}.svg`;
     if (svgMode !== 'none') {
       assets[relPath] = res.svg;
+      assetManifest.push({
+        assetPath: relPath,
+        sourceKind: 'view',
+        sourceId: viewId,
+        viewId,
+        theme,
+      });
     }
     svgByKey.set(viewId, res.svg);
     return { relPath, svg: res.svg };
@@ -168,13 +190,31 @@ export function generateArchitectureRfcBundle(
       workspace,
       flow.id,
       theme,
-      matchingSeqView?.lifelineOrder !== undefined
-        ? { participantOrder: matchingSeqView.lifelineOrder }
+      matchingSeqView !== undefined
+        ? {
+            ...(matchingSeqView.lifelineOrder !== undefined && matchingSeqView.lifelineOrder.length > 0
+              ? { participantOrder: matchingSeqView.lifelineOrder }
+              : {}),
+            ...(matchingSeqView.foldedLifelineGroups !== undefined &&
+            matchingSeqView.foldedLifelineGroups.length > 0
+              ? { foldedLifelineGroups: matchingSeqView.foldedLifelineGroups }
+              : {}),
+          }
         : undefined,
     );
-    const relPath = `${svgDir}/flow-${flow.id}-${theme}.svg`;
+    const useSeqViewName = flowAssetNaming === 'seq_view' && matchingSeqView !== undefined;
+    const relPath = useSeqViewName
+      ? `${svgDir}/${matchingSeqView.id}-${theme}.svg`
+      : `${svgDir}/flow-${flow.id}-${theme}.svg`;
     if (svgMode !== 'none') {
       assets[relPath] = res.svg;
+      assetManifest.push({
+        assetPath: relPath,
+        sourceKind: useSeqViewName ? 'view' : 'flow',
+        sourceId: useSeqViewName ? matchingSeqView.id : flow.id,
+        ...(matchingSeqView !== undefined ? { viewId: matchingSeqView.id } : {}),
+        theme,
+      });
     }
     svgByKey.set(`flow:${flow.id}`, res.svg);
     return { relPath, svg: res.svg };
@@ -399,8 +439,17 @@ export function generateArchitectureRfcBundle(
           ? generateSequenceMermaid(
               workspace,
               flow.id,
-              matchingSeqView?.lifelineOrder !== undefined
-                ? { participantOrder: matchingSeqView.lifelineOrder }
+              matchingSeqView !== undefined
+                ? {
+                    ...(matchingSeqView.lifelineOrder !== undefined &&
+                    matchingSeqView.lifelineOrder.length > 0
+                      ? { participantOrder: matchingSeqView.lifelineOrder }
+                      : {}),
+                    ...(matchingSeqView.foldedLifelineGroups !== undefined &&
+                    matchingSeqView.foldedLifelineGroups.length > 0
+                      ? { foldedLifelineGroups: matchingSeqView.foldedLifelineGroups }
+                      : {}),
+                  }
                 : undefined,
             ).code
           : undefined,
@@ -683,6 +732,7 @@ export function generateArchitectureRfcBundle(
     markdown,
     html,
     assets,
+    assetManifest,
     stats: {
       viewCount: archTree.length + dataViews.length + seqViews.length,
       svgCount: Object.keys(assets).length,

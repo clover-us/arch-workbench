@@ -16,6 +16,7 @@ import type {
   Relation,
   RelationKind,
   SemanticModel,
+  SequenceFoldedLifelineGroup,
 } from '../schema/types';
 import { collectDescendantIds } from './boundaryContext';
 import { compareCodePoints } from './deterministicSort';
@@ -75,6 +76,8 @@ export interface SequenceLayoutOptions {
   extraParticipantIds?: readonly string[];
   /** 可选生命线列顺序（视图层视觉排序，未列出的参与者按首次出场顺序追加在后） */
   participantOrder?: readonly string[];
+  /** 可选折叠参与者分组（将超出阈值的下游参与者折叠为单个 REF 生命线） */
+  foldedLifelineGroups?: readonly SequenceFoldedLifelineGroup[];
   /** 是否计算并展示顶部跨业务域泳道与纵向域分区底带（默认 true 保持引擎兼容；画布 UI 默认 false 按需右键开启） */
   includeDomainLanes?: boolean;
 }
@@ -596,11 +599,91 @@ export function computeSequenceLayout(
 
   collectFlowSteps(flow, 0, '', '', null, [], new Set<string>([flow.id]));
 
+  // 可选：应用视图层折叠分组（foldedLifelineGroups），将多条下游参与者生命线收敛为单个 REF 生命线
+  const foldedGroupById = new Map<string, SequenceFoldedLifelineGroup>();
+  const foldTargetOf = new Map<string, SequenceFoldedLifelineGroup>();
+  if (options.foldedLifelineGroups !== undefined && options.foldedLifelineGroups.length > 0) {
+    for (const grp of options.foldedLifelineGroups) {
+      if (grp.id.trim() === '' || grp.entityIds.length < 2) continue;
+      foldedGroupById.set(grp.id, grp);
+      for (const eid of grp.entityIds) {
+        if (!foldTargetOf.has(eid)) {
+          foldTargetOf.set(eid, grp);
+        }
+      }
+    }
+  }
+
+  if (foldTargetOf.size > 0) {
+    const collapsedResolved: ResolvedStepEntry[] = [];
+    for (const item of resolved) {
+      const fromGrp = foldTargetOf.get(item.fromEntityId);
+      const toGrp = foldTargetOf.get(item.toEntityId);
+      const mappedFrom = fromGrp !== undefined ? fromGrp.id : item.fromEntityId;
+      const mappedTo = toGrp !== undefined ? toGrp.id : item.toEntityId;
+
+      // 同一折叠组内部的连续消息合并为单条 REF 内部调用摘要，避免多余噪声
+      if (fromGrp !== undefined && toGrp !== undefined && fromGrp.id === toGrp.id) {
+        const refId = `ref_fold_${fromGrp.id}`;
+        if (!refGroups.has(refId)) {
+          refGroups.set(refId, {
+            groupId: refId,
+            refFlowId: fromGrp.id,
+            refFlowName: fromGrp.label,
+            parentOrder: item.order,
+            depth: item.depth,
+          });
+        }
+        const prev = collapsedResolved[collapsedResolved.length - 1];
+        if (
+          prev !== undefined &&
+          prev.fromEntityId === fromGrp.id &&
+          prev.toEntityId === fromGrp.id &&
+          prev.refGroupIds.includes(refId)
+        ) {
+          continue;
+        }
+        collapsedResolved.push({
+          ...item,
+          fromEntityId: mappedFrom,
+          toEntityId: mappedTo,
+          label: `REF · ${fromGrp.label}`,
+          refGroupIds: item.refGroupIds.includes(refId)
+            ? item.refGroupIds
+            : [...item.refGroupIds, refId],
+        });
+        continue;
+      }
+
+      collapsedResolved.push({
+        ...item,
+        fromEntityId: mappedFrom,
+        toEntityId: mappedTo,
+      });
+    }
+    resolved.length = 0;
+    resolved.push(...collapsedResolved);
+
+    const mappedParticipants: string[] = [];
+    const seenMapped = new Set<string>();
+    for (const eid of participantIds) {
+      const mapped = foldTargetOf.get(eid)?.id ?? eid;
+      if (!seenMapped.has(mapped)) {
+        seenMapped.add(mapped);
+        mappedParticipants.push(mapped);
+      }
+    }
+    participantIds.length = 0;
+    participantIds.push(...mappedParticipants);
+    participantSet.clear();
+    for (const pid of participantIds) participantSet.add(pid);
+  }
+
   // 追加瞬态暂存的额外参与者生命线（仅在实体存在时展示，不污染模型）
   if (options.extraParticipantIds !== undefined) {
     for (const eid of options.extraParticipantIds) {
       if (model.entities[eid] !== undefined) {
-        ensureParticipant(eid);
+        ensureParticipant(foldTargetOf.get(eid)?.id ?? eid);
       }
     }
   }
@@ -634,8 +717,12 @@ export function computeSequenceLayout(
   const distinctDomainIds = new Set<string>();
   const distinctLaneKeys = new Set<string>();
   for (const eid of orderedParticipantIds) {
-    const ent = model.entities[eid];
-    const dom = resolveEntityDomain(model, eid);
+    const foldedGrp = foldedGroupById.get(eid);
+    const ent = foldedGrp === undefined ? model.entities[eid] : undefined;
+    const dom =
+      foldedGrp !== undefined
+        ? null
+        : resolveEntityDomain(model, eid);
     domainByParticipant.set(eid, dom);
     if (dom !== null) {
       distinctDomainIds.add(dom.domainId);
@@ -643,7 +730,9 @@ export function computeSequenceLayout(
     } else {
       distinctLaneKeys.add('__shared__');
     }
-    const nameKey = (ent?.name ?? eid).trim().toLowerCase();
+    const nameKey = (foldedGrp !== undefined ? `REF · ${foldedGrp.label}` : (ent?.name ?? eid))
+      .trim()
+      .toLowerCase();
     participantNameCounts.set(nameKey, (participantNameCounts.get(nameKey) ?? 0) + 1);
   }
   const showDomainLanes =
@@ -713,17 +802,21 @@ export function computeSequenceLayout(
   const footerY = lineEndY;
 
   orderedParticipantIds.forEach((eid, idx) => {
-    const ent = model.entities[eid];
+    const foldedGrp = foldedGroupById.get(eid);
+    const ent = foldedGrp === undefined ? model.entities[eid] : undefined;
     const dom = domainByParticipant.get(eid) ?? null;
-    const name = ent?.name ?? eid;
+    const name = foldedGrp !== undefined ? `REF · ${foldedGrp.label}` : (ent?.name ?? eid);
     const hasCollision = (participantNameCounts.get(name.trim().toLowerCase()) ?? 0) > 1;
     const centerX = Math.round(leftMargin + headerWidth / 2 + idx * lifelineSpacing);
     const x = Math.round(centerX - headerWidth / 2);
     const lifeline: SequenceLifeline = {
       entityId: eid,
-      entityKind: ent?.kind ?? 'service',
+      entityKind: foldedGrp !== undefined ? 'domain' : (ent?.kind ?? 'service'),
       name,
-      techSummary: formatTechSummary(ent),
+      techSummary:
+        foldedGrp !== undefined
+          ? `REF (${foldedGrp.entityIds.length} folded)`
+          : formatTechSummary(ent),
       columnIndex: idx,
       centerX,
       headerRect: { x, y: headerTopY, width: headerWidth, height: headerHeight },
