@@ -1,4 +1,5 @@
 import { expect, test, type Page } from '@playwright/test';
+import { MCP_TOOLS_META } from '../src/core/mcp/toolCatalog';
 
 interface ConsoleCollector {
   errors: string[];
@@ -395,10 +396,11 @@ test.describe('Arch Workbench 核心架构工作台回归套件', () => {
     await expect(page.getByText('MCP 调用记录', { exact: true })).toHaveCount(0);
     await expect(modal).toBeVisible();
 
-    // 4. 能力管理：切换分类管理 / 全局总览，搜索并展示 31 个工具
+    // 4. 能力管理：切换分类管理 / 全局总览，搜索并展示全部已注册 MCP 工具
     await modal.getByRole('button', { name: '能力', exact: true }).click();
     await modal.getByRole('button', { name: '全局总览', exact: true }).click();
-    await expect(modal).toContainText('31 / 31 个 MCP 工具');
+    const totalTools = MCP_TOOLS_META.length;
+    await expect(modal).toContainText(`${totalTools} / ${totalTools} 个 MCP 工具`);
     await modal.getByPlaceholder('搜索分类、能力或工具...').fill('arch_get_semantic_diff');
     await expect(modal).toContainText('arch_get_semantic_diff');
 
