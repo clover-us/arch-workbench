@@ -24,6 +24,8 @@ import type {
   VisualGroup,
   WorkspaceState,
 } from '../core/schema/types';
+import type { CloudShareLink, EmailOtpPurpose } from '../core/storage/cloudContract';
+import type { CloudState } from './slices/cloudSlice';
 import type { ProjectTemplateId } from '../core/schema/projectTemplates';
 import type { LayoutDirection, SmartLayoutDirection } from '../core/engine/autoLayout';
 import type {
@@ -262,6 +264,9 @@ export interface WorkspaceStoreState {
 
   // 打开本地目录缺失 .arch/ 确认或解析失败弹窗（严禁静默覆盖或初始化）
   workspaceOpenPrompt: WorkspaceOpenPromptState | null;
+
+  // M1 云账号认证、个人云同步与只读分享状态（未配置或未登录时零网络请求）
+  cloud: CloudState;
 
   // Actions
   setActiveView: (viewId: string) => void;
@@ -597,4 +602,43 @@ export interface WorkspaceStoreState {
   ) => Promise<{ ok: boolean; entry?: ArchitectureVersionEntry; error?: string }>;
   compareWithVersion: (versionId: string) => Promise<void>;
   rollbackToVersion: (versionId: string) => Promise<{ ok: boolean; error?: string }>;
+
+  // M1 云账号认证、个人云同步与只读分享 Actions
+  setCloudSourceConfig: (input: {
+    sourceMode: 'official' | 'custom';
+    customServerUrl?: string;
+  }) => void;
+  setCloudServerUrl: (url: string) => void;
+  openAuthModal: () => void;
+  closeAuthModal: () => void;
+  openShareModal: () => void;
+  closeShareModal: () => void;
+  hydrateCloudSession: () => Promise<void>;
+  sendCloudEmailOtp: (email: string, purpose: EmailOtpPurpose) => Promise<void>;
+  registerCloudEmail: (input: {
+    email: string;
+    code: string;
+    password: string;
+    displayName?: string;
+  }) => Promise<void>;
+  loginCloudEmail: (input: { email: string; password?: string; code?: string }) => Promise<void>;
+  loginCloudGitHub: () => Promise<void>;
+  completeWebGitHubLogin: (authCode: string) => Promise<void>;
+  logoutCloud: () => Promise<void>;
+  refreshCloudProjects: () => Promise<void>;
+  uploadCurrentWorkspaceToCloud: (name?: string, description?: string) => Promise<string | null>;
+  openCloudProject: (projectId: string) => Promise<void>;
+  pushActiveCloudProject: (options?: { force?: boolean; message?: string }) => Promise<boolean>;
+  resolveCloudConflictUseServer: () => void;
+  deleteCloudProject: (projectId: string) => Promise<void>;
+  loadActiveProjectShares: () => Promise<void>;
+  createActiveProjectShare: (input: {
+    title?: string;
+    pinCurrentRevision?: boolean;
+    expiresInDays?: number | null;
+  }) => Promise<{ share: CloudShareLink; shareUrl: string } | null>;
+  revokeActiveProjectShare: (projectId: string, shareId: string) => Promise<void>;
+  openPublicShareLink: (slug: string, serverUrlOverride?: string) => Promise<void>;
+  cloneSharedWorkspaceToLocal: () => void;
+  exitSharedView: () => void;
 }

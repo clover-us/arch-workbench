@@ -465,6 +465,161 @@ fn arch_open_external_url(url: String) -> Result<(), String> {
     }
 }
 
+fn open_browser_url_unchecked_scheme(url: &str) -> Result<(), String> {
+    if url.chars().any(|c| c.is_control() || c.is_whitespace()) {
+        return Err("无效的授权跳转地址".to_string());
+    }
+    let allowed = url.starts_with("https://")
+        || url.starts_with("http://localhost:")
+        || url.starts_with("http://127.0.0.1:");
+    if !allowed {
+        return Err("仅允许通过 https:// 或本机 localhost 发起 OAuth 授权".to_string());
+    }
+    #[cfg(target_os = "windows")]
+    {
+        let verb = to_wide_null("open");
+        let file = to_wide_null(url);
+        let code = unsafe {
+            ShellExecuteW(
+                std::ptr::null_mut(),
+                verb.as_ptr(),
+                file.as_ptr(),
+                std::ptr::null(),
+                std::ptr::null(),
+                1,
+            )
+        };
+        if code <= 32 {
+            return Err(format!("打开系统浏览器失败 (ShellExecuteW={code})"));
+        }
+        return Ok(());
+    }
+    #[cfg(target_os = "macos")]
+    {
+        Command::new("open")
+            .arg(url)
+            .spawn()
+            .map_err(|e| format!("打开系统浏览器失败: {e}"))?;
+        return Ok(());
+    }
+    #[cfg(target_os = "linux")]
+    {
+        Command::new("xdg-open")
+            .arg(url)
+            .spawn()
+            .map_err(|e| format!("打开系统浏览器失败: {e}"))?;
+        return Ok(());
+    }
+}
+
+fn percent_encode_query_value(input: &str) -> String {
+    let mut out = String::with_capacity(input.len() + 16);
+    for b in input.bytes() {
+        if b.is_ascii_alphanumeric() || matches!(b, b'-' | b'_' | b'.' | b'~') {
+            out.push(b as char);
+        } else {
+            out.push_str(&format!("%{:02X}", b));
+        }
+    }
+    out
+}
+
+#[tauri::command]
+async fn arch_oauth_loopback_wait(
+    authorize_url_base: String,
+    code_challenge: String,
+) -> Result<String, String> {
+    tauri::async_runtime::spawn_blocking(move || {
+        use std::io::{Read, Write};
+        use std::net::TcpListener;
+        use std::time::{Duration, Instant};
+
+        let base = authorize_url_base.trim();
+        let challenge = code_challenge.trim();
+        if challenge.len() < 32 || challenge.chars().any(|c| c.is_control() || c.is_whitespace()) {
+            return Err("无效的 PKCE code_challenge".to_string());
+        }
+
+        let listener = TcpListener::bind("127.0.0.1:0")
+            .map_err(|e| format!("无法绑定本机 OAuth 回调端口: {e}"))?;
+        let port = listener
+            .local_addr()
+            .map_err(|e| format!("读取回调端口失败: {e}"))?
+            .port();
+        listener
+            .set_nonblocking(true)
+            .map_err(|e| format!("设置回环监听模式失败: {e}"))?;
+
+        let redirect_uri = format!("http://127.0.0.1:{port}/auth/callback");
+        let sep = if base.contains('?') { '&' } else { '?' };
+        let full_url = format!(
+            "{base}{sep}mode=desktop&redirect_uri={}&code_challenge={}",
+            percent_encode_query_value(&redirect_uri),
+            percent_encode_query_value(challenge)
+        );
+        open_browser_url_unchecked_scheme(&full_url)?;
+
+        let deadline = Instant::now() + Duration::from_secs(180);
+        loop {
+            if Instant::now() >= deadline {
+                return Err("GitHub OAuth 登录超时（180 秒），请重试".to_string());
+            }
+            match listener.accept() {
+                Ok((mut stream, _)) => {
+                    let _ = stream.set_read_timeout(Some(Duration::from_secs(5)));
+                    let mut buf = [0u8; 4096];
+                    let n = stream.read(&mut buf).unwrap_or(0);
+                    let req = String::from_utf8_lossy(&buf[..n]);
+                    let first_line = req.lines().next().unwrap_or("");
+                    let req_path = first_line.split_whitespace().nth(1).unwrap_or("");
+                    let auth_code = req_path
+                        .split_once('?')
+                        .and_then(|(_, q)| {
+                            q.split('&').find_map(|pair| {
+                                let (k, v) = pair.split_once('=')?;
+                                if k == "auth_code" && !v.is_empty() {
+                                    Some(v.to_string())
+                                } else {
+                                    None
+                                }
+                            })
+                        });
+
+                    let (status_line, html) = if auth_code.is_some() {
+                        (
+                            "HTTP/1.1 200 OK",
+                            "<!doctype html><html><head><meta charset='utf-8'><title>ArchWeft</title></head><body style='margin:0;background:#0a0a12;color:#e2e8f0;font-family:system-ui,sans-serif;display:flex;height:100vh;align-items:center;justify-content:center'><div style='text-align:center'><h2>ArchWeft Sign-In Complete</h2><p style='opacity:.75'>登录已完成，您可以关闭此页面并返回 ArchWeft 桌面端。</p></div></body></html>",
+                        )
+                    } else {
+                        (
+                            "HTTP/1.1 400 Bad Request",
+                            "<!doctype html><html><body style='background:#0a0a12;color:#fca5a5;font-family:system-ui,sans-serif;padding:40px'>Missing auth_code parameter.</body></html>",
+                        )
+                    };
+                    let resp = format!(
+                        "{status_line}\r\nContent-Type: text/html; charset=utf-8\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{html}",
+                        html.len()
+                    );
+                    let _ = stream.write_all(resp.as_bytes());
+                    let _ = stream.flush();
+
+                    if let Some(code) = auth_code {
+                        return Ok(code);
+                    }
+                }
+                Err(ref e) if e.kind() == std::io::ErrorKind::WouldBlock => {
+                    std::thread::sleep(Duration::from_millis(80));
+                }
+                Err(e) => {
+                    return Err(format!("等待 OAuth 回调失败: {e}"));
+                }
+            }
+        }
+    })
+    .await
+    .map_err(|e| format!("OAuth 回调任务异常: {e}"))?
+}
+
 #[cfg(target_os = "windows")]
 #[derive(Clone, Serialize)]
 #[serde(rename_all = "camelCase")]
@@ -1115,6 +1270,7 @@ fn main() {
             arch_mcp_http_stop,
             arch_mcp_http_status,
             arch_write_repo_ai_file,
+            arch_oauth_loopback_wait,
         ])
         .build(tauri::generate_context!())
         .expect("error while building ArchWeft Tauri application")

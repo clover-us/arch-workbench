@@ -1,0 +1,67 @@
+# ArchWeft Cloud M1 — Self-Hostable / Production Docker Compose Stack
+# Run from repo root:
+#   docker compose -f apps/cloud-api/docker-compose.yml up -d --build
+
+services:
+  postgres:
+    image: postgres:16-alpine
+    restart: unless-stopped
+    environment:
+      POSTGRES_DB: archweft
+      POSTGRES_USER: archweft
+      POSTGRES_PASSWORD: ${POSTGRES_PASSWORD:-archweft_dev_password}
+    ports:
+      - "5432:5432"
+    volumes:
+      - archweft_pg_data:/var/lib/postgresql/data
+      - ./migrations/001_m1_init.sql:/docker-entrypoint-initdb.d/001_m1_init.sql:ro
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U archweft -d archweft"]
+      interval: 5s
+      timeout: 5s
+      retries: 10
+
+  redis:
+    image: redis:7-alpine
+    restart: unless-stopped
+    ports:
+      - "6379:6379"
+    volumes:
+      - archweft_redis_data:/data
+    healthcheck:
+      test: ["CMD", "redis-cli", "ping"]
+      interval: 5s
+      timeout: 5s
+      retries: 10
+
+  cloud-api:
+    build:
+      context: ../..
+      dockerfile: apps/cloud-api/Dockerfile
+    restart: unless-stopped
+    depends_on:
+      postgres:
+        condition: service_healthy
+      redis:
+        condition: service_healthy
+    environment:
+      PORT: 8787
+      DATABASE_URL: postgres://archweft:${POSTGRES_PASSWORD:-archweft_dev_password}@postgres:5432/archweft
+      REDIS_URL: redis://redis:6379
+      JWT_SECRET: ${JWT_SECRET:-change-me-in-production-32-bytes-minimum}
+      PUBLIC_API_URL: ${PUBLIC_API_URL:-http://localhost:8787}
+      PUBLIC_WEB_URL: ${PUBLIC_WEB_URL:-http://localhost:5173}
+      CORS_ORIGINS: ${CORS_ORIGINS:-http://localhost:5173,http://tauri.localhost,https://tauri.localhost}
+      GITHUB_CLIENT_ID: ${GITHUB_CLIENT_ID:-}
+      GITHUB_CLIENT_SECRET: ${GITHUB_CLIENT_SECRET:-}
+      SMTP_HOST: ${SMTP_HOST:-}
+      SMTP_PORT: ${SMTP_PORT:-587}
+      SMTP_USER: ${SMTP_USER:-}
+      SMTP_PASS: ${SMTP_PASS:-}
+      SMTP_FROM: ${SMTP_FROM:-ArchWeft <noreply@archweft.dev>}
+    ports:
+      - "8787:8787"
+
+volumes:
+  archweft_pg_data:
+  archweft_redis_data:

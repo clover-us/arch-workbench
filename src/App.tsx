@@ -2,6 +2,7 @@ import { lazy, Suspense, useCallback, useEffect, useRef, useState } from 'react'
 import { AlertCircle, CheckCircle2, FolderOpen, X } from 'lucide-react';
 import { ArchCanvas, type ArchCanvasStats } from './components/canvas/ArchCanvas';
 import { LeftNavRail } from './components/canvas/LeftNavRail';
+import { CloudWorkbenchOverlay } from './components/cloud/CloudWorkbenchOverlay';
 import { SourceSyncDrawer } from './components/drawer/SourceSyncDrawer';
 import { ProjectsHome } from './components/home/ProjectsHome';
 import { FloatingInspector } from './components/inspector/FloatingInspector';
@@ -35,6 +36,16 @@ const ExportModal = lazy(() =>
     default: m.ExportModal,
   })),
 );
+const AuthModal = lazy(() =>
+  import('./components/cloud/AuthModal').then((m) => ({
+    default: m.AuthModal,
+  })),
+);
+const ShareLinkModal = lazy(() =>
+  import('./components/cloud/ShareLinkModal').then((m) => ({
+    default: m.ShareLinkModal,
+  })),
+);
 
 export default function App() {
   const fitViewRef = useRef<(() => void) | null>(null);
@@ -54,6 +65,8 @@ export default function App() {
   const settingsOpen = useWorkspaceStore((s) => s.settingsOpen);
   const overlayManagerOpen = useWorkspaceStore((s) => s.overlayManagerOpen);
   const exportModalOpen = useWorkspaceStore((s) => s.exportModalOpen);
+  const authModalOpen = useWorkspaceStore((s) => s.cloud.authModalOpen);
+  const shareModalOpen = useWorkspaceStore((s) => s.cloud.shareModalOpen);
   const exportToast = useWorkspaceStore((s) => s.exportToast);
   const clearExportToast = useWorkspaceStore((s) => s.clearExportToast);
   const lastExternalReloadNotice = useWorkspaceStore((s) => s.lastExternalReloadNotice);
@@ -208,6 +221,45 @@ export default function App() {
       if (queryTheme === 'dark' || queryTheme === 'light') {
         useWorkspaceStore.getState().setThemePreference(queryTheme);
       }
+
+      // M1 只读分享链接直达（?share=<slug>[&cloud=<serverUrl>]）
+      const queryShare = params?.get('share')?.trim();
+      if (queryShare !== undefined && queryShare !== '') {
+        const queryCloud = params?.get('cloud')?.trim() ?? undefined;
+        try {
+          await useWorkspaceStore.getState().openPublicShareLink(queryShare, queryCloud);
+        } catch (err) {
+          useWorkspaceStore
+            .getState()
+            .showRuleNotice(
+              err instanceof Error ? err.message : String(err),
+            );
+        }
+        return;
+      }
+
+      // M1 Web GitHub OAuth 回调短码交换（?auth_code=<code>）
+      const queryAuthCode = params?.get('auth_code')?.trim();
+      if (queryAuthCode !== undefined && queryAuthCode !== '') {
+        try {
+          await useWorkspaceStore.getState().completeWebGitHubLogin(queryAuthCode);
+          if (typeof window !== 'undefined') {
+            const cleanUrl = new URL(window.location.href);
+            cleanUrl.searchParams.delete('auth_code');
+            window.history.replaceState({}, '', cleanUrl.toString());
+          }
+        } catch (err) {
+          useWorkspaceStore
+            .getState()
+            .showRuleNotice(
+              err instanceof Error ? err.message : String(err),
+            );
+        }
+      } else {
+        // 仅在本地存在已保存云会话时静默校验，未登录时零网络请求
+        void useWorkspaceStore.getState().hydrateCloudSession();
+      }
+
       const queryEntry = params?.get('entry');
       if (
         queryEntry === 'canvas' ||
@@ -247,6 +299,7 @@ export default function App() {
         <ProjectsHome />
         <Suspense fallback={null}>
           {settingsOpen && <SettingsModal />}
+          {authModalOpen && <AuthModal />}
         </Suspense>
         <WorkspaceOpenPromptModal />
       </main>
@@ -272,11 +325,14 @@ export default function App() {
       <FloatingInspector />
       <FlowEditorPanel />
       <SourceSyncDrawer stats={stats} />
+      <CloudWorkbenchOverlay />
       <CommandPalette onFitView={handleFitView} />
       <Suspense fallback={null}>
         {settingsOpen && <SettingsModal />}
         {overlayManagerOpen && <OverlayManagerModal />}
         {exportModalOpen && <ExportModal />}
+        {authModalOpen && <AuthModal />}
+        {shareModalOpen && <ShareLinkModal />}
       </Suspense>
       <WorkspaceOpenPromptModal />
       {exportToast !== null && (

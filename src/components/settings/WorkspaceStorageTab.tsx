@@ -1,16 +1,20 @@
 import { useEffect, useState } from 'react';
 import {
   Boxes,
+  Cloud,
   Download,
   ExternalLink,
   FolderOpen,
   HardDrive,
+  LogOut,
   RefreshCw,
   RotateCcw,
+  Server,
   Trash2,
 } from 'lucide-react';
 import { useWorkspaceStore } from '../../store/useWorkspaceStore';
 import type { PersistDebounceMs } from '../../utils/appPreferences';
+import { OFFICIAL_CLOUD_API_URL, pingCloudServerHealth } from '../../utils/cloudClient';
 import { useI18n } from '../../utils/i18n';
 import {
   isTauriDesktopRuntime,
@@ -45,11 +49,57 @@ export function WorkspaceStorageTab({
   const clearSandboxProjects = useWorkspaceStore((s) => s.clearSandboxProjects);
   const resolveDefaultWorkspaceRoot = useWorkspaceStore((s) => s.resolveDefaultWorkspaceRoot);
   const scanWorkspaceRoot = useWorkspaceStore((s) => s.scanWorkspaceRoot);
+  const cloud = useWorkspaceStore((s) => s.cloud);
+  const setCloudSourceConfig = useWorkspaceStore((s) => s.setCloudSourceConfig);
+  const openAuthModal = useWorkspaceStore((s) => s.openAuthModal);
+  const logoutCloud = useWorkspaceStore((s) => s.logoutCloud);
+  const closeSettings = useWorkspaceStore((s) => s.closeSettings);
 
   const [confirmClear, setConfirmClear] = useState(false);
   const [wsRootStatus, setWsRootStatus] = useState<{ ok: boolean; text: string } | null>(null);
   const [scanningWsRoot, setScanningWsRoot] = useState(false);
+  const [customCloudInput, setCustomCloudInput] = useState(cloud.customServerUrl);
+  const [testingCloud, setTestingCloud] = useState(false);
+  const [cloudPingNotice, setCloudPingNotice] = useState<{ ok: boolean; text: string } | null>(null);
   const { tr } = useI18n();
+
+  useEffect(() => {
+    setCustomCloudInput(cloud.customServerUrl);
+  }, [cloud.customServerUrl]);
+
+  const handleTestCloudHealth = async (): Promise<void> => {
+    const targetUrl =
+      cloud.sourceMode === 'custom'
+        ? customCloudInput.trim() || cloud.customServerUrl
+        : OFFICIAL_CLOUD_API_URL;
+    if (cloud.sourceMode === 'custom' && customCloudInput.trim() !== cloud.customServerUrl) {
+      setCloudSourceConfig({ sourceMode: 'custom', customServerUrl: customCloudInput.trim() });
+    }
+    setTestingCloud(true);
+    setCloudPingNotice(null);
+    try {
+      const res = await pingCloudServerHealth(targetUrl);
+      if (res.ok) {
+        setCloudPingNotice({
+          ok: true,
+          text: tr(
+            `连通正常（${res.latencyMs}ms${res.version !== undefined ? ` · v${res.version}` : ''}）`,
+            `Connected (${res.latencyMs}ms${res.version !== undefined ? ` · v${res.version}` : ''})`,
+          ),
+        });
+      } else {
+        setCloudPingNotice({
+          ok: false,
+          text: tr(
+            `连接失败：${res.error ?? '未知错误'}`,
+            `Connection failed: ${res.error ?? 'Unknown error'}`,
+          ),
+        });
+      }
+    } finally {
+      setTestingCloud(false);
+    }
+  };
 
   const isDesktop = isTauriDesktopRuntime();
   const localCount = projects.filter((p) => p.kind === 'local').length;
@@ -411,6 +461,186 @@ export function WorkspaceStorageTab({
             '清空沙盒缓存仅移除浏览器本地沙盒快照，绝不会删除硬盘中任何本地代码仓库的 .arch/ 文件。',
             'Clearing sandbox cache only removes browser localStorage snapshots and never touches disk .arch/ files.',
           )}
+        </div>
+      </div>
+
+      {/* 云同步资源平台配置（账号登录固定官方，仅云同步资源存储平台可替换自有源） */}
+      <div
+        data-testid="settings-cloud-source-card"
+        className={`rounded-2xl border p-4 ${cardBg}`}
+      >
+        <div className="flex flex-wrap items-center justify-between gap-3">
+          <div>
+            <div className="flex items-center gap-1.5 font-semibold">
+              <Cloud className="h-4 w-4 text-sky-400" />
+              <span>{tr('云同步资源平台', 'Cloud Sync Resource Platform')}</span>
+            </div>
+            <div className={`mt-0.5 text-[11px] ${mutedText}`}>
+              {tr(
+                '账号登录固定使用 ArchWeft 官方认证；此处仅替换云端项目与只读分享的资源存储源（默认官方平台，可切换为自有源）',
+                'Sign-in always uses Official ArchWeft Auth; configure only the project sync & share resource platform here (Official by default, or self-hosted)',
+              )}
+            </div>
+          </div>
+
+          <div className={`inline-flex items-center gap-0.5 rounded-xl border p-0.5 ${segWrap}`}>
+            <button
+              type="button"
+              data-testid="settings-cloud-mode-official"
+              onClick={() => {
+                setCloudSourceConfig({ sourceMode: 'official' });
+                setCloudPingNotice(null);
+              }}
+              className={`rounded-lg px-2.5 py-1.5 text-[11px] font-medium leading-none transition ${
+                cloud.sourceMode === 'official' ? segActive : segIdle
+              }`}
+            >
+              {tr('官方平台', 'Official')}
+            </button>
+            <button
+              type="button"
+              data-testid="settings-cloud-mode-custom"
+              onClick={() => {
+                setCloudSourceConfig({
+                  sourceMode: 'custom',
+                  customServerUrl: customCloudInput,
+                });
+                setCloudPingNotice(null);
+              }}
+              className={`rounded-lg px-2.5 py-1.5 text-[11px] font-medium leading-none transition ${
+                cloud.sourceMode === 'custom' ? segActive : segIdle
+              }`}
+            >
+              {tr('自有源', 'Custom Source')}
+            </button>
+          </div>
+        </div>
+
+        <div className={`mt-3 space-y-2.5 border-t pt-3 ${borderClass}`}>
+          {cloud.sourceMode === 'official' ? (
+            <div className="flex flex-wrap items-center justify-between gap-2 text-[11px]">
+              <div className="flex items-center gap-1.5">
+                <Server className="h-3.5 w-3.5 text-sky-400" />
+                <span className={mutedText}>{tr('官方资源地址：', 'Official resource endpoint:')}</span>
+                <code className="font-mono text-sky-400">{OFFICIAL_CLOUD_API_URL}</code>
+              </div>
+              <button
+                type="button"
+                data-testid="settings-cloud-test-btn"
+                disabled={testingCloud}
+                onClick={() => void handleTestCloudHealth()}
+                className={`inline-flex items-center gap-1 rounded-lg border px-2.5 py-1 text-[11px] transition ${
+                  isDark
+                    ? 'border-white/[0.1] bg-white/[0.04] text-slate-200 hover:bg-white/[0.08]'
+                    : 'border-slate-200 bg-white text-slate-700 hover:bg-slate-100'
+                }`}
+              >
+                <RefreshCw className={`h-3 w-3 ${testingCloud ? 'animate-spin' : ''}`} />
+                <span>{tr('测试连通性', 'Test Connection')}</span>
+              </button>
+            </div>
+          ) : (
+            <div className="space-y-1.5">
+              <div className="flex flex-wrap items-center gap-2">
+                <input
+                  type="url"
+                  data-testid="settings-cloud-custom-url-input"
+                  value={customCloudInput}
+                  onChange={(e) => setCustomCloudInput(e.target.value)}
+                  onBlur={() =>
+                    setCloudSourceConfig({
+                      sourceMode: 'custom',
+                      customServerUrl: customCloudInput,
+                    })
+                  }
+                  placeholder="http://localhost:8787"
+                  className={`h-8 flex-1 rounded-lg border px-2.5 font-mono text-[11px] outline-none ${
+                    isDark
+                      ? 'border-white/[0.1] bg-[#0A0A11] text-slate-100 placeholder:text-slate-500 focus:border-sky-400/60'
+                      : 'border-slate-200 bg-white text-slate-900 placeholder:text-slate-400 focus:border-sky-500'
+                  }`}
+                />
+                <button
+                  type="button"
+                  data-testid="settings-cloud-save-custom-btn"
+                  onClick={() =>
+                    setCloudSourceConfig({
+                      sourceMode: 'custom',
+                      customServerUrl: customCloudInput,
+                    })
+                  }
+                  className="rounded-lg bg-sky-500 px-3 py-1.5 text-[11px] font-semibold text-slate-950 transition hover:bg-sky-400"
+                >
+                  {tr('保存', 'Save')}
+                </button>
+                <button
+                  type="button"
+                  data-testid="settings-cloud-test-btn"
+                  disabled={testingCloud}
+                  onClick={() => void handleTestCloudHealth()}
+                  className={`inline-flex items-center gap-1 rounded-lg border px-2.5 py-1.5 text-[11px] transition ${
+                    isDark
+                      ? 'border-white/[0.1] bg-white/[0.04] text-slate-200 hover:bg-white/[0.08]'
+                      : 'border-slate-200 bg-white text-slate-700 hover:bg-slate-100'
+                  }`}
+                >
+                  <RefreshCw className={`h-3 w-3 ${testingCloud ? 'animate-spin' : ''}`} />
+                  <span>{tr('测试', 'Ping')}</span>
+                </button>
+              </div>
+              <div className={`text-[10.5px] ${mutedText}`}>
+                {tr(
+                  '自有源仅托管项目快照与只读分享资源，账号鉴权仍固定由官方认证服务签发（可用 apps/cloud-api/docker-compose.yml 自部署）。',
+                  'Custom source hosts only project snapshots & shares while authentication remains on Official ArchWeft Auth (deploy via apps/cloud-api/docker-compose.yml).',
+                )}
+              </div>
+            </div>
+          )}
+
+          {cloudPingNotice !== null && (
+            <div
+              className={`rounded-lg border px-2.5 py-1.5 text-[11px] ${
+                cloudPingNotice.ok
+                  ? 'border-emerald-500/35 bg-emerald-500/10 text-emerald-400'
+                  : 'border-rose-500/35 bg-rose-500/10 text-rose-400'
+              }`}
+            >
+              {cloudPingNotice.text}
+            </div>
+          )}
+
+          <div className="flex flex-wrap items-center justify-between gap-2 pt-1 text-[11px]">
+            <div className={mutedText}>
+              {cloud.user !== null
+                ? tr(
+                    `官方账号：${cloud.user.displayName} (${cloud.user.email})`,
+                    `Official account: ${cloud.user.displayName} (${cloud.user.email})`,
+                  )
+                : tr('当前未登录官方账号（离线本地模式完整可用）', 'Not signed in to Official Account (local offline mode fully available)')}
+            </div>
+            {cloud.user !== null ? (
+              <button
+                type="button"
+                onClick={() => void logoutCloud()}
+                className="inline-flex items-center gap-1 rounded-lg border border-rose-500/35 bg-rose-500/10 px-2.5 py-1 text-[11px] text-rose-400 hover:bg-rose-500/20"
+              >
+                <LogOut className="h-3 w-3" />
+                <span>{tr('退出登录', 'Sign Out')}</span>
+              </button>
+            ) : (
+              <button
+                type="button"
+                onClick={() => {
+                  closeSettings();
+                  openAuthModal();
+                }}
+                className="inline-flex items-center gap-1 rounded-lg border border-sky-500/40 bg-sky-500/15 px-2.5 py-1 text-[11px] font-medium text-sky-400 hover:bg-sky-500/25"
+              >
+                <Cloud className="h-3 w-3" />
+                <span>{tr('登录 / 注册', 'Sign In / Up')}</span>
+              </button>
+            )}
+          </div>
         </div>
       </div>
     </div>

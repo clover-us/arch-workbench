@@ -9,12 +9,14 @@ import {
   CheckCircle2,
   ChevronDown,
   ChevronUp,
+  Cloud,
   Cpu,
   Download,
   FolderKanban,
   FolderOpen,
   GitFork,
   LayoutTemplate,
+  LogOut,
   Menu,
   Moon,
   MoreVertical,
@@ -22,10 +24,13 @@ import {
   Pencil,
   Pin,
   Plus,
+  RefreshCw,
   Search,
   Settings,
+  Settings2,
   Sun,
   Trash2,
+  User,
   X,
 } from 'lucide-react';
 import {
@@ -47,7 +52,7 @@ import { HomeCreateProjectModal } from './HomeCreateProjectModal';
 import { HomeDeleteProjectModal } from './HomeDeleteProjectModal';
 import { HomeImportModal } from './HomeImportModal';
 
-type HomeScopeTab = 'active' | 'archived';
+type HomeScopeTab = 'active' | 'archived' | 'cloud';
 
 const CANCEL_DIR_PICK_MESSAGE = {
   zh: '已取消选择目录',
@@ -88,6 +93,12 @@ export function ProjectsHome() {
   const toggleProjectArchived = useWorkspaceStore((s) => s.toggleProjectArchived);
   const renameProject = useWorkspaceStore((s) => s.renameProject);
   const removeProjectFromList = useWorkspaceStore((s) => s.removeProjectFromList);
+  const cloud = useWorkspaceStore((s) => s.cloud);
+  const openAuthModal = useWorkspaceStore((s) => s.openAuthModal);
+  const logoutCloud = useWorkspaceStore((s) => s.logoutCloud);
+  const refreshCloudProjects = useWorkspaceStore((s) => s.refreshCloudProjects);
+  const openCloudProject = useWorkspaceStore((s) => s.openCloudProject);
+  const deleteCloudProject = useWorkspaceStore((s) => s.deleteCloudProject);
   const { locale, t, tr, setLocale } = useI18n();
 
   const isDesktop = isTauriDesktopRuntime();
@@ -103,11 +114,13 @@ export function ProjectsHome() {
   const projectScrollRef = useRef<HTMLDivElement | null>(null);
   const collapseCooldownRef = useRef<number>(0);
 
-  // 卡片更多菜单（⋮）与左上角菜单（≡）
+  // 卡片更多菜单（⋮）、左上角菜单（≡）与右上角云账号浮层菜单
   const [menuOpenId, setMenuOpenId] = useState<string | null>(null);
   const [topMenuOpen, setTopMenuOpen] = useState(false);
+  const [accountMenuOpen, setAccountMenuOpen] = useState(false);
   const menuContainerRef = useRef<HTMLDivElement | null>(null);
   const topMenuRef = useRef<HTMLDivElement | null>(null);
+  const accountMenuRef = useRef<HTMLDivElement | null>(null);
 
   // 内联重命名状态
   const [editingId, setEditingId] = useState<string | null>(null);
@@ -165,9 +178,9 @@ export function ProjectsHome() {
     }
   }, [scopeTab, query]);
 
-  // 点击外部关闭卡片菜单或左上角菜单
+  // 点击外部关闭卡片菜单、左上角菜单或账号菜单
   useEffect(() => {
-    if (menuOpenId === null && !topMenuOpen) return;
+    if (menuOpenId === null && !topMenuOpen && !accountMenuOpen) return;
     const onPointerDown = (e: PointerEvent): void => {
       if (
         menuOpenId !== null &&
@@ -185,10 +198,18 @@ export function ProjectsHome() {
       ) {
         setTopMenuOpen(false);
       }
+      if (
+        accountMenuOpen &&
+        accountMenuRef.current !== null &&
+        e.target instanceof Node &&
+        !accountMenuRef.current.contains(e.target)
+      ) {
+        setAccountMenuOpen(false);
+      }
     };
     window.addEventListener('pointerdown', onPointerDown);
     return () => window.removeEventListener('pointerdown', onPointerDown);
-  }, [menuOpenId, topMenuOpen]);
+  }, [menuOpenId, topMenuOpen, accountMenuOpen]);
 
   // 主页分层 Escape：优先关闭删除确认 -> 新建弹窗 -> 展开菜单
   useEffect(() => {
@@ -703,20 +724,147 @@ export function ProjectsHome() {
           <span className="leading-none">ArchWeft Studio</span>
         </div>
 
-        {/* 右侧：版本号 + MCP + 主题切换 */}
-        <div className="flex min-w-0 items-center justify-end gap-1.5 justify-self-end">
+        {/* 右侧：极简纯图标区（手动同步 + 用户账号 + MCP + 主题）+ 版本号 + 语言 */}
+        <div className="flex min-w-0 items-center justify-end gap-1 justify-self-end">
+          {cloud.user !== null && (
+            <button
+              type="button"
+              data-testid="home-cloud-sync-btn"
+              disabled={cloud.loadingProjects}
+              onClick={() => void refreshCloudProjects()}
+              className={`inline-flex h-6 w-6 items-center justify-center rounded-md transition disabled:opacity-45 ${
+                isDark
+                  ? 'text-slate-400 hover:bg-white/[0.06] hover:text-sky-300'
+                  : 'text-slate-500 hover:bg-slate-200/70 hover:text-sky-700'
+              }`}
+              title={tr('手动同步云端项目列表', 'Manually sync cloud projects')}
+              aria-label={tr('手动同步云端项目列表', 'Manually sync cloud projects')}
+            >
+              <RefreshCw
+                className={`h-3.5 w-3.5 shrink-0 ${cloud.loadingProjects ? 'animate-spin text-sky-400' : ''}`}
+              />
+            </button>
+          )}
+
+          <div ref={accountMenuRef} className="relative flex items-center">
+            <button
+              type="button"
+              data-testid="home-cloud-auth-btn"
+              onClick={() => {
+                if (cloud.user !== null) {
+                  setAccountMenuOpen((v) => !v);
+                } else {
+                  openAuthModal();
+                }
+              }}
+              className={`relative inline-flex h-6 w-6 items-center justify-center rounded-md transition ${
+                cloud.user !== null
+                  ? isDark
+                    ? 'bg-sky-500/20 text-sky-300 hover:bg-sky-500/30'
+                    : 'bg-sky-100 text-sky-700 hover:bg-sky-200/80'
+                  : isDark
+                    ? 'text-slate-400 hover:bg-white/[0.06] hover:text-slate-100'
+                    : 'text-slate-500 hover:bg-slate-200/70 hover:text-slate-900'
+              }`}
+              title={
+                cloud.user !== null
+                  ? tr(
+                      `${cloud.user.displayName} (${cloud.user.email})`,
+                      `${cloud.user.displayName} (${cloud.user.email})`,
+                    )
+                  : tr('登录 ArchWeft 云同步', 'Sign in to ArchWeft Cloud')
+              }
+              aria-label={
+                cloud.user !== null
+                  ? tr('云账号菜单', 'Cloud Account Menu')
+                  : tr('登录 ArchWeft 云同步', 'Sign in to ArchWeft Cloud')
+              }
+            >
+              {cloud.user !== null ? (
+                <>
+                  <span className="text-[10.5px] font-semibold uppercase leading-none">
+                    {(cloud.user.displayName.trim()[0] ?? cloud.user.email[0] ?? 'U').toUpperCase()}
+                  </span>
+                  <span className="absolute -bottom-0.5 -right-0.5 h-1.5 w-1.5 rounded-full bg-emerald-400 ring-1 ring-[#0A0A11]" />
+                </>
+              ) : (
+                <User className="h-3.5 w-3.5 shrink-0" />
+              )}
+            </button>
+
+            {accountMenuOpen && cloud.user !== null && (
+              <div
+                data-testid="home-account-menu"
+                className={`absolute right-0 top-8 z-50 w-56 rounded-xl border p-1.5 text-xs shadow-2xl ${
+                  isDark
+                    ? 'border-white/[0.12] bg-[#12131F] text-slate-200'
+                    : 'border-slate-200 bg-white text-slate-800'
+                }`}
+              >
+                <div className={`border-b px-2.5 py-2 ${borderSubtle}`}>
+                  <div className="truncate font-semibold">{cloud.user.displayName}</div>
+                  <div className={`truncate text-[10.5px] ${mutedText}`}>{cloud.user.email}</div>
+                  <div className={`mt-1 truncate font-mono text-[9.5px] ${mutedText}`}>
+                    {cloud.sourceMode === 'custom'
+                      ? tr(`资源源：自有源 · ${cloud.serverUrl || '未配置'}`, `Sync: Custom · ${cloud.serverUrl || 'unset'}`)
+                      : tr('资源源：官方平台', 'Sync: Official Platform')}
+                  </div>
+                </div>
+                <button
+                  type="button"
+                  onClick={() => {
+                    setAccountMenuOpen(false);
+                    setScopeTab('cloud');
+                    void refreshCloudProjects();
+                  }}
+                  className={`mt-1 flex w-full items-center gap-2 rounded-lg px-2.5 py-1.5 text-left transition ${
+                    isDark ? 'hover:bg-white/[0.07]' : 'hover:bg-slate-100'
+                  }`}
+                >
+                  <RefreshCw className="h-3.5 w-3.5 text-sky-400" />
+                  <span>{tr('手动同步云端项目', 'Sync Cloud Projects')}</span>
+                </button>
+                <button
+                  type="button"
+                  onClick={() => {
+                    setAccountMenuOpen(false);
+                    openSettings('workspace');
+                  }}
+                  className={`flex w-full items-center gap-2 rounded-lg px-2.5 py-1.5 text-left transition ${
+                    isDark ? 'hover:bg-white/[0.07]' : 'hover:bg-slate-100'
+                  }`}
+                >
+                  <Settings2 className="h-3.5 w-3.5 text-slate-400" />
+                  <span>{tr('配置云同步资源源', 'Configure Sync Resource')}</span>
+                </button>
+                <div className={`my-1 border-t ${borderSubtle}`} />
+                <button
+                  type="button"
+                  onClick={() => {
+                    setAccountMenuOpen(false);
+                    void logoutCloud();
+                  }}
+                  className="flex w-full items-center gap-2 rounded-lg px-2.5 py-1.5 text-left text-rose-400 transition hover:bg-rose-500/15"
+                >
+                  <LogOut className="h-3.5 w-3.5" />
+                  <span>{tr('退出登录', 'Sign Out')}</span>
+                </button>
+              </div>
+            )}
+          </div>
+
           <button
             type="button"
             onClick={openMcpConfig}
-            className={`inline-flex h-6 items-center gap-1.5 rounded-md px-2 font-sans text-[11px] font-medium leading-none transition ${
+            className={`inline-flex h-6 w-6 items-center justify-center rounded-md transition ${
               isDark
                 ? 'text-slate-400 hover:bg-white/[0.06] hover:text-sky-300'
                 : 'text-slate-500 hover:bg-slate-200/70 hover:text-sky-700'
             }`}
             title={tr('本地 MCP Server 接入配置', 'Local MCP Server Configuration')}
+            aria-label={tr('本地 MCP Server 接入配置', 'Local MCP Server Configuration')}
           >
             <Cpu className="h-3.5 w-3.5 shrink-0" />
-            <span className="leading-none">MCP</span>
           </button>
 
           <button
@@ -1022,6 +1170,28 @@ export function ProjectsHome() {
                     {t('home.archivedProjects')}{archivedProjectsCount > 0 ? ` (${archivedProjectsCount})` : ''}
                   </span>
                 </button>
+
+                <button
+                  type="button"
+                  data-testid="home-tab-cloud"
+                  onClick={() => {
+                    setScopeTab('cloud');
+                    if (cloud.user !== null) {
+                      void refreshCloudProjects();
+                    }
+                  }}
+                  className={`inline-flex items-center gap-1.5 rounded-lg px-3 py-1.5 text-xs font-medium leading-none transition ${
+                    scopeTab === 'cloud'
+                      ? 'bg-sky-600 bg-gradient-to-r from-sky-600 to-indigo-500 text-white shadow-sm shadow-sky-600/30'
+                      : `${mutedText} ${isDark ? 'hover:text-slate-200' : 'hover:text-slate-900'}`
+                  }`}
+                >
+                  <Cloud className="h-3.5 w-3.5 shrink-0" />
+                  <span>
+                    {tr('云端项目', 'Cloud')}
+                    {cloud.projects.length > 0 ? ` (${cloud.projects.length})` : ''}
+                  </span>
+                </button>
               </div>
 
               {/* 右侧：三个玻璃动作按钮 + 项目数 + 按需收起/展开顶部按钮 */}
@@ -1114,7 +1284,103 @@ export function ProjectsHome() {
           className="min-h-0 flex-1 overflow-y-auto px-6 pb-24 pt-1"
         >
           <div className="mx-auto w-full max-w-[980px]">
-          {/* 响应式紧凑项目卡片网格（桌面宽屏 4 列，首卡固定为「新建空白项目」） */}
+          {scopeTab === 'cloud' ? (
+            <div data-testid="home-cloud-projects-panel" className="space-y-3">
+              {cloud.user === null ? (
+                <div
+                  className={`flex flex-col items-center justify-center rounded-2xl border p-8 text-center ${borderSubtle} ${
+                    isDark ? 'bg-white/[0.02]' : 'bg-white/80'
+                  }`}
+                >
+                  <Cloud className="h-8 w-8 text-sky-400" />
+                  <h3 className="mt-3 text-sm font-semibold">
+                    {tr('连接 ArchWeft 云端空间', 'Connect ArchWeft Cloud')}
+                  </h3>
+                  <p className={`mt-1 max-w-md text-xs ${mutedText}`}>
+                    {tr(
+                      '支持邮箱验证码/密码与 GitHub OAuth 登录，兼容官方云服务与企业内网 Docker 自建部署。本地项目始终离线完整可用。',
+                      'Sign in via Email OTP/Password or GitHub OAuth (supports SaaS and self-hosted Docker). Local projects always remain 100% offline-first.',
+                    )}
+                  </p>
+                  <button
+                    type="button"
+                    onClick={openAuthModal}
+                    className="mt-4 inline-flex items-center gap-1.5 rounded-xl bg-sky-500 px-4 py-2 text-xs font-semibold text-slate-950 transition hover:bg-sky-400"
+                  >
+                    <Cloud className="h-3.5 w-3.5" />
+                    <span>{tr('登录或配置云端地址', 'Sign In / Configure Cloud')}</span>
+                  </button>
+                </div>
+              ) : (
+                <>
+                  <div className="flex items-center justify-between text-xs">
+                    <span className={mutedText}>
+                      {tr(
+                        `已登录 ${cloud.user.email} · ${cloud.projects.length} 个云端项目`,
+                        `Signed in as ${cloud.user.email} · ${cloud.projects.length} cloud project(s)`,
+                      )}
+                    </span>
+                    <button
+                      type="button"
+                      onClick={() => void refreshCloudProjects()}
+                      className={`inline-flex items-center gap-1 rounded-lg border px-2.5 py-1 text-[11px] transition ${actionBtnClass}`}
+                    >
+                      <RefreshCw
+                        className={`h-3 w-3 ${cloud.loadingProjects ? 'animate-spin' : ''}`}
+                      />
+                      <span>{tr('刷新', 'Refresh')}</span>
+                    </button>
+                  </div>
+                  {cloud.projects.length === 0 ? (
+                    <div
+                      className={`rounded-2xl border p-8 text-center text-xs ${borderSubtle} ${mutedText}`}
+                    >
+                      {tr(
+                        '暂无云端项目。打开任意本地/沙盒项目后点击右下角「同步到云端」即可上传。',
+                        'No cloud projects yet. Open any local or sandbox project and click "Save to Cloud" to upload.',
+                      )}
+                    </div>
+                  ) : (
+                    <div className="grid w-full grid-cols-1 gap-3.5 sm:grid-cols-2 md:grid-cols-3 lg:grid-cols-4">
+                      {cloud.projects.map((cp) => (
+                        <div
+                          key={cp.id}
+                          className={`group flex min-h-[104px] flex-col justify-between rounded-xl border px-4 py-3.5 backdrop-blur-md transition ${cardSurface}`}
+                        >
+                          <div className="flex items-start justify-between gap-2">
+                            <button
+                              type="button"
+                              onClick={() => void openCloudProject(cp.id)}
+                              className="min-w-0 flex-1 text-left"
+                            >
+                              <div className="flex items-center gap-2">
+                                <Cloud className="h-4 w-4 shrink-0 text-sky-400" />
+                                <span className="truncate text-[13.5px] font-semibold group-hover:text-sky-400">
+                                  {cp.name}
+                                </span>
+                              </div>
+                              <div className={`mt-1.5 font-mono text-[10.5px] ${mutedText}`}>
+                                v{cp.headRevision} · {tr(`${cp.entityCount} 实体`, `${cp.entityCount} entities`)} ·{' '}
+                                {tr(`${cp.viewCount} 视图`, `${cp.viewCount} views`)}
+                              </div>
+                            </button>
+                            <button
+                              type="button"
+                              onClick={() => void deleteCloudProject(cp.id)}
+                              title={tr('删除云端项目', 'Delete cloud project')}
+                              className="rounded p-1 opacity-55 transition hover:bg-rose-500/15 hover:text-rose-400 hover:opacity-100"
+                            >
+                              <Trash2 className="h-3.5 w-3.5" />
+                            </button>
+                          </div>
+                        </div>
+                      ))}
+                    </div>
+                  )}
+                </>
+              )}
+            </div>
+          ) : (
           <div
             ref={menuContainerRef}
             className="grid w-full grid-cols-1 gap-3.5 sm:grid-cols-2 md:grid-cols-3 lg:grid-cols-4"
@@ -1407,6 +1673,7 @@ export function ProjectsHome() {
               );
             })}
           </div>
+          )}
 
           {scopeTab === 'archived' && visibleProjects.length === 0 && (
             <div

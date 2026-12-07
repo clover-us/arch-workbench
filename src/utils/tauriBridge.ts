@@ -523,6 +523,16 @@ export class TauriNativeFsTransport implements NativeFsTransport {
     });
   }
 
+  public async waitDesktopOAuthCallback(params: {
+    authorizeUrlBase: string;
+    codeChallenge: string;
+  }): Promise<string> {
+    return this.getInternals().invoke('arch_oauth_loopback_wait', {
+      authorizeUrlBase: params.authorizeUrlBase,
+      codeChallenge: params.codeChallenge,
+    });
+  }
+
   public async startWindowDragging(): Promise<void> {
     await this.getInternals().invoke('arch_window_start_dragging');
   }

@@ -1,5 +1,7 @@
 import { expect, test, type Page } from '@playwright/test';
+import { serializeWorkspace } from '../src/core/engine/serializer';
 import { MCP_TOOLS_META } from '../src/core/mcp/toolCatalog';
+import { createSeedWorkspace } from '../src/core/schema/seedWorkspace';
 
 interface ConsoleCollector {
   errors: string[];
@@ -563,6 +565,93 @@ test.describe('Arch Workbench 核心架构工作台回归套件', () => {
     await expect(prPanel).toContainText(/PR 架构门禁预览/);
     await expect(page.getByTestId('pr-gate-copy-md-btn')).toBeVisible();
     await expect(page.getByTestId('pr-gate-install-ci-btn')).toBeVisible();
+
+    assertZeroConsoleErrors(guard);
+  });
+
+  test('10. Cloud M1 账号登录弹窗、设置中心自有源配置、云端项目页签与免登录只读分享闭环', async ({
+    page,
+  }) => {
+    const guard = attachConsoleGuards(page);
+
+    // 拦截云端探测接口，保证 E2E 离线确定性且零控制台 CORS / 网络报错
+    await page.route('**/api/v1/auth/providers', async (route) => {
+      await route.fulfill({
+        status: 200,
+        contentType: 'application/json',
+        body: JSON.stringify({ email: true, github: false }),
+      });
+    });
+    await page.route('**/health', async (route) => {
+      await route.fulfill({
+        status: 200,
+        contentType: 'application/json',
+        body: JSON.stringify({ ok: true, service: 'archweft-cloud-api', store: 'memory' }),
+      });
+    });
+
+    await page.goto('/');
+
+    // 1. 首页点击纯图标账号按钮打开登录弹窗：认证固定为官方后端，不混入同步源切换
+    await page.getByTestId('home-cloud-auth-btn').click();
+    const authModal = page.getByTestId('cloud-auth-modal');
+    await expect(authModal).toBeVisible();
+    await expect(authModal).toContainText('账号登录由 ArchWeft 官方认证提供');
+    await expect(page.getByTestId('auth-open-source-settings-btn')).toHaveCount(0);
+    await authModal.getByRole('button', { name: '验证码登录', exact: true }).click();
+    await expect(authModal).toContainText('发送验证码');
+    await authModal.getByRole('button', { name: '邮箱注册', exact: true }).click();
+    await expect(authModal).toContainText('完成注册并登录');
+    await page.keyboard.press('Escape');
+    await expect(authModal).toHaveCount(0);
+
+    // 2. 通过设置中心「工作区与存储」切换云同步资源平台（官方平台 <-> 自有源）并测试连通性
+    await page.getByTitle('导航菜单').click();
+    await page.getByRole('button', { name: '设置', exact: true }).click();
+    const settingsModal = page.getByTestId('settings-modal');
+    await expect(settingsModal).toBeVisible();
+    await settingsModal.getByRole('button', { name: '工作区与存储' }).click();
+    await expect(page.getByTestId('settings-cloud-source-card')).toContainText('云同步资源平台');
+    await page.getByTestId('settings-cloud-mode-custom').click();
+    await page.getByTestId('settings-cloud-custom-url-input').fill('http://localhost:8787');
+    await page.getByTestId('settings-cloud-save-custom-btn').click();
+    await page.getByTestId('settings-cloud-test-btn').click();
+    await expect(page.getByTestId('settings-cloud-source-card')).toContainText('连通正常');
+    await page.getByTestId('settings-cloud-mode-official').click();
+    await page.keyboard.press('Escape');
+    await expect(settingsModal).toHaveCount(0);
+
+    // 2. 首页「云端项目」页签未登录时展示引导卡片（零后台报错）
+    await page.getByTestId('home-tab-cloud').click();
+    await expect(page.getByTestId('home-cloud-projects-panel')).toContainText('连接 ArchWeft 云端空间');
+
+    // 3. 拦截公开分享接口，验证 ?share=<slug> 免登录进入只读画布并支持一键克隆到本地编辑
+    const shareFiles = serializeWorkspace(createSeedWorkspace());
+    await page.route('**/api/v1/share/demo_share_slug', async (route) => {
+      await route.fulfill({
+        status: 200,
+        contentType: 'application/json',
+        body: JSON.stringify({
+          slug: 'demo_share_slug',
+          title: 'Shared Commerce Architecture',
+          projectName: 'Shared Commerce',
+          revision: 3,
+          pinned: true,
+          expiresAt: null,
+          files: shareFiles,
+        }),
+      });
+    });
+
+    await page.goto('/?share=demo_share_slug');
+    const sharedBanner = page.getByTestId('shared-view-banner');
+    await expect(sharedBanner).toBeVisible();
+    await expect(sharedBanner).toContainText('只读分享 · Shared Commerce Architecture (v3)');
+    await expect(page.locator('[data-entity-id]').first()).toBeVisible();
+
+    // 点击「复制到本地编辑」后退出只读分享条并留在本地可编辑画布
+    await page.getByTestId('shared-clone-local-btn').click();
+    await expect(sharedBanner).toHaveCount(0);
 
     assertZeroConsoleErrors(guard);
   });

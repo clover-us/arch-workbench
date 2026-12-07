@@ -73,6 +73,7 @@ import {
   type CommandEnvelope,
   type PatchOp,
 } from './commandBus';
+import { createCloudActions, createInitialCloudState } from './slices/cloudSlice';
 import { createFlowsAndAdrsActions } from './slices/flowsAndAdrsSlice';
 import { createGovernanceActions } from './slices/governanceSlice';
 import { createImportAndStagingActions } from './slices/importAndStagingSlice';
@@ -306,6 +307,7 @@ export const useWorkspaceStore = create<WorkspaceStoreState>((set, get) => {
     updateError: null,
     updateDownloadProgress: null,
     workspaceOpenPrompt: null,
+    cloud: createInitialCloudState(),
 
     setActiveView: (viewId) => {
       const state = get();
@@ -1123,6 +1125,7 @@ export const useWorkspaceStore = create<WorkspaceStoreState>((set, get) => {
     },
 
     ...createFlowsAndAdrsActions(set, get),
+    ...createCloudActions(set, get, dispatcher),
 
     createView: (input) => {
       const state = get();
