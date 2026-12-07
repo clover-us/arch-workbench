@@ -6,7 +6,7 @@
 
 export const MCP_PROTOCOL_VERSION = '2024-11-05';
 export const MCP_SERVER_NAME = 'archweft-mcp';
-export const MCP_SERVER_VERSION = '0.20.1';
+export const MCP_SERVER_VERSION = '0.20.2';
 
 export type JsonRpcId = string | number | null;
 
