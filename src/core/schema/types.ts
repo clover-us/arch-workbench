@@ -505,7 +505,12 @@ export type DiagnosticCode =
   | 'W_CANVAS_NODE_OVERLAP'
   | 'W_CANVAS_EDGE_CROSSES_CARD'
   | 'W_CANVAS_LABEL_OVERLAP'
-  | 'W_CANVAS_NODE_OUTLIER';
+  | 'W_CANVAS_NODE_OUTLIER'
+  | 'W_CANVAS_L1_OVERCROWDED'
+  | 'W_CANVAS_SEQ_NO_FLOW'
+  | 'W_CANVAS_SEQ_FRAGMENTED_DOMAIN_LANE'
+  | 'W_CANVAS_SEQ_BACKWARD_FLOW'
+  | 'W_CANVAS_SEQ_TOO_WIDE';
 
 export interface DiagnosticItem {
   code: DiagnosticCode;

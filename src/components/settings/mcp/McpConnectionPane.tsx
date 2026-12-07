@@ -21,6 +21,7 @@ import {
   Trash2,
 } from 'lucide-react';
 import type {
+  ArchitectureModelingDepth,
   McpInstallSource,
   McpPolicyConfig,
 } from '../../../core/mcp/policyEngine';
@@ -1257,6 +1258,80 @@ export function McpConnectionPane({
               }}
               className={`w-full ${inputClass}`}
             />
+          </div>
+        </div>
+
+        {/* AI 建模默认深度档位（精简 / 完整 / 详细） */}
+        <div className={`border-t pt-3 ${borderClass}`}>
+          <div className="flex flex-wrap items-center justify-between gap-2">
+            <div>
+              <div className="text-[11px] font-medium">
+                {tr('AI 默认建模深度', 'Default AI Modeling Depth')}
+              </div>
+              <div className={`mt-0.5 text-[10px] ${mutedText}`}>
+                {tr(
+                  '控制 MCP 引导指令、arch_bootstrap_architecture 剧本与完整度提示的默认档位（单次调用可传 depth 覆写）',
+                  'Controls default depth for MCP instructions, arch_bootstrap_architecture prompt, and completeness hints (overridable per call via depth)',
+                )}
+              </div>
+            </div>
+            <div className={`inline-flex items-center gap-0.5 rounded-xl border p-0.5 ${segWrap}`}>
+              {(
+                [
+                  {
+                    id: 'compact',
+                    label: tr('精简', 'Compact'),
+                    tip: tr('L1 + ER + 1~2 条主链路（快扫省 Token）', 'L1 + ER + 1-2 main flows (fast, low tokens)'),
+                  },
+                  {
+                    id: 'standard',
+                    label: tr('完整', 'Standard'),
+                    tip: tr('L1 + 全部 L2 + P0 L3 + 数据视图 + 核心时序（默认）', 'L1 + all L2 + P0 L3 + data views + core flows (default)'),
+                  },
+                  {
+                    id: 'detailed',
+                    label: tr('详细', 'Detailed'),
+                    tip: tr('全量 L1/L2/L3 + 全端点时序含控制流/载荷 + 治理规则', 'Full L1/L2/L3 + full endpoint flows w/ control/payload + rules'),
+                  },
+                ] as ReadonlyArray<{ id: ArchitectureModelingDepth; label: string; tip: string }>
+              ).map(({ id, label, tip }) => (
+                <button
+                  key={id}
+                  type="button"
+                  title={tip}
+                  onClick={() =>
+                    onUpdatePolicy((prev) => ({
+                      ...prev,
+                      runtime: {
+                        ...prev.runtime,
+                        defaultModelingDepth: id,
+                      },
+                    }))
+                  }
+                  className={`rounded-lg px-2.5 py-1 text-[10.5px] font-medium transition ${
+                    policy.runtime.defaultModelingDepth === id ? segActive : segIdle
+                  }`}
+                >
+                  {label}
+                </button>
+              ))}
+            </div>
+          </div>
+          <div className={`mt-1.5 text-[10px] ${mutedText}`}>
+            {policy.runtime.defaultModelingDepth === 'compact'
+              ? tr(
+                  '当前档位：精简 — 仅扫配置建 L1、ER 与 1~2 条主链路，不催促 L2/L3 与全端点覆盖。',
+                  'Active: Compact — fast L1, ER, and 1-2 main flows from config files without nagging for L2/L3 or full endpoint coverage.',
+                )
+              : policy.runtime.defaultModelingDepth === 'detailed'
+                ? tr(
+                    '当前档位：详细 — 要求全量 L1/L2/L3 内部组件、核心 API 全覆盖、时序 loop/condition/payloadSummary 细节与 .arch/rules.yaml 治理规则。',
+                    'Active: Detailed — requires full L1/L2/L3 components, full API endpoint coverage, loop/condition/payloadSummary flow details, and .arch/rules.yaml rules.',
+                  )
+                : tr(
+                    '当前档位：完整（默认）— L1 上下文 + 全部 L2 业务域 + P0 核心服务 L3 + 数据视图 + 核心业务时序。',
+                    'Active: Standard (default) — L1 context + all L2 domains + P0 core service L3 + data views + core business flows.',
+                  )}
           </div>
         </div>
       </div>

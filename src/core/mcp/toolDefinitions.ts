@@ -75,10 +75,17 @@ export function buildToolDefinitions(readOnly: boolean): McpToolDefinition[] {
     {
       name: 'arch_get_summary',
       description:
-        'Read the high-level architecture topology summary of the local .arch/ workspace: metadata, entity counts by kind, views, business flows, and current contract lint health.',
+        'Read the high-level architecture topology summary of the local .arch/ workspace: metadata, entity counts by kind, views, business flows, current contract lint health, and depth-aware architecture completeness hints (compact | standard | detailed).',
       inputSchema: {
         type: 'object',
-        properties: {},
+        properties: {
+          depth: {
+            type: 'string',
+            enum: ['compact', 'standard', 'detailed'],
+            description:
+              'Optional target modeling depth for completeness hints: compact (L1 + ER + 1-2 main flows), standard (L1 + L2 + P0 L3 + core flows, default from MCP settings), or detailed (exhaustive L1/L2/L3 + full endpoint coverage + flow control details + rules).',
+          },
+        },
         additionalProperties: false,
       },
     },
@@ -203,7 +210,7 @@ export function buildToolDefinitions(readOnly: boolean): McpToolDefinition[] {
     {
       name: 'arch_validate_and_drift',
       description:
-        'Run contract Lint validation (Hard Errors / Soft Warnings) and optional Architecture Drift Detection against Docker Compose and/or OpenAPI/Protobuf specs.',
+        'Run contract Lint validation (Hard Errors / Soft Warnings), optional Architecture Drift Detection against Docker Compose and/or OpenAPI/Protobuf specs, and Architecture Completeness Hints (advisory checks for missing L2/L3/sequence views, L1 density, and uncovered endpoints).',
       inputSchema: {
         type: 'object',
         properties: {
@@ -232,6 +239,12 @@ export function buildToolDefinitions(readOnly: boolean): McpToolDefinition[] {
             enum: ['openapi', 'protobuf'],
             description: 'Optional explicit format override (openapi | protobuf).',
           },
+          depth: {
+            type: 'string',
+            enum: ['compact', 'standard', 'detailed'],
+            description:
+              'Optional target modeling depth for completeness hints: compact | standard | detailed (defaults to MCP runtime defaultModelingDepth).',
+          },
         },
         additionalProperties: false,
       },
@@ -239,7 +252,7 @@ export function buildToolDefinitions(readOnly: boolean): McpToolDefinition[] {
     {
       name: 'arch_lint_canvas',
       description:
-        'Run pre-render canvas readability lint across one or all views: detects overlapping cards (W_CANVAS_NODE_OVERLAP), edges penetrating third-party cards (W_CANVAS_EDGE_CROSSES_CARD), colliding edge labels (W_CANVAS_LABEL_OVERLAP), and coordinate outliers (W_CANVAS_NODE_OUTLIER) without needing to inspect rendered PNGs.',
+        'Run pre-render canvas readability lint across one or all views (architecture, ER, AND sequence flow views): detects overlapping cards (W_CANVAS_NODE_OVERLAP), edges penetrating third-party cards (W_CANVAS_EDGE_CROSSES_CARD), colliding edge labels (W_CANVAS_LABEL_OVERLAP), coordinate outliers (W_CANVAS_NODE_OUTLIER), overcrowded/mixed L1 views (W_CANVAS_L1_OVERCROWDED), and sequence diagram defects (W_CANVAS_SEQ_NO_FLOW, W_CANVAS_SEQ_FRAGMENTED_DOMAIN_LANE, W_CANVAS_SEQ_BACKWARD_FLOW, W_CANVAS_SEQ_TOO_WIDE) without needing to inspect rendered PNGs.',
       inputSchema: {
         type: 'object',
         properties: {
@@ -669,7 +682,8 @@ export function buildToolDefinitions(readOnly: boolean): McpToolDefinition[] {
           flows: {
             type: 'array',
             items: { type: 'object' },
-            description: 'Array of flow upsert payloads ({ id, name, entryPoint?: { entityId, memberId? } | null, category?, criticality?, trigger?, description?, steps: [{ order, relationId, memberId?, branch?: main|fallback|async, loop?, condition?, payloadSummary?, note? }] }).',
+            description:
+              'Array of flow upsert payloads ({ id, name, entryPoint?: { entityId, memberId? } | null, category?, criticality?: P0|P1|P2, trigger?, description?, steps: [{ order: number, relationId: string, memberId?: string, branch?: main|fallback|async, loop?: { kind: for_each|retry|while, over?: string, maxAttempts?: number }, condition?: string, payloadSummary?: string, note?: string }] }).',
           },
           adrs: {
             type: 'array',
@@ -708,8 +722,66 @@ export function buildToolDefinitions(readOnly: boolean): McpToolDefinition[] {
           description: { type: 'string' },
           steps: {
             type: 'array',
-            items: { type: 'object' },
-            description: 'Ordered list of FlowStep items ({ order, relationId, memberId?, branch?, loop?, condition?, payloadSummary?, note? }).',
+            description:
+              'Ordered list of FlowStep items. Steps sharing the same numeric order render inside a parallel PAR block.',
+            items: {
+              type: 'object',
+              properties: {
+                order: {
+                  type: 'number',
+                  description: '1-based execution order; identical order numbers on consecutive steps form a parallel PAR block.',
+                },
+                relationId: {
+                  type: 'string',
+                  description: 'Exact Relation.id from model/relations.yaml.',
+                },
+                memberId: {
+                  type: 'string',
+                  description: 'Optional target or source EntityMember.id (endpoint/topic/column) invoked in this step.',
+                },
+                branch: {
+                  type: 'string',
+                  enum: ['main', 'fallback', 'async'],
+                  description: 'Execution branch: main (default), fallback (renders FALLBACK frame), or async.',
+                },
+                loop: {
+                  type: 'object',
+                  description:
+                    'Optional LOOP control-flow frame object (MUST be an object, not a string). Use kind="for_each" with over="items", kind="retry" with maxAttempts=3, or kind="while" with over="condition".',
+                  properties: {
+                    kind: {
+                      type: 'string',
+                      enum: ['for_each', 'retry', 'while'],
+                      description: 'Loop kind: for_each | retry | while.',
+                    },
+                    over: {
+                      type: 'string',
+                      description: 'Optional iteration target or loop condition label (e.g. "cart.items").',
+                    },
+                    maxAttempts: {
+                      type: 'number',
+                      description: 'Optional maximum retry count when kind="retry" (e.g. 3).',
+                    },
+                  },
+                  required: ['kind'],
+                  additionalProperties: false,
+                },
+                condition: {
+                  type: 'string',
+                  description: 'Optional guard condition label (renders ALT frame, or describes FALLBACK trigger).',
+                },
+                payloadSummary: {
+                  type: 'string',
+                  description: 'Optional concise request/response payload summary shown on the sequence message.',
+                },
+                note: {
+                  type: 'string',
+                  description: 'Optional sequence diagram Note annotation attached to this step.',
+                },
+              },
+              required: ['order', 'relationId'],
+              additionalProperties: false,
+            },
           },
           delete: {
             type: 'boolean',
@@ -755,11 +827,15 @@ export function buildToolDefinitions(readOnly: boolean): McpToolDefinition[] {
     {
       name: 'arch_manage_view',
       description:
-        'Create or update a canvas view document (.arch/views/<viewId>.view.yaml): manage metadata, dataModelKind (relational|cache|event|lineage for kind=er), rootEntityId drill-down binding, defaultFlowId/lifelineOrder (for kind=flow), and add/remove/position node projections. Enforces 7-context View-Entity Governance rules (viewRules) and strictly writes ONLY views/*.view.yaml without touching model/*.yaml.',
+        'Create or update a canvas view document (.arch/views/<viewId>.view.yaml): manage L1 system context views (kind="architecture", omit rootEntityId), L2 business domain views (kind="architecture", rootEntityId="dom_*"), L3 service internal component views (kind="architecture", rootEntityId="svc_*"|"gw_*"), data views (kind="er" with dataModelKind=relational|cache|event|lineage), and sequence views (kind="flow" with defaultFlowId & lifelineOrder). Enforces 7-context View-Entity Governance rules (viewRules) and strictly writes ONLY views/*.view.yaml without touching model/*.yaml.',
       inputSchema: {
         type: 'object',
         properties: {
-          viewId: { type: 'string', description: 'Canonical view ID (e.g. view_l1_system, view_cache_redis, view_lineage_order, view_seq_checkout).' },
+          viewId: {
+            type: 'string',
+            description:
+              'Canonical view ID (e.g. view_l1_system, view_l2_checkout, view_l3_checkout, view_er_main, view_cache_redis, view_lineage_order, view_seq_checkout).',
+          },
           name: { type: 'string', description: 'View display name (required when creating a new view).' },
           kind: { type: 'string', enum: ['architecture', 'er', 'flow'] },
           dataModelKind: {
@@ -769,7 +845,8 @@ export function buildToolDefinitions(readOnly: boolean): McpToolDefinition[] {
           },
           rootEntityId: {
             type: 'string',
-            description: 'Optional drill-down root entity ID (service/gateway for L3, database for ER, cache for Cache Key-Space, queue for Event Schema; pass "" to clear).',
+            description:
+              'Optional drill-down root Entity.id: pass domain ("dom_*") for an L2 Domain architecture view; service/gateway ("svc_*"/"gw_*") for an L3 Service Component view; database ("db_*") for an ER Table view; cache ("cache_*") for a Cache Key-Space view; queue ("mq_*") for an Event Schema view. Omit or pass "" for an L1 System Context view or Cross-Storage Data Lineage view.',
           },
           defaultFlowId: {
             type: 'string',

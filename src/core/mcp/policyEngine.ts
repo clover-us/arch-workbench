@@ -4,11 +4,17 @@
 // ============================================================================
 
 import {
+  normalizeModelingDepth,
+  type ArchitectureModelingDepth,
+} from '../engine/completenessHints';
+import {
   getToolMeta,
   type McpPermissionLevel,
   type McpProjectPermissionSetting,
   type McpToolRisk,
 } from './toolCatalog';
+
+export type { ArchitectureModelingDepth };
 
 export type McpUnknownProjectPolicy = 'inherit_global' | 'deny';
 
@@ -37,6 +43,8 @@ export interface McpRuntimeConfig {
   resourcesEnabled: boolean;
   /** 是否向 AI 推荐/提示写操作先使用 dryRun */
   preferDryRunHint: boolean;
+  /** AI 建模默认深度档位：compact（精简）| standard（完整，默认）| detailed（详细） */
+  defaultModelingDepth: ArchitectureModelingDepth;
 }
 
 export interface McpHttpConfig {
@@ -104,6 +112,7 @@ export const DEFAULT_MCP_RUNTIME_CONFIG: McpRuntimeConfig = {
   promptsEnabled: true,
   resourcesEnabled: true,
   preferDryRunHint: true,
+  defaultModelingDepth: 'standard',
 };
 
 export const DEFAULT_MCP_HTTP_CONFIG: McpHttpConfig = {
@@ -282,6 +291,10 @@ export function parseMcpPolicyConfig(raw: unknown): McpPolicyConfig {
       typeof rawRuntime['preferDryRunHint'] === 'boolean'
         ? rawRuntime['preferDryRunHint']
         : def.runtime.preferDryRunHint,
+    defaultModelingDepth: normalizeModelingDepth(
+      rawRuntime['defaultModelingDepth'],
+      def.runtime.defaultModelingDepth,
+    ),
   };
 
   const rawHttp = isRecord(raw['http']) ? raw['http'] : {};

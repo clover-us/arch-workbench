@@ -44,7 +44,7 @@
 - **单文件 `arch` CLI（`dist-cli/arch-cli.mjs` / `npx archweft-cli`）：** 零额外依赖，支持 **15 个子命令**（`init`、`workspaces`、`validate` + 规则门禁 / `--canvas-lint`、`rules`、`brief`、`layout`、`summary`、`diff`、`export`、`doc`、`impact`、`scan`、`drift`、`review` 与 `mcp`），内置 PR 门禁模板 [arch-pr-gate.yml](docs/ci-examples/arch-pr-gate.yml)。
 - **独立 MCP Server 控制中心（`dist-mcp/arch-mcp-server.mjs` / `npx archweft-mcp`）：**
   - 设置中心将「AI 协作」与「MCP Server」解耦：支持**离线内置 / GitHub Release（自动 SHA-256 校验）/ npm 远程包**三种自定义安装与卸载；支持**本地 stdio（多项目 Hub / 单仓库）+ 本机 `127.0.0.1` Streamable HTTP（Bearer Token）**双接入，内置 5 大 AI 客户端一键配置写入与调用审计日志。
-  - 暴露 **32 个工具**（7 大分类 / 14 工具集精细开关，含 `arch_init`、`arch_list_projects`、`arch_list_views`、`arch_get_semantic_diff`、`arch_export_diagram`、`arch_delete_entity`/`arch_delete_relation`、`arch_heal_workspace`）、**4 个内置 MCP Prompts** 与 **`arch://` 静态 + 动态资源**，支持全局三态默认权限（`只读` / `安全读写` / `完全访问`）与按项目细粒度可见性/权限覆写。
+  - 暴露 **32 个工具**（7 大分类 / 15 工具集精细开关，含 `arch_init`、`arch_list_projects`、`arch_list_views`、`arch_get_semantic_diff`、`arch_export_diagram`、`arch_delete_entity`/`arch_delete_relation`、`arch_heal_workspace`）、**5 个内置 MCP Prompts**（含从零深度建模剧本 `arch_bootstrap_architecture`）、`initialize.instructions` 与 **`arch://` 静态 + 动态资源**，支持全局三态默认权限（`只读` / `安全读写` / `完全访问`）与按项目细粒度可见性/权限覆写。
 - **桌面端一键整仓扫描 + 3 步 Onboarding + 全站中英双语：** 空白画布自动呈现 3 步快速引导，桌面端支持一键直扫本地仓库 K8s/Compose/Prisma/OpenAPI/Protobuf/SQL/应用清单生成 Staging 候选并自动排版；全站 UI / 检查器 / 时序图 / 命令面板 / Store 提示 100% 适配简体中文 / English 实时切换（内置 AST 零漏翻回归门禁）。
 
 ---

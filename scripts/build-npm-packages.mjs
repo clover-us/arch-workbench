@@ -92,7 +92,7 @@ const mcpDir = writePackage({
   readme: `
 # archweft-mcp
 
-Zero-dependency local MCP Server for **ArchWeft** (stdio & Streamable HTTP, 32 tools + 4 built-in prompts + \`arch://\` resources).
+Zero-dependency local MCP Server for **ArchWeft** (stdio & Streamable HTTP, 32 tools + 5 built-in prompts + \`arch://\` resources).
 
 ## Quick Start
 

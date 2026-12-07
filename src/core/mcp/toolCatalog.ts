@@ -564,6 +564,28 @@ export function getToolsetsByCategory(categoryId: McpCategoryId): McpToolsetMeta
 
 export const MCP_PROMPTS_DEFINITIONS: readonly McpPromptDefinition[] = [
   {
+    name: 'arch_bootstrap_architecture',
+    description:
+      '从零为代码仓库建立架构模型，支持按需选择建模深度：compact（精简概览）/ standard（完整标准，默认）/ detailed（深度详尽）。',
+    arguments: [
+      {
+        name: 'depth',
+        description: '建模深度档位：compact（精简）| standard（完整，默认）| detailed（详细）',
+        required: false,
+      },
+      {
+        name: 'directory',
+        description: '可选目标代码仓库绝对路径（尚未初始化 .arch/ 时自动调用 arch_init）',
+        required: false,
+      },
+      {
+        name: 'focusScope',
+        description: '可选重点建模范围（例如核心交易链路、重点业务域或数据血缘）',
+        required: false,
+      },
+    ],
+  },
+  {
     name: 'arch_pre_change_checklist',
     description: '修改核心服务或数据表代码前的标准架构影响面审查清单工作流。',
     arguments: [
@@ -627,8 +649,101 @@ export const MCP_PROMPTS_DEFINITIONS: readonly McpPromptDefinition[] = [
 export function renderBuiltinPrompt(
   name: string,
   args: Record<string, string>,
+  options?: { defaultDepth?: 'compact' | 'standard' | 'detailed' },
 ): McpPromptGetResult | null {
   switch (name) {
+    case 'arch_bootstrap_architecture': {
+      const directory = args['directory']?.trim();
+      const focusScope = args['focusScope']?.trim();
+      const rawDepth = args['depth']?.trim().toLowerCase();
+      const depth: 'compact' | 'standard' | 'detailed' =
+        rawDepth === 'compact' || rawDepth === 'standard' || rawDepth === 'detailed'
+          ? rawDepth
+          : (options?.defaultDepth ?? 'standard');
+      const dirHint = directory ? `（仓库路径：\`${directory}\`）` : '';
+      const scopeHint = focusScope ? `，重点关注：${focusScope}` : '';
+      const depthTitle =
+        depth === 'compact'
+          ? '精简模式 (compact)'
+          : depth === 'detailed'
+            ? '详细模式 (detailed)'
+            : '完整模式 (standard)';
+
+      if (depth === 'compact') {
+        return {
+          description: `快速架构建模剧本 · ${depthTitle}${dirHint}`,
+          messages: [
+            {
+              role: 'user',
+              content: {
+                type: 'text',
+                text: [
+                  `请使用 ArchWeft MCP 为当前代码仓库${dirHint}按 **${depthTitle}** 完成快速架构摸底${scopeHint}（目标：低 Token 消耗，快速产出干净的 L1 + ER + 核心主干时序）：`,
+                  '',
+                  '1. **冷启动与配置扫描**：' +
+                    (directory
+                      ? `若尚未初始化，调用 \`arch_init({ directory: "${directory}" })\`；`
+                      : '若尚未初始化，调用 `arch_init`；') +
+                    '调用 `arch_scan_repo({ summaryOnly: true })` → `arch_review_candidates` 合入高置信服务、存储、端点与表结构；有 SQL DDL 时用 `arch_sync_sql_ddl` 绑定 `databaseEntityId`。',
+                  '2. **L1 架构与 ER 数据视图**：按主要业务域做好 `domain` 分组，保持 `view_l1_system` 清晰不拥挤；为已有数据表的数据库创建 `kind: "er"` 视图（无需展开所有 L2/L3 源码细节）。',
+                  '3. **1~2 条主干 P0 时序链路**：用 `arch_upsert_flow` 建模 1~2 条最核心主干链路，并分别建立 `kind: "flow"` 时序视图（确保 `lifelineOrder` 入口在最左）。',
+                  '4. **画布与精简门禁校验**：依次运行 `arch_auto_layout` → `arch_lint_canvas` → `arch_get_summary({ depth: "compact" })`，确保 0 Hard Error、画布与时序图零告警且 `completeness.isComplete === true`。',
+                ].join('\n'),
+              },
+            },
+          ],
+        };
+      }
+
+      const stage3Detail =
+        depth === 'detailed'
+          ? '5. `arch_scan_repo` 只能扫配置文件；请深读所有核心（P0/P1）服务与网关源码，拆解其内部模块为 `component` 实体（`parentId: "svc_*"`，补全 `spec.modulePath` / `spec.responsibility`），并逐一建立 L3 视图（`kind: "architecture", rootEntityId: "svc_*"`）。\n6. 完整建模 Redis `cache_key`、MQ `event_schema`、表敏感列（`sensitive: true`）与跨存储数据血缘视图（`kind: "er", dataModelKind: "relational" | "cache" | "event" | "lineage"`）。'
+          : '5. `arch_scan_repo` 只能扫配置文件；请阅读核心 P0 服务与网关的业务源码，拆解其内部模块为 `component` 实体（`parentId: "svc_*"`，写明 `spec.modulePath` / `spec.responsibility`），并建立 L3 视图（`kind: "architecture", rootEntityId: "svc_*"`）。\n6. 若源码使用了 Redis 缓存键、MQ Topic 或跨存储同步，补建 `cache_key` / `event_schema` 实体、关系及对应数据视图（`kind: "er", dataModelKind: "relational" | "cache" | "event" | "lineage"`）。';
+
+      const stage4Extra =
+        depth === 'detailed'
+          ? [
+              '7. 阅读所有核心入口源码，用 `arch_upsert_flow` 覆盖全部关键对外 API 端点：务必填全 `entryPoint`、`criticality` 以及每步的 `memberId`、`branch`（`main`/`fallback`/`async`）、`loop`（对象 `{ kind: "for_each"|"retry"|"while", over?, maxAttempts? }`）、`condition`、`payloadSummary` 与 `note`；复杂下游子链路拆分为独立子 Flow（通过 `entryPoint` 以 REF 折叠）。',
+              '8. 为每条 Flow 创建专属时序视图（`arch_manage_view({ viewId: "view_seq_<flow>", kind: "flow", defaultFlowId: "<flowId>", lifelineOrder: [...] })`），并补充关键 ADR（`arch_upsert_adr`）与 `.arch/rules.yaml` 治理规则（`arch_upsert_rule({ loadPresets: true })`）。',
+              '9. 依次执行 `arch_auto_layout` → `arch_lint_canvas` → `arch_validate_and_drift({ depth: "detailed" })` → `arch_get_summary({ depth: "detailed" })`，逐条关闭 `completeness.hints` 与时序图告警，直到 `completeness.isComplete === true`。',
+            ]
+          : [
+              '7. 阅读核心入口代码，用 `arch_upsert_flow` 建模关键 P0/P1 业务链路：务必填全 `entryPoint`、`criticality` 以及每步的 `memberId`、`branch`（`main`/`fallback`/`async`）、`loop`（对象 `{ kind: "for_each"|"retry"|"while", over?, maxAttempts? }`）、`condition`、`payloadSummary` 与 `note`。',
+              '8. 为每条 Flow 创建专属时序视图（`arch_manage_view({ viewId: "view_seq_<flow>", kind: "flow", defaultFlowId: "<flowId>", lifelineOrder: [...] })`），保证调用方在左、同域参与者连续相邻。',
+              '9. 依次执行 `arch_auto_layout` → `arch_lint_canvas` → `arch_validate_and_drift({ depth: "standard" })` → `arch_get_summary({ depth: "standard" })`，逐条处理 `completeness.hints`（`severity: "recommended"`）与画布/时序告警，直到 `completeness.isComplete === true`。',
+            ];
+
+      return {
+        description: `从零架构建模剧本 · ${depthTitle}${dirHint}`,
+        messages: [
+          {
+            role: 'user',
+            content: {
+              type: 'text',
+              text: [
+                `请使用 ArchWeft MCP 为当前代码仓库${dirHint}按 **${depthTitle}** 完成架构建模${scopeHint}，严格按以下 4 个阶段交付并逐项闭环：`,
+                '',
+                '### 阶段 1：冷启动与配置资产骨架扫描',
+                directory
+                  ? `1. 若目录尚未包含 \`.arch/\`，先调用 \`arch_init({ directory: "${directory}" })\` 初始化工作区。`
+                  : '1. 先调用 `arch_list_projects` 或 `arch_get_summary` 确认工作区；若尚未初始化 `.arch/`，调用 `arch_init`。',
+                '2. 调用 `arch_scan_repo({ summaryOnly: true })` 查看发现的资产与候选分布（大仓可用 `limit`/`offset` 分页），再通过 `arch_review_candidates` 审阅合入高置信实体、gRPC/OpenAPI 端点、表结构与依赖；若存在 SQL DDL，调用 `arch_sync_sql_ddl` 将数据表挂载至对应 `databaseEntityId`。',
+                '',
+                '### 阶段 2：业务域划分（L1 上下文 + L2 业务域视图）',
+                '3. 按业务职责建立 `domain` 实体（`dom_*`），为服务与存储设置 `parentId: "dom_*"` 并补齐 `spec`（如 `tier: "P0"|"P1"|"P2"`、`deployKind`、`topology` 等）。',
+                '4. 保持 L1 全局视图（`kind: "architecture"`，不设 `rootEntityId`）清爽精炼（仅放域边界、顶层入口与共享基础设施，避免把所有域内微服务混塞进 L1）；为每个业务域通过 `arch_manage_view({ viewId: "view_l2_<domain>", kind: "architecture", rootEntityId: "dom_<domain>", addNodeIds: [...] })` 创建独立 L2 视图。',
+                '',
+                '### 阶段 3：深读核心源码，补齐 L3 组件与多模型数据契约',
+                stage3Detail,
+                '',
+                '### 阶段 4：端到端业务时序图 + 完整度与画布质量门禁',
+                ...stage4Extra,
+              ].join('\n'),
+            },
+          },
+        ],
+      };
+    }
     case 'arch_pre_change_checklist': {
       const entityId = args['entityId']?.trim() || '<entity_id>';
       const goal = args['changeGoal']?.trim();

@@ -8,6 +8,45 @@ export const MCP_PROTOCOL_VERSION = '2024-11-05';
 export const MCP_SERVER_NAME = 'archweft-mcp';
 export const MCP_SERVER_VERSION = '0.20.2';
 
+/**
+ * 构建标准 MCP `initialize.instructions`：向外部 AI 编程代理明确 Model/View 隔离原则、
+ * 三档建模深度（compact / standard / detailed）、4 阶段深度建模标准剧本与完工自检门禁。
+ */
+export function buildMcpServerInstructions(
+  defaultDepth: 'compact' | 'standard' | 'detailed' = 'standard',
+): string {
+  const depthLabel =
+    defaultDepth === 'compact'
+      ? 'compact (精简模式：L1 + ER + 1~2 条主干时序)'
+      : defaultDepth === 'detailed'
+        ? 'detailed (详细模式：全量 L1/L2/L3 + 全端点时序含控制流与载荷 + 数据血缘 + 治理规则)'
+        : 'standard (完整模式：L1 + 全部 L2 + P0 L3 + 数据视图 + 核心业务时序)';
+
+  return [
+    'ArchWeft manages deterministic Git-native system architecture in `.arch/` with strict physical isolation: `model/*.yaml` holds semantic entities/relations/flows/ADRs, while `views/*.view.yaml` holds canvas projections and coordinates.',
+    '',
+    '## Modeling Depth Modes (`compact` | `standard` | `detailed`)',
+    `- **Active default depth**: \`${depthLabel}\` (configured in ArchWeft Settings → MCP Server; override per call via \`depth\` on \`arch_get_summary\`, \`arch_validate_and_drift\`, or \`arch_bootstrap_architecture\`).`,
+    '- **`compact` (精简)**: Fast 1–2 min repo overview from config files only — L1 topology, ER tables, and 1–2 P0 main flows + sequence views.',
+    '- **`standard` (完整, default)**: Balanced team baseline — L1 system context, L2 domain views (`rootEntityId: "dom_*"`), P0 service L3 views (`rootEntityId: "svc_*"`), data views, and core P0/P1 flows + sequence views.',
+    '- **`detailed` (详细)**: Exhaustive design/RFC audit — full L1 + all L2 + core/P0-P1 L3 internal components, full multi-model data lineage & PII annotations, full API endpoint flow coverage (with `loop`/`condition`/`fallback`/`payloadSummary`), ADRs, and `.arch/rules.yaml` governance rules.',
+    '',
+    '## Full-Depth Architecture Modeling Playbook',
+    'Config scanning (`arch_scan_repo`) only discovers flat containers, API signatures, and DDL tables. Follow the stages matching the target depth:',
+    '1. **Stage 1 — Scaffold & Scan Configs** (`compact` / `standard` / `detailed`): Call `arch_init` (if `.arch/` does not exist yet), then `arch_scan_repo({ summaryOnly: true })` (or paginated `limit`/`offset`) -> `arch_review_candidates` -> `arch_sync_sql_ddl`.',
+    '2. **Stage 2 — Domain Stratification (L1 + L2)** (`standard` / `detailed`): Group services/storages under `domain` entities (`parentId: "dom_*"`). Keep L1 views (`kind: "architecture"`, omit `rootEntityId`) concise at domain/system level and create dedicated **L2 Domain Views** via `arch_manage_view({ viewId: "view_l2_<domain>", kind: "architecture", rootEntityId: "dom_<domain>", addNodeIds: [...] })`.',
+    '3. **Stage 3 — Source-Code Deep Dive for L3 & Data Contracts** (`standard` P0 / `detailed` all core): Read key service source code to decompose internal `component` entities (`parentId: "svc_*"`) and build **L3 Service Views** (`kind: "architecture", rootEntityId: "svc_*"`), plus Redis `cache_key` / MQ `event_schema` / `lineage` data views.',
+    '4. **Stage 4 — End-to-End Business Flows & Sequence Views** (all depths; depth controls breadth/detail): Read core request handlers to model business flows via `arch_upsert_flow` (fill `entryPoint`, `criticality`, `steps` with `memberId`, `branch`, `loop: { kind, over?, maxAttempts? }`, `condition`, `payloadSummary`, `note`). Bind a dedicated `kind: "flow"` sequence view (`defaultFlowId`, clean left-to-right `lifelineOrder`) for every flow.',
+    '',
+    '## Mandatory Verification Before Finishing',
+    '- Run `arch_auto_layout` on architecture/ER views, then verify with `arch_lint_canvas` (checks architecture, ER detail LOD, L1 density, AND `kind: "flow"` sequence views for fragmented domain lanes, backward call direction, and excessive width).',
+    '- Run `arch_get_summary` and `arch_validate_and_drift`: inspect `completeness.hints` for the active `depth` and resolve recommended gaps before declaring done.',
+    '- Never modify existing `Entity.id` values; prefer `dryRun: true` before risky writes.',
+  ].join('\n');
+}
+
+export const MCP_SERVER_INSTRUCTIONS = buildMcpServerInstructions('standard');
+
 export type JsonRpcId = string | number | null;
 
 export interface JsonRpcRequest {

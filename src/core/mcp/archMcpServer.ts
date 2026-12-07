@@ -13,6 +13,10 @@ import {
 } from '../engine/assetImport';
 import { computeAutoLayout, type LayoutDirection } from '../engine/autoLayout';
 import { lintWorkspaceCanvas } from '../engine/canvasLint';
+import {
+  analyzeArchitectureCompleteness,
+  type ArchitectureModelingDepth,
+} from '../engine/completenessHints';
 import { resolveViewLayoutLod } from '../engine/router';
 import {
   BUILTIN_ARCHITECTURE_RULE_PRESETS,
@@ -110,6 +114,7 @@ import {
   MCP_PROTOCOL_VERSION,
   MCP_SERVER_NAME,
   MCP_SERVER_VERSION,
+  buildMcpServerInstructions,
   isPlainObject,
   makeErrorResponse,
   makeSuccessResponse,
@@ -2071,6 +2076,7 @@ export class ArchMcpServer {
               name: MCP_SERVER_NAME,
               version: MCP_SERVER_VERSION,
             },
+            instructions: buildMcpServerInstructions(policy.runtime.defaultModelingDepth),
           });
         }
 
@@ -2190,7 +2196,9 @@ export class ArchMcpServer {
           for (const [k, v] of Object.entries(rawPromptArgs)) {
             if (typeof v === 'string') stringArgs[k] = v;
           }
-          const rendered = renderBuiltinPrompt(promptName, stringArgs);
+          const rendered = renderBuiltinPrompt(promptName, stringArgs, {
+            defaultDepth: policy.runtime.defaultModelingDepth,
+          });
           if (rendered === null) {
             return makeErrorResponse(
               responseId,
@@ -2234,7 +2242,10 @@ export class ArchMcpServer {
     };
   }
 
-  private buildSummaryObject(ctx: LoadedWorkspaceContext): Record<string, unknown> {
+  private buildSummaryObject(
+    ctx: LoadedWorkspaceContext,
+    depthOverride?: ArchitectureModelingDepth,
+  ): Record<string, unknown> {
     const entityCountsByKind: Record<string, number> = {};
     for (const ent of Object.values(ctx.workspace.model.entities)) {
       entityCountsByKind[ent.kind] = (entityCountsByKind[ent.kind] ?? 0) + 1;
@@ -2264,6 +2275,8 @@ export class ArchMcpServer {
       }));
 
     const ruleReport = evaluateArchitectureRules(ctx.workspace);
+    const activeDepth = depthOverride ?? this.getPolicy().runtime.defaultModelingDepth;
+    const completeness = analyzeArchitectureCompleteness(ctx.workspace, { depth: activeDepth });
 
     return {
       rootDir: ctx.rootDir,
@@ -2279,6 +2292,7 @@ export class ArchMcpServer {
         views: views.length,
         byEntityKind: entityCountsByKind,
       },
+      completeness,
       overlays: Object.keys(ctx.workspace.model.overlays ?? {}).sort(compareAscii),
       views,
       flows,
@@ -2544,7 +2558,7 @@ export class ArchMcpServer {
       case 'arch_list_views':
         return this.toolListViews(args);
       case 'arch_get_summary':
-        return this.toolGetSummary();
+        return this.toolGetSummary(args);
       case 'arch_query_entities':
         return this.toolQueryEntities(args);
       case 'arch_get_entity_context':
@@ -2609,9 +2623,26 @@ export class ArchMcpServer {
     }
   }
 
-  private async toolGetSummary(): Promise<McpToolCallResult> {
+  private async toolGetSummary(args: Record<string, unknown>): Promise<McpToolCallResult> {
+    const depthRaw = readOptionalString(args, 'depth')?.trim();
+    if (
+      depthRaw !== undefined &&
+      depthRaw !== '' &&
+      depthRaw !== 'compact' &&
+      depthRaw !== 'standard' &&
+      depthRaw !== 'detailed'
+    ) {
+      return makeToolJsonResult(
+        { error: `Invalid depth "${depthRaw}"; expected compact | standard | detailed` },
+        true,
+      );
+    }
     const ctx = await this.loadContext();
-    return makeToolJsonResult(this.buildSummaryObject(ctx));
+    const depth =
+      depthRaw === 'compact' || depthRaw === 'standard' || depthRaw === 'detailed'
+        ? depthRaw
+        : undefined;
+    return makeToolJsonResult(this.buildSummaryObject(ctx, depth));
   }
 
   private async toolQueryEntities(args: Record<string, unknown>): Promise<McpToolCallResult> {
@@ -3394,6 +3425,26 @@ export class ArchMcpServer {
       ? detectArchitectureDrift(ctx.workspace, driftInput)
       : null;
 
+    const depthRaw = readOptionalString(args, 'depth')?.trim();
+    if (
+      depthRaw !== undefined &&
+      depthRaw !== '' &&
+      depthRaw !== 'compact' &&
+      depthRaw !== 'standard' &&
+      depthRaw !== 'detailed'
+    ) {
+      return makeToolJsonResult(
+        { error: `Invalid depth "${depthRaw}"; expected compact | standard | detailed` },
+        true,
+      );
+    }
+    const activeDepth: ArchitectureModelingDepth =
+      depthRaw === 'compact' || depthRaw === 'standard' || depthRaw === 'detailed'
+        ? depthRaw
+        : this.getPolicy().runtime.defaultModelingDepth;
+
+    const completeness = analyzeArchitectureCompleteness(ctx.workspace, { depth: activeDepth });
+
     return makeToolJsonResult({
       lint: {
         ok: ctx.report.errors.length === 0,
@@ -3403,6 +3454,7 @@ export class ArchMcpServer {
         warnings: ctx.report.warnings,
       },
       drift: driftReport,
+      completeness,
     });
   }
 
