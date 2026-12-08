@@ -7,6 +7,15 @@ import { trNow } from './localeRuntime';
 
 export type ProjectKind = 'local' | 'sandbox';
 
+/** 本地项目与云端项目的持久化关联元信息（仅存于本机注册表，绝不污染 .arch/ 与 Git Diff） */
+export interface ProjectCloudLink {
+  projectId: string;
+  serverUrl: string;
+  lastSyncedRevision: number;
+  lastSyncedHash: string;
+  lastSyncedAt: number;
+}
+
 export interface ProjectEntry {
   id: string;
   name: string;
@@ -22,6 +31,7 @@ export interface ProjectEntry {
   relationCount: number;
   viewCount: number;
   gitBranch?: string | null;
+  cloudLink?: ProjectCloudLink;
   lastOpenedAt: number;
   createdAt: number;
 }
@@ -116,6 +126,24 @@ function parseProjectEntry(raw: unknown): ProjectEntry | null {
   }
   if (typeof raw['gitBranch'] === 'string' || raw['gitBranch'] === null) {
     entry.gitBranch = raw['gitBranch'];
+  }
+  const rawCloud = raw['cloudLink'];
+  if (
+    isRecord(rawCloud) &&
+    typeof rawCloud['projectId'] === 'string' &&
+    rawCloud['projectId'].trim() !== '' &&
+    typeof rawCloud['serverUrl'] === 'string' &&
+    typeof rawCloud['lastSyncedRevision'] === 'number' &&
+    typeof rawCloud['lastSyncedHash'] === 'string'
+  ) {
+    entry.cloudLink = {
+      projectId: rawCloud['projectId'].trim(),
+      serverUrl: rawCloud['serverUrl'].trim(),
+      lastSyncedRevision: rawCloud['lastSyncedRevision'],
+      lastSyncedHash: rawCloud['lastSyncedHash'],
+      lastSyncedAt:
+        typeof rawCloud['lastSyncedAt'] === 'number' ? rawCloud['lastSyncedAt'] : Date.now(),
+    };
   }
 
   return entry;

@@ -3,22 +3,44 @@ import path from 'node:path';
 import Redis from 'ioredis';
 import { Pool } from 'pg';
 import type {
+  CloudCommentStatus,
+  CloudCommentTargetType,
+  CloudOrgInvite,
+  CloudOrgMember,
+  CloudOrgRole,
+  CloudOrganizationSummary,
   CloudProjectSnapshot,
   CloudProjectSummary,
   CloudPublicSharePayload,
+  CloudReviewComment,
+  CloudRevisionSnapshot,
+  CloudRevisionSummary,
   CloudShareLink,
   EmailOtpPurpose,
 } from '../../../../src/core/storage/cloudContract';
 import { randomShareSlug, randomUuid, sha256Hex } from '../crypto';
 import type {
+  AcceptInviteResult,
   CloudRepository,
+  CommentMutationResult,
   OAuthExchangeRecord,
   OAuthStateRecord,
+  OrgMutationResult,
   PushSnapshotResult,
   StoredOtpRecord,
   StoredSessionRecord,
   StoredUserRecord,
 } from './types';
+
+function makeOrgSlug(name: string): string {
+  const base = name
+    .toLowerCase()
+    .replace(/[^a-z0-9]+/g, '-')
+    .replace(/^-+|-+$/g, '')
+    .slice(0, 32);
+  const suffix = randomShareSlug().slice(0, 6).toLowerCase();
+  return `${base || 'team'}-${suffix}`;
+}
 
 interface PgUserRow {
   id: string;
@@ -34,6 +56,7 @@ interface PgUserRow {
 interface PgProjectRow {
   id: string;
   owner_user_id: string;
+  org_id: string | null;
   workspace_id: string;
   name: string;
   description: string | null;
@@ -43,12 +66,16 @@ interface PgProjectRow {
   view_count: number;
   created_at: Date;
   updated_at: Date;
+  member_role?: CloudOrgRole | null;
 }
 
-function mapProjectRow(row: PgProjectRow): CloudProjectSummary {
+function mapProjectRow(row: PgProjectRow, explicitRole?: CloudOrgRole): CloudProjectSummary {
+  const resolvedRole = explicitRole ?? row.member_role ?? undefined;
   return {
     id: row.id,
     workspaceId: row.workspace_id,
+    orgId: row.org_id ?? null,
+    ...(resolvedRole !== undefined ? { role: resolvedRole } : {}),
     name: row.name,
     ...(row.description !== null ? { description: row.description } : {}),
     headRevision: row.head_revision,
@@ -71,14 +98,19 @@ export class PostgresRedisCloudStore implements CloudRepository {
   }
 
   public async runMigrations(): Promise<void> {
-    const candidates = [
-      path.resolve(__dirname, '../../migrations/001_m1_init.sql'),
-      path.resolve(__dirname, '../../../../migrations/001_m1_init.sql'),
-      path.resolve(process.cwd(), 'migrations/001_m1_init.sql'),
+    const dirCandidates = [
+      path.resolve(__dirname, '../../migrations'),
+      path.resolve(__dirname, '../../../../migrations'),
+      path.resolve(process.cwd(), 'migrations'),
     ];
-    const migrationPath = candidates.find((p) => fs.existsSync(p));
-    if (migrationPath !== undefined) {
-      const sql = fs.readFileSync(migrationPath, 'utf8');
+    const migrationsDir = dirCandidates.find((d) => fs.existsSync(d) && fs.statSync(d).isDirectory());
+    if (migrationsDir === undefined) return;
+    const files = fs
+      .readdirSync(migrationsDir)
+      .filter((f) => f.endsWith('.sql'))
+      .sort((a, b) => a.localeCompare(b));
+    for (const file of files) {
+      const sql = fs.readFileSync(path.join(migrationsDir, file), 'utf8');
       await this.pool.query(sql);
     }
   }
@@ -167,6 +199,24 @@ export class PostgresRedisCloudStore implements CloudRepository {
       ],
     );
     return this.hydrateUser(res.rows[0]!);
+  }
+
+  public async ensureExternalUser(input: { id: string; email: string }): Promise<StoredUserRecord> {
+    const existing = await this.findUserById(input.id);
+    if (existing !== null) return existing;
+    const normEmail = input.email.trim().toLowerCase();
+    const displayName = normEmail.split('@')[0] || 'User';
+    await this.pool.query(
+      `INSERT INTO users (id, email, email_verified_at, password_hash, display_name, avatar_url)
+       VALUES ($1, $2, NOW(), NULL, $3, NULL)
+       ON CONFLICT (id) DO NOTHING`,
+      [input.id, normEmail, displayName],
+    );
+    const loaded = await this.findUserById(input.id);
+    if (loaded !== null) return loaded;
+    const byEmail = await this.findUserByEmail(normEmail);
+    if (byEmail !== null) return byEmail;
+    throw new Error(`Failed to ensure external shadow user ${input.id}`);
   }
 
   public async linkOAuthAccount(input: {
@@ -412,18 +462,405 @@ export class PostgresRedisCloudStore implements CloudRepository {
     return raw !== null ? (JSON.parse(raw) as OAuthExchangeRecord) : null;
   }
 
-  public async listProjectsByOwner(ownerUserId: string): Promise<CloudProjectSummary[]> {
-    const res = await this.pool.query<PgProjectRow>(
-      `SELECT * FROM cloud_projects
-       WHERE owner_user_id = $1 AND deleted_at IS NULL
-       ORDER BY updated_at DESC`,
-      [ownerUserId],
+  // --- Organizations & Team RBAC (M2) ---
+
+  private async readOrgSummary(orgId: string, role: CloudOrgRole): Promise<CloudOrganizationSummary | null> {
+    const res = await this.pool.query<{
+      id: string;
+      name: string;
+      slug: string;
+      created_at: Date;
+      member_count: string;
+      project_count: string;
+    }>(
+      `SELECT o.id, o.name, o.slug, o.created_at,
+              (SELECT COUNT(*) FROM organization_members om WHERE om.org_id = o.id)::text AS member_count,
+              (SELECT COUNT(*) FROM cloud_projects cp WHERE cp.org_id = o.id AND cp.deleted_at IS NULL)::text AS project_count
+       FROM organizations o
+       WHERE o.id = $1`,
+      [orgId],
     );
-    return res.rows.map(mapProjectRow);
+    const row = res.rows[0];
+    if (row === undefined) return null;
+    return {
+      id: row.id,
+      name: row.name,
+      slug: row.slug,
+      role,
+      memberCount: Number(row.member_count) || 0,
+      projectCount: Number(row.project_count) || 0,
+      createdAt: row.created_at.toISOString(),
+    };
+  }
+
+  public async listOrganizations(userId: string): Promise<CloudOrganizationSummary[]> {
+    const res = await this.pool.query<{
+      id: string;
+      name: string;
+      slug: string;
+      role: CloudOrgRole;
+      created_at: Date;
+      member_count: string;
+      project_count: string;
+    }>(
+      `SELECT o.id, o.name, o.slug, om.role, o.created_at,
+              (SELECT COUNT(*) FROM organization_members m2 WHERE m2.org_id = o.id)::text AS member_count,
+              (SELECT COUNT(*) FROM cloud_projects cp WHERE cp.org_id = o.id AND cp.deleted_at IS NULL)::text AS project_count
+       FROM organizations o
+       INNER JOIN organization_members om ON om.org_id = o.id
+       WHERE om.user_id = $1
+       ORDER BY o.created_at DESC`,
+      [userId],
+    );
+    return res.rows.map((r) => ({
+      id: r.id,
+      name: r.name,
+      slug: r.slug,
+      role: r.role,
+      memberCount: Number(r.member_count) || 0,
+      projectCount: Number(r.project_count) || 0,
+      createdAt: r.created_at.toISOString(),
+    }));
+  }
+
+  public async createOrganization(input: {
+    name: string;
+    ownerUserId: string;
+  }): Promise<CloudOrganizationSummary> {
+    const client = await this.pool.connect();
+    try {
+      await client.query('BEGIN');
+      const orgId = randomUuid();
+      const slug = makeOrgSlug(input.name);
+      const orgRes = await client.query<{ id: string; name: string; slug: string; created_at: Date }>(
+        `INSERT INTO organizations (id, name, slug, created_by_user_id)
+         VALUES ($1, $2, $3, $4)
+         RETURNING id, name, slug, created_at`,
+        [orgId, input.name.trim(), slug, input.ownerUserId],
+      );
+      await client.query(
+        `INSERT INTO organization_members (org_id, user_id, role)
+         VALUES ($1, $2, 'owner')`,
+        [orgId, input.ownerUserId],
+      );
+      await client.query('COMMIT');
+      const row = orgRes.rows[0]!;
+      return {
+        id: row.id,
+        name: row.name,
+        slug: row.slug,
+        role: 'owner',
+        memberCount: 1,
+        projectCount: 0,
+        createdAt: row.created_at.toISOString(),
+      };
+    } catch (err) {
+      await client.query('ROLLBACK');
+      throw err;
+    } finally {
+      client.release();
+    }
+  }
+
+  public async getOrgMemberRole(orgId: string, userId: string): Promise<CloudOrgRole | null> {
+    const res = await this.pool.query<{ role: CloudOrgRole }>(
+      'SELECT role FROM organization_members WHERE org_id = $1 AND user_id = $2',
+      [orgId, userId],
+    );
+    return res.rows[0]?.role ?? null;
+  }
+
+  public async listOrgMembers(orgId: string): Promise<CloudOrgMember[]> {
+    const res = await this.pool.query<{
+      user_id: string;
+      email: string;
+      display_name: string;
+      avatar_url: string | null;
+      role: CloudOrgRole;
+      joined_at: Date;
+    }>(
+      `SELECT om.user_id, u.email, u.display_name, u.avatar_url, om.role, om.joined_at
+       FROM organization_members om
+       INNER JOIN users u ON u.id = om.user_id
+       WHERE om.org_id = $1
+       ORDER BY CASE om.role WHEN 'owner' THEN 0 WHEN 'editor' THEN 1 ELSE 2 END, om.joined_at ASC`,
+      [orgId],
+    );
+    return res.rows.map((r) => ({
+      userId: r.user_id,
+      email: r.email,
+      displayName: r.display_name,
+      ...(r.avatar_url ? { avatarUrl: r.avatar_url } : {}),
+      role: r.role,
+      joinedAt: r.joined_at.toISOString(),
+    }));
+  }
+
+  public async updateOrgMemberRole(
+    orgId: string,
+    targetUserId: string,
+    role: CloudOrgRole,
+  ): Promise<OrgMutationResult> {
+    const currentRes = await this.pool.query<{ role: CloudOrgRole }>(
+      'SELECT role FROM organization_members WHERE org_id = $1 AND user_id = $2',
+      [orgId, targetUserId],
+    );
+    const current = currentRes.rows[0];
+    if (current === undefined) return { ok: false, reason: 'not_found' };
+    if (current.role === 'owner' && role !== 'owner') {
+      const ownersRes = await this.pool.query<{ cnt: string }>(
+        `SELECT COUNT(*)::text AS cnt FROM organization_members WHERE org_id = $1 AND role = 'owner'`,
+        [orgId],
+      );
+      if ((Number(ownersRes.rows[0]?.cnt) || 0) <= 1) {
+        return { ok: false, reason: 'last_owner' };
+      }
+    }
+    await this.pool.query(
+      'UPDATE organization_members SET role = $3 WHERE org_id = $1 AND user_id = $2',
+      [orgId, targetUserId, role],
+    );
+    return { ok: true };
+  }
+
+  public async removeOrgMember(orgId: string, targetUserId: string): Promise<OrgMutationResult> {
+    const currentRes = await this.pool.query<{ role: CloudOrgRole }>(
+      'SELECT role FROM organization_members WHERE org_id = $1 AND user_id = $2',
+      [orgId, targetUserId],
+    );
+    const current = currentRes.rows[0];
+    if (current === undefined) return { ok: false, reason: 'not_found' };
+    if (current.role === 'owner') {
+      const ownersRes = await this.pool.query<{ cnt: string }>(
+        `SELECT COUNT(*)::text AS cnt FROM organization_members WHERE org_id = $1 AND role = 'owner'`,
+        [orgId],
+      );
+      if ((Number(ownersRes.rows[0]?.cnt) || 0) <= 1) {
+        return { ok: false, reason: 'last_owner' };
+      }
+    }
+    await this.pool.query('DELETE FROM organization_members WHERE org_id = $1 AND user_id = $2', [
+      orgId,
+      targetUserId,
+    ]);
+    return { ok: true };
+  }
+
+  public async listOrgInvites(orgId: string): Promise<CloudOrgInvite[]> {
+    const res = await this.pool.query<{
+      id: string;
+      org_id: string;
+      code: string;
+      role: Exclude<CloudOrgRole, 'owner'>;
+      email: string | null;
+      max_uses: number;
+      used_count: number;
+      expires_at: Date | null;
+      revoked_at: Date | null;
+      created_at: Date;
+    }>(
+      `SELECT id, org_id, code, role, email, max_uses, used_count, expires_at, revoked_at, created_at
+       FROM organization_invites
+       WHERE org_id = $1
+       ORDER BY created_at DESC`,
+      [orgId],
+    );
+    return res.rows.map((r) => ({
+      id: r.id,
+      orgId: r.org_id,
+      code: r.code,
+      role: r.role,
+      email: r.email,
+      maxUses: r.max_uses,
+      usedCount: r.used_count,
+      expiresAt: r.expires_at ? r.expires_at.toISOString() : null,
+      revokedAt: r.revoked_at ? r.revoked_at.toISOString() : null,
+      createdAt: r.created_at.toISOString(),
+    }));
+  }
+
+  public async createOrgInvite(input: {
+    orgId: string;
+    createdByUserId: string;
+    role: Exclude<CloudOrgRole, 'owner'>;
+    email: string | null;
+    maxUses: number;
+    expiresAt: string | null;
+  }): Promise<CloudOrgInvite> {
+    const id = randomUuid();
+    const code = `aw_inv_${randomShareSlug()}`;
+    const res = await this.pool.query<{
+      id: string;
+      org_id: string;
+      code: string;
+      role: Exclude<CloudOrgRole, 'owner'>;
+      email: string | null;
+      max_uses: number;
+      used_count: number;
+      expires_at: Date | null;
+      revoked_at: Date | null;
+      created_at: Date;
+    }>(
+      `INSERT INTO organization_invites
+         (id, org_id, code, role, email, created_by_user_id, max_uses, expires_at)
+       VALUES ($1, $2, $3, $4, $5, $6, $7, $8)
+       RETURNING id, org_id, code, role, email, max_uses, used_count, expires_at, revoked_at, created_at`,
+      [
+        id,
+        input.orgId,
+        code,
+        input.role,
+        input.email ? input.email.trim().toLowerCase() : null,
+        input.createdByUserId,
+        input.maxUses,
+        input.expiresAt !== null ? new Date(input.expiresAt) : null,
+      ],
+    );
+    const r = res.rows[0]!;
+    return {
+      id: r.id,
+      orgId: r.org_id,
+      code: r.code,
+      role: r.role,
+      email: r.email,
+      maxUses: r.max_uses,
+      usedCount: r.used_count,
+      expiresAt: r.expires_at ? r.expires_at.toISOString() : null,
+      revokedAt: r.revoked_at ? r.revoked_at.toISOString() : null,
+      createdAt: r.created_at.toISOString(),
+    };
+  }
+
+  public async revokeOrgInvite(orgId: string, inviteId: string): Promise<boolean> {
+    const res = await this.pool.query(
+      `UPDATE organization_invites SET revoked_at = NOW()
+       WHERE id = $1 AND org_id = $2 AND revoked_at IS NULL`,
+      [inviteId, orgId],
+    );
+    return (res.rowCount ?? 0) > 0;
+  }
+
+  public async acceptOrgInvite(input: {
+    code: string;
+    userId: string;
+    userEmail: string;
+  }): Promise<AcceptInviteResult> {
+    const client = await this.pool.connect();
+    try {
+      await client.query('BEGIN');
+      const invRes = await client.query<{
+        id: string;
+        org_id: string;
+        role: Exclude<CloudOrgRole, 'owner'>;
+        email: string | null;
+        max_uses: number;
+        used_count: number;
+        expires_at: Date | null;
+        revoked_at: Date | null;
+      }>('SELECT * FROM organization_invites WHERE code = $1 FOR UPDATE', [input.code.trim()]);
+      const inv = invRes.rows[0];
+      if (inv === undefined) {
+        await client.query('ROLLBACK');
+        return { ok: false, reason: 'not_found' };
+      }
+      if (inv.revoked_at !== null) {
+        await client.query('ROLLBACK');
+        return { ok: false, reason: 'revoked' };
+      }
+      if (inv.expires_at !== null && inv.expires_at.getTime() <= Date.now()) {
+        await client.query('ROLLBACK');
+        return { ok: false, reason: 'expired' };
+      }
+      if (inv.used_count >= inv.max_uses) {
+        await client.query('ROLLBACK');
+        return { ok: false, reason: 'max_uses_reached' };
+      }
+      if (inv.email !== null && inv.email !== input.userEmail.trim().toLowerCase()) {
+        await client.query('ROLLBACK');
+        return { ok: false, reason: 'email_mismatch' };
+      }
+
+      const existingRes = await client.query<{ role: CloudOrgRole }>(
+        'SELECT role FROM organization_members WHERE org_id = $1 AND user_id = $2',
+        [inv.org_id, input.userId],
+      );
+      let effectiveRole: CloudOrgRole = inv.role;
+      if (existingRes.rows[0] !== undefined) {
+        effectiveRole = existingRes.rows[0].role;
+      } else {
+        await client.query(
+          `INSERT INTO organization_members (org_id, user_id, role)
+           VALUES ($1, $2, $3)`,
+          [inv.org_id, input.userId, inv.role],
+        );
+        await client.query(
+          'UPDATE organization_invites SET used_count = used_count + 1 WHERE id = $1',
+          [inv.id],
+        );
+      }
+      await client.query('COMMIT');
+      const summary = await this.readOrgSummary(inv.org_id, effectiveRole);
+      if (summary === null) return { ok: false, reason: 'not_found' };
+      return { ok: true, org: summary };
+    } catch (err) {
+      await client.query('ROLLBACK');
+      throw err;
+    } finally {
+      client.release();
+    }
+  }
+
+  // --- Cloud Projects & RBAC ---
+
+  public async resolveProjectRole(projectId: string, userId: string): Promise<CloudOrgRole | null> {
+    const res = await this.pool.query<{
+      owner_user_id: string;
+      org_id: string | null;
+      member_role: CloudOrgRole | null;
+    }>(
+      `SELECT cp.owner_user_id, cp.org_id, om.role AS member_role
+       FROM cloud_projects cp
+       LEFT JOIN organization_members om ON om.org_id = cp.org_id AND om.user_id = $2
+       WHERE cp.id = $1 AND cp.deleted_at IS NULL`,
+      [projectId, userId],
+    );
+    const row = res.rows[0];
+    if (row === undefined) return null;
+    if (row.org_id === null) {
+      return row.owner_user_id === userId ? 'owner' : null;
+    }
+    return row.member_role ?? null;
+  }
+
+  public async listProjectsByOwner(
+    userId: string,
+    options?: { orgId?: string | 'personal' | 'all' },
+  ): Promise<CloudProjectSummary[]> {
+    const filter = options?.orgId ?? 'all';
+    const params: unknown[] = [userId];
+    let scopeClause = `( (cp.org_id IS NULL AND cp.owner_user_id = $1) OR (cp.org_id IS NOT NULL AND om.role IS NOT NULL) )`;
+    if (filter === 'personal') {
+      scopeClause = `(cp.org_id IS NULL AND cp.owner_user_id = $1)`;
+    } else if (filter !== 'all') {
+      params.push(filter);
+      scopeClause = `(cp.org_id = $2 AND om.role IS NOT NULL)`;
+    }
+
+    const res = await this.pool.query<PgProjectRow>(
+      `SELECT cp.*,
+              CASE WHEN cp.org_id IS NULL THEN 'owner' ELSE om.role END AS member_role
+       FROM cloud_projects cp
+       LEFT JOIN organization_members om ON om.org_id = cp.org_id AND om.user_id = $1
+       WHERE cp.deleted_at IS NULL AND ${scopeClause}
+       ORDER BY cp.updated_at DESC`,
+      params,
+    );
+    return res.rows.map((r) => mapProjectRow(r));
   }
 
   public async createProject(input: {
     ownerUserId: string;
+    orgId?: string | null;
     workspaceId: string;
     name: string;
     description?: string;
@@ -436,14 +873,16 @@ export class PostgresRedisCloudStore implements CloudRepository {
     try {
       await client.query('BEGIN');
       const projectId = randomUuid();
+      const orgId = input.orgId ?? null;
       const projRes = await client.query<PgProjectRow>(
         `INSERT INTO cloud_projects
-           (id, owner_user_id, workspace_id, name, description, head_revision, entity_count, relation_count, view_count)
-         VALUES ($1, $2, $3, $4, $5, 1, $6, $7, $8)
+           (id, owner_user_id, org_id, workspace_id, name, description, head_revision, entity_count, relation_count, view_count)
+         VALUES ($1, $2, $3, $4, $5, $6, 1, $7, $8, $9)
          RETURNING *`,
         [
           projectId,
           input.ownerUserId,
+          orgId,
           input.workspaceId,
           input.name,
           input.description ?? null,
@@ -466,8 +905,10 @@ export class PostgresRedisCloudStore implements CloudRepository {
         [randomUuid(), projectId, input.ownerUserId, JSON.stringify(input.files)],
       );
       await client.query('COMMIT');
+      const role =
+        orgId !== null ? ((await this.getOrgMemberRole(orgId, input.ownerUserId)) ?? 'editor') : 'owner';
       return {
-        project: mapProjectRow(projRes.rows[0]!),
+        project: mapProjectRow(projRes.rows[0]!, role),
         revision: 1,
         files: { ...input.files },
       };
@@ -496,18 +937,19 @@ export class PostgresRedisCloudStore implements CloudRepository {
 
   public async getProjectSnapshot(
     projectId: string,
-    ownerUserId: string,
+    userId: string,
   ): Promise<CloudProjectSnapshot | null> {
+    const role = await this.resolveProjectRole(projectId, userId);
+    if (role === null) return null;
     const res = await this.pool.query<PgProjectRow>(
-      `SELECT * FROM cloud_projects
-       WHERE id = $1 AND owner_user_id = $2 AND deleted_at IS NULL`,
-      [projectId, ownerUserId],
+      `SELECT * FROM cloud_projects WHERE id = $1 AND deleted_at IS NULL`,
+      [projectId],
     );
     const proj = res.rows[0];
     if (proj === undefined) return null;
     const files = await this.readProjectFiles(projectId);
     return {
-      project: mapProjectRow(proj),
+      project: mapProjectRow(proj, role),
       revision: proj.head_revision,
       files,
     };
@@ -525,14 +967,22 @@ export class PostgresRedisCloudStore implements CloudRepository {
     relationCount: number;
     viewCount: number;
   }): Promise<PushSnapshotResult> {
+    const role = await this.resolveProjectRole(input.projectId, input.ownerUserId);
+    if (role === null) {
+      return { ok: false, reason: 'not_found' };
+    }
+    if (role === 'viewer') {
+      return { ok: false, reason: 'forbidden' };
+    }
+
     const client = await this.pool.connect();
     try {
       await client.query('BEGIN');
       const lockRes = await client.query<PgProjectRow>(
         `SELECT * FROM cloud_projects
-         WHERE id = $1 AND owner_user_id = $2 AND deleted_at IS NULL
+         WHERE id = $1 AND deleted_at IS NULL
          FOR UPDATE`,
-        [input.projectId, input.ownerUserId],
+        [input.projectId],
       );
       const current = lockRes.rows[0];
       if (current === undefined) {
@@ -602,7 +1052,7 @@ export class PostgresRedisCloudStore implements CloudRepository {
       return {
         ok: true,
         snapshot: {
-          project: mapProjectRow(updRes.rows[0]!),
+          project: mapProjectRow(updRes.rows[0]!, role),
           revision: nextRev,
           files: { ...input.files },
         },
@@ -615,19 +1065,355 @@ export class PostgresRedisCloudStore implements CloudRepository {
     }
   }
 
-  public async softDeleteProject(projectId: string, ownerUserId: string): Promise<boolean> {
+  public async softDeleteProject(
+    projectId: string,
+    userId: string,
+  ): Promise<'deleted' | 'not_found' | 'forbidden'> {
+    const role = await this.resolveProjectRole(projectId, userId);
+    if (role === null) return 'not_found';
+    if (role !== 'owner') return 'forbidden';
+
     const res = await this.pool.query(
       `UPDATE cloud_projects SET deleted_at = NOW()
-       WHERE id = $1 AND owner_user_id = $2 AND deleted_at IS NULL`,
-      [projectId, ownerUserId],
+       WHERE id = $1 AND deleted_at IS NULL`,
+      [projectId],
     );
-    if ((res.rowCount ?? 0) === 0) return false;
+    if ((res.rowCount ?? 0) === 0) return 'not_found';
     await this.pool.query(
       'UPDATE share_links SET revoked_at = NOW() WHERE project_id = $1 AND revoked_at IS NULL',
       [projectId],
     );
-    return true;
+    return 'deleted';
   }
+
+  // --- Cloud Revision History (M2) ---
+
+  public async listProjectRevisions(
+    projectId: string,
+    userId: string,
+    limit = 50,
+  ): Promise<CloudRevisionSummary[] | null> {
+    const role = await this.resolveProjectRole(projectId, userId);
+    if (role === null) return null;
+    const safeLimit = Math.max(1, Math.min(200, limit));
+    const res = await this.pool.query<{
+      id: string;
+      project_id: string;
+      revision: number;
+      parent_revision: number | null;
+      author_user_id: string;
+      author_name: string | null;
+      author_email: string | null;
+      message: string;
+      created_at: Date;
+    }>(
+      `SELECT r.id, r.project_id, r.revision, r.parent_revision, r.author_user_id,
+              u.display_name AS author_name, u.email AS author_email, r.message, r.created_at
+       FROM cloud_project_revisions r
+       LEFT JOIN users u ON u.id = r.author_user_id
+       WHERE r.project_id = $1
+       ORDER BY r.revision DESC
+       LIMIT $2`,
+      [projectId, safeLimit],
+    );
+    return res.rows.map((r) => ({
+      id: r.id,
+      projectId: r.project_id,
+      revision: r.revision,
+      parentRevision: r.parent_revision,
+      authorUserId: r.author_user_id,
+      authorName: r.author_name || r.author_email || 'Member',
+      message: r.message,
+      createdAt: r.created_at.toISOString(),
+    }));
+  }
+
+  public async getProjectRevisionSnapshot(
+    projectId: string,
+    revision: number,
+    userId: string,
+  ): Promise<CloudRevisionSnapshot | null> {
+    const role = await this.resolveProjectRole(projectId, userId);
+    if (role === null) return null;
+    const res = await this.pool.query<{
+      project_id: string;
+      revision: number;
+      author_user_id: string;
+      author_name: string | null;
+      author_email: string | null;
+      message: string;
+      files_json: Record<string, string>;
+      created_at: Date;
+    }>(
+      `SELECT r.project_id, r.revision, r.author_user_id,
+              u.display_name AS author_name, u.email AS author_email,
+              r.message, r.files_json, r.created_at
+       FROM cloud_project_revisions r
+       LEFT JOIN users u ON u.id = r.author_user_id
+       WHERE r.project_id = $1 AND r.revision = $2`,
+      [projectId, revision],
+    );
+    const row = res.rows[0];
+    if (row === undefined) return null;
+    return {
+      projectId: row.project_id,
+      revision: row.revision,
+      authorUserId: row.author_user_id,
+      authorName: row.author_name || row.author_email || 'Member',
+      message: row.message,
+      createdAt: row.created_at.toISOString(),
+      files: row.files_json,
+    };
+  }
+
+  // --- Review Comments (M2) ---
+
+  private mapCommentRow(row: {
+    id: string;
+    project_id: string;
+    target_type: CloudCommentTargetType;
+    target_id: string;
+    target_label: string | null;
+    author_user_id: string;
+    author_name: string | null;
+    author_email: string | null;
+    author_avatar_url: string | null;
+    parent_comment_id: string | null;
+    body: string;
+    status: CloudCommentStatus;
+    resolved_by_user_id: string | null;
+    resolved_at: Date | null;
+    created_at: Date;
+    updated_at: Date;
+  }): CloudReviewComment {
+    return {
+      id: row.id,
+      projectId: row.project_id,
+      targetType: row.target_type,
+      targetId: row.target_id,
+      ...(row.target_label !== null ? { targetLabel: row.target_label } : {}),
+      authorUserId: row.author_user_id,
+      authorName: row.author_name || row.author_email || 'Member',
+      ...(row.author_avatar_url ? { authorAvatarUrl: row.author_avatar_url } : {}),
+      parentCommentId: row.parent_comment_id,
+      body: row.body,
+      status: row.status,
+      resolvedByUserId: row.resolved_by_user_id,
+      resolvedAt: row.resolved_at ? row.resolved_at.toISOString() : null,
+      createdAt: row.created_at.toISOString(),
+      updatedAt: row.updated_at.toISOString(),
+    };
+  }
+
+  public async listProjectComments(
+    projectId: string,
+    userId: string,
+    filters?: { status?: CloudCommentStatus; targetType?: CloudCommentTargetType; targetId?: string },
+  ): Promise<CloudReviewComment[] | null> {
+    const role = await this.resolveProjectRole(projectId, userId);
+    if (role === null) return null;
+    const params: unknown[] = [projectId];
+    const clauses: string[] = ['c.project_id = $1'];
+    if (filters?.status !== undefined) {
+      params.push(filters.status);
+      clauses.push(`c.status = $${params.length}`);
+    }
+    if (filters?.targetType !== undefined) {
+      params.push(filters.targetType);
+      clauses.push(`c.target_type = $${params.length}`);
+    }
+    if (filters?.targetId !== undefined) {
+      params.push(filters.targetId);
+      clauses.push(`c.target_id = $${params.length}`);
+    }
+    const res = await this.pool.query<{
+      id: string;
+      project_id: string;
+      target_type: CloudCommentTargetType;
+      target_id: string;
+      target_label: string | null;
+      author_user_id: string;
+      author_name: string | null;
+      author_email: string | null;
+      author_avatar_url: string | null;
+      parent_comment_id: string | null;
+      body: string;
+      status: CloudCommentStatus;
+      resolved_by_user_id: string | null;
+      resolved_at: Date | null;
+      created_at: Date;
+      updated_at: Date;
+    }>(
+      `SELECT c.*, u.display_name AS author_name, u.email AS author_email, u.avatar_url AS author_avatar_url
+       FROM project_comments c
+       LEFT JOIN users u ON u.id = c.author_user_id
+       WHERE ${clauses.join(' AND ')}
+       ORDER BY c.created_at ASC`,
+      params,
+    );
+    return res.rows.map((r) => this.mapCommentRow(r));
+  }
+
+  public async createProjectComment(input: {
+    projectId: string;
+    authorUserId: string;
+    targetType: CloudCommentTargetType;
+    targetId: string;
+    targetLabel?: string;
+    parentCommentId: string | null;
+    body: string;
+  }): Promise<CommentMutationResult> {
+    const role = await this.resolveProjectRole(input.projectId, input.authorUserId);
+    if (role === null) return { ok: false, reason: 'not_found' };
+    if (input.parentCommentId !== null) {
+      const parentCheck = await this.pool.query<{ id: string }>(
+        'SELECT id FROM project_comments WHERE id = $1 AND project_id = $2',
+        [input.parentCommentId, input.projectId],
+      );
+      if (parentCheck.rows.length === 0) return { ok: false, reason: 'not_found' };
+    }
+
+    const id = randomUuid();
+    await this.pool.query(
+      `INSERT INTO project_comments
+         (id, project_id, target_type, target_id, target_label, author_user_id, parent_comment_id, body, status)
+       VALUES ($1, $2, $3, $4, $5, $6, $7, $8, 'open')`,
+      [
+        id,
+        input.projectId,
+        input.targetType,
+        input.targetId,
+        input.targetLabel ?? null,
+        input.authorUserId,
+        input.parentCommentId,
+        input.body,
+      ],
+    );
+    const loaded = await this.pool.query<{
+      id: string;
+      project_id: string;
+      target_type: CloudCommentTargetType;
+      target_id: string;
+      target_label: string | null;
+      author_user_id: string;
+      author_name: string | null;
+      author_email: string | null;
+      author_avatar_url: string | null;
+      parent_comment_id: string | null;
+      body: string;
+      status: CloudCommentStatus;
+      resolved_by_user_id: string | null;
+      resolved_at: Date | null;
+      created_at: Date;
+      updated_at: Date;
+    }>(
+      `SELECT c.*, u.display_name AS author_name, u.email AS author_email, u.avatar_url AS author_avatar_url
+       FROM project_comments c
+       LEFT JOIN users u ON u.id = c.author_user_id
+       WHERE c.id = $1`,
+      [id],
+    );
+    return { ok: true, comment: this.mapCommentRow(loaded.rows[0]!) };
+  }
+
+  public async updateProjectComment(input: {
+    projectId: string;
+    commentId: string;
+    actorUserId: string;
+    actorRole: CloudOrgRole;
+    status?: CloudCommentStatus;
+    body?: string;
+  }): Promise<CommentMutationResult> {
+    const existingRes = await this.pool.query<{ author_user_id: string }>(
+      'SELECT author_user_id FROM project_comments WHERE id = $1 AND project_id = $2',
+      [input.commentId, input.projectId],
+    );
+    const existing = existingRes.rows[0];
+    if (existing === undefined) return { ok: false, reason: 'not_found' };
+    const isAuthor = existing.author_user_id === input.actorUserId;
+    if (input.body !== undefined && !isAuthor && input.actorRole !== 'owner') {
+      return { ok: false, reason: 'forbidden' };
+    }
+    if (
+      input.status !== undefined &&
+      !isAuthor &&
+      input.actorRole !== 'editor' &&
+      input.actorRole !== 'owner'
+    ) {
+      return { ok: false, reason: 'forbidden' };
+    }
+
+    const sets: string[] = ['updated_at = NOW()'];
+    const params: unknown[] = [input.commentId, input.projectId];
+    if (input.body !== undefined) {
+      params.push(input.body);
+      sets.push(`body = $${params.length}`);
+    }
+    if (input.status !== undefined) {
+      params.push(input.status);
+      sets.push(`status = $${params.length}`);
+      if (input.status === 'resolved') {
+        params.push(input.actorUserId);
+        sets.push(`resolved_by_user_id = $${params.length}`, 'resolved_at = NOW()');
+      } else {
+        sets.push('resolved_by_user_id = NULL', 'resolved_at = NULL');
+      }
+    }
+
+    await this.pool.query(
+      `UPDATE project_comments SET ${sets.join(', ')} WHERE id = $1 AND project_id = $2`,
+      params,
+    );
+    const loaded = await this.pool.query<{
+      id: string;
+      project_id: string;
+      target_type: CloudCommentTargetType;
+      target_id: string;
+      target_label: string | null;
+      author_user_id: string;
+      author_name: string | null;
+      author_email: string | null;
+      author_avatar_url: string | null;
+      parent_comment_id: string | null;
+      body: string;
+      status: CloudCommentStatus;
+      resolved_by_user_id: string | null;
+      resolved_at: Date | null;
+      created_at: Date;
+      updated_at: Date;
+    }>(
+      `SELECT c.*, u.display_name AS author_name, u.email AS author_email, u.avatar_url AS author_avatar_url
+       FROM project_comments c
+       LEFT JOIN users u ON u.id = c.author_user_id
+       WHERE c.id = $1`,
+      [input.commentId],
+    );
+    return { ok: true, comment: this.mapCommentRow(loaded.rows[0]!) };
+  }
+
+  public async deleteProjectComment(
+    projectId: string,
+    commentId: string,
+    actorUserId: string,
+    actorRole: CloudOrgRole,
+  ): Promise<'deleted' | 'not_found' | 'forbidden'> {
+    const existingRes = await this.pool.query<{ author_user_id: string }>(
+      'SELECT author_user_id FROM project_comments WHERE id = $1 AND project_id = $2',
+      [commentId, projectId],
+    );
+    const existing = existingRes.rows[0];
+    if (existing === undefined) return 'not_found';
+    if (existing.author_user_id !== actorUserId && actorRole !== 'owner') {
+      return 'forbidden';
+    }
+    await this.pool.query('DELETE FROM project_comments WHERE id = $1 AND project_id = $2', [
+      commentId,
+      projectId,
+    ]);
+    return 'deleted';
+  }
+
+  // --- Read-only Share Links ---
 
   public async createShareLink(input: {
     projectId: string;
@@ -636,9 +1422,12 @@ export class PostgresRedisCloudStore implements CloudRepository {
     pinnedRevision: number | null;
     expiresAt: string | null;
   }): Promise<CloudShareLink | null> {
+    const role = await this.resolveProjectRole(input.projectId, input.ownerUserId);
+    if (role !== 'owner' && role !== 'editor') return null;
+
     const owned = await this.pool.query<{ id: string; name: string }>(
-      'SELECT id, name FROM cloud_projects WHERE id = $1 AND owner_user_id = $2 AND deleted_at IS NULL',
-      [input.projectId, input.ownerUserId],
+      'SELECT id, name FROM cloud_projects WHERE id = $1 AND deleted_at IS NULL',
+      [input.projectId],
     );
     const proj = owned.rows[0];
     if (proj === undefined) return null;
@@ -683,7 +1472,9 @@ export class PostgresRedisCloudStore implements CloudRepository {
     };
   }
 
-  public async listShareLinks(projectId: string, ownerUserId: string): Promise<CloudShareLink[]> {
+  public async listShareLinks(projectId: string, userId: string): Promise<CloudShareLink[]> {
+    const role = await this.resolveProjectRole(projectId, userId);
+    if (role === null) return [];
     const res = await this.pool.query<{
       id: string;
       slug: string;
@@ -696,10 +1487,9 @@ export class PostgresRedisCloudStore implements CloudRepository {
       created_at: Date;
     }>(
       `SELECT sl.* FROM share_links sl
-       INNER JOIN cloud_projects cp ON cp.id = sl.project_id
-       WHERE sl.project_id = $1 AND cp.owner_user_id = $2 AND cp.deleted_at IS NULL
+       WHERE sl.project_id = $1
        ORDER BY sl.created_at DESC`,
-      [projectId, ownerUserId],
+      [projectId],
     );
     return res.rows.map((row) => ({
       id: row.id,
@@ -717,15 +1507,15 @@ export class PostgresRedisCloudStore implements CloudRepository {
   public async revokeShareLink(
     projectId: string,
     shareId: string,
-    ownerUserId: string,
+    userId: string,
   ): Promise<boolean> {
+    const role = await this.resolveProjectRole(projectId, userId);
+    if (role !== 'owner' && role !== 'editor') return false;
     const res = await this.pool.query(
-      `UPDATE share_links sl
+      `UPDATE share_links
        SET revoked_at = NOW()
-       FROM cloud_projects cp
-       WHERE sl.id = $1 AND sl.project_id = $2 AND cp.id = sl.project_id
-         AND cp.owner_user_id = $3 AND sl.revoked_at IS NULL`,
-      [shareId, projectId, ownerUserId],
+       WHERE id = $1 AND project_id = $2 AND revoked_at IS NULL`,
+      [shareId, projectId],
     );
     return (res.rowCount ?? 0) > 0;
   }

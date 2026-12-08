@@ -1,6 +1,10 @@
 import { afterEach, describe, expect, it, vi } from 'vitest';
+import { serializeWorkspace } from '../core/engine/serializer';
+import { createSeedWorkspace } from '../core/schema/seedWorkspace';
+import { useWorkspaceStore } from '../store/useWorkspaceStore';
 import {
   CloudApiClient,
+  computeWorkspaceFilesHash,
   OFFICIAL_AUTH_API_URL,
   OFFICIAL_CLOUD_API_URL,
 } from '../utils/cloudClient';
@@ -10,11 +14,12 @@ describe('CloudApiClient · 官方认证固定与云同步资源平台可替换�
     vi.unstubAllGlobals();
   });
 
-  it('切换自有同步源后，所有账号登录/鉴权请求仍严格发往官方认证后端，仅项目与分享请求发往自有资源源', async () => {
-    const calledUrls: string[] = [];
-    const mockFetch = vi.fn(async (input: RequestInfo | URL) => {
+  it('切换自有同步源并配置自有源令牌后，所有鉴权请求仍只发往官方后端（且绝不泄露同步令牌）', async () => {
+    const called: Array<{ url: string; syncToken: string | null }> = [];
+    const mockFetch = vi.fn(async (input: RequestInfo | URL, init?: RequestInit) => {
       const url = String(input);
-      calledUrls.push(url);
+      const headers = (init?.headers ?? {}) as Record<string, string>;
+      called.push({ url, syncToken: headers['X-ArchWeft-Sync-Token'] ?? null });
       if (url.endsWith('/api/v1/auth/providers')) {
         return new Response(JSON.stringify({ email: true, github: true }), { status: 200 });
       }
@@ -74,6 +79,7 @@ describe('CloudApiClient · 官方认证固定与云同步资源平台可替换�
 
     const client = new CloudApiClient(OFFICIAL_CLOUD_API_URL);
     client.setSyncServerUrl('https://sync.enterprise.internal:9443');
+    client.setSyncResourceToken('ent_secret_tok_99');
 
     expect(client.getAuthServerUrl()).toBe(OFFICIAL_AUTH_API_URL);
     expect(client.getSyncServerUrl()).toBe('https://sync.enterprise.internal:9443');
@@ -90,16 +96,53 @@ describe('CloudApiClient · 官方认证固定与云同步资源平台可替换�
     await client.fetchPublicShare('demo', 'https://partner.sync.example');
     await client.logout();
 
-    expect(calledUrls).toEqual([
-      `${OFFICIAL_AUTH_API_URL}/api/v1/auth/providers`,
-      `${OFFICIAL_AUTH_API_URL}/api/v1/auth/email/login`,
-      `${OFFICIAL_AUTH_API_URL}/api/v1/auth/me`,
-      'https://sync.enterprise.internal:9443/api/v1/projects',
-      'https://sync.enterprise.internal:9443/api/v1/share/demo',
-      'https://partner.sync.example/api/v1/share/demo',
-      `${OFFICIAL_AUTH_API_URL}/api/v1/auth/logout`,
+    expect(called).toEqual([
+      { url: `${OFFICIAL_AUTH_API_URL}/api/v1/auth/providers`, syncToken: null },
+      { url: `${OFFICIAL_AUTH_API_URL}/api/v1/auth/email/login`, syncToken: null },
+      { url: `${OFFICIAL_AUTH_API_URL}/api/v1/auth/me`, syncToken: null },
+      { url: 'https://sync.enterprise.internal:9443/api/v1/projects', syncToken: 'ent_secret_tok_99' },
+      { url: 'https://sync.enterprise.internal:9443/api/v1/share/demo', syncToken: 'ent_secret_tok_99' },
+      // 第三方 ?cloud= 分享链接 override 绝不泄露用户的自有源访问令牌
+      { url: 'https://partner.sync.example/api/v1/share/demo', syncToken: null },
+      { url: `${OFFICIAL_AUTH_API_URL}/api/v1/auth/logout`, syncToken: null },
     ]);
     // 一次性分享 override 不污染已配置的同步源地址
     expect(client.getSyncServerUrl()).toBe('https://sync.enterprise.internal:9443');
+  });
+
+  it('computeWorkspaceFilesHash 确定性感知修改，且 409 云端冲突支持直接拉起 Visual Diff', async () => {
+    const ws1 = createSeedWorkspace();
+    const ws2 = structuredClone(ws1);
+    ws2.config.name = 'Remote Cloud Modified';
+
+    const f1 = serializeWorkspace(ws1);
+    const f2 = serializeWorkspace(ws2);
+    expect(computeWorkspaceFilesHash(f1)).toBe(computeWorkspaceFilesHash({ ...f1 }));
+    expect(computeWorkspaceFilesHash(f1)).not.toBe(computeWorkspaceFilesHash(f2));
+
+    // 注入 409 冲突状态并触发 compareCloudConflictVisualDiff
+    useWorkspaceStore.setState((prev) => ({
+      workspace: ws1,
+      cloud: {
+        ...prev.cloud,
+        syncStatus: 'conflict',
+        syncConflict: {
+          serverRevision: 7,
+          serverFiles: f2,
+        },
+      },
+    }));
+
+    await useWorkspaceStore.getState().compareCloudConflictVisualDiff();
+    const vd = useWorkspaceStore.getState().visualDiff;
+    expect(vd.active).toBe(true);
+    expect(vd.baseRef).toBe('__cloud_conflict__');
+    expect(vd.baseWorkspace?.config.name).toBe('Remote Cloud Modified');
+
+    // 清理测试状态
+    useWorkspaceStore.getState().closeVisualDiff();
+    useWorkspaceStore.setState((prev) => ({
+      cloud: { ...prev.cloud, syncStatus: 'idle', syncConflict: null },
+    }));
   });
 });

@@ -31,6 +31,7 @@ import {
   Sun,
   Trash2,
   User,
+  Users,
   X,
 } from 'lucide-react';
 import {
@@ -99,6 +100,8 @@ export function ProjectsHome() {
   const refreshCloudProjects = useWorkspaceStore((s) => s.refreshCloudProjects);
   const openCloudProject = useWorkspaceStore((s) => s.openCloudProject);
   const deleteCloudProject = useWorkspaceStore((s) => s.deleteCloudProject);
+  const openTeamModal = useWorkspaceStore((s) => s.openTeamModal);
+  const setActiveOrgFilter = useWorkspaceStore((s) => s.setActiveOrgFilter);
   const { locale, t, tr, setLocale } = useI18n();
 
   const isDesktop = isTauriDesktopRuntime();
@@ -1313,24 +1316,95 @@ export function ProjectsHome() {
                 </div>
               ) : (
                 <>
-                  <div className="flex items-center justify-between text-xs">
-                    <span className={mutedText}>
-                      {tr(
-                        `已登录 ${cloud.user.email} · ${cloud.projects.length} 个云端项目`,
-                        `Signed in as ${cloud.user.email} · ${cloud.projects.length} cloud project(s)`,
-                      )}
-                    </span>
-                    <button
-                      type="button"
-                      onClick={() => void refreshCloudProjects()}
-                      className={`inline-flex items-center gap-1 rounded-lg border px-2.5 py-1 text-[11px] transition ${actionBtnClass}`}
-                    >
-                      <RefreshCw
-                        className={`h-3 w-3 ${cloud.loadingProjects ? 'animate-spin' : ''}`}
-                      />
-                      <span>{tr('刷新', 'Refresh')}</span>
-                    </button>
+                  <div className="flex flex-wrap items-center justify-between gap-2 text-xs">
+                    <div className="flex flex-wrap items-center gap-1.5">
+                      <button
+                        type="button"
+                        data-testid="cloud-scope-all"
+                        onClick={() => void setActiveOrgFilter('all')}
+                        className={`rounded-lg border px-2.5 py-1 text-[11px] font-medium transition ${
+                          cloud.activeOrgFilter === 'all'
+                            ? 'border-sky-500/50 bg-sky-500/15 text-sky-400'
+                            : actionBtnClass
+                        }`}
+                      >
+                        {tr('全部空间', 'All Spaces')}
+                      </button>
+                      <button
+                        type="button"
+                        data-testid="cloud-scope-personal"
+                        onClick={() => void setActiveOrgFilter('personal')}
+                        className={`rounded-lg border px-2.5 py-1 text-[11px] font-medium transition ${
+                          cloud.activeOrgFilter === 'personal'
+                            ? 'border-sky-500/50 bg-sky-500/15 text-sky-400'
+                            : actionBtnClass
+                        }`}
+                      >
+                        {tr('个人空间', 'Personal')}
+                      </button>
+                      {cloud.orgs.map((org) => (
+                        <button
+                          key={org.id}
+                          type="button"
+                          data-testid={`cloud-scope-org-${org.id}`}
+                          onClick={() => void setActiveOrgFilter(org.id)}
+                          className={`inline-flex items-center gap-1 rounded-lg border px-2.5 py-1 text-[11px] font-medium transition ${
+                            cloud.activeOrgFilter === org.id
+                              ? 'border-indigo-500/50 bg-indigo-500/15 text-indigo-400'
+                              : actionBtnClass
+                          }`}
+                        >
+                          <Users className="h-3 w-3" />
+                          <span className="max-w-[120px] truncate">{org.name}</span>
+                        </button>
+                      ))}
+                    </div>
+
+                    <div className="flex items-center gap-1.5">
+                      <button
+                        type="button"
+                        data-testid="home-open-team-modal-btn"
+                        onClick={() => void openTeamModal()}
+                        className={`inline-flex items-center gap-1 rounded-lg border px-2.5 py-1 text-[11px] font-medium transition ${actionBtnClass}`}
+                      >
+                        <Users className="h-3 w-3 text-indigo-400" />
+                        <span>{tr('团队空间', 'Teams')}</span>
+                      </button>
+                      <button
+                        type="button"
+                        onClick={() => void refreshCloudProjects()}
+                        className={`inline-flex items-center gap-1 rounded-lg border px-2.5 py-1 text-[11px] transition ${actionBtnClass}`}
+                      >
+                        <RefreshCw
+                          className={`h-3 w-3 ${cloud.loadingProjects ? 'animate-spin' : ''}`}
+                        />
+                        <span>{tr('刷新', 'Refresh')}</span>
+                      </button>
+                    </div>
                   </div>
+                  {cloud.syncError !== null && (
+                    <div
+                      data-testid="home-cloud-sync-error"
+                      className="flex flex-wrap items-center justify-between gap-2 rounded-xl border border-rose-500/35 bg-rose-500/10 px-3.5 py-2 text-[11.5px] text-rose-400"
+                    >
+                      <span className="inline-flex items-center gap-1.5">
+                        <AlertTriangle className="h-3.5 w-3.5 shrink-0" />
+                        <span>
+                          {tr(
+                            `云同步源请求失败：${cloud.syncError}`,
+                            `Cloud sync error: ${cloud.syncError}`,
+                          )}
+                        </span>
+                      </span>
+                      <button
+                        type="button"
+                        onClick={() => openSettings('workspace')}
+                        className="rounded-lg border border-rose-500/40 bg-rose-500/15 px-2 py-0.5 text-[11px] font-medium text-rose-300 hover:bg-rose-500/25"
+                      >
+                        {tr('检查同步源设置', 'Check Sync Settings')}
+                      </button>
+                    </div>
+                  )}
                   {cloud.projects.length === 0 ? (
                     <div
                       className={`rounded-2xl border p-8 text-center text-xs ${borderSubtle} ${mutedText}`}
@@ -1363,15 +1437,35 @@ export function ProjectsHome() {
                                 v{cp.headRevision} · {tr(`${cp.entityCount} 实体`, `${cp.entityCount} entities`)} ·{' '}
                                 {tr(`${cp.viewCount} 视图`, `${cp.viewCount} views`)}
                               </div>
+                              {cp.orgId !== undefined && cp.orgId !== null && (
+                                <div className="mt-1.5 flex items-center gap-1 text-[10px]">
+                                  <span className="inline-flex items-center gap-1 rounded bg-indigo-500/15 px-1.5 py-0.5 text-indigo-400">
+                                    <Users className="h-2.5 w-2.5" />
+                                    {cloud.orgs.find((o) => o.id === cp.orgId)?.name ??
+                                      tr('团队项目', 'Team')}
+                                  </span>
+                                  {cp.role !== undefined && (
+                                    <span className={`rounded bg-slate-500/15 px-1.5 py-0.5 ${mutedText}`}>
+                                      {cp.role === 'owner'
+                                        ? tr('管理员', 'Owner')
+                                        : cp.role === 'editor'
+                                          ? tr('编辑者', 'Editor')
+                                          : tr('只读', 'Viewer')}
+                                    </span>
+                                  )}
+                                </div>
+                              )}
                             </button>
-                            <button
-                              type="button"
-                              onClick={() => void deleteCloudProject(cp.id)}
-                              title={tr('删除云端项目', 'Delete cloud project')}
-                              className="rounded p-1 opacity-55 transition hover:bg-rose-500/15 hover:text-rose-400 hover:opacity-100"
-                            >
-                              <Trash2 className="h-3.5 w-3.5" />
-                            </button>
+                            {(cp.role === undefined || cp.role === 'owner') && (
+                              <button
+                                type="button"
+                                onClick={() => void deleteCloudProject(cp.id)}
+                                title={tr('删除云端项目', 'Delete cloud project')}
+                                className="rounded p-1 opacity-55 transition hover:bg-rose-500/15 hover:text-rose-400 hover:opacity-100"
+                              >
+                                <Trash2 className="h-3.5 w-3.5" />
+                              </button>
+                            )}
                           </div>
                         </div>
                       ))}

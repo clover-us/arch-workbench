@@ -127,6 +127,8 @@ export function AuthModal() {
       }}
     >
       <div
+        role="dialog"
+        aria-modal="true"
         data-testid="cloud-auth-modal"
         className={`w-full max-w-sm rounded-2xl border p-5 shadow-2xl ${
           isDark

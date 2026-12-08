@@ -1,8 +1,17 @@
 import type {
   CloudClientPlatform,
+  CloudCommentStatus,
+  CloudCommentTargetType,
+  CloudOrgInvite,
+  CloudOrgMember,
+  CloudOrgRole,
+  CloudOrganizationSummary,
   CloudProjectSnapshot,
   CloudProjectSummary,
   CloudPublicSharePayload,
+  CloudReviewComment,
+  CloudRevisionSnapshot,
+  CloudRevisionSummary,
   CloudShareLink,
   CloudUser,
   EmailOtpPurpose,
@@ -59,7 +68,20 @@ export interface OAuthExchangeRecord {
 export type PushSnapshotResult =
   | { ok: true; snapshot: CloudProjectSnapshot }
   | { ok: false; reason: 'not_found' }
+  | { ok: false; reason: 'forbidden' }
   | { ok: false; reason: 'conflict'; serverRevision: number; serverFiles: Record<string, string> };
+
+export type OrgMutationResult =
+  | { ok: true }
+  | { ok: false; reason: 'not_found' | 'forbidden' | 'last_owner' };
+
+export type AcceptInviteResult =
+  | { ok: true; org: CloudOrganizationSummary }
+  | { ok: false; reason: 'not_found' | 'revoked' | 'expired' | 'max_uses_reached' | 'email_mismatch' };
+
+export type CommentMutationResult =
+  | { ok: true; comment: CloudReviewComment }
+  | { ok: false; reason: 'not_found' | 'forbidden' };
 
 export function toPublicCloudUser(rec: StoredUserRecord): CloudUser {
   return {
@@ -85,6 +107,8 @@ export interface CloudRepository {
     avatarUrl?: string | null;
     emailVerified: boolean;
   }): Promise<StoredUserRecord>;
+  /** 自有同步资源节点通过官方 JWKS 验签后，幂等创建影子用户记录以维护 projects.owner_user_id 外键约束 */
+  ensureExternalUser(input: { id: string; email: string }): Promise<StoredUserRecord>;
   linkOAuthAccount(input: {
     userId: string;
     provider: 'github';
@@ -127,10 +151,45 @@ export interface CloudRepository {
   putOAuthExchangeCode(code: string, record: OAuthExchangeRecord, ttlSeconds: number): Promise<void>;
   takeOAuthExchangeCode(code: string): Promise<OAuthExchangeRecord | null>;
 
-  // Cloud Projects
-  listProjectsByOwner(ownerUserId: string): Promise<CloudProjectSummary[]>;
+  // Organizations & Team RBAC (M2)
+  listOrganizations(userId: string): Promise<CloudOrganizationSummary[]>;
+  createOrganization(input: {
+    name: string;
+    ownerUserId: string;
+  }): Promise<CloudOrganizationSummary>;
+  getOrgMemberRole(orgId: string, userId: string): Promise<CloudOrgRole | null>;
+  listOrgMembers(orgId: string): Promise<CloudOrgMember[]>;
+  updateOrgMemberRole(
+    orgId: string,
+    targetUserId: string,
+    role: CloudOrgRole,
+  ): Promise<OrgMutationResult>;
+  removeOrgMember(orgId: string, targetUserId: string): Promise<OrgMutationResult>;
+  listOrgInvites(orgId: string): Promise<CloudOrgInvite[]>;
+  createOrgInvite(input: {
+    orgId: string;
+    createdByUserId: string;
+    role: Exclude<CloudOrgRole, 'owner'>;
+    email: string | null;
+    maxUses: number;
+    expiresAt: string | null;
+  }): Promise<CloudOrgInvite>;
+  revokeOrgInvite(orgId: string, inviteId: string): Promise<boolean>;
+  acceptOrgInvite(input: {
+    code: string;
+    userId: string;
+    userEmail: string;
+  }): Promise<AcceptInviteResult>;
+
+  // Cloud Projects & RBAC
+  resolveProjectRole(projectId: string, userId: string): Promise<CloudOrgRole | null>;
+  listProjectsByOwner(
+    userId: string,
+    options?: { orgId?: string | 'personal' | 'all' },
+  ): Promise<CloudProjectSummary[]>;
   createProject(input: {
     ownerUserId: string;
+    orgId?: string | null;
     workspaceId: string;
     name: string;
     description?: string;
@@ -141,7 +200,7 @@ export interface CloudRepository {
   }): Promise<CloudProjectSnapshot>;
   getProjectSnapshot(
     projectId: string,
-    ownerUserId: string,
+    userId: string,
   ): Promise<CloudProjectSnapshot | null>;
   pushProjectSnapshot(input: {
     projectId: string;
@@ -155,7 +214,49 @@ export interface CloudRepository {
     relationCount: number;
     viewCount: number;
   }): Promise<PushSnapshotResult>;
-  softDeleteProject(projectId: string, ownerUserId: string): Promise<boolean>;
+  softDeleteProject(projectId: string, userId: string): Promise<'deleted' | 'not_found' | 'forbidden'>;
+
+  // Cloud Revision History (M2)
+  listProjectRevisions(
+    projectId: string,
+    userId: string,
+    limit?: number,
+  ): Promise<CloudRevisionSummary[] | null>;
+  getProjectRevisionSnapshot(
+    projectId: string,
+    revision: number,
+    userId: string,
+  ): Promise<CloudRevisionSnapshot | null>;
+
+  // Review Comments (M2)
+  listProjectComments(
+    projectId: string,
+    userId: string,
+    filters?: { status?: CloudCommentStatus; targetType?: CloudCommentTargetType; targetId?: string },
+  ): Promise<CloudReviewComment[] | null>;
+  createProjectComment(input: {
+    projectId: string;
+    authorUserId: string;
+    targetType: CloudCommentTargetType;
+    targetId: string;
+    targetLabel?: string;
+    parentCommentId: string | null;
+    body: string;
+  }): Promise<CommentMutationResult>;
+  updateProjectComment(input: {
+    projectId: string;
+    commentId: string;
+    actorUserId: string;
+    actorRole: CloudOrgRole;
+    status?: CloudCommentStatus;
+    body?: string;
+  }): Promise<CommentMutationResult>;
+  deleteProjectComment(
+    projectId: string,
+    commentId: string,
+    actorUserId: string,
+    actorRole: CloudOrgRole,
+  ): Promise<'deleted' | 'not_found' | 'forbidden'>;
 
   // Read-only Share Links
   createShareLink(input: {
@@ -165,7 +266,7 @@ export interface CloudRepository {
     pinnedRevision: number | null;
     expiresAt: string | null;
   }): Promise<CloudShareLink | null>;
-  listShareLinks(projectId: string, ownerUserId: string): Promise<CloudShareLink[]>;
-  revokeShareLink(projectId: string, shareId: string, ownerUserId: string): Promise<boolean>;
+  listShareLinks(projectId: string, userId: string): Promise<CloudShareLink[]>;
+  revokeShareLink(projectId: string, shareId: string, userId: string): Promise<boolean>;
   resolvePublicShare(slug: string): Promise<CloudPublicSharePayload | null>;
 }

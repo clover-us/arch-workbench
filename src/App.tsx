@@ -46,6 +46,21 @@ const ShareLinkModal = lazy(() =>
     default: m.ShareLinkModal,
   })),
 );
+const TeamWorkspaceModal = lazy(() =>
+  import('./components/cloud/TeamWorkspaceModal').then((m) => ({
+    default: m.TeamWorkspaceModal,
+  })),
+);
+const CloudRevisionsDrawer = lazy(() =>
+  import('./components/cloud/CloudRevisionsDrawer').then((m) => ({
+    default: m.CloudRevisionsDrawer,
+  })),
+);
+const CloudCommentsDrawer = lazy(() =>
+  import('./components/cloud/CloudCommentsDrawer').then((m) => ({
+    default: m.CloudCommentsDrawer,
+  })),
+);
 
 export default function App() {
   const fitViewRef = useRef<(() => void) | null>(null);
@@ -67,6 +82,12 @@ export default function App() {
   const exportModalOpen = useWorkspaceStore((s) => s.exportModalOpen);
   const authModalOpen = useWorkspaceStore((s) => s.cloud.authModalOpen);
   const shareModalOpen = useWorkspaceStore((s) => s.cloud.shareModalOpen);
+  const teamModalOpen = useWorkspaceStore((s) => s.cloud.teamModalOpen);
+  const revisionPanelOpen = useWorkspaceStore((s) => s.cloud.revisionPanelOpen);
+  const commentsPanelOpen = useWorkspaceStore((s) => s.cloud.commentsPanelOpen);
+  const shareLoading = useWorkspaceStore((s) => s.cloud.shareLoading);
+  const shareLoadError = useWorkspaceStore((s) => s.cloud.shareLoadError);
+  const clearShareLoadError = useWorkspaceStore((s) => s.clearShareLoadError);
   const exportToast = useWorkspaceStore((s) => s.exportToast);
   const clearExportToast = useWorkspaceStore((s) => s.clearExportToast);
   const lastExternalReloadNotice = useWorkspaceStore((s) => s.lastExternalReloadNotice);
@@ -228,12 +249,8 @@ export default function App() {
         const queryCloud = params?.get('cloud')?.trim() ?? undefined;
         try {
           await useWorkspaceStore.getState().openPublicShareLink(queryShare, queryCloud);
-        } catch (err) {
-          useWorkspaceStore
-            .getState()
-            .showRuleNotice(
-              err instanceof Error ? err.message : String(err),
-            );
+        } catch {
+          // 错误已写入 cloud.shareLoadError，由界面展示友好的失效/过期提示卡片
         }
         return;
       }
@@ -293,6 +310,71 @@ export default function App() {
     fitViewRef.current?.();
   }, []);
 
+  const shareOverlays = (
+    <>
+      {shareLoading && (
+        <div
+          data-testid="share-loading-overlay"
+          className="fixed inset-0 z-[95] flex items-center justify-center bg-black/55 backdrop-blur-sm"
+        >
+          <div
+            className={`rounded-2xl border px-5 py-3.5 text-xs shadow-2xl ${
+              theme === 'dark'
+                ? 'border-white/[0.12] bg-[#0F1320] text-slate-200'
+                : 'border-slate-200 bg-white text-slate-800'
+            }`}
+          >
+            {tr('正在加载只读分享架构图…', 'Loading shared architecture…')}
+          </div>
+        </div>
+      )}
+      {shareLoadError !== null && (
+        <div
+          data-testid="share-load-error-card"
+          className="fixed inset-0 z-[95] flex items-center justify-center bg-black/55 p-4 backdrop-blur-sm"
+        >
+          <div
+            className={`w-full max-w-sm rounded-2xl border p-5 shadow-2xl ${
+              theme === 'dark'
+                ? 'border-white/[0.12] bg-[#0F1320] text-slate-100'
+                : 'border-slate-200 bg-white text-slate-900'
+            }`}
+          >
+            <div className="flex items-center gap-2 text-sm font-semibold text-rose-400">
+              <AlertCircle className="h-4 w-4 shrink-0" />
+              <span>{tr('无法打开只读分享链接', 'Unable to Open Shared Link')}</span>
+            </div>
+            <p className="mt-2 text-xs leading-relaxed opacity-80">{shareLoadError}</p>
+            <p className="mt-1.5 text-[11px] opacity-60">
+              {tr(
+                '该链接可能已过期、被作者撤销，或对应的自有云同步源暂时不可达。',
+                'This link may have expired, been revoked by its owner, or its sync server is unreachable.',
+              )}
+            </p>
+            <div className="mt-4 flex justify-end">
+              <button
+                type="button"
+                data-testid="share-error-back-home-btn"
+                onClick={() => {
+                  clearShareLoadError();
+                  if (typeof window !== 'undefined') {
+                    const clean = new URL(window.location.href);
+                    clean.searchParams.delete('share');
+                    clean.searchParams.delete('cloud');
+                    window.history.replaceState({}, '', clean.toString());
+                  }
+                }}
+                className="rounded-xl bg-sky-500 px-3.5 py-1.5 text-xs font-semibold text-slate-950 transition hover:bg-sky-400"
+              >
+                {tr('返回项目主页', 'Back to Home')}
+              </button>
+            </div>
+          </div>
+        </div>
+      )}
+    </>
+  );
+
   if (appRoute === 'home') {
     return (
       <main className="relative h-screen w-screen overflow-hidden">
@@ -300,7 +382,9 @@ export default function App() {
         <Suspense fallback={null}>
           {settingsOpen && <SettingsModal />}
           {authModalOpen && <AuthModal />}
+          {teamModalOpen && <TeamWorkspaceModal />}
         </Suspense>
+        {shareOverlays}
         <WorkspaceOpenPromptModal />
       </main>
     );
@@ -333,7 +417,11 @@ export default function App() {
         {exportModalOpen && <ExportModal />}
         {authModalOpen && <AuthModal />}
         {shareModalOpen && <ShareLinkModal />}
+        {teamModalOpen && <TeamWorkspaceModal />}
+        {revisionPanelOpen && <CloudRevisionsDrawer />}
+        {commentsPanelOpen && <CloudCommentsDrawer />}
       </Suspense>
+      {shareOverlays}
       <WorkspaceOpenPromptModal />
       {exportToast !== null && (
         <div

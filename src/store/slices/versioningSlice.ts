@@ -215,7 +215,39 @@ export function createVersioningActions(
         kind: 'commit',
       }));
 
-      const availableRefs: GitRefOption[] = [baselineOpt, ...gitRefs, ...snapshotRefs];
+      const cloudConflictOpt: GitRefOption[] =
+        state.cloud.syncConflict !== null
+          ? [
+              {
+                refName: '__cloud_conflict__',
+                label: trNow(
+                  `云端冲突版本 (v${state.cloud.syncConflict.serverRevision})`,
+                  `Cloud Conflict (v${state.cloud.syncConflict.serverRevision})`,
+                ),
+                kind: 'baseline',
+              },
+            ]
+          : [];
+      const cloudRevisionOpt: GitRefOption[] =
+        state.cloud.diffCloudRevisionSnapshot !== null
+          ? [
+              {
+                refName: '__cloud_revision__',
+                label: trNow(
+                  `云端历史版本 (v${state.cloud.diffCloudRevisionSnapshot.revision})`,
+                  `Cloud Revision (v${state.cloud.diffCloudRevisionSnapshot.revision})`,
+                ),
+                kind: 'commit',
+              },
+            ]
+          : [];
+      const availableRefs: GitRefOption[] = [
+        ...cloudConflictOpt,
+        ...cloudRevisionOpt,
+        baselineOpt,
+        ...gitRefs,
+        ...snapshotRefs,
+      ];
       const defaultRef = gitRefs.some((r) => r.refName === 'HEAD')
         ? 'HEAD'
         : snapshotRefs[0]?.refName ?? '__baseline__';
@@ -248,7 +280,21 @@ export function createVersioningActions(
 
       try {
         let baseFiles: Record<string, string>;
-        if (targetRef === '__baseline__') {
+        if (targetRef === '__cloud_conflict__') {
+          if (state.cloud.syncConflict === null) {
+            throw new Error(
+              trNow('当前没有待解决的云端同步冲突快照', 'No active cloud sync conflict snapshot to compare'),
+            );
+          }
+          baseFiles = state.cloud.syncConflict.serverFiles;
+        } else if (targetRef === '__cloud_revision__') {
+          if (state.cloud.diffCloudRevisionSnapshot === null) {
+            throw new Error(
+              trNow('当前未选中可对比的云端历史版本快照', 'No cloud revision snapshot selected to compare'),
+            );
+          }
+          baseFiles = state.cloud.diffCloudRevisionSnapshot.files;
+        } else if (targetRef === '__baseline__') {
           baseFiles =
             state.storageMode === 'native' && state.nativeFs !== null
               ? state.nativeFs.getBaselineFiles()

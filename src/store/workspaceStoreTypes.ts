@@ -24,7 +24,16 @@ import type {
   VisualGroup,
   WorkspaceState,
 } from '../core/schema/types';
-import type { CloudShareLink, EmailOtpPurpose } from '../core/storage/cloudContract';
+import type {
+  CloudCommentStatus,
+  CloudCommentTargetType,
+  CloudOrgInvite,
+  CloudOrgRole,
+  CloudOrganizationSummary,
+  CloudReviewComment,
+  CloudShareLink,
+  EmailOtpPurpose,
+} from '../core/storage/cloudContract';
 import type { CloudState } from './slices/cloudSlice';
 import type { ProjectTemplateId } from '../core/schema/projectTemplates';
 import type { LayoutDirection, SmartLayoutDirection } from '../core/engine/autoLayout';
@@ -607,6 +616,7 @@ export interface WorkspaceStoreState {
   setCloudSourceConfig: (input: {
     sourceMode: 'official' | 'custom';
     customServerUrl?: string;
+    customSyncToken?: string;
   }) => void;
   setCloudServerUrl: (url: string) => void;
   openAuthModal: () => void;
@@ -626,7 +636,11 @@ export interface WorkspaceStoreState {
   completeWebGitHubLogin: (authCode: string) => Promise<void>;
   logoutCloud: () => Promise<void>;
   refreshCloudProjects: () => Promise<void>;
-  uploadCurrentWorkspaceToCloud: (name?: string, description?: string) => Promise<string | null>;
+  uploadCurrentWorkspaceToCloud: (
+    name?: string,
+    description?: string,
+    orgId?: string | null,
+  ) => Promise<string | null>;
   openCloudProject: (projectId: string) => Promise<void>;
   pushActiveCloudProject: (options?: { force?: boolean; message?: string }) => Promise<boolean>;
   resolveCloudConflictUseServer: () => void;
@@ -641,4 +655,44 @@ export interface WorkspaceStoreState {
   openPublicShareLink: (slug: string, serverUrlOverride?: string) => Promise<void>;
   cloneSharedWorkspaceToLocal: () => void;
   exitSharedView: () => void;
+  clearShareLoadError: () => void;
+  restoreCloudBindingForProject: (projectId: string) => void;
+  unlinkActiveCloudProject: () => void;
+  compareCloudConflictVisualDiff: () => Promise<void>;
+
+  // M2 团队空间、RBAC、云端历史版本回滚与异步评审评论 Actions
+  refreshCloudOrgs: () => Promise<void>;
+  setActiveOrgFilter: (filter: 'all' | 'personal' | string) => Promise<void>;
+  openTeamModal: (orgId?: string | null) => Promise<void>;
+  closeTeamModal: () => void;
+  selectTeamOrg: (orgId: string | null) => Promise<void>;
+  createCloudOrg: (name: string) => Promise<CloudOrganizationSummary | null>;
+  createCloudOrgInvite: (input: {
+    orgId: string;
+    role: Exclude<CloudOrgRole, 'owner'>;
+    email?: string | null;
+    maxUses?: number;
+    expiresInDays?: number;
+  }) => Promise<CloudOrgInvite | null>;
+  revokeCloudOrgInvite: (orgId: string, inviteId: string) => Promise<void>;
+  acceptCloudOrgInvite: (code: string) => Promise<CloudOrganizationSummary | null>;
+  updateCloudOrgMemberRole: (orgId: string, userId: string, role: CloudOrgRole) => Promise<void>;
+  removeCloudOrgMember: (orgId: string, userId: string) => Promise<void>;
+  openCloudRevisionsPanel: () => Promise<void>;
+  closeCloudRevisionsPanel: () => void;
+  loadActiveCloudRevisions: () => Promise<void>;
+  compareCloudRevisionVisualDiff: (revision: number) => Promise<void>;
+  rollbackActiveCloudProject: (targetRevision: number, message?: string) => Promise<boolean>;
+  openCloudCommentsPanel: () => Promise<void>;
+  closeCloudCommentsPanel: () => void;
+  loadActiveCloudComments: () => Promise<void>;
+  createCloudComment: (input: {
+    targetType: CloudCommentTargetType;
+    targetId: string;
+    targetLabel?: string;
+    parentCommentId?: string | null;
+    body: string;
+  }) => Promise<CloudReviewComment | null>;
+  toggleCloudCommentStatus: (commentId: string, nextStatus: CloudCommentStatus) => Promise<void>;
+  deleteCloudComment: (commentId: string) => Promise<void>;
 }

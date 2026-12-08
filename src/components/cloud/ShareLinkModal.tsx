@@ -1,7 +1,9 @@
 import { useEffect, useState } from 'react';
-import { Check, Copy, Link2, Share2, Trash2, X } from 'lucide-react';
+import { Check, Copy, Laptop, Link2, Share2, Trash2, X } from 'lucide-react';
 import { useWorkspaceStore } from '../../store/useWorkspaceStore';
+import { OFFICIAL_CLOUD_API_URL } from '../../utils/cloudClient';
 import { useI18n } from '../../utils/i18n';
+import { isTauriDesktopRuntime } from '../../utils/tauriBridge';
 
 export function ShareLinkModal() {
   const cloud = useWorkspaceStore((s) => s.cloud);
@@ -39,16 +41,31 @@ export function ShareLinkModal() {
 
   const buildShareUrl = (slug: string): string => {
     const origin = typeof window !== 'undefined' ? window.location.origin : '';
-    const base = origin.startsWith('http') ? origin : cloud.serverUrl;
-    return `${base}/?share=${encodeURIComponent(slug)}`;
+    const isRealWebOrigin =
+      !isTauriDesktopRuntime() &&
+      origin.startsWith('http') &&
+      !origin.includes('tauri.localhost');
+    const base = isRealWebOrigin ? origin : OFFICIAL_CLOUD_API_URL;
+    const customSuffix =
+      cloud.sourceMode === 'custom' && cloud.serverUrl !== ''
+        ? `&cloud=${encodeURIComponent(cloud.serverUrl)}`
+        : '';
+    return `${base}/?share=${encodeURIComponent(slug)}${customSuffix}`;
   };
 
-  const handleCopy = async (slug: string, explicitUrl?: string) => {
-    const url = explicitUrl ?? buildShareUrl(slug);
+  const buildDesktopDeepLink = (slug: string): string => {
+    const customSuffix =
+      cloud.sourceMode === 'custom' && cloud.serverUrl !== ''
+        ? `?cloud=${encodeURIComponent(cloud.serverUrl)}`
+        : '';
+    return `archweft://share/${encodeURIComponent(slug)}${customSuffix}`;
+  };
+
+  const handleCopy = async (key: string, url: string) => {
     try {
       await navigator.clipboard.writeText(url);
-      setCopiedSlug(slug);
-      window.setTimeout(() => setCopiedSlug((prev) => (prev === slug ? null : prev)), 1800);
+      setCopiedSlug(key);
+      window.setTimeout(() => setCopiedSlug((prev) => (prev === key ? null : prev)), 1800);
     } catch {
       // ignore clipboard errors
     }
@@ -64,7 +81,9 @@ export function ShareLinkModal() {
         expiresInDays,
       });
       if (res !== null) {
-        await handleCopy(res.share.slug, res.shareUrl);
+        const shareUrl =
+          cloud.sourceMode === 'custom' ? buildShareUrl(res.share.slug) : res.shareUrl || buildShareUrl(res.share.slug);
+        await handleCopy(res.share.slug, shareUrl);
       }
     } catch (err) {
       setError(err instanceof Error ? err.message : String(err));
@@ -207,7 +226,8 @@ export function ShareLinkModal() {
                       <div className="flex items-center gap-1">
                         <button
                           type="button"
-                          onClick={() => void handleCopy(item.slug)}
+                          onClick={() => void handleCopy(item.slug, buildShareUrl(item.slug))}
+                          title={tr('复制 Web 只读链接', 'Copy Web Read-Only Link')}
                           className="inline-flex items-center gap-1 rounded-lg border border-sky-500/40 bg-sky-500/15 px-2 py-1 text-[10.5px] text-sky-400 hover:bg-sky-500/25"
                         >
                           {copiedSlug === item.slug ? (
@@ -216,6 +236,25 @@ export function ShareLinkModal() {
                             <Copy className="h-3 w-3" />
                           )}
                           <span>{copiedSlug === item.slug ? tr('已复制', 'Copied') : tr('复制', 'Copy')}</span>
+                        </button>
+                        <button
+                          type="button"
+                          onClick={() =>
+                            void handleCopy(`desktop:${item.slug}`, buildDesktopDeepLink(item.slug))
+                          }
+                          title={tr('复制桌面端深链 (archweft://share/...)', 'Copy Desktop Deep Link (archweft://share/...)')}
+                          aria-label={tr('复制桌面端深链', 'Copy Desktop Deep Link')}
+                          className={`inline-flex h-6 w-6 items-center justify-center rounded-lg border transition ${borderClass} ${
+                            copiedSlug === `desktop:${item.slug}`
+                              ? 'border-emerald-500/50 bg-emerald-500/15 text-emerald-400'
+                              : `${mutedText} hover:border-sky-500/40 hover:text-sky-400`
+                          }`}
+                        >
+                          {copiedSlug === `desktop:${item.slug}` ? (
+                            <Check className="h-3 w-3" />
+                          ) : (
+                            <Laptop className="h-3 w-3" />
+                          )}
                         </button>
                         <button
                           type="button"

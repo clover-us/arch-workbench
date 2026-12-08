@@ -59,32 +59,62 @@ export function WorkspaceStorageTab({
   const [wsRootStatus, setWsRootStatus] = useState<{ ok: boolean; text: string } | null>(null);
   const [scanningWsRoot, setScanningWsRoot] = useState(false);
   const [customCloudInput, setCustomCloudInput] = useState(cloud.customServerUrl);
+  const [customTokenInput, setCustomTokenInput] = useState(cloud.customSyncToken);
+  const [draftCloudMode, setDraftCloudMode] = useState<'official' | 'custom'>(cloud.sourceMode);
   const [testingCloud, setTestingCloud] = useState(false);
   const [cloudPingNotice, setCloudPingNotice] = useState<{ ok: boolean; text: string } | null>(null);
   const { tr } = useI18n();
 
   useEffect(() => {
+    setDraftCloudMode(cloud.sourceMode);
+  }, [cloud.sourceMode]);
+
+  useEffect(() => {
     setCustomCloudInput(cloud.customServerUrl);
   }, [cloud.customServerUrl]);
 
+  useEffect(() => {
+    setCustomTokenInput(cloud.customSyncToken);
+  }, [cloud.customSyncToken]);
+
   const handleTestCloudHealth = async (): Promise<void> => {
     const targetUrl =
-      cloud.sourceMode === 'custom'
+      draftCloudMode === 'custom'
         ? customCloudInput.trim() || cloud.customServerUrl
         : OFFICIAL_CLOUD_API_URL;
-    if (cloud.sourceMode === 'custom' && customCloudInput.trim() !== cloud.customServerUrl) {
-      setCloudSourceConfig({ sourceMode: 'custom', customServerUrl: customCloudInput.trim() });
+    if (
+      draftCloudMode === 'custom' &&
+      (cloud.sourceMode !== 'custom' ||
+        customCloudInput.trim() !== cloud.customServerUrl ||
+        customTokenInput.trim() !== cloud.customSyncToken)
+    ) {
+      setCloudSourceConfig({
+        sourceMode: 'custom',
+        customServerUrl: customCloudInput.trim(),
+        customSyncToken: customTokenInput.trim(),
+      });
     }
     setTestingCloud(true);
     setCloudPingNotice(null);
     try {
       const res = await pingCloudServerHealth(targetUrl);
       if (res.ok) {
+        const metaParts: string[] = [`${res.latencyMs}ms`];
+        if (res.version !== undefined) metaParts.push(`v${res.version}`);
+        if (res.remoteJwksConfigured === true) {
+          metaParts.push('JWKS');
+        } else if (res.jwksEnabled === true || res.authAlg === 'RS256') {
+          metaParts.push('RS256/JWKS');
+        }
+        const tokenHint =
+          res.syncTokenRequired === true && customTokenInput.trim() === ''
+            ? tr(' · 服务端要求填写自有源访问令牌', ' · Sync token required by server')
+            : '';
         setCloudPingNotice({
           ok: true,
           text: tr(
-            `连通正常（${res.latencyMs}ms${res.version !== undefined ? ` · v${res.version}` : ''}）`,
-            `Connected (${res.latencyMs}ms${res.version !== undefined ? ` · v${res.version}` : ''})`,
+            `连通正常（${metaParts.join(' · ')}）${tokenHint}`,
+            `Connected (${metaParts.join(' · ')})${tokenHint}`,
           ),
         });
       } else {
@@ -488,11 +518,12 @@ export function WorkspaceStorageTab({
               type="button"
               data-testid="settings-cloud-mode-official"
               onClick={() => {
+                setDraftCloudMode('official');
                 setCloudSourceConfig({ sourceMode: 'official' });
                 setCloudPingNotice(null);
               }}
               className={`rounded-lg px-2.5 py-1.5 text-[11px] font-medium leading-none transition ${
-                cloud.sourceMode === 'official' ? segActive : segIdle
+                draftCloudMode === 'official' ? segActive : segIdle
               }`}
             >
               {tr('官方平台', 'Official')}
@@ -501,14 +532,12 @@ export function WorkspaceStorageTab({
               type="button"
               data-testid="settings-cloud-mode-custom"
               onClick={() => {
-                setCloudSourceConfig({
-                  sourceMode: 'custom',
-                  customServerUrl: customCloudInput,
-                });
+                // 仅切换为自有源编辑草稿，待用户填完地址与可选令牌并点击「保存」后再正式切换并拉取，避免未填令牌即触发 401
+                setDraftCloudMode('custom');
                 setCloudPingNotice(null);
               }}
               className={`rounded-lg px-2.5 py-1.5 text-[11px] font-medium leading-none transition ${
-                cloud.sourceMode === 'custom' ? segActive : segIdle
+                draftCloudMode === 'custom' ? segActive : segIdle
               }`}
             >
               {tr('自有源', 'Custom Source')}
@@ -517,7 +546,7 @@ export function WorkspaceStorageTab({
         </div>
 
         <div className={`mt-3 space-y-2.5 border-t pt-3 ${borderClass}`}>
-          {cloud.sourceMode === 'official' ? (
+          {draftCloudMode === 'official' ? (
             <div className="flex flex-wrap items-center justify-between gap-2 text-[11px]">
               <div className="flex items-center gap-1.5">
                 <Server className="h-3.5 w-3.5 text-sky-400" />
@@ -547,12 +576,6 @@ export function WorkspaceStorageTab({
                   data-testid="settings-cloud-custom-url-input"
                   value={customCloudInput}
                   onChange={(e) => setCustomCloudInput(e.target.value)}
-                  onBlur={() =>
-                    setCloudSourceConfig({
-                      sourceMode: 'custom',
-                      customServerUrl: customCloudInput,
-                    })
-                  }
                   placeholder="http://localhost:8787"
                   className={`h-8 flex-1 rounded-lg border px-2.5 font-mono text-[11px] outline-none ${
                     isDark
@@ -563,12 +586,17 @@ export function WorkspaceStorageTab({
                 <button
                   type="button"
                   data-testid="settings-cloud-save-custom-btn"
-                  onClick={() =>
+                  onClick={() => {
                     setCloudSourceConfig({
                       sourceMode: 'custom',
                       customServerUrl: customCloudInput,
-                    })
-                  }
+                      customSyncToken: customTokenInput,
+                    });
+                    setCloudPingNotice({
+                      ok: true,
+                      text: tr('已保存自有同步源配置', 'Custom sync source saved'),
+                    });
+                  }}
                   className="rounded-lg bg-sky-500 px-3 py-1.5 text-[11px] font-semibold text-slate-950 transition hover:bg-sky-400"
                 >
                   {tr('保存', 'Save')}
@@ -588,10 +616,25 @@ export function WorkspaceStorageTab({
                   <span>{tr('测试', 'Ping')}</span>
                 </button>
               </div>
+              <input
+                type="password"
+                data-testid="settings-cloud-custom-token-input"
+                value={customTokenInput}
+                onChange={(e) => setCustomTokenInput(e.target.value)}
+                placeholder={tr(
+                  '自有源附加访问令牌（可选，仅以 X-ArchWeft-Sync-Token 发送给自有源）',
+                  'Optional custom sync token (sent only as X-ArchWeft-Sync-Token to your custom source)',
+                )}
+                className={`h-8 w-full rounded-lg border px-2.5 font-mono text-[11px] outline-none ${
+                  isDark
+                    ? 'border-white/[0.1] bg-[#0A0A11] text-slate-100 placeholder:text-slate-500 focus:border-sky-400/60'
+                    : 'border-slate-200 bg-white text-slate-900 placeholder:text-slate-400 focus:border-sky-500'
+                }`}
+              />
               <div className={`text-[10.5px] ${mutedText}`}>
                 {tr(
-                  '自有源仅托管项目快照与只读分享资源，账号鉴权仍固定由官方认证服务签发（可用 apps/cloud-api/docker-compose.yml 自部署）。',
-                  'Custom source hosts only project snapshots & shares while authentication remains on Official ArchWeft Auth (deploy via apps/cloud-api/docker-compose.yml).',
+                  '自有源仅托管项目快照与只读分享资源，通过 AUTH_JWKS_URL=https://cloud.archweft.com/.well-known/jwks.json 零密钥共享验证官方账号态。',
+                  'Custom source hosts only project snapshots & shares; set AUTH_JWKS_URL=https://cloud.archweft.com/.well-known/jwks.json to verify Official Auth with zero shared secret.',
                 )}
               </div>
             </div>

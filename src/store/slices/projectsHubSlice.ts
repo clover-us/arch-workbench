@@ -164,6 +164,7 @@ export function createProjectsHubActions(
             // ignore
           }
           set({ appRoute: 'workspace', drawerOpen: false });
+          get().restoreCloudBindingForProject(target.id);
           return {
             ok: true,
             message: trNow(`已打开本地项目：${target.name}`, `Opened local project: ${target.name}`),
@@ -273,6 +274,7 @@ export function createProjectsHubActions(
           [defaultViewId]: getDefaultViewport(defaultViewId),
         },
       });
+      get().restoreCloudBindingForProject(target.id);
       return {
         ok: true,
         message: trNow(`已打开沙盒项目：${target.name}`, `Opened sandbox project: ${target.name}`),

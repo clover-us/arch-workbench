@@ -5,14 +5,14 @@ import {
 } from '../../../../src/core/engine/serializer';
 import { validateWorkspace } from '../../../../src/core/engine/validator';
 import type { CloudPushConflictPayload } from '../../../../src/core/storage/cloudContract';
+import type { CloudAuthVerifier } from '../authGuard';
 import type { CloudApiConfig } from '../config';
-import { verifyAccessToken } from '../crypto';
 import type { CloudRepository } from '../store/types';
-import { extractBearerToken } from './auth';
 
 export interface ProjectsDeps {
   config: CloudApiConfig;
   store: CloudRepository;
+  authVerifier: CloudAuthVerifier;
 }
 
 const MAX_PROJECT_FILES = 200;
@@ -108,25 +108,51 @@ function validateAndCanonicalizeArchFiles(rawFiles: unknown):
 export function createProjectRoutes(deps: ProjectsDeps): Hono {
   const router = new Hono();
 
-  const requireUserId = (authHeader: string | undefined): string | null => {
-    const token = extractBearerToken(authHeader);
-    if (token === null) return null;
-    const claims = verifyAccessToken(token, deps.config.jwtSecret);
+  const requireUserId = async (
+    authHeader: string | undefined,
+    syncTokenHeader: string | undefined,
+  ): Promise<string | null> => {
+    const claims = await deps.authVerifier.verifyForResource(authHeader, syncTokenHeader);
     return claims?.sub ?? null;
   };
 
   router.get('/', async (c) => {
-    const userId = requireUserId(c.req.header('Authorization'));
+    const userId = await requireUserId(
+      c.req.header('Authorization'),
+      c.req.header('X-ArchWeft-Sync-Token'),
+    );
     if (userId === null) return c.json({ error: 'Unauthorized' }, 401);
-    const projects = await deps.store.listProjectsByOwner(userId);
+    const rawOrgId = c.req.query('orgId')?.trim();
+    const orgId = rawOrgId && rawOrgId !== '' ? rawOrgId : 'all';
+    const projects = await deps.store.listProjectsByOwner(userId, { orgId });
     return c.json({ projects });
   });
 
   router.post('/', async (c) => {
-    const userId = requireUserId(c.req.header('Authorization'));
+    const userId = await requireUserId(
+      c.req.header('Authorization'),
+      c.req.header('X-ArchWeft-Sync-Token'),
+    );
     if (userId === null) return c.json({ error: 'Unauthorized' }, 401);
 
     const body = (await c.req.json().catch(() => ({}))) as Record<string, unknown>;
+    const rawOrgId =
+      typeof body['orgId'] === 'string' && body['orgId'].trim() !== ''
+        ? body['orgId'].trim()
+        : null;
+    if (rawOrgId !== null) {
+      const orgRole = await deps.store.getOrgMemberRole(rawOrgId, userId);
+      if (orgRole === null) {
+        return c.json({ error: 'Organization not found' }, 404);
+      }
+      if (orgRole === 'viewer') {
+        return c.json(
+          { error: 'Viewers cannot create projects in this organization', code: 'E_FORBIDDEN_ROLE' },
+          403,
+        );
+      }
+    }
+
     const validated = validateAndCanonicalizeArchFiles(body['files']);
     if (!validated.ok) {
       return c.json(
@@ -144,6 +170,7 @@ export function createProjectRoutes(deps: ProjectsDeps): Hono {
 
     const snapshot = await deps.store.createProject({
       ownerUserId: userId,
+      orgId: rawOrgId,
       workspaceId: validated.workspaceId,
       name: requestedName,
       ...(description !== undefined ? { description } : {}),
@@ -156,7 +183,10 @@ export function createProjectRoutes(deps: ProjectsDeps): Hono {
   });
 
   router.get('/:id/snapshot', async (c) => {
-    const userId = requireUserId(c.req.header('Authorization'));
+    const userId = await requireUserId(
+      c.req.header('Authorization'),
+      c.req.header('X-ArchWeft-Sync-Token'),
+    );
     if (userId === null) return c.json({ error: 'Unauthorized' }, 401);
     const projectId = c.req.param('id');
     const snapshot = await deps.store.getProjectSnapshot(projectId, userId);
@@ -168,7 +198,10 @@ export function createProjectRoutes(deps: ProjectsDeps): Hono {
   });
 
   router.put('/:id/snapshot', async (c) => {
-    const userId = requireUserId(c.req.header('Authorization'));
+    const userId = await requireUserId(
+      c.req.header('Authorization'),
+      c.req.header('X-ArchWeft-Sync-Token'),
+    );
     if (userId === null) return c.json({ error: 'Unauthorized' }, 401);
     const projectId = c.req.param('id');
 
@@ -209,6 +242,120 @@ export function createProjectRoutes(deps: ProjectsDeps): Hono {
       if (pushed.reason === 'not_found') {
         return c.json({ error: 'Cloud project not found' }, 404);
       }
+      if (pushed.reason === 'forbidden') {
+        return c.json(
+          { error: 'Insufficient role: editor or owner required to push', code: 'E_FORBIDDEN_ROLE' },
+          403,
+        );
+      }
+      const conflict: CloudPushConflictPayload = {
+        error: `Revision conflict: server is at rev ${pushed.serverRevision}, client sent baseRevision ${baseRevision}`,
+        code: 'E_REVISION_CONFLICT',
+        serverRevision: pushed.serverRevision,
+        serverFiles: pushed.serverFiles,
+      };
+      return c.json(conflict, 409);
+    }
+
+    c.header('ETag', `"rev-${pushed.snapshot.revision}"`);
+    return c.json(pushed.snapshot, 200);
+  });
+
+  // --- Cloud Revision History & Non-Destructive Rollback (M2) ---
+
+  router.get('/:id/revisions', async (c) => {
+    const userId = await requireUserId(
+      c.req.header('Authorization'),
+      c.req.header('X-ArchWeft-Sync-Token'),
+    );
+    if (userId === null) return c.json({ error: 'Unauthorized' }, 401);
+    const projectId = c.req.param('id');
+    const rawLimit = Number(c.req.query('limit') ?? '50');
+    const limit = Number.isFinite(rawLimit) && rawLimit > 0 ? Math.min(200, Math.floor(rawLimit)) : 50;
+    const revisions = await deps.store.listProjectRevisions(projectId, userId, limit);
+    if (revisions === null) {
+      return c.json({ error: 'Cloud project not found' }, 404);
+    }
+    return c.json({ revisions });
+  });
+
+  router.get('/:id/revisions/:rev', async (c) => {
+    const userId = await requireUserId(
+      c.req.header('Authorization'),
+      c.req.header('X-ArchWeft-Sync-Token'),
+    );
+    if (userId === null) return c.json({ error: 'Unauthorized' }, 401);
+    const projectId = c.req.param('id');
+    const rev = Number(c.req.param('rev'));
+    if (!Number.isInteger(rev) || rev < 1) {
+      return c.json({ error: 'Invalid revision number' }, 400);
+    }
+    const snapshot = await deps.store.getProjectRevisionSnapshot(projectId, rev, userId);
+    if (snapshot === null) {
+      return c.json({ error: 'Revision not found' }, 404);
+    }
+    return c.json(snapshot, 200);
+  });
+
+  router.post('/:id/rollback', async (c) => {
+    const userId = await requireUserId(
+      c.req.header('Authorization'),
+      c.req.header('X-ArchWeft-Sync-Token'),
+    );
+    if (userId === null) return c.json({ error: 'Unauthorized' }, 401);
+    const projectId = c.req.param('id');
+    const role = await deps.store.resolveProjectRole(projectId, userId);
+    if (role === null) return c.json({ error: 'Cloud project not found' }, 404);
+    if (role === 'viewer') {
+      return c.json(
+        { error: 'Insufficient role: editor or owner required to rollback', code: 'E_FORBIDDEN_ROLE' },
+        403,
+      );
+    }
+
+    const body = (await c.req.json().catch(() => ({}))) as Record<string, unknown>;
+    const targetRevision = body['targetRevision'];
+    const baseRevision = body['baseRevision'];
+    if (typeof targetRevision !== 'number' || !Number.isInteger(targetRevision) || targetRevision < 1) {
+      return c.json({ error: 'targetRevision must be a positive integer' }, 400);
+    }
+    if (typeof baseRevision !== 'number' || !Number.isInteger(baseRevision) || baseRevision < 1) {
+      return c.json({ error: 'baseRevision must be a positive integer' }, 400);
+    }
+
+    const targetSnap = await deps.store.getProjectRevisionSnapshot(projectId, targetRevision, userId);
+    if (targetSnap === null) {
+      return c.json({ error: `Target revision ${targetRevision} not found` }, 404);
+    }
+
+    const validated = validateAndCanonicalizeArchFiles(targetSnap.files);
+    if (!validated.ok) {
+      return c.json(
+        { error: validated.error, code: validated.code, errors: validated.details },
+        validated.status,
+      );
+    }
+
+    const customMsg =
+      typeof body['message'] === 'string' && body['message'].trim() !== ''
+        ? body['message'].trim().slice(0, 200)
+        : `Rollback to rev ${targetRevision}`;
+
+    const pushed = await deps.store.pushProjectSnapshot({
+      projectId,
+      ownerUserId: userId,
+      baseRevision,
+      message: customMsg,
+      files: validated.files,
+      entityCount: validated.entityCount,
+      relationCount: validated.relationCount,
+      viewCount: validated.viewCount,
+    });
+    if (!pushed.ok) {
+      if (pushed.reason === 'not_found') return c.json({ error: 'Cloud project not found' }, 404);
+      if (pushed.reason === 'forbidden') {
+        return c.json({ error: 'Insufficient role to rollback', code: 'E_FORBIDDEN_ROLE' }, 403);
+      }
       const conflict: CloudPushConflictPayload = {
         error: `Revision conflict: server is at rev ${pushed.serverRevision}, client sent baseRevision ${baseRevision}`,
         code: 'E_REVISION_CONFLICT',
@@ -223,10 +370,16 @@ export function createProjectRoutes(deps: ProjectsDeps): Hono {
   });
 
   router.delete('/:id', async (c) => {
-    const userId = requireUserId(c.req.header('Authorization'));
+    const userId = await requireUserId(
+      c.req.header('Authorization'),
+      c.req.header('X-ArchWeft-Sync-Token'),
+    );
     if (userId === null) return c.json({ error: 'Unauthorized' }, 401);
-    const deleted = await deps.store.softDeleteProject(c.req.param('id'), userId);
-    if (!deleted) return c.json({ error: 'Cloud project not found' }, 404);
+    const result = await deps.store.softDeleteProject(c.req.param('id'), userId);
+    if (result === 'not_found') return c.json({ error: 'Cloud project not found' }, 404);
+    if (result === 'forbidden') {
+      return c.json({ error: 'Only project owner can delete a cloud project', code: 'E_FORBIDDEN_ROLE' }, 403);
+    }
     return c.json({ ok: true });
   });
 

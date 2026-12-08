@@ -1,26 +1,30 @@
 import { Hono } from 'hono';
+import type { CloudAuthVerifier } from '../authGuard';
 import type { CloudApiConfig } from '../config';
-import { verifyAccessToken } from '../crypto';
 import type { CloudRepository } from '../store/types';
-import { extractBearerToken } from './auth';
 
 export interface SharesDeps {
   config: CloudApiConfig;
   store: CloudRepository;
+  authVerifier: CloudAuthVerifier;
 }
 
 export function createProjectShareRoutes(deps: SharesDeps): Hono {
   const router = new Hono();
 
-  const requireUserId = (authHeader: string | undefined): string | null => {
-    const token = extractBearerToken(authHeader);
-    if (token === null) return null;
-    const claims = verifyAccessToken(token, deps.config.jwtSecret);
+  const requireUserId = async (
+    authHeader: string | undefined,
+    syncTokenHeader: string | undefined,
+  ): Promise<string | null> => {
+    const claims = await deps.authVerifier.verifyForResource(authHeader, syncTokenHeader);
     return claims?.sub ?? null;
   };
 
   router.get('/:id/shares', async (c) => {
-    const userId = requireUserId(c.req.header('Authorization'));
+    const userId = await requireUserId(
+      c.req.header('Authorization'),
+      c.req.header('X-ArchWeft-Sync-Token'),
+    );
     if (userId === null) return c.json({ error: 'Unauthorized' }, 401);
     const projectId = c.req.param('id');
     const shares = await deps.store.listShareLinks(projectId, userId);
@@ -28,9 +32,20 @@ export function createProjectShareRoutes(deps: SharesDeps): Hono {
   });
 
   router.post('/:id/shares', async (c) => {
-    const userId = requireUserId(c.req.header('Authorization'));
+    const userId = await requireUserId(
+      c.req.header('Authorization'),
+      c.req.header('X-ArchWeft-Sync-Token'),
+    );
     if (userId === null) return c.json({ error: 'Unauthorized' }, 401);
     const projectId = c.req.param('id');
+    const role = await deps.store.resolveProjectRole(projectId, userId);
+    if (role === null) return c.json({ error: 'Cloud project not found' }, 404);
+    if (role === 'viewer') {
+      return c.json(
+        { error: 'Viewers cannot create share links', code: 'E_FORBIDDEN_ROLE' },
+        403,
+      );
+    }
     const body = (await c.req.json().catch(() => ({}))) as Record<string, unknown>;
 
     const title = typeof body['title'] === 'string' ? body['title'].trim().slice(0, 120) : '';
@@ -73,9 +88,21 @@ export function createProjectShareRoutes(deps: SharesDeps): Hono {
   });
 
   router.delete('/:id/shares/:shareId', async (c) => {
-    const userId = requireUserId(c.req.header('Authorization'));
+    const userId = await requireUserId(
+      c.req.header('Authorization'),
+      c.req.header('X-ArchWeft-Sync-Token'),
+    );
     if (userId === null) return c.json({ error: 'Unauthorized' }, 401);
-    const ok = await deps.store.revokeShareLink(c.req.param('id'), c.req.param('shareId'), userId);
+    const projectId = c.req.param('id');
+    const role = await deps.store.resolveProjectRole(projectId, userId);
+    if (role === null) return c.json({ error: 'Cloud project not found' }, 404);
+    if (role === 'viewer') {
+      return c.json(
+        { error: 'Viewers cannot revoke share links', code: 'E_FORBIDDEN_ROLE' },
+        403,
+      );
+    }
+    const ok = await deps.store.revokeShareLink(projectId, c.req.param('shareId'), userId);
     if (!ok) {
       return c.json({ error: 'Share link not found or already revoked' }, 404);
     }

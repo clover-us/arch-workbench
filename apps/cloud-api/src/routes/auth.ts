@@ -4,14 +4,13 @@ import type {
   CloudClientPlatform,
   EmailOtpPurpose,
 } from '../../../../src/core/storage/cloudContract';
+import type { CloudAuthVerifier } from '../authGuard';
 import type { CloudApiConfig } from '../config';
 import {
   generateNumericOtp,
   hashPassword,
   randomUrlToken,
   sha256Hex,
-  signAccessToken,
-  verifyAccessToken,
   verifyPassword,
   verifyPkceS256,
 } from '../crypto';
@@ -24,6 +23,7 @@ export interface AuthDeps {
   store: CloudRepository;
   emailSender: EmailSender;
   githubOAuth: GitHubOAuthClient;
+  authVerifier: CloudAuthVerifier;
 }
 
 const EMAIL_RE = /^[^\s@]+@[^\s@]+\.[^\s@]+$/;
@@ -63,11 +63,7 @@ export async function issueSessionPayload(
     platform,
     ttlSeconds: deps.config.refreshTokenTtlSeconds,
   });
-  const accessToken = signAccessToken(
-    { sub: user.id, email: user.email },
-    deps.config.jwtSecret,
-    deps.config.accessTokenTtlSeconds,
-  );
+  const accessToken = deps.authVerifier.sign({ sub: user.id, email: user.email });
   return {
     user: toPublicCloudUser(user),
     accessToken,
@@ -250,11 +246,7 @@ export function createAuthRoutes(deps: AuthDeps): Hono {
       sha256Hex(nextRefreshToken),
       deps.config.refreshTokenTtlSeconds,
     );
-    const accessToken = signAccessToken(
-      { sub: user.id, email: user.email },
-      deps.config.jwtSecret,
-      deps.config.accessTokenTtlSeconds,
-    );
+    const accessToken = deps.authVerifier.sign({ sub: user.id, email: user.email });
     return c.json({
       user: toPublicCloudUser(user),
       accessToken,
@@ -277,7 +269,7 @@ export function createAuthRoutes(deps: AuthDeps): Hono {
     if (token === null) {
       return c.json({ error: 'Missing Authorization Bearer token' }, 401);
     }
-    const claims = verifyAccessToken(token, deps.config.jwtSecret);
+    const claims = deps.authVerifier.verifyLocal(token);
     if (claims === null) {
       return c.json({ error: 'Invalid or expired access token' }, 401);
     }

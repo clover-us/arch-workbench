@@ -586,7 +586,13 @@ test.describe('Arch Workbench 核心架构工作台回归套件', () => {
       await route.fulfill({
         status: 200,
         contentType: 'application/json',
-        body: JSON.stringify({ ok: true, service: 'archweft-cloud-api', store: 'memory' }),
+        body: JSON.stringify({
+          ok: true,
+          service: 'archweft-cloud-api',
+          version: '0.21.1',
+          authAlg: 'RS256',
+          jwksEnabled: true,
+        }),
       });
     });
 
@@ -614,9 +620,11 @@ test.describe('Arch Workbench 核心架构工作台回归套件', () => {
     await expect(page.getByTestId('settings-cloud-source-card')).toContainText('云同步资源平台');
     await page.getByTestId('settings-cloud-mode-custom').click();
     await page.getByTestId('settings-cloud-custom-url-input').fill('http://localhost:8787');
+    await page.getByTestId('settings-cloud-custom-token-input').fill('ent_tok_demo');
     await page.getByTestId('settings-cloud-save-custom-btn').click();
     await page.getByTestId('settings-cloud-test-btn').click();
     await expect(page.getByTestId('settings-cloud-source-card')).toContainText('连通正常');
+    await expect(page.getByTestId('settings-cloud-source-card')).toContainText('RS256/JWKS');
     await page.getByTestId('settings-cloud-mode-official').click();
     await page.keyboard.press('Escape');
     await expect(settingsModal).toHaveCount(0);
@@ -647,11 +655,375 @@ test.describe('Arch Workbench 核心架构工作台回归套件', () => {
     const sharedBanner = page.getByTestId('shared-view-banner');
     await expect(sharedBanner).toBeVisible();
     await expect(sharedBanner).toContainText('只读分享 · Shared Commerce Architecture (v3)');
+    await expect(page.getByTestId('shared-open-desktop-btn')).toHaveAttribute(
+      'href',
+      'archweft://share/demo_share_slug',
+    );
     await expect(page.locator('[data-entity-id]').first()).toBeVisible();
 
     // 点击「复制到本地编辑」后退出只读分享条并留在本地可编辑画布
     await page.getByTestId('shared-clone-local-btn').click();
     await expect(sharedBanner).toHaveCount(0);
+
+    // 正常闭环全程零控制台 Error / React 警告
+    assertZeroConsoleErrors(guard);
+
+    // 4. 失效/已撤销分享链接展示友好错误卡片，点击返回项目主页干净恢复（无未捕获异常）
+    await page.route('**/api/v1/share/expired_slug', async (route) => {
+      await route.fulfill({
+        status: 404,
+        contentType: 'application/json',
+        body: JSON.stringify({ error: 'Share link not found or expired' }),
+      });
+    });
+    await page.goto('/?share=expired_slug');
+    const shareErrCard = page.getByTestId('share-load-error-card');
+    await expect(shareErrCard).toBeVisible();
+    await expect(shareErrCard).toContainText('无法打开只读分享链接');
+    await page.getByTestId('share-error-back-home-btn').click();
+    await expect(shareErrCard).toHaveCount(0);
+    expect(guard.pageErrors, '失效分享回退流程存在未捕获异常').toEqual([]);
+  });
+
+  test('11. Cloud M2 团队空间邀请、云端历史版本 Visual Diff 与异步评审评论闭环', async ({
+    page,
+  }) => {
+    const guard = attachConsoleGuards(page);
+
+    const wsRev1 = createSeedWorkspace();
+    wsRev1.config.name = 'Team Payment Arch v1';
+    const filesRev1 = serializeWorkspace(wsRev1);
+
+    const wsRev2 = createSeedWorkspace();
+    wsRev2.config.name = 'Team Payment Arch v2';
+    const filesRev2 = serializeWorkspace(wsRev2);
+
+    const mockUser = {
+      id: 'u_e2e_owner',
+      email: 'owner@archweft.test',
+      displayName: 'Lead Arch',
+      emailVerified: true,
+      providers: ['email'],
+      createdAt: '2026-12-08T00:00:00Z',
+    };
+
+    const orgsState: Array<{
+      id: string;
+      name: string;
+      slug: string;
+      role: 'owner' | 'editor' | 'viewer';
+      memberCount: number;
+      projectCount: number;
+      createdAt: string;
+    }> = [];
+    const invitesState: Array<{
+      id: string;
+      orgId: string;
+      code: string;
+      role: 'editor' | 'viewer';
+      email: string | null;
+      maxUses: number;
+      usedCount: number;
+      expiresAt: string | null;
+      revokedAt: string | null;
+      createdAt: string;
+    }> = [];
+    const commentsState: Array<{
+      id: string;
+      projectId: string;
+      targetType: string;
+      targetId: string;
+      targetLabel?: string;
+      authorUserId: string;
+      authorName: string;
+      parentCommentId: string | null;
+      body: string;
+      status: 'open' | 'resolved';
+      resolvedByUserId: string | null;
+      resolvedAt: string | null;
+      createdAt: string;
+      updatedAt: string;
+    }> = [];
+
+    const mockProject = {
+      id: 'proj_team_e2e_1',
+      workspaceId: wsRev2.config.id,
+      orgId: null,
+      role: 'owner' as const,
+      name: 'Team Payment Arch v2',
+      headRevision: 2,
+      entityCount: Object.keys(wsRev2.model.entities).length,
+      relationCount: Object.keys(wsRev2.model.relations).length,
+      viewCount: Object.keys(wsRev2.views).length,
+      createdAt: '2026-12-08T00:00:00Z',
+      updatedAt: '2026-12-08T01:00:00Z',
+    };
+
+    await page.route('**/api/v1/auth/me', async (route) => {
+      await route.fulfill({
+        status: 200,
+        contentType: 'application/json',
+        body: JSON.stringify({ user: mockUser }),
+      });
+    });
+
+    await page.route('**/api/v1/orgs**', async (route) => {
+      const url = route.request().url();
+      const method = route.request().method();
+      if (url.endsWith('/api/v1/orgs') && method === 'GET') {
+        await route.fulfill({
+          status: 200,
+          contentType: 'application/json',
+          body: JSON.stringify({ orgs: orgsState }),
+        });
+        return;
+      }
+      if (url.endsWith('/api/v1/orgs') && method === 'POST') {
+        const body = route.request().postDataJSON() as { name: string };
+        const org = {
+          id: 'org_e2e_1',
+          name: body.name,
+          slug: 'core-team-e2e',
+          role: 'owner' as const,
+          memberCount: 1,
+          projectCount: 0,
+          createdAt: '2026-12-08T00:00:00Z',
+        };
+        orgsState.push(org);
+        await route.fulfill({
+          status: 201,
+          contentType: 'application/json',
+          body: JSON.stringify({ org }),
+        });
+        return;
+      }
+      if (url.includes('/members') && method === 'GET') {
+        await route.fulfill({
+          status: 200,
+          contentType: 'application/json',
+          body: JSON.stringify({
+            myRole: 'owner',
+            members: [
+              {
+                userId: mockUser.id,
+                email: mockUser.email,
+                displayName: mockUser.displayName,
+                role: 'owner',
+                joinedAt: '2026-12-08T00:00:00Z',
+              },
+            ],
+          }),
+        });
+        return;
+      }
+      if (url.includes('/invites') && method === 'GET') {
+        await route.fulfill({
+          status: 200,
+          contentType: 'application/json',
+          body: JSON.stringify({ invites: invitesState }),
+        });
+        return;
+      }
+      if (url.includes('/invites') && method === 'POST') {
+        const body = route.request().postDataJSON() as { role?: 'editor' | 'viewer' };
+        const invite = {
+          id: 'inv_e2e_1',
+          orgId: 'org_e2e_1',
+          code: 'aw_inv_e2e_demo_code',
+          role: body.role ?? 'editor',
+          email: null,
+          maxUses: 10,
+          usedCount: 0,
+          expiresAt: null,
+          revokedAt: null,
+          createdAt: '2026-12-08T00:00:00Z',
+        };
+        invitesState.unshift(invite);
+        await route.fulfill({
+          status: 201,
+          contentType: 'application/json',
+          body: JSON.stringify({ invite }),
+        });
+        return;
+      }
+      await route.fulfill({ status: 200, contentType: 'application/json', body: '{"ok":true}' });
+    });
+
+    await page.route('**/api/v1/projects**', async (route) => {
+      const url = route.request().url();
+      const method = route.request().method();
+      if (/\/api\/v1\/projects(\?.*)?$/.test(url) && method === 'GET') {
+        await route.fulfill({
+          status: 200,
+          contentType: 'application/json',
+          body: JSON.stringify({ projects: [mockProject] }),
+        });
+        return;
+      }
+      if (url.endsWith('/snapshot') && method === 'GET') {
+        await route.fulfill({
+          status: 200,
+          contentType: 'application/json',
+          body: JSON.stringify({ project: mockProject, revision: 2, files: filesRev2 }),
+        });
+        return;
+      }
+      if (url.includes('/revisions?')) {
+        await route.fulfill({
+          status: 200,
+          contentType: 'application/json',
+          body: JSON.stringify({
+            revisions: [
+              {
+                id: 'rev_2',
+                projectId: mockProject.id,
+                revision: 2,
+                parentRevision: 1,
+                authorUserId: mockUser.id,
+                authorName: mockUser.displayName,
+                message: 'Add payment ledger',
+                createdAt: '2026-12-08T01:00:00Z',
+              },
+              {
+                id: 'rev_1',
+                projectId: mockProject.id,
+                revision: 1,
+                parentRevision: null,
+                authorUserId: mockUser.id,
+                authorName: mockUser.displayName,
+                message: 'Initial upload',
+                createdAt: '2026-12-08T00:00:00Z',
+              },
+            ],
+          }),
+        });
+        return;
+      }
+      if (url.endsWith('/revisions/1')) {
+        await route.fulfill({
+          status: 200,
+          contentType: 'application/json',
+          body: JSON.stringify({
+            projectId: mockProject.id,
+            revision: 1,
+            authorUserId: mockUser.id,
+            authorName: mockUser.displayName,
+            message: 'Initial upload',
+            createdAt: '2026-12-08T00:00:00Z',
+            files: filesRev1,
+          }),
+        });
+        return;
+      }
+      if (url.endsWith('/comments') && method === 'GET') {
+        await route.fulfill({
+          status: 200,
+          contentType: 'application/json',
+          body: JSON.stringify({ comments: commentsState }),
+        });
+        return;
+      }
+      if (url.endsWith('/comments') && method === 'POST') {
+        const body = route.request().postDataJSON() as {
+          targetType: string;
+          targetId: string;
+          targetLabel?: string;
+          parentCommentId?: string | null;
+          body: string;
+        };
+        const comment = {
+          id: `c_e2e_${commentsState.length + 1}`,
+          projectId: mockProject.id,
+          targetType: body.targetType,
+          targetId: body.targetId,
+          ...(body.targetLabel ? { targetLabel: body.targetLabel } : {}),
+          authorUserId: mockUser.id,
+          authorName: mockUser.displayName,
+          parentCommentId: body.parentCommentId ?? null,
+          body: body.body,
+          status: 'open' as const,
+          resolvedByUserId: null,
+          resolvedAt: null,
+          createdAt: '2026-12-08T02:00:00Z',
+          updatedAt: '2026-12-08T02:00:00Z',
+        };
+        commentsState.push(comment);
+        await route.fulfill({
+          status: 201,
+          contentType: 'application/json',
+          body: JSON.stringify({ comment }),
+        });
+        return;
+      }
+      if (url.includes('/comments/') && method === 'PATCH') {
+        const body = route.request().postDataJSON() as { status?: 'open' | 'resolved' };
+        const id = url.split('/comments/')[1] ?? '';
+        const found = commentsState.find((c) => c.id === id);
+        if (found && body.status) {
+          found.status = body.status;
+          found.resolvedByUserId = body.status === 'resolved' ? mockUser.id : null;
+        }
+        await route.fulfill({
+          status: 200,
+          contentType: 'application/json',
+          body: JSON.stringify({ comment: found }),
+        });
+        return;
+      }
+      await route.fulfill({ status: 200, contentType: 'application/json', body: '{"ok":true}' });
+    });
+
+    // 预置已登录云会话
+    await page.addInitScript((user) => {
+      window.localStorage.setItem(
+        'archweft_cloud_session_v1',
+        JSON.stringify({
+          user,
+          accessToken: 'e2e_access_token',
+          refreshToken: 'e2e_refresh_token',
+        }),
+      );
+    }, mockUser);
+
+    await page.goto('/');
+
+    // 1. 主枢纽切入「云端项目」，打开「团队空间」弹窗新建团队并生成邀请码
+    await page.getByTestId('home-tab-cloud').click();
+    await page.getByTestId('home-open-team-modal-btn').click();
+    const teamModal = page.getByTestId('team-workspace-modal');
+    await expect(teamModal).toBeVisible();
+    await page.getByTestId('team-create-name-input').fill('Core Platform Team');
+    await page.getByTestId('team-create-submit-btn').click();
+    await expect(teamModal).toContainText('Core Platform Team');
+    await page.getByTestId('team-create-invite-btn').click();
+    await expect(teamModal).toContainText('aw_inv_e2e_demo_code');
+    await page.keyboard.press('Escape');
+    await expect(teamModal).toHaveCount(0);
+
+    // 2. 打开云端项目进入画布，打开「云端历史版本」浮层并一键启动 v1 Visual Diff
+    await page.getByRole('button', { name: /Team Payment Arch v2/ }).click();
+    await expect(page.getByTestId('cloud-sync-pill')).toBeVisible();
+    await page.getByTestId('cloud-open-revisions-btn').click();
+    const revDrawer = page.getByTestId('cloud-revisions-drawer');
+    await expect(revDrawer).toBeVisible();
+    await expect(revDrawer).toContainText('Add payment ledger');
+    await page.getByTestId('cloud-rev-diff-1').click();
+    await expect(page.getByTestId('visual-diff-bar')).toBeVisible();
+    await expect(page.getByTestId('visual-diff-ref-select')).toHaveValue('__cloud_revision__');
+    await page.getByTestId('cloud-revisions-close-btn').click();
+    await expect(revDrawer).toHaveCount(0);
+
+    // 3. 打开「架构评审评论」浮层，发表评论并标记为已解决
+    await page.getByTestId('cloud-open-comments-btn').click();
+    const commentsDrawer = page.getByTestId('cloud-comments-drawer');
+    await expect(commentsDrawer).toBeVisible();
+    await page.getByTestId('cloud-comment-input').fill('Need retry policy on gateway');
+    await page.getByTestId('cloud-comment-submit-btn').click();
+    await expect(commentsDrawer).toContainText('Need retry policy on gateway');
+    await page.getByTestId('cloud-comment-resolve-c_e2e_1').click();
+    await expect(commentsDrawer).toContainText('已解决');
+    await page.getByTestId('cloud-comments-close-btn').click();
+    await expect(commentsDrawer).toHaveCount(0);
 
     assertZeroConsoleErrors(guard);
   });

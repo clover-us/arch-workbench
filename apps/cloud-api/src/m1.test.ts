@@ -304,4 +304,108 @@ describe('ArchWeft Cloud M1 API Integration', () => {
     const afterRevoke = await reqJson(app, `/api/v1/share/${liveShare.data.share.slug}`);
     assert.equal(afterRevoke.status, 404);
   });
+
+  it('RS256 Official Auth exposes /.well-known/jwks.json and self-hosted sync node verifies without shared secret', async () => {
+    const noopGithub: GitHubOAuthClient = {
+      isConfigured: () => false,
+      buildAuthorizeUrl: () => '',
+      exchangeCodeForProfile: async () => {
+        throw new Error('unused');
+      },
+    };
+    const officialDeliveries: EmailDelivery[] = [];
+    const officialEmail: EmailSender = {
+      async sendOtp(to, code, purpose) {
+        const rec: EmailDelivery = { to, code, purpose, sentVia: 'console' };
+        officialDeliveries.push(rec);
+        return rec;
+      },
+    };
+
+    // 1. 官方认证节点启用 RS256（独立密钥，绝不共享给自有源）
+    const officialConfig = loadCloudApiConfig({
+      JWT_ALG: 'RS256',
+      JWT_SECRET: 'official-only-secret-never-shared',
+    });
+    const officialApp = createCloudApiApp({
+      config: officialConfig,
+      store: new InMemoryCloudStore(),
+      emailSender: officialEmail,
+      githubOAuth: noopGithub,
+    });
+
+    const jwksRes = await reqJson<{ keys: Array<{ kty: string; alg: string; kid: string }> }>(
+      officialApp,
+      '/.well-known/jwks.json',
+    );
+    assert.equal(jwksRes.status, 200);
+    assert.equal(jwksRes.data.keys.length, 1);
+    assert.equal(jwksRes.data.keys[0]?.alg, 'RS256');
+
+    // 在官方节点完成注册拿到 RS256 accessToken
+    await reqJson(officialApp, '/api/v1/auth/email/send-code', {
+      method: 'POST',
+      body: { email: 'corp@example.com', purpose: 'register' },
+    });
+    const otp = officialDeliveries[0]!.code;
+    const reg = await reqJson<CloudAuthSessionPayload>(officialApp, '/api/v1/auth/email/register', {
+      method: 'POST',
+      body: { email: 'corp@example.com', code: otp, password: 'CorpPassword#2026' },
+    });
+    assert.equal(reg.status, 201);
+    const officialToken = reg.data.accessToken;
+
+    // 2. 独立部署的企业自有同步资源节点：完全不同的 JWT_SECRET，仅配置 AUTH_JWKS_URL + SYNC_RESOURCE_TOKEN
+    const selfHostedConfig = loadCloudApiConfig({
+      JWT_ALG: 'HS256',
+      JWT_SECRET: 'totally-different-self-hosted-secret',
+      AUTH_JWKS_URL: 'https://cloud.archweft.com/.well-known/jwks.json',
+      SYNC_RESOURCE_TOKEN: 'ent_sync_token_2026',
+    });
+    const selfHostedApp = createCloudApiApp({
+      config: selfHostedConfig,
+      store: new InMemoryCloudStore(),
+      emailSender: officialEmail,
+      githubOAuth: noopGithub,
+      jwksFetchImpl: async () => {
+        const res = await officialApp.request('/.well-known/jwks.json');
+        return new Response(await res.text(), {
+          status: res.status,
+          headers: { 'Content-Type': 'application/json' },
+        });
+      },
+    });
+
+    // 缺少 X-ArchWeft-Sync-Token -> 401
+    const noSyncTok = await selfHostedApp.request('/api/v1/projects', {
+      headers: { Authorization: `Bearer ${officialToken}` },
+    });
+    assert.equal(noSyncTok.status, 401);
+
+    // 携带官方 RS256 Token + 自有源同步令牌 -> 自动通过 JWKS 验签并创建影子用户与云端项目
+    const ws = createSeedWorkspace();
+    const createOnCustom = await selfHostedApp.request('/api/v1/projects', {
+      method: 'POST',
+      headers: {
+        Authorization: `Bearer ${officialToken}`,
+        'X-ArchWeft-Sync-Token': 'ent_sync_token_2026',
+        'Content-Type': 'application/json',
+      },
+      body: JSON.stringify({ name: 'Self-Hosted Enterprise Arch', files: serializeWorkspace(ws) }),
+    });
+    assert.equal(createOnCustom.status, 201);
+    const createdSnap = (await createOnCustom.json()) as CloudProjectSnapshot;
+    assert.equal(createdSnap.project.name, 'Self-Hosted Enterprise Arch');
+
+    const listOnCustom = await selfHostedApp.request('/api/v1/projects', {
+      headers: {
+        Authorization: `Bearer ${officialToken}`,
+        'X-ArchWeft-Sync-Token': 'ent_sync_token_2026',
+      },
+    });
+    assert.equal(listOnCustom.status, 200);
+    const listed = (await listOnCustom.json()) as { projects: Array<{ id: string }> };
+    assert.equal(listed.projects.length, 1);
+    assert.equal(listed.projects[0]?.id, createdSnap.project.id);
+  });
 });
