@@ -1059,9 +1059,9 @@ export function buildToolDefinitions(readOnly: boolean): McpToolDefinition[] {
           },
           strategy: {
             type: 'string',
-            enum: ['auto', 'architectural', 'semantic', 'compact_bfs', 'topo', 'cluster', 'compact'],
+            enum: ['auto', 'layered', 'architectural', 'semantic', 'compact_bfs', 'topo', 'cluster', 'compact'],
             description:
-              'Optional layout strategy: auto (default), cluster (ER FK/schema clusters or domain blocks), compact (tighter packing + auto-fold sequence views exceeding maxSeqLifelines into REF), architectural, semantic, compact_bfs, or topo.',
+              'Optional layout strategy: auto (default), layered (ELK-style Sugiyama Dummy Nodes + Brandes-Köpf straight alignment), cluster (ER FK/schema clusters or domain blocks), compact (tighter packing + auto-fold sequence views exceeding maxSeqLifelines into REF), architectural, semantic, compact_bfs, or topo.',
           },
           lod: {
             type: 'string',

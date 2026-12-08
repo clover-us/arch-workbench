@@ -363,7 +363,7 @@ export function ViewsTabPane({
         key={view.id}
         data-testid={`view-tree-row-${view.id}`}
         style={{ paddingLeft: `${preserveIndent ? depth * 14 + 4 : 4}px` }}
-        className={`group flex items-center justify-between gap-1 rounded-lg pr-1.5 transition ${
+        className={`group flex items-center justify-between gap-1 overflow-hidden rounded-lg pr-1.5 transition ${
           isRenaming
             ? isDark
               ? 'bg-sky-500/[0.12] text-slate-100 ring-1 ring-sky-400/50'
@@ -445,14 +445,14 @@ export function ViewsTabPane({
                 e.stopPropagation();
                 startRename();
               }}
-              className="flex min-w-0 flex-1 items-center gap-1.5 py-1.5 pl-1.5 text-left"
+              className="flex min-w-0 flex-1 items-center gap-1.5 overflow-hidden py-1.5 pl-1.5 text-left"
             >
               {preserveIndent && depth > 0 && (
-                <span className="font-mono text-[10px] opacity-40">↳</span>
+                <span className="shrink-0 font-mono text-[10px] opacity-40">↳</span>
               )}
               {rowIcon}
               <span
-                className="truncate text-[11.5px] font-medium"
+                className="min-w-0 flex-1 truncate text-[11.5px] font-medium"
                 title={tr(`${displayName}（双击重命名）`, `${displayName} (Double-click to rename)`)}
               >
                 {displayName}
@@ -462,7 +462,7 @@ export function ViewsTabPane({
                 if (dom === null) return null;
                 return (
                   <span
-                    className={`shrink-0 rounded px-1 py-0.5 font-mono text-[8.5px] leading-none ${
+                    className={`max-w-[68px] shrink-0 truncate rounded px-1 py-0.5 font-mono text-[8.5px] leading-none ${
                       isDark
                         ? 'bg-purple-500/15 text-purple-300/85'
                         : 'bg-purple-100 text-purple-700'
@@ -819,7 +819,7 @@ export function ViewsTabPane({
                       autoPopulate: true,
                     });
                   }}
-                  className={`group flex w-full items-center justify-between rounded-lg border border-dashed px-2 py-1.5 text-left transition ${
+                  className={`group flex w-full items-center justify-between gap-1 overflow-hidden rounded-lg border border-dashed px-2 py-1.5 text-left transition ${
                     isDark
                       ? 'border-slate-700/80 text-slate-400 hover:border-sky-500/50 hover:bg-slate-800/60 hover:text-slate-200'
                       : 'border-slate-300 text-slate-500 hover:border-sky-400 hover:bg-slate-100 hover:text-slate-800'
@@ -829,12 +829,12 @@ export function ViewsTabPane({
                     `Click to create ${ph.badgeLabel} data view for "${ph.entityName}" (no file created until clicked)`,
                   )}
                 >
-                  <span className="flex min-w-0 items-center gap-1.5">
+                  <span className="flex min-w-0 flex-1 items-center gap-1.5 overflow-hidden">
                     {phIcon}
-                    <span className="truncate text-[11px]">{ph.entityName}</span>
+                    <span className="min-w-0 flex-1 truncate text-[11px]">{ph.entityName}</span>
                     {ph.domainName !== undefined && (
                       <span
-                        className={`shrink-0 rounded px-1 py-0.5 font-mono text-[8.5px] leading-none ${
+                        className={`max-w-[68px] shrink-0 truncate rounded px-1 py-0.5 font-mono text-[8.5px] leading-none ${
                           isDark
                             ? 'bg-purple-500/15 text-purple-300/85'
                             : 'bg-purple-100 text-purple-700'

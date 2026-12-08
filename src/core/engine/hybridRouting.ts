@@ -57,23 +57,91 @@ export function normalizeOrthogonalPoints(raw: Point[]): Point[] {
   return out;
 }
 
+export type PortCardinalSide = 'top' | 'right' | 'bottom' | 'left';
+
+export interface ManualPolylinePortHints {
+  sourceSide?: PortCardinalSide;
+  targetSide?: PortCardinalSide;
+  stubLength?: number;
+}
+
+function offsetAlongSide(port: Point, side: PortCardinalSide, dist: number): Point {
+  switch (side) {
+    case 'left':
+      return { x: port.x - dist, y: port.y };
+    case 'right':
+      return { x: port.x + dist, y: port.y };
+    case 'top':
+      return { x: port.x, y: port.y - dist };
+    case 'bottom':
+      return { x: port.x, y: port.y + dist };
+  }
+}
+
+function clampStubForWaypoint(
+  port: Point,
+  side: PortCardinalSide,
+  wp: Point,
+  desiredStub: number,
+): number {
+  let outwardDelta: number;
+  switch (side) {
+    case 'left':
+      outwardDelta = port.x - wp.x;
+      break;
+    case 'right':
+      outwardDelta = wp.x - port.x;
+      break;
+    case 'top':
+      outwardDelta = port.y - wp.y;
+      break;
+    case 'bottom':
+      outwardDelta = wp.y - port.y;
+      break;
+  }
+  if (outwardDelta > 1 && outwardDelta < desiredStub) {
+    return Math.max(8, Math.round(outwardDelta));
+  }
+  return desiredStub;
+}
+
 /**
- * 构建严格正交且精确经过用户手动 waypoints 的完整折线
+ * 构建严格正交且精确经过用户手动 waypoints 的完整折线；
+ * 若提供起止端口法线方向（sourceSide / targetSide），强制首尾线段严格垂直于卡片边进出端口，
+ * 杜绝节点微移后连线贴边滑入导致箭头横向偏转或被卡片遮挡。
  */
 export function buildManualOrthogonalPolyline(
   sourcePort: Point,
   targetPort: Point,
   waypoints: Point[],
+  hints?: ManualPolylinePortHints,
 ): Point[] {
   if (waypoints.length === 0) {
     return normalizeOrthogonalPoints([sourcePort, targetPort]);
   }
 
-  const raw: Point[] = [sourcePort];
+  const baseStub = Math.max(8, Math.round(hints?.stubLength ?? 16));
+  const sourceSide = hints?.sourceSide;
+  const targetSide = hints?.targetSide;
   const firstWp = waypoints[0];
-  if (firstWp !== undefined) {
+  const lastWp = waypoints[waypoints.length - 1];
+
+  const raw: Point[] = [sourcePort];
+
+  if (sourceSide !== undefined && firstWp !== undefined) {
+    const effSrcStub = clampStubForWaypoint(sourcePort, sourceSide, firstWp, baseStub);
+    const srcStub = offsetAlongSide(sourcePort, sourceSide, effSrcStub);
+    raw.push(srcStub);
+    if (Math.abs(srcStub.x - firstWp.x) > EPS && Math.abs(srcStub.y - firstWp.y) > EPS) {
+      const exitHorizontal = sourceSide === 'left' || sourceSide === 'right';
+      if (exitHorizontal) {
+        raw.push({ x: srcStub.x, y: firstWp.y });
+      } else {
+        raw.push({ x: firstWp.x, y: srcStub.y });
+      }
+    }
+  } else if (firstWp !== undefined) {
     if (Math.abs(sourcePort.x - firstWp.x) > EPS && Math.abs(sourcePort.y - firstWp.y) > EPS) {
-      // 保持先沿端口主轴引出，再垂直转折至首个拐点
       const secondWp = waypoints[1];
       const firstSegVertical =
         secondWp !== undefined && Math.abs(firstWp.x - secondWp.x) < EPS;
@@ -100,7 +168,19 @@ export function buildManualOrthogonalPolyline(
   }
 
   const last = raw[raw.length - 1];
-  if (
+  if (targetSide !== undefined && last !== undefined && lastWp !== undefined) {
+    const effTgtStub = clampStubForWaypoint(targetPort, targetSide, lastWp, baseStub);
+    const tgtStub = offsetAlongSide(targetPort, targetSide, effTgtStub);
+    if (Math.abs(last.x - tgtStub.x) > EPS && Math.abs(last.y - tgtStub.y) > EPS) {
+      const entryHorizontal = targetSide === 'left' || targetSide === 'right';
+      if (entryHorizontal) {
+        raw.push({ x: tgtStub.x, y: last.y });
+      } else {
+        raw.push({ x: last.x, y: tgtStub.y });
+      }
+    }
+    raw.push(tgtStub);
+  } else if (
     last !== undefined &&
     Math.abs(last.x - targetPort.x) > EPS &&
     Math.abs(last.y - targetPort.y) > EPS

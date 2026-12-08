@@ -25,6 +25,7 @@ import type {
 import { lintViewCanvas } from './canvasLint';
 import { projectView } from './projection';
 import { computeSequenceLayout } from './sequenceLayout';
+import { runSugiyamaDummyAndBrandesKopf } from './sugiyamaLayered';
 import {
   collectViewRelatedMemberIds,
   findNonOverlappingNodePosition,
@@ -39,6 +40,7 @@ export type LayoutDirection = 'LR' | 'TB';
 export type SmartLayoutDirection = LayoutDirection | 'auto';
 export type LayoutStrategy =
   | 'auto'
+  | 'layered'
   | 'architectural'
   | 'semantic'
   | 'compact_bfs'
@@ -85,7 +87,14 @@ export interface AutoLayoutResult {
   foldedLifelineGroups?: SequenceFoldedLifelineGroup[];
 }
 
-type ConcreteStrategy = 'architectural' | 'semantic' | 'compact_bfs' | 'topo' | 'cluster' | 'compact';
+type ConcreteStrategy =
+  | 'layered'
+  | 'architectural'
+  | 'semantic'
+  | 'compact_bfs'
+  | 'topo'
+  | 'cluster'
+  | 'compact';
 
 interface LayoutGraph {
   targetIds: string[];
@@ -96,6 +105,8 @@ interface LayoutGraph {
   /** 主干层级边（剔除 queue -> 已有上游同步调用的服务 的异步回流边，杜绝面条链） */
   primaryOut: Map<string, Set<string>>;
   primaryIn: Map<string, Set<string>>;
+  /** 每对节点间最长边标签的估算像素宽度（用于层间走廊动态留白，防止协议徽章压字） */
+  maxLabelWidthByPair: Map<string, number>;
   /** 原视图 VisualGroup 归属映射 */
   groupMembersByGroupId: Map<string, string[]>;
   groupIdOf: Map<string, string>;
@@ -193,6 +204,7 @@ function buildLayoutGraph(
   const allIn = new Map<string, Set<string>>();
   const primaryOut = new Map<string, Set<string>>();
   const primaryIn = new Map<string, Set<string>>();
+  const maxLabelWidthByPair = new Map<string, number>();
   const hasNonAsyncIn = new Set<string>();
 
   for (const id of targetIds) {
@@ -221,6 +233,18 @@ function buildLayoutGraph(
 
     allOut.get(from)?.add(to);
     allIn.get(to)?.add(from);
+
+    const labelStr = edge.badgeText !== '' ? edge.badgeText : edge.protocols.join('/');
+    if (labelStr !== '') {
+      let estW = 0;
+      for (const ch of labelStr) {
+        estW += ch.charCodeAt(0) > 0x2e7f ? 9.5 : 6.0;
+      }
+      const pillW = Math.min(200, Math.max(38, Math.ceil(estW + 18)));
+      const pairKey = from < to ? `${from}\u0000${to}` : `${to}\u0000${from}`;
+      const prevW = maxLabelWidthByPair.get(pairKey) ?? 0;
+      if (pillW > prevW) maxLabelWidthByPair.set(pairKey, pillW);
+    }
 
     const srcKind = model.entities[from]?.kind;
     const isAsyncFromQueue =
@@ -366,6 +390,7 @@ function buildLayoutGraph(
     allIn,
     primaryOut,
     primaryIn,
+    maxLabelWidthByPair,
     groupMembersByGroupId,
     groupIdOf,
   };
@@ -1528,26 +1553,22 @@ function runConcreteAutoLayout(
 
   // 1b. 按选定策略对主干节点分层
   const layerOf =
-    strategy === 'architectural' && view.kind !== 'er'
-      ? assignArchitecturalLayers(model, graph)
-      : strategy === 'semantic' && view.kind !== 'er'
-        ? assignSemanticLayers(model, graph)
-        : strategy === 'topo'
-          ? assignTopoLayers(model, view, graph)
-          : assignCompactBfsLayers(model, view, graph);
+    strategy === 'layered'
+      ? view.kind === 'er'
+        ? assignTopoLayers(model, view, graph)
+        : assignArchitecturalLayers(model, graph)
+      : strategy === 'architectural' && view.kind !== 'er'
+        ? assignArchitecturalLayers(model, graph)
+        : strategy === 'semantic' && view.kind !== 'er'
+          ? assignSemanticLayers(model, graph)
+          : strategy === 'topo'
+            ? assignTopoLayers(model, view, graph)
+            : assignCompactBfsLayers(model, view, graph);
 
-  const layers = buildCompactLayers(mainLayerIds, layerOf);
+  let layers = buildCompactLayers(mainLayerIds, layerOf);
 
   // 2. 层内排序（交叉最小化 + 同层邻接 + 分组连续）
   orderNodesWithinLayers(model, layers, graph);
-
-  // 记录最终层号（用于跨层边密度统计与动态走廊宽度计算）
-  const finalLayerOf = new Map<string, number>();
-  layers.forEach((layer, lIdx) => {
-    for (const id of layer) {
-      finalLayerOf.set(id, lIdx);
-    }
-  });
 
   // 3. 精确卡片尺寸
   const relatedMemberIds = collectViewRelatedMemberIds(model, { nodes: nextNodes });
@@ -1571,7 +1592,7 @@ function runConcreteAutoLayout(
     });
   }
 
-  // 4. 自适应边密度通道间距 + 多轮双向坐标松弛 + 1-to-1 直线中轴对齐
+  // 4. 自适应边密度 + 标签宽度走廊间距 + Brandes-Köpf 四向主干拉直 / 多轮松弛
   const isLR = direction === 'LR';
   const maxNodesInAnyLayer = layers.reduce((m, l) => Math.max(m, l.length), 0);
   const effectiveNodeGap =
@@ -1602,6 +1623,29 @@ function runConcreteAutoLayout(
     }
     return effectiveNodeGap;
   };
+
+  // ELK-Layered 策略：对跨多层长边注入虚拟占位节点（Dummy Nodes）并执行 Brandes-Köpf 四向平衡中位数对齐
+  let bkSecPosOf: Map<string, number> | null = null;
+  if (strategy === 'layered' && layers.length >= 2) {
+    const bkRes = runSugiyamaDummyAndBrandesKopf({
+      layers,
+      allOut: graph.allOut,
+      nodeSecondarySize: secondarySize,
+      gapBetween: gapBetweenInLayer,
+      groupKeyOf: (id) => graph.groupIdOf.get(id) ?? model.entities[id]?.parentId ?? '',
+      dummyCorridorThickness: isLR ? 28 : 34,
+    });
+    layers = bkRes.orderedLayers;
+    bkSecPosOf = bkRes.secPosOf;
+  }
+
+  // 记录最终层号（用于跨层边密度统计与动态走廊宽度计算）
+  const finalLayerOf = new Map<string, number>();
+  layers.forEach((layer, lIdx) => {
+    for (const id of layer) {
+      finalLayerOf.set(id, lIdx);
+    }
+  });
 
   const layerPrimarySpan = layers.map((layer) => {
     let maxS = isLR ? 180 : 84;
@@ -1635,6 +1679,7 @@ function runConcreteAutoLayout(
     if (!hasExplicitLayerGap && l + 1 < layers.length) {
       let directEdges = 0;
       let bypassEdges = 0;
+      let maxLabelPx = 0;
       for (const [u, outs] of graph.allOut.entries()) {
         const lu = finalLayerOf.get(u);
         if (lu === undefined) continue;
@@ -1645,6 +1690,9 @@ function runConcreteAutoLayout(
           const hi = Math.max(lu, lv);
           if (lo === l && hi === l + 1) {
             directEdges += 1;
+            const pairKey = u < v ? `${u}\u0000${v}` : `${v}\u0000${u}`;
+            const labelW = graph.maxLabelWidthByPair.get(pairKey) ?? 0;
+            if (labelW > maxLabelPx) maxLabelPx = labelW;
           } else if (lo <= l && hi >= l + 1) {
             bypassEdges += 1;
           }
@@ -1655,7 +1703,8 @@ function runConcreteAutoLayout(
         110,
         Math.max(0, directEdges - 2) * 18 + bypassEdges * 14,
       );
-      adaptiveGap = snapToGrid(baseGap + densityBonus, gridSize);
+      const labelFloor = isLR && maxLabelPx > 0 ? Math.min(220, maxLabelPx + 58) : 0;
+      adaptiveGap = snapToGrid(Math.max(baseGap + densityBonus, labelFloor), gridSize);
     }
     pCursor = snapToGrid(pCursor + (layerPrimarySpan[l] ?? 200) + adaptiveGap, gridSize);
   }
@@ -1673,118 +1722,125 @@ function runConcreteAutoLayout(
   const secPosOf = new Map<string, number>();
   const secCenterOf = new Map<string, number>();
 
-  // 落位锚点层（含分组呼吸间距）
-  const anchorLayer = layers[anchorIdx] ?? [];
-  let aCursor = 0;
-  for (let i = 0; i < anchorLayer.length; i += 1) {
-    const id = anchorLayer[i];
-    if (id === undefined) continue;
-    if (i > 0) {
-      const prevId = anchorLayer[i - 1];
-      aCursor += prevId !== undefined ? gapBetweenInLayer(prevId, id) : nodeGap;
+  if (bkSecPosOf !== null) {
+    for (const [id, pos] of bkSecPosOf.entries()) {
+      secPosOf.set(id, pos);
+      secCenterOf.set(id, pos + secondarySize(id) / 2);
     }
-    const s = secondarySize(id);
-    secPosOf.set(id, aCursor);
-    secCenterOf.set(id, aCursor + s / 2);
-    aCursor += s;
-  }
-
-  const placeLayerAligned = (layerIdx: number): void => {
-    const layer = layers[layerIdx] ?? [];
-    if (layer.length === 0) return;
-    const totalSpan = layerSecondarySpan[layerIdx] ?? 0;
-    const fallbackStart = Math.max(0, (maxSecSpan - totalSpan) / 2);
-
-    const desiredStarts: number[] = [];
-    let fallbackCursor = fallbackStart;
-    for (let i = 0; i < layer.length; i += 1) {
-      const id = layer[i];
+  } else {
+    // 落位锚点层（含分组呼吸间距）
+    const anchorLayer = layers[anchorIdx] ?? [];
+    let aCursor = 0;
+    for (let i = 0; i < anchorLayer.length; i += 1) {
+      const id = anchorLayer[i];
       if (id === undefined) continue;
       if (i > 0) {
-        const prevId = layer[i - 1];
-        fallbackCursor += prevId !== undefined ? gapBetweenInLayer(prevId, id) : nodeGap;
+        const prevId = anchorLayer[i - 1];
+        aCursor += prevId !== undefined ? gapBetweenInLayer(prevId, id) : nodeGap;
       }
       const s = secondarySize(id);
-      let weightedSum = 0;
-      let totalWeight = 0;
-
-      const accumulateNbr = (n: string): void => {
-        const c = secCenterOf.get(n);
-        const nl = finalLayerOf.get(n);
-        if (c === undefined || nl === undefined || nl === layerIdx) return;
-        // 紧邻层邻居赋予高权重 1.0，跨多层绕行边降权至 0.35，避免主干被长边拉歪
-        const w = Math.abs(nl - layerIdx) === 1 ? 1.0 : 0.35;
-        weightedSum += c * w;
-        totalWeight += w;
-      };
-
-      for (const n of graph.allIn.get(id) ?? []) accumulateNbr(n);
-      for (const n of graph.allOut.get(id) ?? []) accumulateNbr(n);
-
-      if (totalWeight > 0) {
-        const avgCenter = weightedSum / totalWeight;
-        desiredStarts.push(avgCenter - s / 2);
-      } else {
-        desiredStarts.push(fallbackCursor);
-      }
-      fallbackCursor += s;
+      secPosOf.set(id, aCursor);
+      secCenterOf.set(id, aCursor + s / 2);
+      aCursor += s;
     }
 
-    // 顺序防重叠排布（含分组呼吸间距）
-    const actualStarts: number[] = [];
-    for (let i = 0; i < layer.length; i += 1) {
-      const id = layer[i];
-      if (id === undefined) continue;
-      const desired = desiredStarts[i] ?? 0;
-      if (i === 0) {
-        actualStarts.push(desired);
-      } else {
-        const prevId = layer[i - 1];
-        const prevStart = actualStarts[i - 1] ?? 0;
-        const gap = prevId !== undefined ? gapBetweenInLayer(prevId, id) : nodeGap;
-        const prevEnd = prevStart + (prevId !== undefined ? secondarySize(prevId) : 88) + gap;
-        actualStarts.push(Math.max(desired, prevEnd));
-      }
-    }
+    const placeLayerAligned = (layerIdx: number): void => {
+      const layer = layers[layerIdx] ?? [];
+      if (layer.length === 0) return;
+      const totalSpan = layerSecondarySpan[layerIdx] ?? 0;
+      const fallbackStart = Math.max(0, (maxSecSpan - totalSpan) / 2);
 
-    // 整体微调中心偏移，使实际均值中心贴合期望均值中心（不产生任何重叠）
-    if (actualStarts.length > 0) {
-      let desiredCenterSum = 0;
-      let actualCenterSum = 0;
+      const desiredStarts: number[] = [];
+      let fallbackCursor = fallbackStart;
       for (let i = 0; i < layer.length; i += 1) {
         const id = layer[i];
         if (id === undefined) continue;
-        const half = secondarySize(id) / 2;
-        desiredCenterSum += (desiredStarts[i] ?? 0) + half;
-        actualCenterSum += (actualStarts[i] ?? 0) + half;
-      }
-      const shift = (desiredCenterSum - actualCenterSum) / actualStarts.length;
-      for (let i = 0; i < layer.length; i += 1) {
-        const id = layer[i];
-        if (id === undefined) continue;
+        if (i > 0) {
+          const prevId = layer[i - 1];
+          fallbackCursor += prevId !== undefined ? gapBetweenInLayer(prevId, id) : nodeGap;
+        }
         const s = secondarySize(id);
-        const pos = (actualStarts[i] ?? 0) + shift;
-        secPosOf.set(id, pos);
-        secCenterOf.set(id, pos + s / 2);
+        let weightedSum = 0;
+        let totalWeight = 0;
+
+        const accumulateNbr = (n: string): void => {
+          const c = secCenterOf.get(n);
+          const nl = finalLayerOf.get(n);
+          if (c === undefined || nl === undefined || nl === layerIdx) return;
+          // 紧邻层邻居赋予高权重 1.0，跨多层绕行边降权至 0.35，避免主干被长边拉歪
+          const w = Math.abs(nl - layerIdx) === 1 ? 1.0 : 0.35;
+          weightedSum += c * w;
+          totalWeight += w;
+        };
+
+        for (const n of graph.allIn.get(id) ?? []) accumulateNbr(n);
+        for (const n of graph.allOut.get(id) ?? []) accumulateNbr(n);
+
+        if (totalWeight > 0) {
+          const avgCenter = weightedSum / totalWeight;
+          desiredStarts.push(avgCenter - s / 2);
+        } else {
+          desiredStarts.push(fallbackCursor);
+        }
+        fallbackCursor += s;
       }
-    }
-  };
 
-  // 初始由锚点层向两侧展开
-  for (let l = anchorIdx - 1; l >= 0; l -= 1) {
-    placeLayerAligned(l);
-  }
-  for (let l = anchorIdx + 1; l < layers.length; l += 1) {
-    placeLayerAligned(l);
-  }
+      // 顺序防重叠排布（含分组呼吸间距）
+      const actualStarts: number[] = [];
+      for (let i = 0; i < layer.length; i += 1) {
+        const id = layer[i];
+        if (id === undefined) continue;
+        const desired = desiredStarts[i] ?? 0;
+        if (i === 0) {
+          actualStarts.push(desired);
+        } else {
+          const prevId = layer[i - 1];
+          const prevStart = actualStarts[i - 1] ?? 0;
+          const gap = prevId !== undefined ? gapBetweenInLayer(prevId, id) : nodeGap;
+          const prevEnd = prevStart + (prevId !== undefined ? secondarySize(prevId) : 88) + gap;
+          actualStarts.push(Math.max(desired, prevEnd));
+        }
+      }
 
-  // 2 轮全图双向松弛，让所有层（包括锚点层自身）收敛到最对称、拐点最少的平衡态
-  for (let relax = 0; relax < 2; relax += 1) {
-    for (let l = 0; l < layers.length; l += 1) {
+      // 整体微调中心偏移，使实际均值中心贴合期望均值中心（不产生任何重叠）
+      if (actualStarts.length > 0) {
+        let desiredCenterSum = 0;
+        let actualCenterSum = 0;
+        for (let i = 0; i < layer.length; i += 1) {
+          const id = layer[i];
+          if (id === undefined) continue;
+          const half = secondarySize(id) / 2;
+          desiredCenterSum += (desiredStarts[i] ?? 0) + half;
+          actualCenterSum += (actualStarts[i] ?? 0) + half;
+        }
+        const shift = (desiredCenterSum - actualCenterSum) / actualStarts.length;
+        for (let i = 0; i < layer.length; i += 1) {
+          const id = layer[i];
+          if (id === undefined) continue;
+          const s = secondarySize(id);
+          const pos = (actualStarts[i] ?? 0) + shift;
+          secPosOf.set(id, pos);
+          secCenterOf.set(id, pos + s / 2);
+        }
+      }
+    };
+
+    // 初始由锚点层向两侧展开
+    for (let l = anchorIdx - 1; l >= 0; l -= 1) {
       placeLayerAligned(l);
     }
-    for (let l = layers.length - 1; l >= 0; l -= 1) {
+    for (let l = anchorIdx + 1; l < layers.length; l += 1) {
       placeLayerAligned(l);
+    }
+
+    // 2 轮全图双向松弛，让所有层（包括锚点层自身）收敛到最对称、拐点最少的平衡态
+    for (let relax = 0; relax < 2; relax += 1) {
+      for (let l = 0; l < layers.length; l += 1) {
+        placeLayerAligned(l);
+      }
+      for (let l = layers.length - 1; l >= 0; l -= 1) {
+        placeLayerAligned(l);
+      }
     }
   }
 
@@ -3041,9 +3097,11 @@ function getCandidateStrategiesForView(
   }
   if (view.kind === 'er') {
     const nodeCount = Object.keys(view.nodes).length;
-    return nodeCount >= 6 ? ['cluster', 'compact_bfs', 'topo'] : ['compact_bfs', 'topo'];
+    return nodeCount >= 6
+      ? ['cluster', 'layered', 'compact_bfs', 'topo']
+      : ['layered', 'compact_bfs', 'topo'];
   }
-  return ['architectural', 'semantic', 'compact_bfs', 'topo'];
+  return ['layered', 'architectural', 'semantic', 'compact_bfs', 'topo'];
 }
 
 function maybeRefineWithBreathingSpace(

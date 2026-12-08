@@ -201,6 +201,32 @@ function makeStubPoint(port: Point, side: CardinalSide, stubLength: number): Poi
   }
 }
 
+/**
+ * 面对面端口净距自适应夹紧 Stub 长度：
+ * 当上下/左右两张卡片间距小于 2 * stubLength 时，防止 sourceStub 越过 targetStub 形成折返 S 弯。
+ */
+function computeEffectiveStubLength(
+  sourcePort: Point,
+  sourceSide: CardinalSide,
+  targetPort: Point,
+  targetSide: CardinalSide,
+  baseStub: number,
+): number {
+  let facingGap = Number.POSITIVE_INFINITY;
+  if (sourceSide === 'bottom' && targetSide === 'top' && targetPort.y > sourcePort.y) {
+    facingGap = targetPort.y - sourcePort.y;
+  } else if (sourceSide === 'top' && targetSide === 'bottom' && sourcePort.y > targetPort.y) {
+    facingGap = sourcePort.y - targetPort.y;
+  } else if (sourceSide === 'right' && targetSide === 'left' && targetPort.x > sourcePort.x) {
+    facingGap = targetPort.x - sourcePort.x;
+  } else if (sourceSide === 'left' && targetSide === 'right' && sourcePort.x > targetPort.x) {
+    facingGap = sourcePort.x - targetPort.x;
+  }
+  if (!Number.isFinite(facingGap)) return baseStub;
+  if (facingGap >= baseStub * 2) return baseStub;
+  return Math.max(4, Math.floor(facingGap * 0.42));
+}
+
 // ----------------------------------------------------------------------------
 // Sparse Visibility Grid Construction & Precomputed Obstacle Maps
 // ----------------------------------------------------------------------------
@@ -1371,8 +1397,15 @@ export function routeViewEdges(
     if (sides === undefined || sourcePort === undefined || targetPort === undefined) {
       continue;
     }
-    const sourceStub = makeStubPoint(sourcePort, sides.sourceSide, opts.stubLength);
-    const targetStub = makeStubPoint(targetPort, sides.targetSide, opts.stubLength);
+    const effStub = computeEffectiveStubLength(
+      sourcePort,
+      sides.sourceSide,
+      targetPort,
+      sides.targetSide,
+      opts.stubLength,
+    );
+    const sourceStub = makeStubPoint(sourcePort, sides.sourceSide, effStub);
+    const targetStub = makeStubPoint(targetPort, sides.targetSide, effStub);
     assignments.push({
       edge,
       sourceSide: sides.sourceSide,
@@ -1417,8 +1450,16 @@ export function routeViewEdges(
     let fullPoints: Point[];
 
     if (manualWaypoints !== undefined && manualWaypoints.length > 0) {
-      // 混合路由模式：严格保持用户手动拖拽的折线段拐点并确保首尾端口正交衔接
-      fullPoints = buildManualOrthogonalPolyline(sourcePort, targetPort, manualWaypoints);
+      // 混合路由模式：严格保持用户手动拖拽的折线段拐点，并强制首尾端口按法线垂直进出
+      const effStub = Math.max(
+        6,
+        Math.round(Math.hypot(targetStub.x - targetPort.x, targetStub.y - targetPort.y)),
+      );
+      fullPoints = buildManualOrthogonalPolyline(sourcePort, targetPort, manualWaypoints, {
+        sourceSide,
+        targetSide,
+        stubLength: effStub,
+      });
     } else {
       let bodyPoints: Point[];
       if (grid.nx >= 2 && grid.ny >= 2) {
@@ -1457,6 +1498,26 @@ export function routeViewEdges(
           connectOrthogonalFallback(sourceStub, targetStub);
       } else {
         bodyPoints = connectOrthogonalFallback(sourceStub, targetStub);
+      }
+
+      // 消除稀疏网格 0.5px 合并带来的起止微米阶梯（防止末段出现 sub-pixel 横折扭偏箭头）
+      if (bodyPoints.length >= 1) {
+        const firstBody = bodyPoints[0];
+        if (
+          firstBody !== undefined &&
+          Math.abs(firstBody.x - sourceStub.x) <= 1 &&
+          Math.abs(firstBody.y - sourceStub.y) <= 1
+        ) {
+          bodyPoints[0] = { x: sourceStub.x, y: sourceStub.y };
+        }
+        const lastBody = bodyPoints[bodyPoints.length - 1];
+        if (
+          lastBody !== undefined &&
+          Math.abs(lastBody.x - targetStub.x) <= 1 &&
+          Math.abs(lastBody.y - targetStub.y) <= 1
+        ) {
+          bodyPoints[bodyPoints.length - 1] = { x: targetStub.x, y: targetStub.y };
+        }
       }
 
       fullPoints = simplifyOrthogonalPolyline([

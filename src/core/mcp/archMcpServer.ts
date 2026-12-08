@@ -3732,6 +3732,7 @@ export class ArchMcpServer {
     }
     const validStrategies = new Set<LayoutStrategy>([
       'auto',
+      'layered',
       'architectural',
       'semantic',
       'compact_bfs',
@@ -3746,7 +3747,7 @@ export class ArchMcpServer {
     ) {
       return makeToolJsonResult(
         {
-          error: `Invalid strategy "${strategyRaw}"; expected auto | architectural | semantic | compact_bfs | topo | cluster | compact`,
+          error: `Invalid strategy "${strategyRaw}"; expected auto | layered | architectural | semantic | compact_bfs | topo | cluster | compact`,
         },
         true,
       );

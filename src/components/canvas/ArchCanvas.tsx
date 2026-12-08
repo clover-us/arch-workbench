@@ -23,6 +23,7 @@ import {
   applyAxisGridLock,
   computeDraggedSegmentWaypoints,
   computeSnapGuides,
+  normalizeOrthogonalPoints,
   type SnapGuideLine,
 } from '../../core/engine/hybridRouting';
 import {
@@ -753,9 +754,10 @@ export function ArchCanvas({ onFitViewRef, onStatsChange }: ArchCanvasProps) {
         const horizontalBias = Math.abs(tStub.x - sStub.x) >= Math.abs(tStub.y - sStub.y);
         const midX = Math.round((sStub.x + tStub.x) / 2);
         const midY = Math.round((sStub.y + tStub.y) / 2);
-        const previewPoints = horizontalBias
+        const rawPreviewPoints = horizontalBias
           ? [sPort, sStub, { x: midX, y: sStub.y }, { x: midX, y: tStub.y }, tStub, tPort]
           : [sPort, sStub, { x: sStub.x, y: midY }, { x: tStub.x, y: midY }, tStub, tPort];
+        const previewPoints = normalizeOrthogonalPoints(rawPreviewPoints);
         updatedPaths[edgeId] = {
           ...prevPath,
           sourcePort: sPort,
@@ -782,6 +784,57 @@ export function ArchCanvas({ onFitViewRef, onStatsChange }: ArchCanvasProps) {
     const halfSet = new Set(transientEdgeIds);
     return displayEdges.filter((edge) => halfSet.has(edge.id));
   }, [displayEdges, transientEdgeIds]);
+
+  // 动态 Z-order 抬升（零 .arch/ 污染，且用稳定 ID 键锁定，拖拽 pointermove 期间零重排）：
+  // 绘制层次：容器/域实体 (0) < 普通实体 (1) < 选中实体 (2) < 拖拽中实体 (3，永远浮于最顶层)
+  const draggingNodeKey = useMemo(() => {
+    const ids: string[] = [];
+    if (dragTransient !== null) {
+      ids.push(dragTransient.entityId);
+      if (dragTransient.entityIds !== undefined) {
+        for (const id of dragTransient.entityIds) ids.push(id);
+      }
+    }
+    if (groupDragTransient?.mode === 'move' && groupDragTransient.containedNodeIds !== undefined) {
+      for (const id of groupDragTransient.containedNodeIds) ids.push(id);
+    }
+    return ids.length === 0 ? '' : Array.from(new Set(ids)).sort().join('\u0001');
+  }, [
+    dragTransient?.entityId,
+    dragTransient?.entityIds,
+    groupDragTransient?.mode,
+    groupDragTransient?.containedNodeIds,
+  ]);
+
+  const orderedVisibleNodeIds = useMemo(() => {
+    const dragSet = draggingNodeKey === '' ? null : new Set(draggingNodeKey.split('\u0001'));
+    const parentIdSet = new Set<string>();
+    for (const id of projection.visibleNodeIds) {
+      const pId = effectiveModel.entities[id]?.parentId;
+      if (pId !== undefined) parentIdSet.add(pId);
+    }
+    const zRank = (id: string): number => {
+      if (dragSet !== null && dragSet.has(id)) return 3;
+      if (selectedEntityId === id || selectedEntitySet.has(id)) return 2;
+      const ent = effectiveModel.entities[id];
+      if (ent?.kind === 'domain' || parentIdSet.has(id)) return 0;
+      return 1;
+    };
+    return [...projection.visibleNodeIds].sort((a, b) => zRank(a) - zRank(b));
+  }, [
+    projection.visibleNodeIds,
+    effectiveModel.entities,
+    selectedEntityId,
+    selectedEntitySet,
+    draggingNodeKey,
+  ]);
+
+  // 选中边独立置顶层（未拖拽节点时，让当前关注的连线、拐点与协议徽章清晰浮于非选中卡片之上）
+  const selectedEdgeOverlayList = useMemo(() => {
+    if (selectedEdgeId === null || transientMove !== null) return [];
+    const hit = displayEdges.find((e) => e.id === selectedEdgeId);
+    return hit !== undefined ? [hit] : [];
+  }, [displayEdges, selectedEdgeId, transientMove]);
 
   useEffect(() => {
     if (onStatsChange !== undefined) {
@@ -2694,7 +2747,7 @@ export function ArchCanvas({ onFitViewRef, onStatsChange }: ArchCanvasProps) {
           )}
 
           <g data-layer="entities">
-            {projection.visibleNodeIds.map((entityId) => {
+            {orderedVisibleNodeIds.map((entityId) => {
               const entity = effectiveModel.entities[entityId];
               const node = activeView.nodes[entityId];
               if (entity === undefined || node === undefined) return null;
@@ -2777,6 +2830,28 @@ export function ArchCanvas({ onFitViewRef, onStatsChange }: ArchCanvasProps) {
               );
             })}
           </g>
+
+          {selectedEdgeOverlayList.length > 0 && (
+            <EdgeLayer
+              model={effectiveModel}
+              edges={selectedEdgeOverlayList}
+              routing={baseRouting}
+              lod={lod}
+              theme={theme}
+              styleMode={styleMode}
+              crossingStyle={routerOptions.crossingStyle}
+              selectedEdgeId={selectedEdgeId}
+              flowLensActive={activeFlowId !== null}
+              edgeDragPreview={edgeDragPreview}
+              manualWaypointEdgeIds={manualWaypointEdgeIds}
+              canvasInteractionMode={canvasInteractionMode}
+              {...(edgeDiffStatusMap !== undefined ? { edgeDiffStatusMap } : {})}
+              onSelectEdge={handleSelectEdgeStable}
+              onDoubleClickEdge={handleDoubleClickEdgeStable}
+              onSegmentPointerDown={handleSegmentPointerDown}
+              onEdgeContextMenu={handleEdgeContextMenu}
+            />
+          )}
 
           {visualDiffOverlay !== null && (
             <VisualDiffGhostsSvg

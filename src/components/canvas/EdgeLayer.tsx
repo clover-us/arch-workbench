@@ -231,11 +231,24 @@ function buildOrthogonalSvgPath(
   return cmds.join(' ');
 }
 
-function buildArrowHeadPath(points: Point[]): string {
+function buildArrowHeadPath(points: Point[], fallbackStub?: Point): string {
   if (points.length < 2) return '';
   const end = points[points.length - 1];
-  const prev = points[points.length - 2];
-  if (end === undefined || prev === undefined) return '';
+  if (end === undefined) return '';
+
+  // 跳过因坐标取整产生的 < 2px 退化末段，回退寻找真实入端方向（兜底使用 targetStub -> targetPort）
+  let prev = points[points.length - 2];
+  for (let i = points.length - 2; i >= 0; i -= 1) {
+    const cand = points[i];
+    if (cand !== undefined && Math.hypot(end.x - cand.x, end.y - cand.y) >= 2) {
+      prev = cand;
+      break;
+    }
+  }
+  if (prev === undefined || Math.hypot(end.x - prev.x, end.y - prev.y) < 1) {
+    prev = fallbackStub;
+  }
+  if (prev === undefined) return '';
 
   const dx = end.x - prev.x;
   const dy = end.y - prev.y;
@@ -404,7 +417,7 @@ export const EdgeLayer = React.memo(function EdgeLayer({
           }
           hasNonZeroBbox = maxX - minX > 1 && maxY - minY > 1;
         }
-        const arrowD = buildArrowHeadPath(activePoints);
+        const arrowD = buildArrowHeadPath(activePoints, routed.targetStub);
 
         const rawLabelText = lod === 'detail' ? buildDetailLabel(edge, model) : edge.badgeText;
         const labelText =
