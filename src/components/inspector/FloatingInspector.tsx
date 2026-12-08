@@ -49,12 +49,15 @@ import type {
   Cardinality,
   ColumnConstraint,
   ContractField,
+  EdgeLabelStyle,
+  EdgeStrokeStyle,
   Entity,
   EntityKind,
   EntityMember,
   EventFormat,
   Flow,
   MemberKind,
+  NodeStyleTone,
   ProjectionFilterOptions,
   RelationKind,
   RenderedEdge,
@@ -584,6 +587,8 @@ function FloatingInspectorContent({
   const createView = useWorkspaceStore((s) => s.createView);
   const toggleNodeLock = useWorkspaceStore((s) => s.toggleNodeLock);
   const toggleEdgeHidden = useWorkspaceStore((s) => s.toggleEdgeHidden);
+  const updateNodeStyle = useWorkspaceStore((s) => s.updateNodeStyle);
+  const updateEdgeStyle = useWorkspaceStore((s) => s.updateEdgeStyle);
   const setEgoFocus = useWorkspaceStore((s) => s.setEgoFocus);
   const setImpactFocus = useWorkspaceStore((s) => s.setImpactFocus);
   const focusEntityInWorkspace = useWorkspaceStore((s) => s.focusEntityInWorkspace);
@@ -1900,6 +1905,140 @@ function FloatingInspectorContent({
                       isDark={isDark}
                     />
                   )}
+
+                  {/* 纯视图级连线外观自定义（仅落盘 views/*.view.yaml，绝不脏改 model/*.yaml） */}
+                  {selectedEdgeId !== null && (() => {
+                    const edgeStyle = activeView?.edges?.[selectedEdgeId]?.style;
+                    return (
+                      <div className={`space-y-2 border-t pt-2.5 ${dividerClass}`}>
+                        <div className="flex items-center justify-between">
+                          <span className={`text-[10.5px] font-medium ${mutedText}`}>
+                            {tr('连线外观（仅当前视图）', 'Edge Appearance (View Only)')}
+                          </span>
+                          {edgeStyle !== undefined && (
+                            <button
+                              type="button"
+                              onClick={() => updateEdgeStyle(selectedEdgeId, null)}
+                              className="text-[10px] text-sky-400 hover:underline"
+                            >
+                              {tr('重置', 'Reset')}
+                            </button>
+                          )}
+                        </div>
+                        <div className="grid grid-cols-4 gap-1">
+                          {(
+                            [
+                              { id: undefined, label: tr('跟随', 'Auto') },
+                              { id: 'inline', label: tr('无框', 'Inline') },
+                              { id: 'pill', label: tr('胶囊', 'Pill') },
+                              { id: 'hidden', label: tr('隐藏', 'Hide') },
+                            ] as ReadonlyArray<{ id: EdgeLabelStyle | undefined; label: string }>
+                          ).map((opt) => {
+                            const active = edgeStyle?.labelStyle === opt.id;
+                            return (
+                              <button
+                                key={opt.id ?? 'auto'}
+                                type="button"
+                                onClick={() =>
+                                  updateEdgeStyle(
+                                    selectedEdgeId,
+                                    opt.id === undefined
+                                      ? { labelStyle: undefined }
+                                      : { labelStyle: opt.id },
+                                  )
+                                }
+                                className={`rounded-md border px-1.5 py-1 text-[10px] transition ${
+                                  active
+                                    ? 'border-sky-500/60 bg-sky-500/15 text-sky-400'
+                                    : isDark
+                                      ? 'border-slate-700/80 text-slate-300 hover:bg-slate-800'
+                                      : 'border-slate-200 text-slate-600 hover:bg-slate-100'
+                                }`}
+                              >
+                                {opt.label}
+                              </button>
+                            );
+                          })}
+                        </div>
+                        <div className="grid grid-cols-4 gap-1">
+                          {(
+                            [
+                              { id: undefined, label: tr('默认线', 'Auto') },
+                              { id: 'solid', label: tr('实线', 'Solid') },
+                              { id: 'dashed', label: tr('虚线', 'Dashed') },
+                              { id: 'dotted', label: tr('点线', 'Dotted') },
+                            ] as ReadonlyArray<{ id: EdgeStrokeStyle | undefined; label: string }>
+                          ).map((opt) => {
+                            const active = edgeStyle?.strokeStyle === opt.id;
+                            return (
+                              <button
+                                key={opt.id ?? 'auto-stroke'}
+                                type="button"
+                                onClick={() =>
+                                  updateEdgeStyle(
+                                    selectedEdgeId,
+                                    opt.id === undefined
+                                      ? { strokeStyle: undefined }
+                                      : { strokeStyle: opt.id },
+                                  )
+                                }
+                                className={`rounded-md border px-1.5 py-1 text-[10px] transition ${
+                                  active
+                                    ? 'border-sky-500/60 bg-sky-500/15 text-sky-400'
+                                    : isDark
+                                      ? 'border-slate-700/80 text-slate-300 hover:bg-slate-800'
+                                      : 'border-slate-200 text-slate-600 hover:bg-slate-100'
+                                }`}
+                              >
+                                {opt.label}
+                              </button>
+                            );
+                          })}
+                        </div>
+                        <div className="flex items-center justify-between gap-2">
+                          <div className="flex items-center gap-1.5">
+                            {['', '#475569', '#2563EB', '#10B981', '#F59E0B', '#8B5CF6', '#F43F5E'].map(
+                              (hex) => {
+                                const active = (edgeStyle?.color ?? '') === hex;
+                                return (
+                                  <button
+                                    key={hex || 'auto-color'}
+                                    type="button"
+                                    title={hex || tr('默认颜色', 'Default color')}
+                                    onClick={() => updateEdgeStyle(selectedEdgeId, { color: hex })}
+                                    className={`h-4 w-4 rounded-full border transition hover:scale-110 ${
+                                      active ? 'ring-2 ring-sky-400' : 'border-slate-400/50'
+                                    }`}
+                                    style={{
+                                      backgroundColor: hex || (isDark ? '#1E293B' : '#F8FAFC'),
+                                    }}
+                                  />
+                                );
+                              },
+                            )}
+                          </div>
+                          <div className="flex items-center gap-1">
+                            {[1.2, 1.5, 2, 2.5].map((w) => (
+                              <button
+                                key={w}
+                                type="button"
+                                onClick={() => updateEdgeStyle(selectedEdgeId, { strokeWidth: w })}
+                                className={`rounded border px-1.5 py-0.5 font-mono text-[9.5px] transition ${
+                                  edgeStyle?.strokeWidth === w
+                                    ? 'border-sky-500/60 bg-sky-500/15 text-sky-400'
+                                    : isDark
+                                      ? 'border-slate-700 text-slate-400 hover:bg-slate-800'
+                                      : 'border-slate-200 text-slate-500 hover:bg-slate-100'
+                                }`}
+                              >
+                                {w}
+                              </button>
+                            ))}
+                          </div>
+                        </div>
+                      </div>
+                    );
+                  })()}
 
                   {allFlows.length > 0 && (
                     <div className={`border-t pt-2.5 ${dividerClass}`}>
@@ -3296,6 +3435,153 @@ function FloatingInspectorContent({
                 </div>
               )}
             </section>
+
+            {/* 卡片外观自定义（仅当前视图持久化，绝不脏改 model/*.yaml） */}
+            {activeView?.nodes[selectedEntity.id] !== undefined && (() => {
+              const nodeStyle = activeView.nodes[selectedEntity.id]?.style;
+              const curTone: NodeStyleTone = nodeStyle?.tone ?? 'default';
+              return (
+                <section
+                  data-testid="inspector-node-style-section"
+                  className={`space-y-2.5 rounded-xl border p-3.5 ${cardSurface}`}
+                >
+                  <div className="flex items-center justify-between">
+                    <span className={`text-[11px] font-semibold ${mutedText}`}>
+                      {tr('卡片外观（仅当前视图）', 'Card Appearance (View Only)')}
+                    </span>
+                    {nodeStyle !== undefined && (
+                      <button
+                        type="button"
+                        onClick={() => updateNodeStyle([selectedEntity.id], null)}
+                        className="text-[10.5px] text-sky-400 hover:underline"
+                      >
+                        {tr('重置', 'Reset')}
+                      </button>
+                    )}
+                  </div>
+
+                  <div>
+                    <div className={`mb-1.5 text-[10px] ${mutedText}`}>
+                      {tr('语义色调预设', 'Tone Preset')}
+                    </div>
+                    <div className="flex items-center gap-2">
+                      {(
+                        [
+                          { id: 'default', bg: isDark ? '#1E293B' : '#FFFFFF', ring: '#94A3B8', title: tr('默认', 'Default') },
+                          { id: 'emphasis', bg: '#CBD5E1', ring: '#475569', title: tr('核心强调灰', 'Emphasis') },
+                          { id: 'blue', bg: '#DBEAFE', ring: '#3B82F6', title: tr('数据蓝', 'Blue') },
+                          { id: 'emerald', bg: '#D1FAE5', ring: '#10B981', title: tr('翠绿', 'Emerald') },
+                          { id: 'amber', bg: '#FEF3C7', ring: '#F59E0B', title: tr('琥珀', 'Amber') },
+                          { id: 'violet', bg: '#EDE9FE', ring: '#8B5CF6', title: tr('紫罗兰', 'Violet') },
+                          { id: 'rose', bg: '#FFE4E6', ring: '#F43F5E', title: tr('玫瑰', 'Rose') },
+                        ] as ReadonlyArray<{ id: NodeStyleTone; bg: string; ring: string; title: string }>
+                      ).map((sw) => (
+                        <button
+                          key={sw.id}
+                          type="button"
+                          data-testid={`node-tone-${sw.id}`}
+                          title={sw.title}
+                          onClick={() =>
+                            updateNodeStyle([selectedEntity.id], {
+                              tone: sw.id,
+                              fillColor: '',
+                              strokeColor: '',
+                            })
+                          }
+                          className={`h-6 w-6 rounded-full border-2 transition hover:scale-110 ${
+                            curTone === sw.id && nodeStyle?.fillColor === undefined
+                              ? 'ring-2 ring-sky-400 ring-offset-1 ring-offset-transparent'
+                              : ''
+                          }`}
+                          style={{ backgroundColor: sw.bg, borderColor: sw.ring }}
+                        />
+                      ))}
+                    </div>
+                  </div>
+
+                  <div className="grid grid-cols-2 gap-2">
+                    <label className="block">
+                      <span className={`mb-1 block text-[10px] ${mutedText}`}>
+                        {tr('自定义填充色', 'Custom Fill')}
+                      </span>
+                      <div className="flex items-center gap-1.5">
+                        <input
+                          type="color"
+                          value={nodeStyle?.fillColor ?? (isDark ? '#111827' : '#FFFFFF')}
+                          onChange={(e) =>
+                            updateNodeStyle([selectedEntity.id], { fillColor: e.target.value })
+                          }
+                          className="h-7 w-8 cursor-pointer rounded border border-slate-500/30 bg-transparent p-0.5"
+                        />
+                        <span className="font-mono text-[10px] opacity-70">
+                          {nodeStyle?.fillColor ?? tr('自动', 'Auto')}
+                        </span>
+                      </div>
+                    </label>
+                    <label className="block">
+                      <span className={`mb-1 block text-[10px] ${mutedText}`}>
+                        {tr('自定义边框色', 'Custom Border')}
+                      </span>
+                      <div className="flex items-center gap-1.5">
+                        <input
+                          type="color"
+                          value={nodeStyle?.strokeColor ?? (isDark ? '#334155' : '#CBD5E1')}
+                          onChange={(e) =>
+                            updateNodeStyle([selectedEntity.id], { strokeColor: e.target.value })
+                          }
+                          className="h-7 w-8 cursor-pointer rounded border border-slate-500/30 bg-transparent p-0.5"
+                        />
+                        <span className="font-mono text-[10px] opacity-70">
+                          {nodeStyle?.strokeColor ?? tr('自动', 'Auto')}
+                        </span>
+                      </div>
+                    </label>
+                  </div>
+
+                  <div className="flex items-center justify-between gap-2">
+                    <span className={`text-[10px] ${mutedText}`}>
+                      {tr('卡片圆角', 'Corner Radius')}
+                    </span>
+                    <div className="flex items-center gap-1">
+                      {(
+                        [
+                          { val: undefined, label: tr('自动', 'Auto') },
+                          { val: 8, label: '8' },
+                          { val: 12, label: '12' },
+                          { val: 16, label: '16' },
+                          { val: 20, label: '20' },
+                        ] as ReadonlyArray<{ val: number | undefined; label: string }>
+                      ).map((opt) => {
+                        const active = nodeStyle?.cornerRadius === opt.val;
+                        return (
+                          <button
+                            key={opt.label}
+                            type="button"
+                            onClick={() =>
+                              updateNodeStyle(
+                                [selectedEntity.id],
+                                opt.val === undefined
+                                  ? { cornerRadius: undefined }
+                                  : { cornerRadius: opt.val },
+                              )
+                            }
+                            className={`rounded border px-1.5 py-0.5 font-mono text-[10px] transition ${
+                              active
+                                ? 'border-sky-500/60 bg-sky-500/15 text-sky-400'
+                                : isDark
+                                  ? 'border-slate-700 text-slate-400 hover:bg-slate-800'
+                                  : 'border-slate-200 text-slate-500 hover:bg-slate-100'
+                            }`}
+                          >
+                            {opt.label}
+                          </button>
+                        );
+                      })}
+                    </div>
+                  </div>
+                </section>
+              );
+            })()}
 
             {/* 逻辑设计规格卡片（仅数据表/缓存键/事件契约/L3 模块显示） */}
             {(() => {

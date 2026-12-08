@@ -18,6 +18,7 @@ import type {
   SegmentCrossing,
   SemanticModel,
   SequenceFoldedLifelineGroup,
+  ViewStylePreset,
   WorkspaceState,
 } from '../schema/types';
 import {
@@ -55,7 +56,7 @@ function r2(n: number): number {
 
 export type ExportTheme = 'dark' | 'light';
 export type ExportBackground = 'solid' | 'transparent';
-export type ExportStyleMode = 'engineering' | 'sketch';
+export type ExportStyleMode = ViewStylePreset;
 
 export interface ExportFreehandStroke {
   id: string;

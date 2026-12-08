@@ -47,12 +47,16 @@ import {
 import { getViewDisplayModeOptions } from '../../core/engine/utils/cardMetrics';
 import { resolveViewContextKind, type ViewContextKind } from '../../core/engine/viewRules';
 import type {
+  EdgeLabelStyle,
+  EdgeStrokeStyle,
   EntityKind,
   GroupTone,
   NodeLodOverride,
+  NodeStyleTone,
   RenderedEdge,
   ViewDisplayMode,
   ViewDocument,
+  ViewStylePreset,
 } from '../../core/schema/types';
 import {
   useWorkspaceStore,
@@ -344,6 +348,11 @@ export function CanvasContextMenus({
   const autoLayoutActiveView = useWorkspaceStore((s) => s.autoLayoutActiveView);
   const setActiveViewDisplayMode = useWorkspaceStore((s) => s.setActiveViewDisplayMode);
   const setNodeLodOverride = useWorkspaceStore((s) => s.setNodeLodOverride);
+  const styleMode = useWorkspaceStore((s) => s.styleMode);
+  const setStyleMode = useWorkspaceStore((s) => s.setStyleMode);
+  const updateViewStyle = useWorkspaceStore((s) => s.updateViewStyle);
+  const updateNodeStyle = useWorkspaceStore((s) => s.updateNodeStyle);
+  const updateEdgeStyle = useWorkspaceStore((s) => s.updateEdgeStyle);
   const resetAllManualRoutes = useWorkspaceStore((s) => s.resetAllManualRoutes);
   const undo = useWorkspaceStore((s) => s.undo);
   const redo = useWorkspaceStore((s) => s.redo);
@@ -373,6 +382,23 @@ export function CanvasContextMenus({
 
   const vw = typeof window !== 'undefined' ? window.innerWidth : 1280;
   const vh = typeof window !== 'undefined' ? window.innerHeight : 800;
+  const clampMenu = (
+    clientX: number,
+    clientY: number,
+    menuW: number,
+    estimatedH: number,
+    opts: { minLeft?: number; minTop?: number; bottomPad?: number } = {},
+  ): { left: number; top: number; maxHeight: number } => {
+    const minLeft = opts.minLeft ?? 8;
+    const minTop = opts.minTop ?? 48;
+    const bottomPad = opts.bottomPad ?? 36;
+    const availH = Math.max(160, vh - minTop - bottomPad);
+    const clampedH = Math.min(estimatedH, availH);
+    const left = Math.max(minLeft, Math.min(clientX, vw - menuW - 8));
+    const top = Math.max(minTop, Math.min(clientY, vh - clampedH - bottomPad));
+    const maxHeight = Math.max(140, vh - top - bottomPad);
+    return { left, top, maxHeight };
+  };
   const divider = isDark ? 'border-slate-800' : 'border-slate-200';
   const itemClass = isDark
     ? 'hover:bg-slate-800/90 text-slate-200'
@@ -388,14 +414,20 @@ export function CanvasContextMenus({
         const ctxKind = resolveViewContextKind(workspace.model, activeView);
         const spawnOptions = buildContextualSpawnOptions(ctxKind, locale);
         const menuW = 228;
-        const menuH = Math.min(vh - 48, 56 + spawnOptions.length * 32);
-        const left = Math.max(56, Math.min(quickSpawnMenu.clientX, vw - menuW - 12));
-        const top = Math.max(64, Math.min(quickSpawnMenu.clientY, vh - menuH - 40));
+        const estimatedH = 56 + spawnOptions.length * 34;
+        const { left, top, maxHeight } = clampMenu(
+          quickSpawnMenu.clientX,
+          quickSpawnMenu.clientY,
+          menuW,
+          estimatedH,
+          { minLeft: 56, minTop: 48, bottomPad: 36 },
+        );
         return (
           <div
             data-testid="quick-spawn-menu"
-            style={{ left: `${left}px`, top: `${top}px`, width: `${menuW}px` }}
-            className={`fixed z-50 max-h-[calc(100vh-48px)] overflow-y-auto rounded-xl border p-1.5 font-mono text-[11px] backdrop-blur-xl shadow-2xl ${
+            style={{ left: `${left}px`, top: `${top}px`, width: `${menuW}px`, maxHeight: `${maxHeight}px` }}
+            onWheel={(e) => e.stopPropagation()}
+            className={`fixed z-50 overflow-y-auto overscroll-contain rounded-xl border p-1.5 font-mono text-[11px] backdrop-blur-xl shadow-2xl ${
               isDark
                 ? 'border-sky-500/40 bg-[#111827]/95 text-slate-200'
                 : 'border-sky-500/40 bg-white/95 text-slate-800'
@@ -452,8 +484,13 @@ export function CanvasContextMenus({
       {groupContextMenu !== null && (() => {
         const grp = (activeView.visualGroups ?? []).find((g) => g.id === groupContextMenu.groupId);
         if (grp === undefined) return null;
-        const left = Math.max(56, Math.min(groupContextMenu.clientX, vw - 220));
-        const top = Math.max(64, Math.min(groupContextMenu.clientY, vh - 190));
+        const { left, top, maxHeight } = clampMenu(
+          groupContextMenu.clientX,
+          groupContextMenu.clientY,
+          212,
+          260,
+          { minLeft: 56, minTop: 48, bottomPad: 36 },
+        );
         const tones: Array<{ id: GroupTone; swatch: string; label: string }> = [
           { id: 'neutral', swatch: '#94A3B8', label: tr('中性灰', 'Neutral') },
           { id: 'blue', swatch: '#38BDF8', label: tr('天青', 'Sky Blue') },
@@ -465,8 +502,9 @@ export function CanvasContextMenus({
         return (
           <div
             data-testid="visual-group-context-menu"
-            style={{ left: `${left}px`, top: `${top}px`, width: '212px' }}
-            className={`fixed z-50 rounded-xl border p-1.5 font-mono text-[11px] backdrop-blur-xl shadow-2xl ${menuPanelClass}`}
+            style={{ left: `${left}px`, top: `${top}px`, width: '212px', maxHeight: `${maxHeight}px` }}
+            onWheel={(e) => e.stopPropagation()}
+            className={`fixed z-50 overflow-y-auto overscroll-contain rounded-xl border p-1.5 font-mono text-[11px] backdrop-blur-xl shadow-2xl ${menuPanelClass}`}
           >
             <div className="truncate px-2 py-1 text-[10px] opacity-60">
               {tr('分组', 'Group')} · {grp.title}
@@ -544,15 +582,21 @@ export function CanvasContextMenus({
           activeView.kind === 'er' ? 'er' : activeView.kind === 'flow' ? 'flow' : 'architecture';
         const currentDisplayMode: ViewDisplayMode = activeView.displayMode ?? 'standard';
         const menuW = 256;
-        const menuH = Math.min(vh - 40, 440 + createOptions.length * 32);
-        const left = Math.max(8, Math.min(canvasContextMenu.clientX, vw - menuW - 8));
-        const top = Math.max(8, Math.min(canvasContextMenu.clientY, vh - menuH - 36));
+        const estimatedH = 440 + createOptions.length * 32;
+        const { left, top, maxHeight } = clampMenu(
+          canvasContextMenu.clientX,
+          canvasContextMenu.clientY,
+          menuW,
+          estimatedH,
+          { minLeft: 8, minTop: 48, bottomPad: 36 },
+        );
 
         return (
           <div
             data-testid="canvas-context-menu"
-            style={{ left: `${left}px`, top: `${top}px`, width: `${menuW}px` }}
-            className={`fixed z-50 max-h-[calc(100vh-40px)] overflow-y-auto rounded-xl border p-1.5 font-mono text-[11px] backdrop-blur-xl shadow-2xl ${menuPanelClass}`}
+            style={{ left: `${left}px`, top: `${top}px`, width: `${menuW}px`, maxHeight: `${maxHeight}px` }}
+            onWheel={(e) => e.stopPropagation()}
+            className={`fixed z-50 overflow-y-auto overscroll-contain rounded-xl border p-1.5 font-mono text-[11px] backdrop-blur-xl shadow-2xl ${menuPanelClass}`}
           >
             <div className="flex items-center gap-1 px-2 py-1 text-[10px] uppercase tracking-wider opacity-50">
               <Plus className="h-3 w-3" />
@@ -679,6 +723,45 @@ export function CanvasContextMenus({
               >
                 {tr('上下分层 (TB)', 'Top-Bottom (TB)')}
               </button>
+            </div>
+
+            <div className="px-2 py-1">
+              <div className="mb-1 text-[9.5px] opacity-55">
+                {tr('画布视觉风格', 'Canvas Style')}
+              </div>
+              <div className="grid grid-cols-3 gap-1">
+                {(
+                  [
+                    { id: 'engineering', label: tr('工程', 'Eng') },
+                    { id: 'editorial', label: tr('蓝图', 'Editorial') },
+                    { id: 'sketch', label: tr('草图', 'Sketch') },
+                  ] as ReadonlyArray<{ id: ViewStylePreset; label: string }>
+                ).map((preset) => {
+                  const active = (activeView.style?.preset ?? styleMode) === preset.id;
+                  return (
+                    <button
+                      key={preset.id}
+                      type="button"
+                      onClick={() => {
+                        setStyleMode(preset.id);
+                        if (activeView.style?.preset !== undefined) {
+                          updateViewStyle({ preset: preset.id });
+                        }
+                        setCanvasContextMenu(null);
+                      }}
+                      className={`rounded-md border px-1.5 py-1 text-center text-[10px] transition ${
+                        active
+                          ? 'border-sky-500/60 bg-sky-500/15 text-sky-400'
+                          : isDark
+                            ? 'border-slate-700/80 text-slate-300 hover:bg-slate-800'
+                            : 'border-slate-200 text-slate-600 hover:bg-slate-100'
+                      }`}
+                    >
+                      {preset.label}
+                    </button>
+                  );
+                })}
+              </div>
             </div>
 
             <button
@@ -835,15 +918,22 @@ export function CanvasContextMenus({
             ? entity.parentId
             : null;
         const menuW = 240;
-        const menuH = domainList.length > 0 ? 410 : 340;
-        const left = Math.max(8, Math.min(entityContextMenu.clientX, vw - menuW - 8));
-        const top = Math.max(48, Math.min(entityContextMenu.clientY, vh - menuH - 8));
+        const estimatedH =
+          (canDrill ? 520 : 480) + (domainList.length > 0 ? 74 + Math.ceil(domainList.length / 3) * 28 : 0);
+        const { left, top, maxHeight } = clampMenu(
+          entityContextMenu.clientX,
+          entityContextMenu.clientY,
+          menuW,
+          estimatedH,
+          { minLeft: 8, minTop: 48, bottomPad: 36 },
+        );
 
         return (
           <div
             data-testid="entity-context-menu"
-            style={{ left: `${left}px`, top: `${top}px`, width: `${menuW}px` }}
-            className={`fixed z-50 max-h-[calc(100vh-64px)] overflow-y-auto rounded-xl border p-1.5 font-mono text-[11px] backdrop-blur-xl shadow-2xl ${menuPanelClass}`}
+            style={{ left: `${left}px`, top: `${top}px`, width: `${menuW}px`, maxHeight: `${maxHeight}px` }}
+            onWheel={(e) => e.stopPropagation()}
+            className={`fixed z-50 overflow-y-auto overscroll-contain rounded-xl border p-1.5 font-mono text-[11px] backdrop-blur-xl shadow-2xl ${menuPanelClass}`}
           >
             <div className={`mb-1 border-b px-2 py-1.5 ${divider}`}>
               <div className="truncate font-sans text-xs font-semibold">{entity.name}</div>
@@ -952,6 +1042,44 @@ export function CanvasContextMenus({
               )}
               <span>{isCollapsed ? tr('展开卡片详情', 'Expand Card') : tr('折叠卡片', 'Collapse Card')}</span>
             </button>
+
+            <div className="px-2 py-1">
+              <div className="mb-1 text-[9.5px] opacity-55">{tr('卡片配色（仅当前视图）', 'Card Tone (View Only)')}</div>
+              <div className="flex items-center justify-between gap-1">
+                {(
+                  [
+                    { id: 'default', bg: isDark ? '#1E293B' : '#FFFFFF', ring: '#94A3B8', title: tr('默认', 'Default') },
+                    { id: 'emphasis', bg: '#CBD5E1', ring: '#475569', title: tr('核心强调灰', 'Emphasis') },
+                    { id: 'blue', bg: '#DBEAFE', ring: '#3B82F6', title: tr('数据蓝', 'Blue') },
+                    { id: 'emerald', bg: '#D1FAE5', ring: '#10B981', title: tr('翠绿', 'Emerald') },
+                    { id: 'amber', bg: '#FEF3C7', ring: '#F59E0B', title: tr('琥珀', 'Amber') },
+                    { id: 'violet', bg: '#EDE9FE', ring: '#8B5CF6', title: tr('紫罗兰', 'Violet') },
+                    { id: 'rose', bg: '#FFE4E6', ring: '#F43F5E', title: tr('玫瑰', 'Rose') },
+                  ] as ReadonlyArray<{ id: NodeStyleTone; bg: string; ring: string; title: string }>
+                ).map((sw) => {
+                  const curTone: NodeStyleTone = activeView.nodes[entity.id]?.style?.tone ?? 'default';
+                  const active = curTone === sw.id;
+                  const targetIds = selectedEntityIds.includes(entity.id)
+                    ? selectedEntityIds
+                    : [entity.id];
+                  return (
+                    <button
+                      key={sw.id}
+                      type="button"
+                      title={sw.title}
+                      onClick={() => {
+                        updateNodeStyle(targetIds, sw.id === 'default' ? { tone: 'default', fillColor: '', strokeColor: '' } : { tone: sw.id, fillColor: '', strokeColor: '' });
+                        setEntityContextMenu(null);
+                      }}
+                      className={`h-5 w-5 rounded-full border-2 transition hover:scale-110 ${
+                        active ? 'ring-2 ring-sky-400 ring-offset-1 ring-offset-transparent' : ''
+                      }`}
+                      style={{ backgroundColor: sw.bg, borderColor: sw.ring }}
+                    />
+                  );
+                })}
+              </div>
+            </div>
 
             <div className="px-2 py-1">
               <div className="mb-1 text-[9.5px] opacity-55">{tr('单卡片显示粒度', 'Card Detail Override')}</div>
@@ -1125,9 +1253,13 @@ export function CanvasContextMenus({
       {edgeContextMenu !== null && (() => {
         const edgeObj = projectedEdges.find((e) => e.id === edgeContextMenu.edgeId);
         const menuW = 224;
-        const menuH = 250;
-        const left = Math.max(8, Math.min(edgeContextMenu.clientX, vw - menuW - 8));
-        const top = Math.max(48, Math.min(edgeContextMenu.clientY, vh - menuH - 8));
+        const { left, top, maxHeight } = clampMenu(
+          edgeContextMenu.clientX,
+          edgeContextMenu.clientY,
+          menuW,
+          280,
+          { minLeft: 8, minTop: 48, bottomPad: 36 },
+        );
 
         const singleDirectRelId =
           edgeObj !== undefined &&
@@ -1145,8 +1277,9 @@ export function CanvasContextMenus({
         return (
           <div
             data-testid="edge-context-menu"
-            style={{ left: `${left}px`, top: `${top}px`, width: `${menuW}px` }}
-            className={`fixed z-50 rounded-xl border p-1.5 font-mono text-[11px] backdrop-blur-xl shadow-2xl ${menuPanelClass}`}
+            style={{ left: `${left}px`, top: `${top}px`, width: `${menuW}px`, maxHeight: `${maxHeight}px` }}
+            onWheel={(e) => e.stopPropagation()}
+            className={`fixed z-50 overflow-y-auto overscroll-contain rounded-xl border p-1.5 font-mono text-[11px] backdrop-blur-xl shadow-2xl ${menuPanelClass}`}
           >
             {edgeObj !== undefined && (
               <div className={`mb-1 border-b px-2 py-1.5 ${divider}`}>
@@ -1185,6 +1318,76 @@ export function CanvasContextMenus({
                 <span>{tr('反转连线方向', 'Reverse Direction')}</span>
               </button>
             )}
+
+            <div className="px-2 py-1">
+              <div className="mb-1 text-[9.5px] opacity-55">{tr('标签风格（仅当前视图）', 'Label Style (View Only)')}</div>
+              <div className="grid grid-cols-3 gap-1">
+                {(
+                  [
+                    { id: 'inline', label: tr('无框', 'Inline') },
+                    { id: 'pill', label: tr('胶囊', 'Pill') },
+                    { id: 'hidden', label: tr('隐藏', 'Hide') },
+                  ] as ReadonlyArray<{ id: EdgeLabelStyle; label: string }>
+                ).map((item) => {
+                  const cur = activeView.edges?.[edgeContextMenu.edgeId]?.style?.labelStyle;
+                  const active = cur === item.id;
+                  return (
+                    <button
+                      key={item.id}
+                      type="button"
+                      onClick={() => {
+                        updateEdgeStyle(edgeContextMenu.edgeId, { labelStyle: item.id });
+                        setEdgeContextMenu(null);
+                      }}
+                      className={`rounded-md border px-1.5 py-0.5 text-center text-[10px] transition ${
+                        active
+                          ? 'border-sky-500/60 bg-sky-500/15 text-sky-400'
+                          : isDark
+                            ? 'border-slate-700/80 text-slate-300 hover:bg-slate-800'
+                            : 'border-slate-200 text-slate-600 hover:bg-slate-100'
+                      }`}
+                    >
+                      {item.label}
+                    </button>
+                  );
+                })}
+              </div>
+            </div>
+
+            <div className="px-2 py-1">
+              <div className="mb-1 text-[9.5px] opacity-55">{tr('线型样式', 'Line Style')}</div>
+              <div className="grid grid-cols-3 gap-1">
+                {(
+                  [
+                    { id: 'solid', label: tr('实线', 'Solid') },
+                    { id: 'dashed', label: tr('虚线', 'Dashed') },
+                    { id: 'dotted', label: tr('点线', 'Dotted') },
+                  ] as ReadonlyArray<{ id: EdgeStrokeStyle; label: string }>
+                ).map((item) => {
+                  const cur = activeView.edges?.[edgeContextMenu.edgeId]?.style?.strokeStyle;
+                  const active = cur === item.id;
+                  return (
+                    <button
+                      key={item.id}
+                      type="button"
+                      onClick={() => {
+                        updateEdgeStyle(edgeContextMenu.edgeId, { strokeStyle: item.id });
+                        setEdgeContextMenu(null);
+                      }}
+                      className={`rounded-md border px-1.5 py-0.5 text-center text-[10px] transition ${
+                        active
+                          ? 'border-sky-500/60 bg-sky-500/15 text-sky-400'
+                          : isDark
+                            ? 'border-slate-700/80 text-slate-300 hover:bg-slate-800'
+                            : 'border-slate-200 text-slate-600 hover:bg-slate-100'
+                      }`}
+                    >
+                      {item.label}
+                    </button>
+                  );
+                })}
+              </div>
+            </div>
 
             <button
               type="button"

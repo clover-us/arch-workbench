@@ -289,6 +289,41 @@ export type NodeLodOverride = 'auto' | 'compact' | 'detail';
 export type ViewDisplayMode = 'compact' | 'standard' | 'detail' | 'auto';
 export type GroupTone = 'neutral' | 'blue' | 'emerald' | 'amber' | 'rose' | 'violet';
 export type AnchorSide = 'auto' | 'top' | 'right' | 'bottom' | 'left';
+export type ViewStylePreset = 'engineering' | 'editorial' | 'sketch';
+export type EdgeLabelStyle = 'inline' | 'pill' | 'hidden';
+export type EdgeStrokeStyle = 'solid' | 'dashed' | 'dotted';
+export type NodeStyleTone =
+  | 'default'
+  | 'emphasis'
+  | 'blue'
+  | 'emerald'
+  | 'amber'
+  | 'violet'
+  | 'rose';
+
+/** 节点纯视觉样式覆写（仅持久化于 views/*.view.yaml，绝不污染 model/*.yaml） */
+export interface NodeVisualStyle {
+  tone?: NodeStyleTone;
+  fillColor?: string;
+  strokeColor?: string;
+  cornerRadius?: number;
+}
+
+/** 连线纯视觉样式覆写（仅持久化于 views/*.view.yaml，绝不污染 model/*.yaml） */
+export interface EdgeVisualStyle {
+  color?: string;
+  strokeStyle?: EdgeStrokeStyle;
+  strokeWidth?: number;
+  labelStyle?: EdgeLabelStyle;
+}
+
+/** 视图级纯视觉样式配置（仅持久化于 views/*.view.yaml） */
+export interface ViewVisualStyle {
+  preset?: ViewStylePreset;
+  edgeLabelStyle?: EdgeLabelStyle;
+  cornerRadius?: number;
+  showColumnBands?: boolean;
+}
 
 export interface Point {
   x: number;
@@ -310,6 +345,7 @@ export interface NodeProjection {
   pinned?: boolean;
   collapsed?: boolean;
   lodOverride?: NodeLodOverride;
+  style?: NodeVisualStyle;
 }
 
 export interface EdgeProjection {
@@ -318,6 +354,7 @@ export interface EdgeProjection {
   targetAnchor?: AnchorSide;
   labelRatio?: number;
   hidden?: boolean;
+  style?: EdgeVisualStyle;
 }
 
 export interface VisualGroup {
@@ -356,6 +393,8 @@ export interface ViewDocument {
   kind: ViewKind;
   /** 视图级显示模式（compact | standard | detail | auto；缺省为 standard） */
   displayMode?: ViewDisplayMode;
+  /** 视图级纯视觉样式配置（预设风格、边标签样式、拐角圆角与交替泳道列背景） */
+  style?: ViewVisualStyle;
   /** v0.12 数据模型视图子类型（仅当 kind === 'er' 时生效：关系表 ER / 缓存键空间 / 事件契约 / 跨存储数据流） */
   dataModelKind?: DataModelKind;
   rootEntityId?: string;

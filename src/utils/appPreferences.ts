@@ -1,4 +1,4 @@
-import type { CrossingStyle } from '../core/schema/types';
+import type { CrossingStyle, ViewStylePreset } from '../core/schema/types';
 import { parseBooleanFlag } from './ime';
 
 export type ThemePreference = 'system' | 'dark' | 'light';
@@ -13,7 +13,7 @@ export type AiReloadNotifyMode = 'toast' | 'statusbar' | 'silent';
 export interface AppPreferences {
   locale: AppLocale;
   themePreference: ThemePreference;
-  styleMode: 'engineering' | 'sketch';
+  styleMode: ViewStylePreset;
   crossingStyle: CrossingStyle;
   showGrid: boolean;
   zoomSensitivity: ZoomSensitivity;
@@ -131,7 +131,12 @@ export function loadAppPreferences(): AppPreferences {
     return {
       locale: parsed['locale'] === 'en' ? 'en' : 'zh',
       themePreference,
-      styleMode: parsed['styleMode'] === 'sketch' ? 'sketch' : 'engineering',
+      styleMode:
+        parsed['styleMode'] === 'sketch'
+          ? 'sketch'
+          : parsed['styleMode'] === 'editorial'
+            ? 'editorial'
+            : 'engineering',
       crossingStyle: parsed['crossingStyle'] === 'gap' ? 'gap' : 'arc',
       showGrid: parseBooleanFlag(parsed['showGrid'], true),
       zoomSensitivity,

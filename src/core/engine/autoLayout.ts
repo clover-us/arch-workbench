@@ -537,20 +537,24 @@ function assignArchitecturalLayers(
     return layerOf;
   }
 
-  // 1. 入口层（external / gateway）固定在 Tier 0；
-  // 若某 gateway 仅被本域内部服务调用且无向下游服务的出边（如 PAAS 内部被 platform-admin 依赖的 Ingress），
-  // 则视作下游出口终端，交由下游层就近排布，不再强行拉回最左侧入口列。
+  // 1. 入口层（gateway / 上游入度为 0 或有出边的 external）固定在 Tier 0；
+  // 下游第三方终端（external 且 inDeg > 0 && outDeg === 0，如 阿里云 OpenAPI / 自建 Redis / 通知通道）
+  // 绝不拉回最左侧入口列，而是留在下游按调用方推至右侧。
   const entryIds: string[] = [];
   const entrySet = new Set<string>();
   for (const id of targetIds) {
     const kind = model.entities[id]?.kind;
     if (kind === 'external' || kind === 'gateway') {
+      const inCount = allIn.get(id)?.size ?? 0;
+      const outCount = primaryOut.get(id)?.size ?? 0;
+      if (kind === 'external' && inCount > 0 && outCount === 0) {
+        continue;
+      }
       const hasInFromService = Array.from(allIn.get(id) ?? []).some((srcId) => {
         const sk = model.entities[srcId]?.kind;
         return sk === 'service' || sk === 'component';
       });
-      const hasOutToTarget = (primaryOut.get(id)?.size ?? 0) > 0;
-      if (kind === 'gateway' && hasInFromService && !hasOutToTarget) {
+      if (kind === 'gateway' && hasInFromService && outCount === 0) {
         continue;
       }
       layerOf.set(id, 0);
@@ -559,7 +563,27 @@ function assignArchitecturalLayers(
     }
   }
 
-  // 2. 业务服务 / 组件从入口做 BFS 最短跳数分层（不含 database / cache / queue）
+  // 若存在上游前端/客户端服务（inDeg === 0 且唯一出边指向同分组的 Tier 0 gateway），归入入口列 Tier 0；
+  // 若前端位于分组外而网关位于业务域框内，则绝不强行合并同列，保持前端贴左对齐业务域框。
+  for (const id of targetIds) {
+    if (layerOf.has(id)) continue;
+    const inCount = allIn.get(id)?.size ?? 0;
+    const outs = Array.from(primaryOut.get(id) ?? []);
+    if (
+      inCount === 0 &&
+      outs.length === 1 &&
+      outs[0] !== undefined &&
+      entrySet.has(outs[0]) &&
+      model.entities[outs[0]]?.kind === 'gateway' &&
+      (graph.groupIdOf.get(id) ?? '') === (graph.groupIdOf.get(outs[0]) ?? '')
+    ) {
+      layerOf.set(id, 0);
+      entryIds.push(id);
+      entrySet.add(id);
+    }
+  }
+
+  // 2. 业务服务 / 组件 / 平台域（domain）从入口做 BFS 最短跳数分层（不含 database / cache / queue / 下游 external）
   const distFromEntry = new Map<string, number>();
   const bfs: string[] = [];
   if (entryIds.length > 0) {
@@ -571,7 +595,10 @@ function assignArchitecturalLayers(
     const svcSeeds = targetIds
       .filter((id) => {
         const k = model.entities[id]?.kind;
-        return (k === 'service' || k === 'component') && (primaryIn.get(id)?.size ?? 0) === 0;
+        return (
+          (k === 'service' || k === 'component' || k === 'domain') &&
+          (primaryIn.get(id)?.size ?? 0) === 0
+        );
       })
       .sort(compareAscii);
     for (const id of svcSeeds) {
@@ -588,7 +615,7 @@ function assignArchitecturalLayers(
     const du = distFromEntry.get(u) ?? 0;
     for (const v of Array.from(primaryOut.get(u) ?? []).sort(compareAscii)) {
       const vk = model.entities[v]?.kind;
-      if (vk === 'database' || vk === 'cache' || vk === 'queue') continue;
+      if (vk === 'database' || vk === 'cache' || vk === 'queue' || vk === 'external') continue;
       if (!distFromEntry.has(v)) {
         distFromEntry.set(v, du + 1);
         bfs.push(v);
@@ -596,15 +623,16 @@ function assignArchitecturalLayers(
     }
   }
 
+  const maxTierCap = graph.groupIdOf.size > 0 ? 3 : 4;
   const serviceIds: string[] = [];
   for (const id of targetIds) {
     if (layerOf.has(id)) continue;
     const kind = model.entities[id]?.kind ?? 'service';
-    if (kind === 'service' || kind === 'component') {
+    if (kind === 'service' || kind === 'component' || kind === 'domain') {
       serviceIds.push(id);
       const d = distFromEntry.get(id);
       if (d !== undefined) {
-        layerOf.set(id, Math.max(1, Math.min(3, d)));
+        layerOf.set(id, Math.max(1, Math.min(maxTierCap, d)));
       } else {
         const hasUpstream = (primaryIn.get(id)?.size ?? 0) > 0;
         layerOf.set(id, hasUpstream ? 2 : 1);
@@ -612,8 +640,7 @@ function assignArchitecturalLayers(
     }
   }
 
-  // 仅对“非入口网关直连”的纯下游内部服务推进层级，保持「网关 -> 直连微服务层 -> 存储/下游层」清爽 3 列结构，
-  // 杜绝把网关扇出的 4 个微服务拆成 5 层绕线长链。
+  // 仅对“非入口网关直连”的纯下游内部服务/域推进层级
   const directlyCalledByEntry = new Set<string>();
   for (const eid of entryIds) {
     for (const v of primaryOut.get(eid) ?? []) {
@@ -625,11 +652,11 @@ function assignArchitecturalLayers(
       const lu = layerOf.get(u) ?? 1;
       for (const v of primaryOut.get(u) ?? []) {
         const vk = model.entities[v]?.kind;
-        if (vk !== 'service' && vk !== 'component') continue;
+        if (vk !== 'service' && vk !== 'component' && vk !== 'domain') continue;
         if (primaryOut.get(v)?.has(u)) continue;
         if (directlyCalledByEntry.has(v)) continue;
         const lv = layerOf.get(v) ?? 1;
-        if (lv === lu && lu < 3) {
+        if (lv === lu && lu < maxTierCap) {
           layerOf.set(v, lu + 1);
         }
       }
@@ -641,9 +668,10 @@ function assignArchitecturalLayers(
     maxServiceTier = Math.max(maxServiceTier, layerOf.get(id) ?? 1);
   }
 
-  // 3. 基础设施骨干层（database / cache / queue）：独立成列置于业务服务下游，避免与服务混杂挤墙
+  // 3. 基础设施骨干层（database / cache / queue / 下游 external 终端）：
   const infraIds = targetIds.filter((id) => !layerOf.has(id));
   const useDedicatedInfraColumn = serviceIds.length >= 2 && maxServiceTier <= 2;
+  let maxExternalSinkTier = 0;
   for (const id of infraIds) {
     const callers = Array.from(allIn.get(id) ?? []).filter((c) => layerOf.has(c));
     const consumers = Array.from(allOut.get(id) ?? []).filter((c) => layerOf.has(c));
@@ -651,18 +679,47 @@ function assignArchitecturalLayers(
     for (const c of callers) {
       maxCaller = Math.max(maxCaller, layerOf.get(c) ?? 1);
     }
+    let assigned: number;
     if (useDedicatedInfraColumn) {
-      layerOf.set(id, Math.max(maxServiceTier + 1, maxCaller + 1));
+      assigned = Math.max(maxServiceTier + 1, maxCaller + 1);
     } else if (callers.length > 0) {
-      layerOf.set(id, maxCaller + 1);
+      assigned = maxCaller + 1;
     } else if (consumers.length > 0) {
       let minCons = maxServiceTier;
       for (const c of consumers) {
         minCons = Math.min(minCons, layerOf.get(c) ?? maxServiceTier);
       }
-      layerOf.set(id, Math.max(0, minCons - 1));
+      assigned = Math.max(0, minCons - 1);
     } else {
-      layerOf.set(id, maxServiceTier + 1);
+      assigned = maxServiceTier + 1;
+    }
+    layerOf.set(id, assigned);
+    if (model.entities[id]?.kind === 'external' && callers.length > 0 && consumers.length === 0) {
+      maxExternalSinkTier = Math.max(maxExternalSinkTier, assigned);
+    }
+  }
+  // 若存在右侧统一的外部目标列（>= 2 个下游 external 终端），将扇出枢纽直连的外部目标（如 Prometheus -> 自建 MinIO）
+  // 对齐到同一右侧外部目标列，保持右侧外部系统整齐成列。
+  if (maxExternalSinkTier >= 3) {
+    const rightmostExtSinks = infraIds.filter(
+      (id) => model.entities[id]?.kind === 'external' && layerOf.get(id) === maxExternalSinkTier,
+    );
+    if (rightmostExtSinks.length >= 2) {
+      for (const id of infraIds) {
+        if (model.entities[id]?.kind !== 'external') continue;
+        if ((allOut.get(id)?.size ?? 0) > 0) continue;
+        const callers = Array.from(allIn.get(id) ?? []);
+        if (callers.length !== 1) continue;
+        const callerId = callers[0];
+        if (callerId === undefined) continue;
+        const callerLayer = layerOf.get(callerId) ?? 0;
+        const callerForwardOut = Array.from(allOut.get(callerId) ?? []).filter(
+          (t) => (layerOf.get(t) ?? 0) > callerLayer,
+        );
+        if (callerLayer >= 2 && callerForwardOut.length >= 3) {
+          layerOf.set(id, maxExternalSinkTier);
+        }
+      }
     }
   }
 
@@ -1478,8 +1535,31 @@ function runConcreteAutoLayout(
   const validIds = Object.keys(nextNodes)
     .filter((id) => model.entities[id] !== undefined)
     .sort(compareAscii);
-  const domainIds = validIds.filter((id) => model.entities[id]?.kind === 'domain');
-  const contentIds = validIds.filter((id) => model.entities[id]?.kind !== 'domain');
+  const validSet = new Set(validIds);
+  const directConnectedDomainIds = new Set<string>();
+  for (const rel of Object.values(model.relations)) {
+    const s = rel.source.entityId;
+    const t = rel.target.entityId;
+    if (!validSet.has(s) || !validSet.has(t) || s === t) continue;
+    if (model.entities[s]?.kind === 'domain') directConnectedDomainIds.add(s);
+    if (model.entities[t]?.kind === 'domain') directConnectedDomainIds.add(t);
+  }
+  const hasVisibleChildDomainIds = new Set<string>();
+  for (const id of validIds) {
+    const p = model.entities[id]?.parentId;
+    if (p !== undefined && validSet.has(p) && model.entities[p]?.kind === 'domain') {
+      hasVisibleChildDomainIds.add(p);
+    }
+  }
+  // 仅将未直接连线（或作为容器包裹可见子节点）的 domain 节点放入容器/托盘区；
+  // 凡直接参与连线的 domain 卡片（如 Prometheus / Alertmanager / Exporter）必须作为一等公民参与主干分层！
+  const domainIds = validIds.filter(
+    (id) =>
+      model.entities[id]?.kind === 'domain' &&
+      (!directConnectedDomainIds.has(id) || hasVisibleChildDomainIds.has(id)),
+  );
+  const domainContainerSet = new Set(domainIds);
+  const contentIds = validIds.filter((id) => !domainContainerSet.has(id));
 
   if (contentIds.length === 0 && domainIds.length === 0) {
     return {
@@ -1565,6 +1645,119 @@ function runConcreteAutoLayout(
             ? assignTopoLayers(model, view, graph)
             : assignCompactBfsLayers(model, view, graph);
 
+  // 1c. 纵列卫星折叠（Vertical Satellite Stacking）：
+  // 在 LR 架构分层图中，将「单宿主专属存储（DB/Cache）、单宿主回流子系统（如 Alertmanager）、
+  // 中游核心服务专属通知出口（external）以及唯一上游前端->网关」折叠至宿主同列上下方，
+  // 呈现类似 Stripe / Apple 架构图的清晰纵列结构，大幅减少跨列长绕线。
+  interface VerticalSatelliteMeta {
+    hostId: string;
+    position: 'above' | 'below';
+    priority: number;
+  }
+  const verticalSatellites = new Map<string, VerticalSatelliteMeta>();
+  if (
+    strategy === 'layered' &&
+    direction === 'LR' &&
+    view.kind === 'architecture' &&
+    graph.groupIdOf.size === 0 &&
+    mainLayerIds.length >= 6
+  ) {
+    const distinctLayers = new Set<number>();
+    let maxInitialLayer = 0;
+    for (const id of mainLayerIds) {
+      const l = layerOf.get(id) ?? 0;
+      distinctLayers.add(l);
+      if (l > maxInitialLayer) maxInitialLayer = l;
+    }
+
+    if (distinctLayers.size >= 3) {
+      const belowCountByHost = new Map<string, number>();
+
+      // Case A: 唯一上游入口前端 -> 网关（如 tenant-web ↓ saas-gateway），同列置于网关正上方
+      for (const id of mainLayerIds) {
+        if ((graph.allIn.get(id)?.size ?? 0) !== 0) continue;
+        const outs = Array.from(graph.allOut.get(id) ?? []);
+        if (outs.length !== 1) continue;
+        const gwId = outs[0];
+        if (gwId === undefined || model.entities[gwId]?.kind !== 'gateway') continue;
+        const gwIns = Array.from(graph.allIn.get(gwId) ?? []);
+        if (gwIns.length === 1 && gwIns[0] === id && (graph.allOut.get(gwId)?.size ?? 0) > 0) {
+          const gwLayer = layerOf.get(gwId) ?? 0;
+          layerOf.set(id, gwLayer);
+          verticalSatellites.set(id, { hostId: gwId, position: 'above', priority: 0 });
+        }
+      }
+
+      // Case B: 中游节点的专属垂直卫星（DB/Cache、回流子系统、中游通知 external）
+      const candidates = [...mainLayerIds].sort((a, b) => {
+        const ka = model.entities[a]?.kind ?? 'service';
+        const kb = model.entities[b]?.kind ?? 'service';
+        const prio = (k: string): number =>
+          k === 'database' || k === 'cache' ? 1 : k === 'domain' || k === 'service' ? 2 : 3;
+        return prio(ka) - prio(kb) || compareAscii(a, b);
+      });
+
+      for (const id of candidates) {
+        if (verticalSatellites.has(id)) continue;
+        const ent = model.entities[id];
+        if (ent === undefined) continue;
+        const callers = Array.from(graph.allIn.get(id) ?? []).filter((c) => c !== id);
+        if (callers.length !== 1) continue;
+        const hostId = callers[0];
+        if (hostId === undefined || verticalSatellites.has(hostId)) continue;
+        const hostLayer = layerOf.get(hostId);
+        if (hostLayer === undefined) continue;
+        if ((belowCountByHost.get(hostId) ?? 0) >= 2) continue;
+
+        // 统计宿主除本节点之外的前向出边（确保宿主本身有继续向右推进的下游主干）
+        const hostForwardTargets = Array.from(graph.allOut.get(hostId) ?? []).filter((t) => {
+          if (t === id) return false;
+          const tl = layerOf.get(t);
+          return tl !== undefined && tl > hostLayer;
+        });
+        if (hostForwardTargets.length === 0) continue;
+
+        const outs = Array.from(graph.allOut.get(id) ?? []).filter((o) => o !== id);
+        const nonReciprocalOuts = outs.filter((o) => o !== hostId);
+
+        // B1: 专属 database / cache（无外部下游出边，或仅双向连回宿主）
+        if ((ent.kind === 'database' || ent.kind === 'cache') && nonReciprocalOuts.length === 0) {
+          layerOf.set(id, hostLayer);
+          verticalSatellites.set(id, { hostId, position: 'below', priority: 1 });
+          belowCountByHost.set(hostId, (belowCountByHost.get(hostId) ?? 0) + 1);
+          continue;
+        }
+
+        // B2: 回流型辅助子系统（如 Alertmanager：唯一上游为 host，且自身全部出边仅回指 hostLayer 或更早列）
+        if (
+          nonReciprocalOuts.length > 0 &&
+          nonReciprocalOuts.every((o) => {
+            const ol = layerOf.get(o);
+            return ol !== undefined && ol <= hostLayer;
+          })
+        ) {
+          layerOf.set(id, hostLayer);
+          verticalSatellites.set(id, { hostId, position: 'below', priority: 2 });
+          belowCountByHost.set(hostId, (belowCountByHost.get(hostId) ?? 0) + 1);
+          continue;
+        }
+
+        // B3: 中游核心枢纽的专属通知/外呼终端（external 无出边，宿主为上游核心服务而非大扇出采集枢纽，
+        //     且宿主右侧至少还有 2 列更深下游，区分「monitor-service -> 通知通道」与「Prometheus -> 自建 MinIO」）
+        if (
+          ent.kind === 'external' &&
+          outs.length === 0 &&
+          maxInitialLayer - hostLayer >= 2 &&
+          hostForwardTargets.length <= 3
+        ) {
+          layerOf.set(id, hostLayer);
+          verticalSatellites.set(id, { hostId, position: 'below', priority: 3 });
+          belowCountByHost.set(hostId, (belowCountByHost.get(hostId) ?? 0) + 1);
+        }
+      }
+    }
+  }
+
   let layers = buildCompactLayers(mainLayerIds, layerOf);
 
   // 2. 层内排序（交叉最小化 + 同层邻接 + 分组连续）
@@ -1637,6 +1830,77 @@ function runConcreteAutoLayout(
     });
     layers = bkRes.orderedLayers;
     bkSecPosOf = bkRes.secPosOf;
+
+    // 纵列卫星有序紧贴宿主：确保 above 卫星紧贴宿主上方，below 卫星按优先级紧贴宿主下方，避免同列倒置
+    if (verticalSatellites.size > 0) {
+      const aboveByHost = new Map<string, string[]>();
+      const belowByHost = new Map<string, string[]>();
+      for (const [satId, meta] of verticalSatellites.entries()) {
+        const targetMap = meta.position === 'above' ? aboveByHost : belowByHost;
+        const list = targetMap.get(meta.hostId) ?? [];
+        list.push(satId);
+        targetMap.set(meta.hostId, list);
+      }
+      for (const list of aboveByHost.values()) {
+        list.sort((a, b) => (verticalSatellites.get(a)?.priority ?? 0) - (verticalSatellites.get(b)?.priority ?? 0) || compareAscii(a, b));
+      }
+      for (const list of belowByHost.values()) {
+        list.sort((a, b) => (verticalSatellites.get(a)?.priority ?? 0) - (verticalSatellites.get(b)?.priority ?? 0) || compareAscii(a, b));
+      }
+
+      for (let l = 0; l < layers.length; l += 1) {
+        const layer = layers[l];
+        if (layer === undefined || layer.length <= 1) continue;
+        const hasSat = layer.some((id) => verticalSatellites.has(id));
+        if (!hasSat) continue;
+        const layerSet = new Set(layer);
+        const reordered: string[] = [];
+        for (const id of layer) {
+          if (verticalSatellites.has(id)) continue;
+          for (const ab of aboveByHost.get(id) ?? []) {
+            if (layerSet.has(ab)) reordered.push(ab);
+          }
+          reordered.push(id);
+          for (const bl of belowByHost.get(id) ?? []) {
+            if (layerSet.has(bl)) reordered.push(bl);
+          }
+        }
+        for (const id of layer) {
+          if (!reordered.includes(id)) reordered.push(id);
+        }
+        layers[l] = reordered;
+
+        // 围绕该列主宿主原 Y 位置重新紧致排布同列卡片，保证零重叠且垂直箭距舒朗
+        const firstHost = reordered.find((id) => !verticalSatellites.has(id));
+        const anchorY =
+          firstHost !== undefined ? (bkSecPosOf.get(firstHost) ?? 0) : (bkSecPosOf.get(reordered[0] ?? '') ?? 0);
+        const hostIdx = firstHost !== undefined ? reordered.indexOf(firstHost) : 0;
+        const satGap = Math.max(effectiveNodeGap, 68);
+        bkSecPosOf.set(reordered[hostIdx] ?? '', anchorY);
+        // 向上排布 above 卫星
+        for (let i = hostIdx - 1; i >= 0; i -= 1) {
+          const id = reordered[i];
+          const nextId = reordered[i + 1];
+          if (id === undefined || nextId === undefined) continue;
+          const nextY = bkSecPosOf.get(nextId) ?? 0;
+          bkSecPosOf.set(id, nextY - satGap - secondarySize(id));
+        }
+        // 向下排布 below 卫星与其余节点
+        for (let i = hostIdx + 1; i < reordered.length; i += 1) {
+          const id = reordered[i];
+          const prevId = reordered[i - 1];
+          if (id === undefined || prevId === undefined) continue;
+          const prevY = bkSecPosOf.get(prevId) ?? 0;
+          const gap =
+            verticalSatellites.get(id)?.hostId === prevId ||
+            (verticalSatellites.get(id)?.hostId !== undefined &&
+              verticalSatellites.get(id)?.hostId === verticalSatellites.get(prevId)?.hostId)
+              ? satGap
+              : gapBetweenInLayer(prevId, id);
+          bkSecPosOf.set(id, prevY + secondarySize(prevId) + gap);
+        }
+      }
+    }
   }
 
   // 记录最终层号（用于跨层边密度统计与动态走廊宽度计算）
@@ -1844,29 +2108,78 @@ function runConcreteAutoLayout(
     }
   }
 
-  // 1-to-1 主干直线中轴吸附（如 API Gateway -> Order Service）：仅在单卡片层时精确对齐连接伙伴的中轴，杜绝 10px 阶梯折线
+  // 1-to-1 主干直线中轴吸附：
+  // 1) 单卡片层精确对齐连接伙伴的中轴；
+  // 2) 多卡片下游列（如 4 个 exporter -> 4 个目标平台 + 尾部 MinIO）对每个 1-to-1 水平配对精确锁定相同 Y 中心，
+  //    产出 0 拐点纯直水平连线，同时保证列内零重叠。
   for (let l = 0; l < layers.length; l += 1) {
     const layer = layers[l] ?? [];
-    if (layer.length !== 1) continue;
-    const onlyId = layer[0];
-    if (onlyId === undefined) continue;
-    const adjNbrs: string[] = [];
-    for (const n of graph.allOut.get(onlyId) ?? []) {
-      const nl = finalLayerOf.get(n);
-      if (nl !== undefined && Math.abs(nl - l) === 1) adjNbrs.push(n);
+    if (layer.length === 1) {
+      const onlyId = layer[0];
+      if (onlyId === undefined) continue;
+      const adjNbrs: string[] = [];
+      for (const n of graph.allOut.get(onlyId) ?? []) {
+        const nl = finalLayerOf.get(n);
+        if (nl !== undefined && Math.abs(nl - l) === 1) adjNbrs.push(n);
+      }
+      for (const n of graph.allIn.get(onlyId) ?? []) {
+        const nl = finalLayerOf.get(n);
+        if (nl !== undefined && Math.abs(nl - l) === 1) adjNbrs.push(n);
+      }
+      const uniqueAdj = Array.from(new Set(adjNbrs));
+      if (uniqueAdj.length === 1) {
+        const partnerId = uniqueAdj[0];
+        const partnerCenter = partnerId !== undefined ? secCenterOf.get(partnerId) : undefined;
+        if (partnerCenter !== undefined) {
+          const s = secondarySize(onlyId);
+          secPosOf.set(onlyId, partnerCenter - s / 2);
+          secCenterOf.set(onlyId, partnerCenter);
+        }
+      }
+      continue;
     }
-    for (const n of graph.allIn.get(onlyId) ?? []) {
-      const nl = finalLayerOf.get(n);
-      if (nl !== undefined && Math.abs(nl - l) === 1) adjNbrs.push(n);
-    }
-    const uniqueAdj = Array.from(new Set(adjNbrs));
-    if (uniqueAdj.length === 1) {
-      const partnerId = uniqueAdj[0];
-      const partnerCenter = partnerId !== undefined ? secCenterOf.get(partnerId) : undefined;
-      if (partnerCenter !== undefined) {
-        const s = secondarySize(onlyId);
-        secPosOf.set(onlyId, partnerCenter - s / 2);
-        secCenterOf.set(onlyId, partnerCenter);
+
+    if (l >= 1 && strategy === 'layered' && isLR) {
+      let anySnapped = false;
+      const desiredStarts = new Map<string, number>();
+      for (const id of layer) {
+        if (verticalSatellites.has(id)) continue;
+        const prevLayerNbrs = Array.from(graph.allIn.get(id) ?? []).filter(
+          (src) => finalLayerOf.get(src) === l - 1,
+        );
+        if (prevLayerNbrs.length === 1) {
+          const srcId = prevLayerNbrs[0];
+          if (srcId === undefined) continue;
+          const srcTargetsInThisLayer = Array.from(graph.allOut.get(srcId) ?? []).filter(
+            (dst) => finalLayerOf.get(dst) === l,
+          );
+          if (srcTargetsInThisLayer.length === 1) {
+            const partnerCenter = secCenterOf.get(srcId);
+            if (partnerCenter !== undefined) {
+              desiredStarts.set(id, partnerCenter - secondarySize(id) / 2);
+              anySnapped = true;
+            }
+          }
+        }
+      }
+
+      if (anySnapped) {
+        let cursor = Number.NEGATIVE_INFINITY;
+        for (let i = 0; i < layer.length; i += 1) {
+          const id = layer[i];
+          if (id === undefined) continue;
+          const s = secondarySize(id);
+          const basePos = desiredStarts.get(id) ?? (secPosOf.get(id) ?? 0);
+          let nextPos = basePos;
+          if (i > 0) {
+            const prevId = layer[i - 1];
+            const gap = prevId !== undefined ? gapBetweenInLayer(prevId, id) : effectiveNodeGap;
+            nextPos = Math.max(nextPos, cursor + gap);
+          }
+          secPosOf.set(id, nextPos);
+          secCenterOf.set(id, nextPos + s / 2);
+          cursor = nextPos + s;
+        }
       }
     }
   }

@@ -26,6 +26,7 @@ export type PreferencesActions = Pick<
   | 'setThemePreference'
   | 'syncSystemTheme'
   | 'toggleStyleMode'
+  | 'setStyleMode'
   | 'toggleZenMode'
   | 'setZenMode'
   | 'setGridSize'
@@ -99,8 +100,20 @@ export function createPreferencesActions(
     },
 
     toggleStyleMode: () => {
+      const current = get().styleMode;
       const next: StyleMode =
-        get().styleMode === 'engineering' ? 'sketch' : 'engineering';
+        current === 'engineering'
+          ? 'editorial'
+          : current === 'editorial'
+            ? 'sketch'
+            : 'engineering';
+      const nextPrefs: AppPreferences = { ...get().appPreferences, styleMode: next };
+      saveAppPreferences(nextPrefs);
+      set({ styleMode: next, appPreferences: nextPrefs });
+    },
+
+    setStyleMode: (next) => {
+      if (get().styleMode === next) return;
       const nextPrefs: AppPreferences = { ...get().appPreferences, styleMode: next };
       saveAppPreferences(nextPrefs);
       set({ styleMode: next, appPreferences: nextPrefs });

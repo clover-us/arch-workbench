@@ -354,8 +354,8 @@ function buildSparseGrid(
     if (p.y > maxY) maxY = p.y;
   }
 
-  // 外围安全逃生通道边界
-  const outerMargin = Math.max(clearance, 24);
+  // 外围安全逃生通道边界（留足顶部/底部跨列长边走廊）
+  const outerMargin = Math.max(clearance + 8, 28);
   if (Number.isFinite(minX) && Number.isFinite(maxX)) {
     xCoords.push(minX - outerMargin, maxX + outerMargin);
   }
@@ -1366,8 +1366,16 @@ export function routeViewEdges(
 
     const count = dynamicRequests.length;
     const usableSpan = Math.max(0, sideSpan - 24);
+    const isReciprocalPair =
+      count === 2 &&
+      dynamicRequests[0] !== undefined &&
+      dynamicRequests[1] !== undefined &&
+      dynamicRequests[0].isSource !== dynamicRequests[1].isSource;
+    const preferredSpacing = isReciprocalPair
+      ? Math.max(opts.portSpacing, 24)
+      : opts.portSpacing;
     const step =
-      count > 1 ? Math.min(opts.portSpacing, usableSpan / (count - 1)) : 0;
+      count > 1 ? Math.min(preferredSpacing, usableSpan / (count - 1)) : 0;
 
     for (let i = 0; i < count; i += 1) {
       const req = dynamicRequests[i];

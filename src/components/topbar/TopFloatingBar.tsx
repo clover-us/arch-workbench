@@ -22,6 +22,7 @@ import {
   Minus,
   Moon,
   MoreHorizontal,
+  Palette,
   Pencil,
   PenTool,
   Plus,
@@ -43,7 +44,14 @@ import {
   resolveDataModelKind,
   resolveViewDisplayName,
 } from '../../core/engine/viewRules';
-import type { DataModelKind, Flow, RelationKind, ViewKind } from '../../core/schema/types';
+import type {
+  DataModelKind,
+  EdgeLabelStyle,
+  Flow,
+  RelationKind,
+  ViewKind,
+  ViewStylePreset,
+} from '../../core/schema/types';
 import { shouldSilenceGlobalShortcut } from '../../store/commandSearch';
 import { useWorkspaceStore } from '../../store/useWorkspaceStore';
 import {
@@ -161,6 +169,8 @@ export function TopFloatingBar({ stats, onFitView }: TopFloatingBarProps) {
   const stepActiveFlow = useWorkspaceStore((s) => s.stepActiveFlow);
   const toggleTheme = useWorkspaceStore((s) => s.toggleTheme);
   const toggleStyleMode = useWorkspaceStore((s) => s.toggleStyleMode);
+  const setStyleMode = useWorkspaceStore((s) => s.setStyleMode);
+  const updateViewStyle = useWorkspaceStore((s) => s.updateViewStyle);
   const toggleZenMode = useWorkspaceStore((s) => s.toggleZenMode);
   const goHome = useWorkspaceStore((s) => s.goHome);
   const openCommandPalette = useWorkspaceStore((s) => s.openCommandPalette);
@@ -185,6 +195,7 @@ export function TopFloatingBar({ stats, onFitView }: TopFloatingBarProps) {
   const [viewMenuOpen, setViewMenuOpen] = useState(false);
   const [flowMenuOpen, setFlowMenuOpen] = useState(false);
   const [exportMenuOpen, setExportMenuOpen] = useState(false);
+  const [styleMenuOpen, setStyleMenuOpen] = useState(false);
   const [moreMenuOpen, setMoreMenuOpen] = useState(false);
   const [newViewName, setNewViewName] = useState('');
   const [newViewTemplate, setNewViewTemplate] = useState<
@@ -198,7 +209,8 @@ export function TopFloatingBar({ stats, onFitView }: TopFloatingBarProps) {
   const filterDockRef = useRef<HTMLDivElement | null>(null);
 
   const dropdownOpenRef = useRef(false);
-  dropdownOpenRef.current = viewMenuOpen || flowMenuOpen || exportMenuOpen || moreMenuOpen;
+  dropdownOpenRef.current =
+    viewMenuOpen || flowMenuOpen || exportMenuOpen || styleMenuOpen || moreMenuOpen;
 
   // 菜单收起后清除「待确认删除」状态，避免下次打开菜单时误触确认
   useEffect(() => {
@@ -217,6 +229,7 @@ export function TopFloatingBar({ stats, onFitView }: TopFloatingBarProps) {
         setViewMenuOpen(false);
         setFlowMenuOpen(false);
         setExportMenuOpen(false);
+        setStyleMenuOpen(false);
         setMoreMenuOpen(false);
       }
     };
@@ -230,6 +243,7 @@ export function TopFloatingBar({ stats, onFitView }: TopFloatingBarProps) {
         setViewMenuOpen(false);
         setFlowMenuOpen(false);
         setExportMenuOpen(false);
+        setStyleMenuOpen(false);
         setMoreMenuOpen(false);
       }
     };
@@ -1250,14 +1264,18 @@ export function TopFloatingBar({ stats, onFitView }: TopFloatingBarProps) {
                   className={`flex w-full items-center gap-2 rounded-lg px-2.5 py-1.5 text-left transition ${subtleBtnClass}`}
                 >
                   {styleMode === 'engineering' ? (
+                    <Palette className="h-3.5 w-3.5 shrink-0" />
+                  ) : styleMode === 'editorial' ? (
                     <PenTool className="h-3.5 w-3.5 shrink-0" />
                   ) : (
                     <SlidersHorizontal className="h-3.5 w-3.5 shrink-0" />
                   )}
                   <span>
                     {styleMode === 'engineering'
-                      ? tr('切换手绘草图风', 'Switch to Sketch Style')
-                      : tr('切换精密工程风', 'Switch to Engineering Style')}
+                      ? tr('切换极简蓝图风', 'Switch to Editorial Blueprint')
+                      : styleMode === 'editorial'
+                        ? tr('切换手绘草图风', 'Switch to Sketch Style')
+                        : tr('切换精密工程风', 'Switch to Engineering Style')}
                   </span>
                 </button>
                 <div className={`my-1 border-t ${dividerClass}`} />
@@ -1354,22 +1372,188 @@ export function TopFloatingBar({ stats, onFitView }: TopFloatingBarProps) {
             <Command className="h-3.5 w-3.5" />
           </button>
 
-          <button
-            type="button"
-            onClick={toggleStyleMode}
-            className={`hidden h-7 w-7 items-center justify-center rounded-md transition md:flex ${subtleBtnClass}`}
-            title={
-              styleMode === 'engineering'
-                ? tr('当前：精密工程风（点击切换手绘草图风）', 'Current: Engineering style (click for Sketch style)')
-                : tr('当前：手绘草图风（点击切换精密工程风）', 'Current: Sketch style (click for Engineering style)')
-            }
-          >
-            {styleMode === 'engineering' ? (
-              <SlidersHorizontal className="h-3.5 w-3.5" />
-            ) : (
-              <PenTool className="h-3.5 w-3.5" />
-            )}
-          </button>
+          {/* 画布视觉风格与视图样式自定义弹窗（工程风 / 极简蓝图风 / 手绘草图风 + 标签与泳道设置） */}
+          <div className="relative hidden md:block">
+            {(() => {
+              const effPreset: ViewStylePreset = activeView?.style?.preset ?? styleMode;
+              const effLabelStyle: EdgeLabelStyle =
+                activeView?.style?.edgeLabelStyle ??
+                (effPreset === 'editorial' ? 'inline' : 'pill');
+              const effShowBands =
+                activeView?.style?.showColumnBands ?? effPreset === 'editorial';
+              const effCorner =
+                activeView?.style?.cornerRadius ?? (effPreset === 'editorial' ? 11 : 6);
+              return (
+                <>
+                  <button
+                    type="button"
+                    data-testid="topbar-style-menu-btn"
+                    onClick={() => {
+                      setStyleMenuOpen((v) => !v);
+                      setExportMenuOpen(false);
+                      setViewMenuOpen(false);
+                      setFlowMenuOpen(false);
+                      setMoreMenuOpen(false);
+                    }}
+                    className={`flex h-7 w-7 items-center justify-center rounded-md transition ${
+                      styleMenuOpen || effPreset === 'editorial'
+                        ? 'bg-sky-500/15 text-sky-400'
+                        : subtleBtnClass
+                    }`}
+                    title={tr(
+                      '视觉风格与连线标签样式（工程风 / 极简蓝图 / 手绘草图）',
+                      'Visual Style & Edge Labels (Engineering / Editorial / Sketch)',
+                    )}
+                  >
+                    {effPreset === 'sketch' ? (
+                      <PenTool className="h-3.5 w-3.5" />
+                    ) : effPreset === 'editorial' ? (
+                      <Palette className="h-3.5 w-3.5" />
+                    ) : (
+                      <SlidersHorizontal className="h-3.5 w-3.5" />
+                    )}
+                  </button>
+                  {styleMenuOpen && (
+                    <div
+                      data-testid="topbar-style-menu-popover"
+                      className={`absolute right-0 top-[36px] z-50 w-64 space-y-2.5 rounded-xl border p-2.5 text-[11px] ${dropdownClass}`}
+                    >
+                      <div>
+                        <div className="mb-1.5 font-mono text-[10px] uppercase tracking-wider opacity-55">
+                          {tr('画布视觉预设', 'Canvas Visual Preset')}
+                        </div>
+                        <div className="grid grid-cols-3 gap-1">
+                          {(
+                            [
+                              { id: 'engineering', label: tr('精密工程', 'Eng') },
+                              { id: 'editorial', label: tr('极简蓝图', 'Editorial') },
+                              { id: 'sketch', label: tr('手绘草图', 'Sketch') },
+                            ] as ReadonlyArray<{ id: ViewStylePreset; label: string }>
+                          ).map((item) => {
+                            const active = effPreset === item.id;
+                            return (
+                              <button
+                                key={item.id}
+                                type="button"
+                                data-testid={`style-preset-${item.id}`}
+                                onClick={() => {
+                                  setStyleMode(item.id);
+                                  if (activeView?.style?.preset !== undefined) {
+                                    updateViewStyle({ preset: item.id });
+                                  }
+                                }}
+                                className={`rounded-lg border px-2 py-1.5 text-center text-[10.5px] font-medium transition ${
+                                  active
+                                    ? 'border-sky-500/60 bg-sky-500/15 text-sky-400'
+                                    : isDark
+                                      ? 'border-slate-700/80 text-slate-300 hover:bg-slate-800'
+                                      : 'border-slate-200 text-slate-700 hover:bg-slate-100'
+                                }`}
+                              >
+                                {item.label}
+                              </button>
+                            );
+                          })}
+                        </div>
+                      </div>
+
+                      <div>
+                        <div className="mb-1.5 font-mono text-[10px] uppercase tracking-wider opacity-55">
+                          {tr('连线标签样式（当前视图）', 'Edge Labels (Active View)')}
+                        </div>
+                        <div className="grid grid-cols-3 gap-1">
+                          {(
+                            [
+                              { id: 'inline', label: tr('无框文字', 'Inline') },
+                              { id: 'pill', label: tr('胶囊徽章', 'Pill') },
+                              { id: 'hidden', label: tr('隐藏', 'Hidden') },
+                            ] as ReadonlyArray<{ id: EdgeLabelStyle; label: string }>
+                          ).map((item) => {
+                            const active = effLabelStyle === item.id;
+                            return (
+                              <button
+                                key={item.id}
+                                type="button"
+                                data-testid={`view-edge-label-style-${item.id}`}
+                                onClick={() => updateViewStyle({ edgeLabelStyle: item.id })}
+                                className={`rounded-lg border px-2 py-1 text-center text-[10.5px] transition ${
+                                  active
+                                    ? 'border-sky-500/60 bg-sky-500/15 text-sky-400'
+                                    : isDark
+                                      ? 'border-slate-700/80 text-slate-300 hover:bg-slate-800'
+                                      : 'border-slate-200 text-slate-700 hover:bg-slate-100'
+                                }`}
+                              >
+                                {item.label}
+                              </button>
+                            );
+                          })}
+                        </div>
+                      </div>
+
+                      <div className="flex items-center justify-between gap-2">
+                        <span className="text-[10.5px] opacity-80">
+                          {tr('纵列交替泳道背景', 'Column Swimlane Bands')}
+                        </span>
+                        <button
+                          type="button"
+                          data-testid="view-toggle-column-bands"
+                          onClick={() => updateViewStyle({ showColumnBands: !effShowBands })}
+                          className={`rounded-md border px-2 py-0.5 text-[10px] font-medium transition ${
+                            effShowBands
+                              ? 'border-sky-500/60 bg-sky-500/15 text-sky-400'
+                              : isDark
+                                ? 'border-slate-700 text-slate-400 hover:bg-slate-800'
+                                : 'border-slate-200 text-slate-500 hover:bg-slate-100'
+                          }`}
+                        >
+                          {effShowBands ? tr('已开启', 'On') : tr('已关闭', 'Off')}
+                        </button>
+                      </div>
+
+                      <div className="flex items-center justify-between gap-2">
+                        <span className="text-[10.5px] opacity-80">
+                          {tr('连线拐角圆角', 'Corner Radius')}
+                        </span>
+                        <div className="flex items-center gap-1">
+                          {[6, 11, 16].map((r) => (
+                            <button
+                              key={r}
+                              type="button"
+                              onClick={() => updateViewStyle({ cornerRadius: r })}
+                              className={`rounded border px-1.5 py-0.5 font-mono text-[10px] transition ${
+                                effCorner === r
+                                  ? 'border-sky-500/60 bg-sky-500/15 text-sky-400'
+                                  : isDark
+                                    ? 'border-slate-700 text-slate-400 hover:bg-slate-800'
+                                    : 'border-slate-200 text-slate-500 hover:bg-slate-100'
+                              }`}
+                            >
+                              {r}
+                            </button>
+                          ))}
+                        </div>
+                      </div>
+
+                      {activeView?.style !== undefined && (
+                        <button
+                          type="button"
+                          onClick={() => updateViewStyle(null)}
+                          className={`w-full rounded-lg border px-2 py-1 text-center text-[10px] transition ${
+                            isDark
+                              ? 'border-slate-700/80 text-slate-400 hover:bg-slate-800 hover:text-slate-200'
+                              : 'border-slate-200 text-slate-500 hover:bg-slate-100 hover:text-slate-800'
+                          }`}
+                        >
+                          {tr('重置本视图样式覆写', 'Reset View Style Overrides')}
+                        </button>
+                      )}
+                    </div>
+                  )}
+                </>
+              );
+            })()}
+          </div>
 
           {/* 快捷导出 + 导出工作台入口 */}
           <div className="relative hidden md:block">
@@ -1377,6 +1561,7 @@ export function TopFloatingBar({ stats, onFitView }: TopFloatingBarProps) {
               type="button"
               onClick={() => {
                 setExportMenuOpen((v) => !v);
+                setStyleMenuOpen(false);
                 setViewMenuOpen(false);
                 setFlowMenuOpen(false);
                 setMoreMenuOpen(false);

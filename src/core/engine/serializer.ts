@@ -19,7 +19,10 @@ import type {
   DataModelKind,
   DiagnosticItem,
   DomainSpec,
+  EdgeLabelStyle,
   EdgeProjection,
+  EdgeStrokeStyle,
+  EdgeVisualStyle,
   EndpointRef,
   Entity,
   EntityKind,
@@ -38,6 +41,8 @@ import type {
   MemberKind,
   NodeLodOverride,
   NodeProjection,
+  NodeStyleTone,
+  NodeVisualStyle,
   Point,
   QueueSpec,
   Relation,
@@ -48,6 +53,8 @@ import type {
   ViewDisplayMode,
   ViewKind,
   ViewModeLayoutSnapshot,
+  ViewStylePreset,
+  ViewVisualStyle,
   VisualGroup,
   WorkspaceConfig,
   WorkspaceState,
@@ -393,6 +400,73 @@ function normalizeFlowBody(flow: Flow): Record<string, unknown> {
   return out;
 }
 
+const VALID_VIEW_STYLE_PRESETS = new Set<ViewStylePreset>(['engineering', 'editorial', 'sketch']);
+const VALID_EDGE_LABEL_STYLES = new Set<EdgeLabelStyle>(['inline', 'pill', 'hidden']);
+const VALID_EDGE_STROKE_STYLES = new Set<EdgeStrokeStyle>(['solid', 'dashed', 'dotted']);
+const VALID_NODE_STYLE_TONES = new Set<NodeStyleTone>([
+  'default',
+  'emphasis',
+  'blue',
+  'emerald',
+  'amber',
+  'violet',
+  'rose',
+]);
+
+function normalizeNodeVisualStyle(style: NodeVisualStyle | undefined): Record<string, unknown> | undefined {
+  if (style === undefined) return undefined;
+  const out: Record<string, unknown> = {};
+  if (style.tone !== undefined && style.tone !== 'default' && VALID_NODE_STYLE_TONES.has(style.tone)) {
+    out['tone'] = style.tone;
+  }
+  if (style.fillColor !== undefined && style.fillColor.trim() !== '') {
+    out['fillColor'] = style.fillColor.trim();
+  }
+  if (style.strokeColor !== undefined && style.strokeColor.trim() !== '') {
+    out['strokeColor'] = style.strokeColor.trim();
+  }
+  if (style.cornerRadius !== undefined && Number.isFinite(style.cornerRadius)) {
+    out['cornerRadius'] = Math.max(0, Math.min(32, roundInt(style.cornerRadius)));
+  }
+  return Object.keys(out).length > 0 ? out : undefined;
+}
+
+function normalizeEdgeVisualStyle(style: EdgeVisualStyle | undefined): Record<string, unknown> | undefined {
+  if (style === undefined) return undefined;
+  const out: Record<string, unknown> = {};
+  if (style.color !== undefined && style.color.trim() !== '') {
+    out['color'] = style.color.trim();
+  }
+  if (style.strokeStyle !== undefined && VALID_EDGE_STROKE_STYLES.has(style.strokeStyle)) {
+    out['strokeStyle'] = style.strokeStyle;
+  }
+  if (style.strokeWidth !== undefined && Number.isFinite(style.strokeWidth)) {
+    out['strokeWidth'] = Math.max(1, Math.min(6, roundTwoDecimals(style.strokeWidth)));
+  }
+  if (style.labelStyle !== undefined && VALID_EDGE_LABEL_STYLES.has(style.labelStyle)) {
+    out['labelStyle'] = style.labelStyle;
+  }
+  return Object.keys(out).length > 0 ? out : undefined;
+}
+
+function normalizeViewVisualStyle(style: ViewVisualStyle | undefined): Record<string, unknown> | undefined {
+  if (style === undefined) return undefined;
+  const out: Record<string, unknown> = {};
+  if (style.preset !== undefined && VALID_VIEW_STYLE_PRESETS.has(style.preset)) {
+    out['preset'] = style.preset;
+  }
+  if (style.edgeLabelStyle !== undefined && VALID_EDGE_LABEL_STYLES.has(style.edgeLabelStyle)) {
+    out['edgeLabelStyle'] = style.edgeLabelStyle;
+  }
+  if (style.cornerRadius !== undefined && Number.isFinite(style.cornerRadius)) {
+    out['cornerRadius'] = Math.max(0, Math.min(24, roundInt(style.cornerRadius)));
+  }
+  if (style.showColumnBands === true) {
+    out['showColumnBands'] = true;
+  }
+  return Object.keys(out).length > 0 ? out : undefined;
+}
+
 function normalizeNodeProjection(node: NodeProjection): Record<string, unknown> {
   const out: Record<string, unknown> = {
     x: roundInt(node.x),
@@ -412,6 +486,10 @@ function normalizeNodeProjection(node: NodeProjection): Record<string, unknown> 
   }
   if (node.lodOverride !== undefined && node.lodOverride !== 'auto') {
     out['lodOverride'] = node.lodOverride;
+  }
+  const style = normalizeNodeVisualStyle(node.style);
+  if (style !== undefined) {
+    out['style'] = style;
   }
   return out;
 }
@@ -438,6 +516,10 @@ function normalizeEdgeProjection(edge: EdgeProjection): Record<string, unknown> 
   }
   if (edge.hidden === true) {
     out['hidden'] = true;
+  }
+  const style = normalizeEdgeVisualStyle(edge.style);
+  if (style !== undefined) {
+    out['style'] = style;
   }
   return Object.keys(out).length > 0 ? out : undefined;
 }
@@ -474,6 +556,10 @@ function normalizeViewDocument(view: ViewDocument): Record<string, unknown> {
   };
   if (view.displayMode !== undefined && view.displayMode !== 'standard') {
     out['displayMode'] = view.displayMode;
+  }
+  const viewStyle = normalizeViewVisualStyle(view.style);
+  if (viewStyle !== undefined) {
+    out['style'] = viewStyle;
   }
   if (view.rootEntityId !== undefined && view.rootEntityId !== '') {
     out['rootEntityId'] = view.rootEntityId;
@@ -1042,6 +1128,7 @@ const ALLOWED_VIEW_KEYS = new Set([
   'name',
   'kind',
   'displayMode',
+  'style',
   'dataModelKind',
   'rootEntityId',
   'autoRollupEdges',
@@ -1063,6 +1150,7 @@ const ALLOWED_NODE_PROJECTION_KEYS = new Set([
   'pinned',
   'collapsed',
   'lodOverride',
+  'style',
 ]);
 const ALLOWED_EDGE_PROJECTION_KEYS = new Set([
   'waypoints',
@@ -1070,6 +1158,7 @@ const ALLOWED_EDGE_PROJECTION_KEYS = new Set([
   'targetAnchor',
   'labelRatio',
   'hidden',
+  'style',
 ]);
 
 function warnUnknownKeys(
@@ -1952,6 +2041,58 @@ function parseOverlayDocument(
   return overlay;
 }
 
+function parseNodeVisualStyle(raw: unknown): NodeVisualStyle | undefined {
+  if (!isPlainRecord(raw)) return undefined;
+  const out: NodeVisualStyle = {};
+  const tone = readString(raw, 'tone');
+  if (tone !== undefined && VALID_NODE_STYLE_TONES.has(tone as NodeStyleTone)) {
+    out.tone = tone as NodeStyleTone;
+  }
+  const fillColor = readString(raw, 'fillColor');
+  if (fillColor !== undefined && fillColor.trim() !== '') out.fillColor = fillColor.trim();
+  const strokeColor = readString(raw, 'strokeColor');
+  if (strokeColor !== undefined && strokeColor.trim() !== '') out.strokeColor = strokeColor.trim();
+  const cornerRadius = readNumber(raw, 'cornerRadius');
+  if (cornerRadius !== undefined) out.cornerRadius = cornerRadius;
+  return Object.keys(out).length > 0 ? out : undefined;
+}
+
+function parseEdgeVisualStyle(raw: unknown): EdgeVisualStyle | undefined {
+  if (!isPlainRecord(raw)) return undefined;
+  const out: EdgeVisualStyle = {};
+  const color = readString(raw, 'color');
+  if (color !== undefined && color.trim() !== '') out.color = color.trim();
+  const strokeStyle = readString(raw, 'strokeStyle');
+  if (strokeStyle !== undefined && VALID_EDGE_STROKE_STYLES.has(strokeStyle as EdgeStrokeStyle)) {
+    out.strokeStyle = strokeStyle as EdgeStrokeStyle;
+  }
+  const strokeWidth = readNumber(raw, 'strokeWidth');
+  if (strokeWidth !== undefined) out.strokeWidth = strokeWidth;
+  const labelStyle = readString(raw, 'labelStyle');
+  if (labelStyle !== undefined && VALID_EDGE_LABEL_STYLES.has(labelStyle as EdgeLabelStyle)) {
+    out.labelStyle = labelStyle as EdgeLabelStyle;
+  }
+  return Object.keys(out).length > 0 ? out : undefined;
+}
+
+function parseViewVisualStyle(raw: unknown): ViewVisualStyle | undefined {
+  if (!isPlainRecord(raw)) return undefined;
+  const out: ViewVisualStyle = {};
+  const preset = readString(raw, 'preset');
+  if (preset !== undefined && VALID_VIEW_STYLE_PRESETS.has(preset as ViewStylePreset)) {
+    out.preset = preset as ViewStylePreset;
+  }
+  const edgeLabelStyle = readString(raw, 'edgeLabelStyle');
+  if (edgeLabelStyle !== undefined && VALID_EDGE_LABEL_STYLES.has(edgeLabelStyle as EdgeLabelStyle)) {
+    out.edgeLabelStyle = edgeLabelStyle as EdgeLabelStyle;
+  }
+  const cornerRadius = readNumber(raw, 'cornerRadius');
+  if (cornerRadius !== undefined) out.cornerRadius = cornerRadius;
+  const showColumnBands = readBoolean(raw, 'showColumnBands');
+  if (showColumnBands === true) out.showColumnBands = true;
+  return Object.keys(out).length > 0 ? out : undefined;
+}
+
 function parseNodeProjection(raw: unknown): NodeProjection | undefined {
   if (!isPlainRecord(raw)) return undefined;
   const x = readNumber(raw, 'x');
@@ -1975,6 +2116,8 @@ function parseNodeProjection(raw: unknown): NodeProjection | undefined {
   if (lodOverride !== undefined && isNodeLodOverride(lodOverride)) {
     node.lodOverride = lodOverride;
   }
+  const style = parseNodeVisualStyle(raw['style']);
+  if (style !== undefined) node.style = style;
   return node;
 }
 
@@ -2010,6 +2153,9 @@ function parseEdgeProjection(raw: unknown): EdgeProjection | undefined {
 
   const hidden = readBoolean(raw, 'hidden');
   if (hidden !== undefined) edge.hidden = hidden;
+
+  const style = parseEdgeVisualStyle(raw['style']);
+  if (style !== undefined) edge.style = style;
 
   return edge;
 }
@@ -2125,6 +2271,11 @@ function parseViewDocument(
         targetId: id,
       });
     }
+  }
+
+  const parsedViewStyle = parseViewVisualStyle(raw['style']);
+  if (parsedViewStyle !== undefined) {
+    view.style = parsedViewStyle;
   }
 
   const rootEntityId = readString(raw, 'rootEntityId');

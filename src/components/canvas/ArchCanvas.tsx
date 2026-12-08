@@ -2539,21 +2539,95 @@ export function ArchCanvas({ onFitViewRef, onStatsChange }: ArchCanvasProps) {
     ],
   );
 
-  const isSketch = styleMode === 'sketch';
+  const effectiveStyleMode = activeView?.style?.preset ?? styleMode;
+  const isSketch = effectiveStyleMode === 'sketch';
+  const isEditorial = effectiveStyleMode === 'editorial';
+  const showColumnBands =
+    activeView?.kind === 'architecture' &&
+    (activeView.style?.showColumnBands === true ||
+      (isEditorial && activeView.style?.showColumnBands !== false));
+
+  // 自动按可见节点 X 列聚簇生成极简交替列泳道背景（纯视图渲染，绝不污染 model）
+  const columnSwimlaneBands = useMemo(() => {
+    if (!showColumnBands || activeView === undefined) return [];
+    const rects: Array<{ x: number; y: number; width: number; height: number }> = [];
+    for (const entityId of orderedVisibleNodeIds) {
+      const entity = effectiveModel.entities[entityId];
+      const node = activeView.nodes[entityId];
+      if (entity === undefined || node === undefined) continue;
+      const m = measureNodeCardRect(entity, node, lod, relatedMemberIds);
+      rects.push({ x: node.x, y: node.y, width: m.width, height: m.height });
+    }
+    if (rects.length < 2) return [];
+    rects.sort((a, b) => a.x + a.width / 2 - (b.x + b.width / 2));
+
+    interface ColCluster {
+      minX: number;
+      maxX: number;
+      centerSum: number;
+      count: number;
+    }
+    const clusters: ColCluster[] = [];
+    for (const r of rects) {
+      const cx = r.x + r.width / 2;
+      const last = clusters[clusters.length - 1];
+      if (last !== undefined) {
+        const lastCenter = last.centerSum / last.count;
+        const overlapsX = r.x <= last.maxX - 12 && r.x + r.width >= last.minX + 12;
+        if (overlapsX || Math.abs(cx - lastCenter) <= 95) {
+          last.minX = Math.min(last.minX, r.x);
+          last.maxX = Math.max(last.maxX, r.x + r.width);
+          last.centerSum += cx;
+          last.count += 1;
+          continue;
+        }
+      }
+      clusters.push({ minX: r.x, maxX: r.x + r.width, centerSum: cx, count: 1 });
+    }
+    if (clusters.length < 2) return [];
+
+    let minY = Number.POSITIVE_INFINITY;
+    let maxY = Number.NEGATIVE_INFINITY;
+    for (const r of rects) {
+      if (r.y < minY) minY = r.y;
+      if (r.y + r.height > maxY) maxY = r.y + r.height;
+    }
+    const topY = Math.round(minY - 34);
+    const height = Math.round(maxY - minY + 68);
+    const padX = 22;
+
+    return clusters.map((col, idx) => ({
+      index: idx,
+      x: Math.round(col.minX - padX),
+      y: topY,
+      width: Math.round(col.maxX - col.minX + padX * 2),
+      height,
+      shaded: idx % 2 === 0,
+    }));
+  }, [showColumnBands, activeView, orderedVisibleNodeIds, effectiveModel.entities, lod, relatedMemberIds]);
+
   const canvasBg = isSketch
     ? theme === 'dark'
       ? '#15161B'
       : '#FBF8F1'
-    : theme === 'dark'
-      ? '#0B0F17'
-      : '#F8FAFC';
+    : isEditorial
+      ? theme === 'dark'
+        ? '#0B0F17'
+        : '#FAFAFA'
+      : theme === 'dark'
+        ? '#0B0F17'
+        : '#F8FAFC';
   const dotColor = isSketch
     ? theme === 'dark'
       ? '#2E313D'
       : '#D8CFC0'
-    : theme === 'dark'
-      ? '#1E293B'
-      : '#CBD5E1';
+    : isEditorial
+      ? theme === 'dark'
+        ? '#161F30'
+        : '#E6EAEF'
+      : theme === 'dark'
+        ? '#1E293B'
+        : '#CBD5E1';
   const scaledGrid = gridSize * viewport.zoom;
   const patternOffsetX = ((viewport.x % scaledGrid) + scaledGrid) % scaledGrid;
   const patternOffsetY = ((viewport.y % scaledGrid) + scaledGrid) % scaledGrid;
@@ -2583,7 +2657,7 @@ export function ArchCanvas({ onFitViewRef, onStatsChange }: ArchCanvasProps) {
       <svg
         ref={svgRef}
         data-testid="arch-canvas"
-        data-style-mode={styleMode}
+        data-style-mode={effectiveStyleMode}
         className="h-full w-full select-none touch-none"
         style={{
           backgroundColor: canvasBg,
@@ -2661,7 +2735,7 @@ export function ArchCanvas({ onFitViewRef, onStatsChange }: ArchCanvasProps) {
           </pattern>
         </defs>
 
-        {appPreferences.showGrid && (
+        {appPreferences.showGrid && !isEditorial && (
           <rect x={0} y={0} width="100%" height="100%" fill="url(#arch-dot-grid)" />
         )}
 
@@ -2669,12 +2743,33 @@ export function ArchCanvas({ onFitViewRef, onStatsChange }: ArchCanvasProps) {
           data-layer="viewport-root"
           transform={`translate(${viewport.x}, ${viewport.y}) scale(${viewport.zoom})`}
         >
+          {/* 极简蓝图交替纵列泳道背景 */}
+          {columnSwimlaneBands.length > 0 && (
+            <g data-layer="column-swimlane-bands" pointerEvents="none">
+              {columnSwimlaneBands.map((band) =>
+                band.shaded ? (
+                  <rect
+                    key={`col-band-${band.index}`}
+                    x={band.x}
+                    y={band.y}
+                    width={band.width}
+                    height={band.height}
+                    rx={18}
+                    ry={18}
+                    fill={isDark ? '#111827' : '#F3F4F6'}
+                    fillOpacity={isDark ? 0.42 : 0.72}
+                  />
+                ) : null,
+              )}
+            </g>
+          )}
+
           {serviceBoundary !== null && (
             <ServiceBoundaryLayer
               context={serviceBoundary}
               nodes={activeView.nodes}
               theme={theme}
-              styleMode={styleMode}
+              styleMode={effectiveStyleMode}
               hoveredConnectStubId={portDragPreview?.hoveredTargetId ?? null}
               onSelectStub={handleSelectStub}
               onDoubleClickStub={handleDoubleClickStub}
@@ -2687,7 +2782,7 @@ export function ArchCanvas({ onFitViewRef, onStatsChange }: ArchCanvasProps) {
           <VisualGroupLayer
             groups={activeView.visualGroups ?? []}
             theme={theme}
-            styleMode={styleMode}
+            styleMode={effectiveStyleMode}
             dragTransient={groupDragTransient}
             renamingGroupId={renamingGroupId}
             groupL2BadgeMap={groupL2BadgeMap}
@@ -2709,7 +2804,9 @@ export function ArchCanvas({ onFitViewRef, onStatsChange }: ArchCanvasProps) {
             routing={stableRouting}
             lod={lod}
             theme={theme}
-            styleMode={styleMode}
+            styleMode={effectiveStyleMode}
+            {...(activeView.style !== undefined ? { viewStyle: activeView.style } : {})}
+            {...(activeView.edges !== undefined ? { viewEdges: activeView.edges } : {})}
             crossingStyle={routerOptions.crossingStyle}
             selectedEdgeId={selectedEdgeId}
             flowLensActive={activeFlowId !== null}
@@ -2731,7 +2828,9 @@ export function ArchCanvas({ onFitViewRef, onStatsChange }: ArchCanvasProps) {
               routing={transientRouting}
               lod={lod}
               theme={theme}
-              styleMode={styleMode}
+              styleMode={effectiveStyleMode}
+              {...(activeView.style !== undefined ? { viewStyle: activeView.style } : {})}
+              {...(activeView.edges !== undefined ? { viewEdges: activeView.edges } : {})}
               crossingStyle={routerOptions.crossingStyle}
               selectedEdgeId={selectedEdgeId}
               flowLensActive={activeFlowId !== null}
@@ -2797,7 +2896,7 @@ export function ArchCanvas({ onFitViewRef, onStatsChange }: ArchCanvasProps) {
                   lod={lod}
                   relatedMemberIds={relatedMemberIds}
                   theme={theme}
-                  styleMode={styleMode}
+                  styleMode={effectiveStyleMode}
                   selected={selectedEntityId === entityId || selectedEntitySet.has(entityId)}
                   highlighted={
                     projection.highlightedNodeIds.has(entityId) ||
@@ -2838,7 +2937,9 @@ export function ArchCanvas({ onFitViewRef, onStatsChange }: ArchCanvasProps) {
               routing={baseRouting}
               lod={lod}
               theme={theme}
-              styleMode={styleMode}
+              styleMode={effectiveStyleMode}
+              {...(activeView.style !== undefined ? { viewStyle: activeView.style } : {})}
+              {...(activeView.edges !== undefined ? { viewEdges: activeView.edges } : {})}
               crossingStyle={routerOptions.crossingStyle}
               selectedEdgeId={selectedEdgeId}
               flowLensActive={activeFlowId !== null}

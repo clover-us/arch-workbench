@@ -4,6 +4,7 @@ import type {
   CacheDataStructure,
   CachePattern,
   DataModelKind,
+  EdgeVisualStyle,
   EndpointRef,
   Entity,
   EntityKind,
@@ -12,6 +13,7 @@ import type {
   Flow,
   FlowStep,
   NodeLodOverride,
+  NodeVisualStyle,
   Point,
   Relation,
   RelationKind,
@@ -20,6 +22,8 @@ import type {
   ViewDisplayMode,
   ViewDocument,
   ViewKind,
+  ViewStylePreset,
+  ViewVisualStyle,
   ViewportState,
   VisualGroup,
   WorkspaceState,
@@ -71,7 +75,7 @@ import type {
 export type { ArchitectureVersionEntry, VersionHistoryState, VisualDiffState };
 
 export type ThemeMode = 'dark' | 'light';
-export type StyleMode = 'engineering' | 'sketch';
+export type StyleMode = ViewStylePreset;
 export type CanvasToolMode = 'select' | 'connect' | 'draw';
 export interface FreehandStroke {
   id: string;
@@ -424,6 +428,17 @@ export interface WorkspaceStoreState {
     mode: ViewDisplayMode,
   ) => { changed: boolean; autoLaidOut: boolean; restored: boolean };
   setNodeLodOverride: (entityId: string, override: NodeLodOverride) => void;
+  updateViewStyle: (
+    patch: { [K in keyof ViewVisualStyle]?: ViewVisualStyle[K] | undefined } | null,
+  ) => void;
+  updateNodeStyle: (
+    entityIds: string[],
+    patch: { [K in keyof NodeVisualStyle]?: NodeVisualStyle[K] | undefined } | null,
+  ) => void;
+  updateEdgeStyle: (
+    edgeId: string,
+    patch: { [K in keyof EdgeVisualStyle]?: EdgeVisualStyle[K] | undefined } | null,
+  ) => void;
   undo: () => void;
   redo: () => void;
 
@@ -509,6 +524,7 @@ export interface WorkspaceStoreState {
   setThemePreference: (pref: ThemePreference) => void;
   syncSystemTheme: () => void;
   toggleStyleMode: () => void;
+  setStyleMode: (mode: StyleMode) => void;
   toggleZenMode: () => void;
   setGridSize: (size: number) => void;
   updateAppPreferences: (patch: Partial<AppPreferences>) => void;

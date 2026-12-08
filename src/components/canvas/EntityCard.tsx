@@ -3,7 +3,13 @@ import {
   isDataSchemaEntityKind,
   resolveEntityVisualAccent,
 } from '../../core/schema/constants';
-import type { Entity, EntityKind, LodLevel, NodeProjection } from '../../core/schema/types';
+import type {
+  Entity,
+  EntityKind,
+  LodLevel,
+  NodeProjection,
+  NodeStyleTone,
+} from '../../core/schema/types';
 import {
   ER_CARD_HEADER_HEIGHT,
   ER_CARD_ROW_HEIGHT,
@@ -166,6 +172,58 @@ function areEntityCardPropsEqual(prev: EntityCardProps, next: EntityCardProps): 
   );
 }
 
+interface ResolvedTonePalette {
+  bg: string;
+  border: string;
+  strokeWidth: number;
+  kindColor?: string;
+}
+
+function resolveNodeTonePalette(
+  tone: NodeStyleTone | undefined,
+  entityKind: EntityKind,
+  isDark: boolean,
+  isEditorial: boolean,
+): ResolvedTonePalette | null {
+  const effectiveTone: NodeStyleTone | undefined =
+    tone !== undefined && tone !== 'default'
+      ? tone
+      : isEditorial && entityKind === 'database'
+        ? 'blue'
+        : undefined;
+
+  if (effectiveTone === undefined) {
+    return null;
+  }
+
+  switch (effectiveTone) {
+    case 'emphasis':
+      return isDark
+        ? { bg: '#1E293B', border: '#94A3B8', strokeWidth: 1.35 }
+        : { bg: '#EFF2F6', border: '#64748B', strokeWidth: 1.35 };
+    case 'blue':
+      return isDark
+        ? { bg: '#0F2544', border: '#60A5FA', strokeWidth: 1.35, kindColor: '#93C5FD' }
+        : { bg: '#EBF4FF', border: '#3B82F6', strokeWidth: 1.35, kindColor: '#2563EB' };
+    case 'emerald':
+      return isDark
+        ? { bg: '#082A20', border: '#34D399', strokeWidth: 1.3, kindColor: '#6EE7B7' }
+        : { bg: '#ECFDF5', border: '#10B981', strokeWidth: 1.3, kindColor: '#059669' };
+    case 'amber':
+      return isDark
+        ? { bg: '#2B1D08', border: '#FBBF24', strokeWidth: 1.3, kindColor: '#FDE68A' }
+        : { bg: '#FFFBEB', border: '#F59E0B', strokeWidth: 1.3, kindColor: '#D97706' };
+    case 'violet':
+      return isDark
+        ? { bg: '#1E1538', border: '#A78BFA', strokeWidth: 1.3, kindColor: '#C4B5FD' }
+        : { bg: '#F5F3FF', border: '#8B5CF6', strokeWidth: 1.3, kindColor: '#7C3AED' };
+    case 'rose':
+      return isDark
+        ? { bg: '#2E111A', border: '#FB7185', strokeWidth: 1.3, kindColor: '#FDA4AF' }
+        : { bg: '#FFF1F2', border: '#F43F5E', strokeWidth: 1.3, kindColor: '#E11D48' };
+  }
+}
+
 export const EntityCard = React.memo(function EntityCard({
   entity,
   node,
@@ -223,15 +281,23 @@ export const EntityCard = React.memo(function EntityCard({
 
   const isDark = theme === 'dark';
   const isSketch = styleMode === 'sketch';
+  const isEditorial = styleMode === 'editorial';
+  const customStyle = node.style;
+  const tonePalette = resolveNodeTonePalette(customStyle?.tone, entity.kind, isDark, isEditorial);
   const componentRole = resolveComponentVisualRole(entity);
   const accent = componentRole?.accent ?? resolveEntityVisualAccent(entity);
-  const cardBg = isSketch
+  const baseCardBg = isSketch
     ? isDark
       ? '#1B1D26'
       : '#FFFEFA'
-    : isDark
-      ? '#111827'
-      : '#FFFFFF';
+    : isEditorial
+      ? isDark
+        ? '#111827'
+        : '#FFFFFF'
+      : isDark
+        ? '#111827'
+        : '#FFFFFF';
+  const cardBg = customStyle?.fillColor ?? tonePalette?.bg ?? baseCardBg;
   const headerSubBg = isSketch
     ? isDark
       ? '#212430'
@@ -239,13 +305,19 @@ export const EntityCard = React.memo(function EntityCard({
     : isDark
       ? '#0F172A'
       : '#F8FAFC';
-  const defaultBorder = isSketch
+  const baseBorder = isSketch
     ? isDark
       ? '#64748B'
       : '#475569'
-    : isDark
-      ? '#1F2937'
-      : '#E2E8F0';
+    : isEditorial
+      ? isDark
+        ? '#2A3548'
+        : '#E2E8F0'
+      : isDark
+        ? '#1F2937'
+        : '#E2E8F0';
+  const defaultBorder = customStyle?.strokeColor ?? tonePalette?.border ?? baseBorder;
+  const cardRadius = customStyle?.cornerRadius ?? (isEditorial ? 16 : isSketch ? 12 : 8);
   const selectedBorder = isDark ? '#38BDF8' : '#0284C7';
   const textPrimary = isDark ? '#F1F5F9' : '#0F172A';
   const textSecondary = isDark ? '#94A3B8' : '#475569';
@@ -279,6 +351,10 @@ export const EntityCard = React.memo(function EntityCard({
       : highlighted
         ? selectedBorder
         : defaultBorder;
+  const baseRestStrokeWidth =
+    customStyle?.strokeColor !== undefined
+      ? 1.4
+      : (tonePalette?.strokeWidth ?? (isEditorial ? 1.05 : 1));
   const strokeWidth = isSketch
     ? selected
       ? 2.4
@@ -286,12 +362,12 @@ export const EntityCard = React.memo(function EntityCard({
         ? 2.2
         : 1.75
     : selected
-      ? 1.8
+      ? 1.85
       : diffBorder !== null
         ? 2.0
         : highlighted
-          ? 1.4
-          : 1;
+          ? 1.45
+          : baseRestStrokeWidth;
 
   const tx = node.x + dragDx;
   const ty = node.y + dragDy;
@@ -512,6 +588,109 @@ export const EntityCard = React.memo(function EntityCard({
   const renderArchitectureCard = (): React.ReactNode => {
     const kindLabel = componentRole?.label ?? KIND_SHORT_LABELS[entity.kind];
     const tierBadge = getTierOrSlaBadge(entity);
+
+    // 极简蓝图风（Editorial Blueprint）：居中三段式精致排版（上方微标签、中间加粗主名、下方柔和规格/摘要）
+    if (isEditorial && (effectiveLod === 'standard' || effectiveLod === 'macro' || collapsed)) {
+      const topMeta =
+        tierBadge !== null ? `${kindLabel} · ${truncate(tierBadge, 12)}` : kindLabel;
+      const subtitleText = (() => {
+        const summary = entity.summary?.trim();
+        if (summary !== undefined && summary !== '') return truncate(summary, 28);
+        if (entity.kind === 'component' && entity.spec?.responsibility !== undefined && entity.spec.responsibility.trim() !== '') {
+          return truncate(entity.spec.responsibility.trim(), 28);
+        }
+        const techs = (entity.tech ?? []).filter((t) => t.trim() !== '');
+        if (techs.length > 0) return truncate(techs.slice(0, 3).join(' · '), 28);
+        return null;
+      })();
+      const editorialKindColor =
+        tonePalette?.kindColor ?? (isDark ? '#94A3B8' : '#64748B');
+      const cx = width / 2;
+      const isCompact = effectiveLod === 'macro' || collapsed;
+      const topY = isCompact ? Math.round(height * 0.36) : subtitleText !== null ? Math.round(height * 0.27) : Math.round(height * 0.36);
+      const nameY = isCompact ? Math.round(height * 0.68) : subtitleText !== null ? Math.round(height * 0.54) : Math.round(height * 0.66);
+      const subY = Math.round(height * 0.78);
+
+      return (
+        <>
+          <text
+            x={cx}
+            y={topY}
+            textAnchor="middle"
+            dominantBaseline="central"
+            fill={editorialKindColor}
+            fontSize={9}
+            fontWeight={600}
+            letterSpacing="0.08em"
+            className="font-mono uppercase"
+          >
+            {topMeta}
+          </text>
+          {!isRenaming && (
+            <text
+              x={cx}
+              y={nameY}
+              textAnchor="middle"
+              dominantBaseline="central"
+              fill={textPrimary}
+              fontSize={13.5}
+              fontWeight={650}
+              className="font-sans"
+            >
+              {truncate(entity.name, 22)}
+            </text>
+          )}
+          {!isCompact && subtitleText !== null && (
+            <text
+              x={cx}
+              y={subY}
+              textAnchor="middle"
+              dominantBaseline="central"
+              fill={textSecondary}
+              fontSize={10.5}
+              className="font-sans"
+            >
+              {subtitleText}
+            </text>
+          )}
+          {hasDrillDown && !isCompact && (
+            <g
+              transform={`translate(${width - 28}, 10)`}
+              style={{ cursor: 'pointer' }}
+              opacity={hovered || selected ? 0.95 : 0.55}
+              onPointerDown={(e) => e.stopPropagation()}
+              onDoubleClick={(e) => e.stopPropagation()}
+              onClick={(e) => {
+                e.stopPropagation();
+                onDrillDown?.(entity.id);
+              }}
+            >
+              <title>{tr('点击直接下钻子视图', 'Click to drill down to sub-view')}</title>
+              <rect
+                x={0}
+                y={0}
+                width={18}
+                height={18}
+                rx={6}
+                fill={isDark ? 'rgba(148, 163, 184, 0.14)' : 'rgba(15, 23, 42, 0.05)'}
+              />
+              <text
+                x={9}
+                y={9.5}
+                textAnchor="middle"
+                dominantBaseline="central"
+                fill={editorialKindColor}
+                fontSize={10}
+                fontWeight={600}
+                className="font-mono"
+              >
+                ↘
+              </text>
+            </g>
+          )}
+        </>
+      );
+    }
 
     if (effectiveLod === 'macro') {
       return (
@@ -906,7 +1085,7 @@ export const EntityCard = React.memo(function EntityCard({
     >
       <defs>
         <clipPath id={clipId}>
-          <rect x={0} y={0} width={width} height={height} rx={8} ry={8} />
+          <rect x={0} y={0} width={width} height={height} rx={cardRadius} ry={cardRadius} />
         </clipPath>
       </defs>
 
@@ -917,12 +1096,27 @@ export const EntityCard = React.memo(function EntityCard({
           y={-4}
           width={width + 8}
           height={height + 8}
-          rx={11}
-          ry={11}
+          rx={cardRadius + 3}
+          ry={cardRadius + 3}
           fill="none"
           stroke={isConnectTarget ? '#10B981' : selectedBorder}
           strokeOpacity={isConnectTarget ? 0.85 : selected ? 0.38 : 0.22}
           strokeWidth={isConnectTarget ? 2.5 : selected ? 3 : 2}
+          pointerEvents="none"
+        />
+      )}
+
+      {/* 极简蓝图风专属：克制的极浅层次投影 */}
+      {isEditorial && !isDark && (
+        <rect
+          x={0}
+          y={2}
+          width={width}
+          height={height}
+          rx={cardRadius}
+          ry={cardRadius}
+          fill="#0F172A"
+          fillOpacity={0.035}
           pointerEvents="none"
         />
       )}
@@ -934,8 +1128,8 @@ export const EntityCard = React.memo(function EntityCard({
           y={5}
           width={width}
           height={height}
-          rx={12}
-          ry={12}
+          rx={cardRadius}
+          ry={cardRadius}
           fill={isDark ? 'url(#arch-sketch-hatch-dark)' : 'url(#arch-sketch-hatch-light)'}
           stroke={defaultBorder}
           strokeOpacity={0.35}
@@ -945,14 +1139,14 @@ export const EntityCard = React.memo(function EntityCard({
         />
       )}
 
-      {/* 卡片主体（草图风使用双笔触不规则手绘描边；工程风保持精密 1px 直线框） */}
+      {/* 卡片主体（极简蓝图风大圆角柔和卡片 / 草图风双笔触 / 工程风精密 1px 直线框） */}
       <rect
         x={0}
         y={0}
         width={width}
         height={height}
-        rx={isSketch ? 12 : 8}
-        ry={isSketch ? 12 : 8}
+        rx={cardRadius}
+        ry={cardRadius}
         fill={cardBg}
         stroke={isConnectTarget ? '#10B981' : strokeColor}
         strokeWidth={isConnectTarget ? 2 : strokeWidth}
@@ -966,8 +1160,8 @@ export const EntityCard = React.memo(function EntityCard({
           y={-1.1}
           width={width - 2.2}
           height={height + 1.8}
-          rx={13}
-          ry={11}
+          rx={cardRadius + 1}
+          ry={Math.max(0, cardRadius - 1)}
           fill="none"
           stroke={isConnectTarget ? '#10B981' : strokeColor}
           strokeOpacity={0.45}
@@ -977,7 +1171,7 @@ export const EntityCard = React.memo(function EntityCard({
         />
       )}
 
-      {/* 裁剪内容 + 语义色条（草图风为宽荧光笔涂抹高光条 + 手写感字体） */}
+      {/* 裁剪内容 + 语义色条（极简蓝图风隐藏左侧硬色条，保持整体柔和统一；草图风为宽荧光笔高光条） */}
       <g
         clipPath={`url(#${clipId})`}
         style={isSketch ? { fontFamily: SKETCH_FONT_STACK } : undefined}
@@ -992,9 +1186,9 @@ export const EntityCard = React.memo(function EntityCard({
             fillOpacity={0.78}
             filter="url(#arch-sketch-stroke)"
           />
-        ) : (
+        ) : !isEditorial || isDataSchemaEntityKind(entity.kind) ? (
           <rect x={0} y={0} width={3} height={height} fill={accent} />
-        )}
+        ) : null}
         {isDataSchemaEntityKind(entity.kind) ? renderTableCard() : renderArchitectureCard()}
       </g>
 

@@ -39,15 +39,18 @@ import type {
   CacheDataStructure,
   CachePattern,
   EdgeProjection,
+  EdgeVisualStyle,
   Entity,
   EntityKind,
   LodLevel,
   NodeLodOverride,
   NodeProjection,
+  NodeVisualStyle,
   Relation,
   RelationKind,
   ViewDisplayMode,
   ViewDocument,
+  ViewVisualStyle,
   ViewportState,
   VisualGroup,
 } from '../core/schema/types';
@@ -3335,6 +3338,150 @@ export const useWorkspaceStore = create<WorkspaceStoreState>((set, get) => {
         } else {
           node.lodOverride = override;
         }
+        return draft;
+      }, label);
+    },
+
+    updateViewStyle: (patch) => {
+      const label =
+        patch === null
+          ? trNow('重置当前视图外观样式', 'Reset active view visual style')
+          : trNow('调整当前视图外观样式', 'Update active view visual style');
+      get().updateActiveView((draft) => {
+        if (patch === null) {
+          delete draft.style;
+          return draft;
+        }
+        const merged: ViewVisualStyle = { ...(draft.style ?? {}) };
+        if ('preset' in patch) {
+          if (patch.preset === undefined) delete merged.preset;
+          else merged.preset = patch.preset;
+        }
+        if ('edgeLabelStyle' in patch) {
+          if (patch.edgeLabelStyle === undefined) delete merged.edgeLabelStyle;
+          else merged.edgeLabelStyle = patch.edgeLabelStyle;
+        }
+        if ('showColumnBands' in patch) {
+          if (patch.showColumnBands === undefined) delete merged.showColumnBands;
+          else merged.showColumnBands = patch.showColumnBands;
+        }
+        if ('cornerRadius' in patch) {
+          if (patch.cornerRadius === undefined || !Number.isFinite(patch.cornerRadius)) {
+            delete merged.cornerRadius;
+          } else {
+            merged.cornerRadius = Math.max(0, Math.min(24, Math.round(patch.cornerRadius)));
+          }
+        }
+        if (Object.keys(merged).length === 0) {
+          delete draft.style;
+        } else {
+          draft.style = merged;
+        }
+        return draft;
+      }, label);
+    },
+
+    updateNodeStyle: (entityIds, patch) => {
+      const uniqueIds = Array.from(new Set(entityIds));
+      if (uniqueIds.length === 0) return;
+      const label =
+        patch === null
+          ? trNow('重置节点自定义外观', 'Reset node custom appearance')
+          : trNow('自定义节点外观样式', 'Customize node appearance');
+      get().updateActiveView((draft) => {
+        for (const id of uniqueIds) {
+          const node = draft.nodes[id];
+          if (node === undefined) continue;
+          if (patch === null) {
+            delete node.style;
+            continue;
+          }
+          const merged: NodeVisualStyle = { ...(node.style ?? {}) };
+          if ('tone' in patch) {
+            if (patch.tone === undefined || patch.tone === 'default') delete merged.tone;
+            else merged.tone = patch.tone;
+          }
+          if ('fillColor' in patch) {
+            const v = patch.fillColor?.trim();
+            if (v === undefined || v === '') delete merged.fillColor;
+            else merged.fillColor = v;
+          }
+          if ('strokeColor' in patch) {
+            const v = patch.strokeColor?.trim();
+            if (v === undefined || v === '') delete merged.strokeColor;
+            else merged.strokeColor = v;
+          }
+          if ('cornerRadius' in patch) {
+            if (patch.cornerRadius === undefined || !Number.isFinite(patch.cornerRadius)) {
+              delete merged.cornerRadius;
+            } else {
+              merged.cornerRadius = Math.max(0, Math.min(28, Math.round(patch.cornerRadius)));
+            }
+          }
+          if (Object.keys(merged).length === 0) {
+            delete node.style;
+          } else {
+            node.style = merged;
+          }
+        }
+        return draft;
+      }, label);
+    },
+
+    updateEdgeStyle: (edgeId, patch) => {
+      const label =
+        patch === null
+          ? trNow('重置连线自定义外观', 'Reset edge custom appearance')
+          : trNow('自定义连线外观样式', 'Customize edge appearance');
+      get().updateActiveView((draft) => {
+        const edges = draft.edges ?? {};
+        const existing = edges[edgeId];
+        if (patch === null) {
+          if (existing === undefined) return draft;
+          delete existing.style;
+          if (
+            (existing.waypoints === undefined || existing.waypoints.length === 0) &&
+            existing.sourceAnchor === undefined &&
+            existing.targetAnchor === undefined &&
+            existing.labelRatio === undefined &&
+            existing.hidden === undefined
+          ) {
+            delete edges[edgeId];
+            if (Object.keys(edges).length === 0) {
+              delete draft.edges;
+            }
+          }
+          return draft;
+        }
+        const targetEdge: EdgeProjection = existing ?? {};
+        const merged: EdgeVisualStyle = { ...(targetEdge.style ?? {}) };
+        if ('labelStyle' in patch) {
+          if (patch.labelStyle === undefined) delete merged.labelStyle;
+          else merged.labelStyle = patch.labelStyle;
+        }
+        if ('strokeStyle' in patch) {
+          if (patch.strokeStyle === undefined) delete merged.strokeStyle;
+          else merged.strokeStyle = patch.strokeStyle;
+        }
+        if ('color' in patch) {
+          const v = patch.color?.trim();
+          if (v === undefined || v === '') delete merged.color;
+          else merged.color = v;
+        }
+        if ('strokeWidth' in patch) {
+          if (patch.strokeWidth === undefined || !Number.isFinite(patch.strokeWidth)) {
+            delete merged.strokeWidth;
+          } else {
+            merged.strokeWidth = Math.max(1, Math.min(6, Math.round(patch.strokeWidth * 2) / 2));
+          }
+        }
+        if (Object.keys(merged).length === 0) {
+          delete targetEdge.style;
+        } else {
+          targetEdge.style = merged;
+        }
+        edges[edgeId] = targetEdge;
+        draft.edges = edges;
         return draft;
       }, label);
     },

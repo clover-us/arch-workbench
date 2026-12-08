@@ -2,6 +2,9 @@ import React from 'react';
 import { buildSketchPolylinePaths } from '../../core/engine/sketchGeometry';
 import type {
   CrossingStyle,
+  EdgeLabelStyle,
+  EdgeProjection,
+  EdgeStrokeStyle,
   LodLevel,
   Point,
   RelationKind,
@@ -9,6 +12,7 @@ import type {
   RoutingResult,
   SegmentCrossing,
   SemanticModel,
+  ViewVisualStyle,
 } from '../../core/schema/types';
 import type { StyleMode, ThemeMode } from '../../store/useWorkspaceStore';
 
@@ -27,6 +31,8 @@ interface EdgeLayerProps {
   lod: LodLevel;
   theme: ThemeMode;
   styleMode?: StyleMode;
+  viewStyle?: ViewVisualStyle;
+  viewEdges?: Readonly<Record<string, EdgeProjection>>;
   crossingStyle: CrossingStyle;
   selectedEdgeId: string | null;
   flowLensActive: boolean;
@@ -50,13 +56,25 @@ const CORNER_RADIUS = 6;
 const BRIDGE_RADIUS = 5;
 const GAP_HALF = 5;
 
-function getEdgeStrokeColor(kind: RelationKind, theme: ThemeMode, highlighted: boolean, selected: boolean): string {
+function getEdgeStrokeColor(
+  kind: RelationKind,
+  theme: ThemeMode,
+  highlighted: boolean,
+  selected: boolean,
+  isEditorial: boolean,
+): string {
   const isDark = theme === 'dark';
   if (selected) return isDark ? '#38BDF8' : '#0284C7';
   if (highlighted) {
     if (kind === 'async') return '#10B981';
-    if (kind === 'data_rw' || kind === 'foreign_key') return '#F59E0B';
+    if (kind === 'data_rw' || kind === 'foreign_key') return isEditorial ? '#3B82F6' : '#F59E0B';
     return isDark ? '#38BDF8' : '#0284C7';
+  }
+  if (isEditorial) {
+    if (kind === 'data_rw' || kind === 'foreign_key') {
+      return isDark ? '#60A5FA' : '#2563EB';
+    }
+    return isDark ? '#64748B' : '#475569';
   }
   switch (kind) {
     case 'sync':
@@ -133,7 +151,10 @@ function estimateEdgeBadgeWidth(label: string): number {
   return Math.max(34, Math.ceil(w + 16));
 }
 
-function getEdgeDashArray(kind: RelationKind): string | undefined {
+function getEdgeDashArray(kind: RelationKind, customStrokeStyle?: EdgeStrokeStyle): string | undefined {
+  if (customStrokeStyle === 'solid') return undefined;
+  if (customStrokeStyle === 'dashed') return '6 4';
+  if (customStrokeStyle === 'dotted') return '2.5 3.5';
   switch (kind) {
     case 'async':
       return '6 4';
@@ -150,6 +171,7 @@ function buildOrthogonalSvgPath(
   points: Point[],
   edgeCrossings: SegmentCrossing[],
   crossingStyle: CrossingStyle,
+  cornerRadius: number = CORNER_RADIUS,
 ): string {
   if (points.length < 2) return '';
 
@@ -174,8 +196,8 @@ function buildOrthogonalSvgPath(
     const ux = dx / segLen;
     const uy = dy / segLen;
 
-    const trimStart = prev !== undefined ? Math.min(CORNER_RADIUS, segLen / 2) : 0;
-    const trimEnd = next !== undefined ? Math.min(CORNER_RADIUS, segLen / 2) : 0;
+    const trimStart = prev !== undefined ? Math.min(cornerRadius, segLen / 2) : 0;
+    const trimEnd = next !== undefined ? Math.min(cornerRadius, segLen / 2) : 0;
 
     const segStartX = start.x + ux * trimStart;
     const segEndX = end.x - ux * trimEnd;
@@ -220,7 +242,7 @@ function buildOrthogonalSvgPath(
       const ndy = next.y - end.y;
       const nLen = Math.hypot(ndx, ndy);
       if (nLen > EPS) {
-        const nTrim = Math.min(CORNER_RADIUS, nLen / 2);
+        const nTrim = Math.min(cornerRadius, nLen / 2);
         const cornerEndX = end.x + (ndx / nLen) * nTrim;
         const cornerEndY = end.y + (ndy / nLen) * nTrim;
         cmds.push(`Q ${end.x} ${end.y} ${cornerEndX} ${cornerEndY}`);
@@ -231,41 +253,57 @@ function buildOrthogonalSvgPath(
   return cmds.join(' ');
 }
 
-function buildArrowHeadPath(points: Point[], fallbackStub?: Point): string {
+function buildArrowHeadPath(
+  points: Point[],
+  fallbackStub?: Point,
+  atStart = false,
+): string {
   if (points.length < 2) return '';
-  const end = points[points.length - 1];
-  if (end === undefined) return '';
+  const tip = atStart ? points[0] : points[points.length - 1];
+  if (tip === undefined) return '';
 
-  // 跳过因坐标取整产生的 < 2px 退化末段，回退寻找真实入端方向（兜底使用 targetStub -> targetPort）
-  let prev = points[points.length - 2];
-  for (let i = points.length - 2; i >= 0; i -= 1) {
-    const cand = points[i];
-    if (cand !== undefined && Math.hypot(end.x - cand.x, end.y - cand.y) >= 2) {
-      prev = cand;
-      break;
+  let prev: Point | undefined;
+  if (atStart) {
+    prev = points[1];
+    for (let i = 1; i < points.length; i += 1) {
+      const cand = points[i];
+      if (cand !== undefined && Math.hypot(tip.x - cand.x, tip.y - cand.y) >= 2) {
+        prev = cand;
+        break;
+      }
+    }
+  } else {
+    // 跳过因坐标取整产生的 < 2px 退化末段，回退寻找真实入端方向（兜底使用 targetStub -> targetPort）
+    prev = points[points.length - 2];
+    for (let i = points.length - 2; i >= 0; i -= 1) {
+      const cand = points[i];
+      if (cand !== undefined && Math.hypot(tip.x - cand.x, tip.y - cand.y) >= 2) {
+        prev = cand;
+        break;
+      }
     }
   }
-  if (prev === undefined || Math.hypot(end.x - prev.x, end.y - prev.y) < 1) {
+  if (prev === undefined || Math.hypot(tip.x - prev.x, tip.y - prev.y) < 1) {
     prev = fallbackStub;
   }
   if (prev === undefined) return '';
 
-  const dx = end.x - prev.x;
-  const dy = end.y - prev.y;
+  const dx = tip.x - prev.x;
+  const dy = tip.y - prev.y;
   const len = Math.hypot(dx, dy);
   if (len < EPS) return '';
 
   const ux = dx / len;
   const uy = dy / len;
-  const arrowLen = 8;
-  const arrowHalfW = 4;
+  const arrowLen = 7.5;
+  const arrowHalfW = 3.6;
 
-  const baseX = end.x - ux * arrowLen;
-  const baseY = end.y - uy * arrowLen;
+  const baseX = tip.x - ux * arrowLen;
+  const baseY = tip.y - uy * arrowLen;
   const perpX = -uy * arrowHalfW;
   const perpY = ux * arrowHalfW;
 
-  return `M ${end.x} ${end.y} L ${baseX + perpX} ${baseY + perpY} L ${baseX - perpX} ${baseY - perpY} Z`;
+  return `M ${tip.x} ${tip.y} L ${baseX + perpX} ${baseY + perpY} L ${baseX - perpX} ${baseY - perpY} Z`;
 }
 
 function computePreviewLabelPoint(points: Point[]): Point {
@@ -315,6 +353,8 @@ export const EdgeLayer = React.memo(function EdgeLayer({
   lod,
   theme,
   styleMode = 'engineering',
+  viewStyle,
+  viewEdges,
   crossingStyle,
   selectedEdgeId,
   flowLensActive,
@@ -329,13 +369,19 @@ export const EdgeLayer = React.memo(function EdgeLayer({
 }: EdgeLayerProps) {
   const isDark = theme === 'dark';
   const isSketch = styleMode === 'sketch';
+  const isEditorial = styleMode === 'editorial';
   const haloBg = isSketch
     ? isDark
       ? '#1B1D26'
       : '#FFFEFA'
-    : isDark
-      ? '#0B0F17'
-      : '#F8FAFC';
+    : isEditorial
+      ? isDark
+        ? '#0B0F17'
+        : '#FAFAFA'
+      : isDark
+        ? '#0B0F17'
+        : '#F8FAFC';
+  const resolvedCornerRadius = viewStyle?.cornerRadius ?? (isEditorial ? 11 : CORNER_RADIUS);
   const haloBorder = isSketch
     ? isDark
       ? '#64748B'
@@ -388,16 +434,32 @@ export const EdgeLayer = React.memo(function EdgeLayer({
         const isHighlighted = edge.highlighted;
         const hasManualWaypoints = manualWaypointEdgeIds.has(edge.id);
         const edgeDiff = edgeDiffStatusMap?.get(edge.id);
+        const edgeStyle = viewEdges?.[edge.id]?.style;
+        const singleRel =
+          edge.underlyingRelationIds.length === 1 && edge.underlyingRelationIds[0] !== undefined
+            ? model.relations[edge.underlyingRelationIds[0]]
+            : undefined;
+        const isBidirectional = singleRel?.bidirectional === true;
         const strokeColor = isSelected
-          ? getEdgeStrokeColor(edge.kind, theme, isHighlighted, true)
+          ? getEdgeStrokeColor(edge.kind, theme, isHighlighted, true, isEditorial)
           : edgeDiff === 'added'
             ? '#10B981'
             : edgeDiff === 'modified'
               ? '#F59E0B'
-              : getEdgeStrokeColor(edge.kind, theme, isHighlighted, false);
-        const dashArray = getEdgeDashArray(edge.kind);
+              : edgeStyle?.color ??
+                getEdgeStrokeColor(edge.kind, theme, isHighlighted, false, isEditorial);
+        const dashArray = getEdgeDashArray(edge.kind, edgeStyle?.strokeStyle);
+        const resolvedStrokeWidth =
+          (edgeStyle?.strokeWidth ??
+            (isSelected ? 2.3 : isHighlighted ? 2.0 : isEditorial ? 1.35 : 1.5)) +
+          (isSketch ? 0.55 : 0);
         const edgeCrossings = isDraggingThis ? [] : (crossingsByEdge.get(edge.id) ?? []);
-        const d = buildOrthogonalSvgPath(activePoints, edgeCrossings, crossingStyle);
+        const d = buildOrthogonalSvgPath(
+          activePoints,
+          edgeCrossings,
+          crossingStyle,
+          resolvedCornerRadius,
+        );
         // 草图风优先使用纯矢量手绘路径，彻底规避 SVG objectBoundingBox 滤镜把纯水平/垂直直线裁剪消失的缺陷
         const useVectorSketch = isSketch && edgeCrossings.length === 0;
         const sketchPaths = useVectorSketch
@@ -417,7 +479,10 @@ export const EdgeLayer = React.memo(function EdgeLayer({
           }
           hasNonZeroBbox = maxX - minX > 1 && maxY - minY > 1;
         }
-        const arrowD = buildArrowHeadPath(activePoints, routed.targetStub);
+        const arrowD = buildArrowHeadPath(activePoints, routed.targetStub, false);
+        const startArrowD = isBidirectional
+          ? buildArrowHeadPath(activePoints, routed.sourceStub, true)
+          : '';
 
         const rawLabelText = lod === 'detail' ? buildDetailLabel(edge, model) : edge.badgeText;
         const labelText =
@@ -426,7 +491,12 @@ export const EdgeLayer = React.memo(function EdgeLayer({
             : edgeDiff === 'modified'
               ? `~ ${rawLabelText || 'MOD'}`
               : rawLabelText;
-        const showLabel = lod !== 'macro' && labelText.trim() !== '';
+        const resolvedLabelStyle: EdgeLabelStyle =
+          edgeStyle?.labelStyle ?? viewStyle?.edgeLabelStyle ?? (isEditorial ? 'inline' : 'pill');
+        const showLabel =
+          lod !== 'macro' &&
+          labelText.trim() !== '' &&
+          resolvedLabelStyle !== 'hidden';
         const stepBadgeText =
           edge.flowStepOrders.length > 0
             ? `#${edge.flowStepOrders.join(',')}`
@@ -438,6 +508,16 @@ export const EdgeLayer = React.memo(function EdgeLayer({
           isSelected || isHighlighted,
           edgeDiff,
         );
+        const inlineLabelColor = isSelected
+          ? highlightAccent
+          : edgeStyle?.color ??
+            (edge.kind === 'data_rw' && isEditorial
+              ? isDark
+                ? '#93C5FD'
+                : '#1D4ED8'
+              : isDark
+                ? '#CBD5E1'
+                : '#475569');
 
         const passThroughEdge = canvasInteractionMode === 'draw' || canvasInteractionMode === 'pan';
 
@@ -493,9 +573,7 @@ export const EdgeLayer = React.memo(function EdgeLayer({
               d={sketchPaths !== null ? sketchPaths.primary : d}
               fill="none"
               stroke={strokeColor}
-              strokeWidth={
-                (isSelected ? 2.4 : isHighlighted ? 2.1 : 1.5) + (isSketch ? 0.55 : 0)
-              }
+              strokeWidth={resolvedStrokeWidth}
               strokeDasharray={dashArray}
               strokeLinecap="round"
               strokeLinejoin="round"
@@ -547,7 +625,7 @@ export const EdgeLayer = React.memo(function EdgeLayer({
               />
             )}
 
-            {/* 终点箭头 */}
+            {/* 终点箭头（及双向关系起点箭头） */}
             {arrowD !== '' && (
               <path
                 d={arrowD}
@@ -556,8 +634,16 @@ export const EdgeLayer = React.memo(function EdgeLayer({
                 pointerEvents="none"
               />
             )}
+            {startArrowD !== '' && (
+              <path
+                d={startArrowD}
+                fill={strokeColor}
+                filter={isSketch ? 'url(#arch-sketch-stroke)' : undefined}
+                pointerEvents="none"
+              />
+            )}
 
-            {/* 带画布同色 Halo 底衬的协议与计数徽章 */}
+            {/* 连线标签：支持极简无框斜体光晕文字（inline）与胶囊徽章（pill）两种风格 */}
             {showLabel && (
               <g
                 transform={
@@ -583,42 +669,85 @@ export const EdgeLayer = React.memo(function EdgeLayer({
                   onDoubleClickEdge?.(edge.id);
                 }}
               >
-                {/* 极细画布底色外圈，让连线进入胶囊边缘更干脆利落 */}
-                {!isSketch && (
-                  <rect
-                    x={-pillWidth / 2 - 2}
-                    y={-11}
-                    width={pillWidth + 4}
-                    height={22}
-                    rx={11}
-                    fill={haloBg}
-                    pointerEvents="none"
-                  />
+                {resolvedLabelStyle === 'inline' ? (
+                  <>
+                    <rect
+                      x={-pillWidth / 2}
+                      y={-9}
+                      width={pillWidth}
+                      height={18}
+                      fill="transparent"
+                    />
+                    <text
+                      x={0}
+                      y={0.25}
+                      textAnchor="middle"
+                      dominantBaseline="central"
+                      fill={inlineLabelColor}
+                      stroke={haloBg}
+                      strokeWidth={5.5}
+                      strokeLinejoin="round"
+                      paintOrder="stroke"
+                      fontSize={10.5}
+                      fontStyle="italic"
+                      fontWeight={edge.isConsolidated || edge.isRolledUp || isSelected ? 600 : 500}
+                      className={isSketch ? undefined : 'font-sans'}
+                    >
+                      {labelText}
+                    </text>
+                  </>
+                ) : (
+                  <>
+                    {/* 极细画布底色外圈，让连线进入胶囊边缘更干脆利落 */}
+                    {!isSketch && (
+                      <rect
+                        x={-pillWidth / 2 - 2}
+                        y={-10}
+                        width={pillWidth + 4}
+                        height={20}
+                        rx={10}
+                        fill={haloBg}
+                        pointerEvents="none"
+                      />
+                    )}
+                    <rect
+                      x={-pillWidth / 2}
+                      y={-8.5}
+                      width={pillWidth}
+                      height={17}
+                      rx={8.5}
+                      fill={isSketch ? haloBg : badgeStyle.bg}
+                      stroke={
+                        isSketch
+                          ? isSelected || isHighlighted
+                            ? highlightAccent
+                            : haloBorder
+                          : edgeStyle?.color ?? badgeStyle.border
+                      }
+                      strokeWidth={isSketch ? 1.3 : isSelected || isHighlighted ? 1.25 : 0.85}
+                      filter={isSketch ? 'url(#arch-sketch-stroke)' : undefined}
+                    />
+                    <text
+                      x={0}
+                      y={0.25}
+                      textAnchor="middle"
+                      dominantBaseline="central"
+                      fill={
+                        isSketch
+                          ? isSelected || isHighlighted
+                            ? highlightAccent
+                            : badgeTextColor
+                          : edgeStyle?.color ?? badgeStyle.text
+                      }
+                      fontSize={isSketch ? 10 : 9.5}
+                      letterSpacing={isSketch ? undefined : '0.02em'}
+                      fontWeight={edge.isConsolidated || edge.isRolledUp || isSelected ? 600 : 500}
+                      className={isSketch ? undefined : 'font-mono'}
+                    >
+                      {labelText}
+                    </text>
+                  </>
                 )}
-                <rect
-                  x={-pillWidth / 2}
-                  y={-9}
-                  width={pillWidth}
-                  height={18}
-                  rx={9}
-                  fill={isSketch ? haloBg : badgeStyle.bg}
-                  stroke={isSketch ? (isSelected || isHighlighted ? highlightAccent : haloBorder) : badgeStyle.border}
-                  strokeWidth={isSketch ? 1.3 : isSelected || isHighlighted ? 1.25 : 0.9}
-                  filter={isSketch ? 'url(#arch-sketch-stroke)' : undefined}
-                />
-                <text
-                  x={0}
-                  y={0.25}
-                  textAnchor="middle"
-                  dominantBaseline="central"
-                  fill={isSketch ? (isSelected || isHighlighted ? highlightAccent : badgeTextColor) : badgeStyle.text}
-                  fontSize={isSketch ? 10 : 9.5}
-                  letterSpacing={isSketch ? undefined : '0.02em'}
-                  fontWeight={edge.isConsolidated || edge.isRolledUp || isSelected ? 600 : 500}
-                  className={isSketch ? undefined : 'font-mono'}
-                >
-                  {labelText}
-                </text>
 
                 {stepBadgeText !== null && (
                   <g transform={`translate(${pillWidth / 2 + 12}, 0)`}>
