@@ -1,13 +1,13 @@
 {
   "name": "archweft-cloud-api",
-  "version": "0.21.1",
+  "version": "0.22.0",
   "private": true,
-  "description": "ArchWeft Cloud M1 Backend (Auth, Personal Cloud Sync & Read-Only Shares)",
+  "description": "ArchWeft Cloud M1/M2 Backend (Auth, JWKS Sync, Teams/RBAC, Revisions, Comments & Read-Only Shares)",
   "scripts": {
     "dev": "node --watch --experimental-strip-types src/server.ts",
     "typecheck": "tsc --noEmit",
     "build": "tsc -p tsconfig.json",
-    "test": "npm run build && node --test dist/apps/cloud-api/src/m1.test.js",
+    "test": "npm run build && node --test dist/apps/cloud-api/src/m1.test.js dist/apps/cloud-api/src/m2.test.js",
     "start": "node dist/apps/cloud-api/src/server.js"
   },
   "dependencies": {
