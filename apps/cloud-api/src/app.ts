@@ -38,7 +38,7 @@ export function createCloudApiApp(deps: CloudApiAppDeps): Hono {
     c.json({
       ok: true,
       service: 'archweft-cloud-api',
-      version: '0.21.0',
+      version: '0.21.1',
       githubOAuthConfigured: deps.githubOAuth.isConfigured(),
     }),
   );
