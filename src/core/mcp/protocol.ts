@@ -6,7 +6,7 @@
 
 export const MCP_PROTOCOL_VERSION = '2024-11-05';
 export const MCP_SERVER_NAME = 'archweft-mcp';
-export const MCP_SERVER_VERSION = '0.22.1';
+export const MCP_SERVER_VERSION = '0.23.0';
 
 /**
  * 构建标准 MCP `initialize.instructions`：向外部 AI 编程代理明确 Model/View 隔离原则、
