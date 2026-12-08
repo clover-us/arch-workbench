@@ -43,7 +43,7 @@ const ENV_OFFICIAL_AUTH_URL =
 
 /** 官方默认云同步资源平台地址（可在设置中切换为自有源） */
 export const OFFICIAL_CLOUD_API_URL = normalizeCloudServerUrl(
-  ENV_OFFICIAL_CLOUD_URL !== '' ? ENV_OFFICIAL_CLOUD_URL : 'https://cloud.archweft.dev',
+  ENV_OFFICIAL_CLOUD_URL !== '' ? ENV_OFFICIAL_CLOUD_URL : 'https://cloud.archweft.com',
 );
 
 /** 官方统一账号认证后端地址（固定官方，禁止运行时由用户自定义替换） */
